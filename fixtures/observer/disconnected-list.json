@@ -1,0 +1,13 @@
+{
+  "data": [],
+  "observed_at": "2026-11-23T12:00:00Z",
+  "snapshot_at": "2026-11-23T12:00:00Z",
+  "snapshot_id": "1111111111111111111111111111111111111111111111111111111111111111",
+  "next_cursor": null,
+  "source_status": "not_connected",
+  "field_status": {
+    "created_at": "not_connected", "updated_at": "not_connected",
+    "heartbeat_at": "not_connected", "online": "not_connected",
+    "progress": "not_connected", "artifacts": "not_connected", "binding": "not_connected"
+  }
+}

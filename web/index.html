@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>任务观察 · Connie</title>
+  <link rel="stylesheet" href="/observe/app.css">
+  <script src="/observe/app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">跳到主要内容</a>
+  <header><strong>Connie</strong><span>任务观察</span><span class="muted">只读</span></header>
+  <main id="main" tabindex="-1">
+    <h1>生产任务</h1>
+    <p id="status" role="status">正在读取观察服务状态…</p>
+    <form id="login" method="post" hidden>
+      <label for="credential">观察凭据</label>
+      <div class="actions">
+        <input id="credential" type="password" maxlength="512" autocomplete="off" required>
+        <button class="primary">登录</button>
+      </div>
+    </form>
+    <button id="retry" type="button" hidden>重新读取</button>
+    <div id="workspace" class="workspace" hidden>
+      <section id="list-panel" aria-labelledby="list-heading">
+        <h2 id="list-heading" tabindex="-1">任务列表</h2>
+        <form id="filters">
+          <label>观察任务标识
+            <input id="task-filter" type="text" maxlength="66" pattern="t_[a-f0-9]{64}" autocomplete="off" spellcheck="false">
+          </label>
+          <label>执行状态 <select id="execution-filter"></select></label>
+          <label>确认状态 <select id="confirmation-filter"></select></label>
+          <div class="actions">
+            <button class="primary">应用筛选</button>
+            <button id="clear" type="button">清除</button>
+            <button id="refresh" type="button">刷新任务列表</button>
+          </div>
+        </form>
+        <p class="muted">按原始任务标识的字节顺序排列。</p>
+        <p id="list-meta"></p>
+        <ul id="tasks" class="tasks"></ul>
+        <button id="more-tasks" type="button" hidden>加载更多任务</button>
+      </section>
+      <section id="detail-panel" aria-labelledby="detail-heading">
+        <button id="back" type="button" hidden>返回任务列表</button>
+        <h2 id="detail-heading" tabindex="-1">任务详情</h2>
+        <p id="detail-status" role="status">请选择一个任务。</p>
+        <div id="detail-actions" class="actions" hidden>
+          <button id="current" type="button">读取当前详情</button>
+          <button id="historical" type="button">读取列表时点摘要</button>
+        </div>
+        <div id="detail-content" hidden>
+          <dl id="facts"></dl>
+          <h3>成果与执行端</h3>
+          <p>成果、传输进度、心跳、在线状态和会话绑定未接入。</p>
+          <h3>业务事件</h3>
+          <p>范围为已持久化的状态和结果事件。日志查询未接入，完整业务历史不可用。</p>
+          <div class="actions">
+            <button id="refresh-events" type="button">读取业务事件</button>
+            <button id="more-events" type="button" hidden>加载更多事件</button>
+          </div>
+          <p id="event-status" role="status"></p>
+          <ol id="events" class="events"></ol>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

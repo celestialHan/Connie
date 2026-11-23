@@ -1,0 +1,9 @@
+{
+  "scripts": {
+    "test": "env -u CONNIE_TEST_LOOPBACK node --test --test-isolation=none integration/contract-test.mjs local/local.test.mjs local/logging.test.mjs",
+    "test:go": "GOPROXY=off GOTOOLCHAIN=local GOCACHE=\"$PWD/.gocache\" go test -race -mod=readonly -v ./server/..."
+  },
+  "dependencies": {
+    "pino": "10.4.0"
+  }
+}

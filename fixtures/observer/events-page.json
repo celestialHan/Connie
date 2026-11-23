@@ -1,0 +1,10 @@
+{
+  "data": [{"event_seq": 1, "kind": "status", "execution_state": "accepted", "message_id_hash": null}],
+  "observed_at": "2026-11-23T12:01:00Z",
+  "snapshot_at": "2026-11-23T12:01:00Z",
+  "next_cursor": null,
+  "source_status": "connected",
+  "field_status": {},
+  "watermark": 1,
+  "coverage": {"kind": "persisted_status_result", "first_event_seq": 1, "last_event_seq": 1, "missing_sequences": false}
+}

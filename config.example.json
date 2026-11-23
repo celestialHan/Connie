@@ -1,0 +1,23 @@
+{
+  "mock": true,
+  "fixture_bearer": "ingress-test",
+  "executors": [
+    {"executor_id": "pc-1", "bearer": "local-test", "agent_ids": ["codex-1"]}
+  ],
+  "mock_sources": [
+    {
+      "message_ref": "im:original-1",
+      "initiator": "user-1",
+      "authorization_ref": "auth-1",
+      "target": {"executor_id": "pc-1", "agent_id": "codex-1", "mode": "create_managed"},
+      "content_hash": "b94de3444b4eb3e8352940ec922aea75c58a297921e38dc38fb1a9538f271b1c",
+      "reply_ref": "im:reply-to-original-1",
+      "confirmation_required": true,
+      "allow_cancel": true,
+      "reply_outcome": "sent"
+    }
+  ],
+  "confirmation_ttl_seconds": 600,
+  "artifact_media_types": ["text/plain", "text/markdown", "application/json"],
+  "input_seeds": []
+}

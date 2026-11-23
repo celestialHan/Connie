@@ -1,0 +1,47 @@
+package web
+
+import (
+	"embed"
+	"net/http"
+)
+
+//go:embed index.html app.css app.js
+var assets embed.FS
+
+// Handler mounts the observer UI without routing other paths into the asset FS.
+func Handler(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var file, mediaType string
+		switch r.URL.EscapedPath() {
+		case "/observe/":
+			file, mediaType = "index.html", "text/html; charset=utf-8"
+		case "/observe/app.css":
+			file, mediaType = "app.css", "text/css; charset=utf-8"
+		case "/observe/app.js":
+			file, mediaType = "app.js", "text/javascript; charset=utf-8"
+		default:
+			next.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if r.URL.RawQuery != "" || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		data, err := assets.ReadFile(file)
+		if err != nil {
+			http.Error(w, "observer is unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", mediaType)
+		_, _ = w.Write(data)
+	})
+}
