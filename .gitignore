@@ -1,0 +1,16 @@
+/.gocache/
+/server/.gocache/
+/vendor/
+/mock.json
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+/server-artifacts/
+/local-artifacts/
+/tmp/
+*.tmp
+/server.db
+/server.db-*
+/local.db
+/local.db-*

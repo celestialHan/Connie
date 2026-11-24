@@ -1,0 +1,292 @@
+package server
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func requireLog(t *testing.T, logs *bytes.Buffer, want Object) {
+	t.Helper()
+	var found bool
+	for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
+		var got Object
+		if err := json.Unmarshal(line, &got); err != nil {
+			t.Fatalf("invalid JSON log: %v", err)
+		}
+		if got["time"] == nil || got["level"] == nil || got["msg"] == nil {
+			t.Fatal("missing standard log fields")
+		}
+		if got["component"] != "server" || got["event"] != got["msg"] {
+			t.Fatal("missing or inconsistent server event fields")
+		}
+		for _, key := range []string{"task_id", "message_id", "executor_id", "agent_id", "threadId", "turnId"} {
+			if _, exists := got[key]; exists {
+				t.Errorf("unsuffixed identifier key %s appeared in logs", key)
+			}
+		}
+		matched := true
+		for key, value := range want {
+			if got[key] != value {
+				matched = false
+			}
+		}
+		found = found || matched
+	}
+	if !found {
+		t.Fatalf("missing log with fields %v", want)
+	}
+}
+
+func forbidLog(t *testing.T, logs *bytes.Buffer, secrets ...string) {
+	t.Helper()
+	for i, secret := range secrets {
+		if bytes.Contains(logs.Bytes(), []byte(secret)) {
+			t.Errorf("synthetic secret at index %d appeared in logs", i)
+		}
+	}
+}
+
+func logFingerprint(id string) string {
+	sum := sha256.Sum256([]byte(id))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func TestLoggingIDFingerprints(t *testing.T) {
+	var logs bytes.Buffer
+	const secret = "SYNTH_UNKNOWN_PRIVATE_ID"
+	s := &Server{logger: slog.New(slog.NewJSONHandler(&logs, nil))}
+	unicodeID := "task-e\u0301-任务"
+	secretID := secret
+	longID := strings.Repeat("界", 341) + "x"
+	s.log(slog.LevelInfo, "dispatch.accepted", logLink{
+		task: "task-1", message: unicodeID, executor: longID,
+		agent: secretID, thread: "thread-1", turn: "turn-1",
+	})
+	want := Object{
+		"msg":          "dispatch.accepted",
+		"task_id_hash": "sha256:7afaa346b4bf92bf9dc21e9ae809887412a86beb766842e99df7fee6573a4781",
+	}
+	for key, id := range map[string]string{
+		"message_id": unicodeID, "executor_id": longID, "agent_id": secretID,
+		"threadId": "thread-1", "turnId": "turn-1",
+	} {
+		want[key+"_hash"] = logFingerprint(id)
+	}
+	requireLog(t, &logs, want)
+	forbidLog(t, &logs, `"message_id"`, `"executor_id"`, `"agent_id"`, unicodeID, longID, secret)
+
+	logs.Reset()
+	s.log(slog.LevelInfo, "dispatch.accepted", logLink{message: longID + "x", agent: "\xff"})
+	requireLog(t, &logs, Object{"msg": "dispatch.accepted"})
+	forbidLog(t, &logs, `"task_id_hash"`, `"message_id_hash"`, `"agent_id_hash"`, `"event_seq"`)
+	for _, seq := range []int64{-1, maxSafe + 1} {
+		logs.Reset()
+		s.log(slog.LevelInfo, "sync.accepted", logLink{seq: seq})
+		forbidLog(t, &logs, `"event_seq"`)
+	}
+}
+
+func TestLoggingTaskAndArtifactPaths(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	d := fixtureEnvelope(t, "msg-dispatch-2")
+	const instruction = "SYNTHETIC-INSTRUCTION-PASSWORD"
+	const authRef = "SYNTHETIC-PRIVATE-CONFIG"
+	d.Payload["instruction"], d.Payload["authorization_ref"] = instruction, authRef
+	d.Payload["content_hash"] = dispatchHash(d.Payload)
+	now := time.Unix(1700000000, 0)
+	sender := &countingSender{}
+	opts := Options{Logger: logger, Sender: sender, Now: func() time.Time { return now }}
+	t.Run("approval and execution", func(t *testing.T) {
+		r := newTestServer(t, d, true, opts)
+		r.expect(r.request("POST", "/fixture/feishu", "SYNTHETIC-BAD-BEARER", "application/json", jsonBytes(d)), 401)
+		r.expect(r.request("POST", "/v1/events", "executor", "application/json", []byte(`{"password":"SYNTHETIC-SCHEMA-PASSWORD"}`)), 400)
+		bad := message(d, "dispatch", "bad-hash", d.Payload)
+		bad.Payload["instruction"] = "SYNTHETIC-BAD-INSTRUCTION"
+		r.ingress(bad, 422)
+		view := decodeTaskView(t, r.ingress(d, 200))
+		r.ingress(callback(d, view, "approve", "approve"), 200)
+		r.poll("dispatch")
+		r.post("/v1/events", "executor", accepted(d), 200)
+		sync := message(d, "sync", "disconnected", Object{
+			"event_seq": 2, "last_event_seq": 1, "execution_state": "unknown",
+			"threadId": "thread-demo", "turnId": "turn-demo",
+		})
+		r.post("/v1/events", "executor", sync, 200)
+		invalidSync := message(d, "sync", "disconnected-conflict", sync.Payload)
+		invalidSync.Payload["last_event_seq"] = 2
+		r.post("/v1/events", "executor", invalidSync, 409)
+		r.ingress(cancelMessage(d, "cancel"), 200)
+		status := message(d, "status", "revoked", Object{
+			"event_seq": 2, "execution_state": "cancelled", "evidence": "start_revoked",
+		})
+		r.post("/v1/events", "executor", status, 200)
+
+		const fileBytes = "SYNTHETIC-FILE-BYTES"
+		sum := sha256.Sum256([]byte(fileBytes))
+		manifest := message(d, "artifact_manifest", "manifest", Object{
+			"artifact_id": "output", "size": len(fileBytes), "type": "text/plain",
+			"hash": hex.EncodeToString(sum[:]), "local_ref": "SYNTHETIC-PRIVATE-LOCAL-REF",
+		})
+		r.post("/v1/artifacts/manifest", "executor", manifest, 204)
+		oversize := message(d, "artifact_manifest", "oversize", manifest.Payload)
+		oversize.Payload["size"] = maxArtifact + 1
+		r.post("/v1/artifacts/manifest", "executor", oversize, 413)
+		upload := "/v1/artifacts/task-2/output"
+		r.expect(r.request("PUT", upload, "executor", "application/octet-stream", []byte("SYNTHETIC-SHORT")), 422)
+		wrongBytes := strings.Repeat("X", len(fileBytes))
+		r.expect(r.request("PUT", upload, "executor", "application/octet-stream", []byte(wrongBytes)), 422)
+		r.expect(r.request("PUT", upload, "executor", "application/octet-stream", []byte(fileBytes)), 204)
+		result := message(d, "result", "result", Object{
+			"event_seq": 3, "execution_state": "cancelled", "evidence": "start_revoked",
+			"summary": "SYNTHETIC-PRIVATE-SUMMARY", "artifact_ids": []string{"output"},
+		})
+		result.Payload["content_hash"] = strings.Repeat("0", 64)
+		r.post("/v1/events", "executor", result, 409)
+		result.Payload["content_hash"] = d.Payload["content_hash"]
+		r.post("/v1/events", "executor", result, 200)
+		r.reopen()
+		r.post("/v1/events", "executor", result, 200)
+		if sender.calls != 1 {
+			t.Fatalf("sender called %d times", sender.calls)
+		}
+		forbidLog(t, &logs, instruction, authRef, "SYNTHETIC-BAD-BEARER", "SYNTHETIC-SCHEMA-PASSWORD",
+			"SYNTHETIC-BAD-INSTRUCTION", fileBytes, wrongBytes, "SYNTHETIC-SHORT",
+			"SYNTHETIC-PRIVATE-LOCAL-REF", "SYNTHETIC-PRIVATE-SUMMARY", hex.EncodeToString(sum[:]), "Bearer ", `"fixture"`, `"executor"`)
+	})
+	for _, decision := range []string{"deny", "expired"} {
+		t.Run(decision, func(t *testing.T) {
+			r := newTestServer(t, d, true, opts)
+			view := decodeTaskView(t, r.ingress(d, 200))
+			if decision == "expired" {
+				now = now.Add(2 * time.Second)
+				r.ingress(callback(d, view, "late", "approve"), 410)
+			} else {
+				r.ingress(callback(d, view, "deny", "deny"), 200)
+			}
+		})
+	}
+	for _, want := range []Object{
+		{"msg": "fixture.rejected", "level": "WARN", "reason": "unauthorized"},
+		{"msg": "event.rejected", "reason": "invalid_request", "executor_id_hash": logFingerprint("pc-1")},
+		{"msg": "dispatch.rejected", "reason": "invalid_hash", "task_id_hash": logFingerprint("task-2")},
+		{"msg": "dispatch.accepted", "task_id_hash": logFingerprint("task-2"), "message_id_hash": logFingerprint(d.MessageID), "executor_id_hash": logFingerprint("pc-1"), "agent_id_hash": logFingerprint("codex-1")},
+		{"msg": "confirmation.approve", "message_id_hash": logFingerprint("msg-approve")},
+		{"msg": "confirmation.deny", "message_id_hash": logFingerprint("msg-deny")},
+		{"msg": "confirmation.expired", "message_id_hash": logFingerprint("msg-late")},
+		{"msg": "poll.message", "task_id_hash": logFingerprint("task-2")},
+		{"msg": "cancel_request.accepted", "task_id_hash": logFingerprint("task-2")},
+		{"msg": "status.accepted", "evidence": "start_revoked", "event_seq": float64(2)},
+		{"msg": "sync.accepted", "execution_state": "unknown", "threadId_hash": logFingerprint("thread-demo"), "turnId_hash": logFingerprint("turn-demo"), "event_seq": float64(2)},
+		{"msg": "sync.rejected", "reason": "conflict", "execution_state": "unknown", "message_id_hash": logFingerprint("msg-disconnected-conflict")},
+		{"msg": "artifact_upload.rejected", "reason": "artifact_size_mismatch", "task_id_hash": logFingerprint("task-2")},
+		{"msg": "artifact_upload.rejected", "reason": "artifact_hash_mismatch", "agent_id_hash": logFingerprint("codex-1")},
+		{"msg": "artifact_upload.accepted", "published": true},
+		{"msg": "artifact_manifest.rejected", "reason": "artifact_size_limit"},
+		{"msg": "result.rejected", "reason": "hash_conflict", "http_status": float64(409)},
+		{"msg": "result.accepted", "evidence": "start_revoked", "event_seq": float64(3), "message_id_hash": logFingerprint("msg-result")},
+		{"msg": "reply.unknown", "level": "WARN", "message_id_hash": logFingerprint("msg-result")},
+		{"msg": "reply.replay_suppressed", "task_id_hash": logFingerprint("task-2")},
+		{"msg": "server.restarted"},
+		{"msg": "sqlite.ready", "existing": true},
+	} {
+		requireLog(t, &logs, want)
+	}
+}
+
+type failingLogRouter struct{}
+
+func (failingLogRouter) Route(Envelope, Source) (Envelope, error) {
+	return Envelope{}, errors.New("SYNTHETIC-ROUTER-ERROR-PASSWORD")
+}
+
+func TestLoggingInternalFailuresAndUnsafeIDs(t *testing.T) {
+	var logs bytes.Buffer
+	opts := Options{Logger: slog.New(slog.NewJSONHandler(&logs, nil)), Router: failingLogRouter{}}
+	d := fixtureEnvelope(t, "msg-dispatch-2")
+	d.MessageID = "SYNTHETIC-UNSAFE-ID\nvalue"
+	r := newTestServer(t, d, false, opts)
+	r.ingress(d, 503)
+	requireLog(t, &logs, Object{"msg": "dispatch.rejected", "level": "ERROR", "reason": "internal_error", "task_id_hash": logFingerprint("task-2")})
+	dir := t.TempDir()
+	badPath := filepath.Join(dir, "SYNTHETIC-PRIVATE-DB-PATH")
+	if err := os.Mkdir(badPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if app, err := Open(r.config, badPath, r.dir, opts); err == nil {
+		app.Close()
+		t.Fatal("expected SQLite initialization to fail")
+	}
+	requireLog(t, &logs, Object{"msg": "server.start_failed", "reason": "sqlite_initialize"})
+	requireLog(t, &logs, Object{"msg": "sqlite.transaction_failed", "reason": "begin"})
+	forbidLog(t, &logs, "SYNTHETIC-ROUTER-ERROR-PASSWORD", "SYNTHETIC-UNSAFE-ID", "SYNTHETIC-PRIVATE-DB-PATH")
+}
+
+func TestLoggingFeishuVerification(t *testing.T) {
+	var logs bytes.Buffer
+	now := time.Unix(1700000000, 0)
+	r := newTestServer(t, fixtureEnvelope(t, "msg-dispatch-2"), false, Options{
+		Logger: slog.New(slog.NewJSONHandler(&logs, nil)), Now: func() time.Time { return now },
+		FeishuApps: map[string]FeishuApp{"cli_test": {EncryptKey: feishuTestKey, VerificationToken: "test-token", TenantKey: "tenant-1"}},
+	})
+	const nonce = "SYNTHETIC-NONCE"
+	const content = "SYNTHETIC-FEISHU-CONTENT"
+	const card = "SYNTHETIC-RAW-CARD"
+	const wrongToken = "SYNTHETIC-WRONG-TOKEN"
+	body := strings.Replace(feishuPlain, "hello", content, 1)
+	badBody := strings.Replace(body, "test-token", wrongToken, 1)
+	if _, err := r.app.VerifyFeishu("cli_test", feishuRequest(badBody, feishuTestStamp, nonce, "")); err != forbidden {
+		t.Fatal("expected token rejection")
+	}
+	badSignature := strings.Repeat("a", 64)
+	if _, err := r.app.VerifyFeishu("cli_test", feishuRequest(card, feishuTestStamp, nonce, badSignature)); err != forbidden {
+		t.Fatal("expected signature rejection")
+	}
+	req := feishuRequest(body, feishuTestStamp, nonce, "")
+	if _, err := r.app.VerifyFeishu("cli_test", req); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.app.VerifyFeishu("cli_test", feishuRequest(body, feishuTestStamp, nonce, "")); err != conflict {
+		t.Fatal("expected replay rejection")
+	}
+	for _, want := range []Object{
+		{"msg": "feishu.rejected", "reason": "token_mismatch", "level": "WARN"},
+		{"msg": "feishu.rejected", "reason": "signature_invalid"},
+		{"msg": "feishu.accepted", "message_id_hash": logFingerprint("om_1")},
+		{"msg": "feishu.rejected", "reason": "nonce_replay", "message_id_hash": logFingerprint("om_1")},
+	} {
+		requireLog(t, &logs, want)
+	}
+	forbidLog(t, &logs, nonce, content, card, wrongToken, badSignature, feishuTestKey, "test-token", req.Header.Get("X-Lark-Signature"))
+}
+
+type sentLogSender struct{}
+
+func (sentLogSender) Outcome(Source, Envelope) string { return "sent" }
+
+func TestLoggingReplySent(t *testing.T) {
+	var logs bytes.Buffer
+	d := fixtureEnvelope(t, "msg-dispatch-2")
+	r := newTestServer(t, d, false, Options{
+		Logger: slog.New(slog.NewJSONHandler(&logs, nil)), Sender: sentLogSender{},
+	})
+	r.ingress(d, 200)
+	r.post("/v1/events", "executor", accepted(d), 200)
+	result := message(d, "result", "sent", Object{
+		"event_seq": 2, "execution_state": "succeeded", "evidence": "completed",
+		"threadId": "thread-demo", "turnId": "turn-demo",
+		"summary": "SYNTHETIC-SENT-REPLY", "artifact_ids": []string{},
+	})
+	r.post("/v1/events", "executor", result, 200)
+	requireLog(t, &logs, Object{"msg": "reply.sent", "level": "INFO", "message_id_hash": logFingerprint("msg-sent"), "turnId_hash": logFingerprint("turn-demo")})
+	forbidLog(t, &logs, "SYNTHETIC-SENT-REPLY", "original-reply")
+}

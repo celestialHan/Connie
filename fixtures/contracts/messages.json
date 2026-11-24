@@ -1,0 +1,664 @@
+[
+  {
+    "valid": true,
+    "message": {
+      "version": 1,
+      "type": "dispatch",
+      "message_id": "msg-dispatch-1",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-dispatch-1",
+        "source": {
+          "message_ref": "im:original-1"
+        },
+        "initiator": "user-1",
+        "authorization_ref": "auth-1",
+        "target": {
+          "executor_id": "pc-1",
+          "agent_id": "codex-1",
+          "mode": "bind_existing",
+          "threadId": "thread-1"
+        },
+        "instruction": "检查 🧪\nCafé",
+        "input_artifacts": [
+          {
+            "artifact_id": "artifact-in",
+            "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "constraints": {
+          "workdir": "repo/示例",
+          "action_scope": [
+            "read",
+            "write:draft"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "valid": true,
+    "message": {
+      "version": 1,
+      "type": "dispatch",
+      "message_id": "msg-dispatch-2",
+      "payload": {
+        "task_id": "task-2",
+        "content_hash": "b94de3444b4eb3e8352940ec922aea75c58a297921e38dc38fb1a9538f271b1c",
+        "idempotency_key": "key-dispatch-2",
+        "source": {
+          "message_ref": "im:original-1"
+        },
+        "initiator": "user-1",
+        "authorization_ref": "auth-1",
+        "target": {
+          "executor_id": "pc-1",
+          "agent_id": "codex-1",
+          "mode": "create_managed"
+        },
+        "instruction": "检查 🧪\nCafé",
+        "input_artifacts": [],
+        "constraints": {
+          "workdir": "repo",
+          "action_scope": []
+        }
+      }
+    }
+  },
+  {
+    "valid": true,
+    "message": {
+      "version": 1,
+      "type": "confirmation",
+      "message_id": "msg-confirmation-1",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-confirmation-1",
+        "source": {
+          "message_ref": "im:original-1"
+        },
+        "initiator": "user-1",
+        "authorization_ref": "auth-1",
+        "target": {
+          "executor_id": "pc-1",
+          "agent_id": "codex-1",
+          "mode": "bind_existing",
+          "threadId": "thread-1"
+        },
+        "decision": "approve",
+        "expires_at": 1800000000000,
+        "binding_hash": "538ff25cc18888f55e5e1e8bfbb2a1abd8c765ee16ab68405c4449220d867c1e"
+      }
+    }
+  },
+  {
+    "valid": true,
+    "message": {
+      "version": 1,
+      "type": "confirmation",
+      "message_id": "msg-confirmation-2",
+      "payload": {
+        "task_id": "task-2",
+        "content_hash": "b94de3444b4eb3e8352940ec922aea75c58a297921e38dc38fb1a9538f271b1c",
+        "idempotency_key": "key-confirmation-2",
+        "source": {
+          "message_ref": "im:original-1"
+        },
+        "initiator": "user-1",
+        "authorization_ref": "auth-1",
+        "target": {
+          "executor_id": "pc-1",
+          "agent_id": "codex-1",
+          "mode": "create_managed"
+        },
+        "decision": "approve",
+        "expires_at": 1800000000000,
+        "binding_hash": "33b40c1342e0d8dab275007c85f3f588c63345889518f75ef07f6cfc948d2bb9"
+      }
+    }
+  },
+  {
+    "valid": true,
+    "message": {
+      "version": 1,
+      "type": "status",
+      "message_id": "msg-status-1",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-status-1",
+        "event_seq": 2,
+        "execution_state": "running",
+        "threadId": "thread-1",
+        "turnId": "turn-1",
+        "evidence": "turn_started"
+      }
+    }
+  },
+  {
+    "valid": true,
+    "message": {
+      "version": 1,
+      "type": "status",
+      "message_id": "msg-status-2",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-status-2",
+        "event_seq": 1,
+        "execution_state": "accepted",
+        "threadId": "thread-1"
+      }
+    }
+  },
+  {
+    "valid": true,
+    "message": {
+      "version": 1,
+      "type": "status",
+      "message_id": "msg-status-3",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-status-3",
+        "event_seq": 2,
+        "execution_state": "unknown"
+      }
+    }
+  },
+  {
+    "valid": true,
+    "message": {
+      "version": 1,
+      "type": "status",
+      "message_id": "msg-status-4",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-status-4",
+        "event_seq": 3,
+        "execution_state": "succeeded",
+        "threadId": "thread-1",
+        "turnId": "turn-1",
+        "evidence": "completed"
+      }
+    }
+  },
+  {
+    "valid": true,
+    "message": {
+      "version": 1,
+      "type": "result",
+      "message_id": "msg-result-1",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-result-1",
+        "event_seq": 3,
+        "execution_state": "succeeded",
+        "threadId": "thread-1",
+        "turnId": "turn-1",
+        "evidence": "completed",
+        "summary": "已检查",
+        "artifact_ids": [
+          "artifact-out"
+        ]
+      }
+    }
+  },
+  {
+    "valid": true,
+    "message": {
+      "version": 1,
+      "type": "result",
+      "message_id": "msg-result-2",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-result-2",
+        "event_seq": 3,
+        "execution_state": "cancelled",
+        "threadId": "thread-1",
+        "turnId": "turn-1",
+        "evidence": "interrupted",
+        "summary": "已检查",
+        "artifact_ids": [
+          "artifact-out"
+        ]
+      }
+    }
+  },
+  {
+    "valid": true,
+    "message": {
+      "version": 1,
+      "type": "result",
+      "message_id": "msg-result-3",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-result-3",
+        "event_seq": 3,
+        "execution_state": "failed",
+        "threadId": "thread-1",
+        "turnId": "turn-1",
+        "evidence": "failed",
+        "summary": "已检查",
+        "artifact_ids": [
+          "artifact-out"
+        ],
+        "error": {
+          "code": "turn_failed",
+          "message": "Turn failed"
+        }
+      }
+    }
+  },
+  {
+    "valid": true,
+    "message": {
+      "version": 1,
+      "type": "result",
+      "message_id": "msg-result-4",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-result-4",
+        "event_seq": 2,
+        "execution_state": "cancelled",
+        "threadId": "thread-1",
+        "evidence": "start_revoked",
+        "summary": "启动前取消",
+        "artifact_ids": []
+      }
+    }
+  },
+  {
+    "valid": true,
+    "message": {
+      "version": 1,
+      "type": "cancel_request",
+      "message_id": "msg-cancel_request-1",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-cancel_request-1",
+        "target": {
+          "executor_id": "pc-1",
+          "agent_id": "codex-1",
+          "mode": "bind_existing",
+          "threadId": "thread-1"
+        },
+        "reason": "用户请求停止"
+      }
+    }
+  },
+  {
+    "valid": true,
+    "message": {
+      "version": 1,
+      "type": "artifact_manifest",
+      "message_id": "msg-artifact_manifest-1",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-artifact_manifest-1",
+        "artifact_id": "artifact-out",
+        "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "size": 3,
+        "type": "text/plain",
+        "local_ref": "outputs/result.txt"
+      }
+    }
+  },
+  {
+    "valid": true,
+    "message": {
+      "version": 1,
+      "type": "sync",
+      "message_id": "msg-sync-1",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-sync-1",
+        "event_seq": 3,
+        "last_event_seq": 1,
+        "execution_state": "succeeded",
+        "threadId": "thread-1",
+        "turnId": "turn-1",
+        "result_ref": "key-result-1"
+      }
+    }
+  },
+  {
+    "valid": true,
+    "message": {
+      "version": 1,
+      "type": "sync",
+      "message_id": "msg-sync-2",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-sync-2",
+        "event_seq": 2,
+        "last_event_seq": 0,
+        "execution_state": "unknown"
+      }
+    }
+  },
+  {
+    "valid": false,
+    "message": {
+      "version": 1,
+      "type": "dispatch",
+      "message_id": "msg-dispatch-1",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-dispatch-1",
+        "source": {
+          "message_ref": "im:original-1"
+        },
+        "initiator": "user-1",
+        "authorization_ref": "auth-1",
+        "target": {
+          "executor_id": "pc-1",
+          "agent_id": "codex-1",
+          "mode": "bind_existing"
+        },
+        "instruction": "检查 🧪\nCafé",
+        "input_artifacts": [
+          {
+            "artifact_id": "artifact-in",
+            "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "constraints": {
+          "workdir": "repo/示例",
+          "action_scope": [
+            "read",
+            "write:draft"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "valid": false,
+    "message": {
+      "version": 1,
+      "type": "dispatch",
+      "message_id": "msg-dispatch-2",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-dispatch-2",
+        "source": {
+          "message_ref": "im:original-1"
+        },
+        "initiator": "user-1",
+        "authorization_ref": "auth-1",
+        "target": {
+          "executor_id": "pc-1",
+          "agent_id": "codex-1",
+          "mode": "create_managed",
+          "threadId": "thread-1"
+        },
+        "instruction": "检查 🧪\nCafé",
+        "input_artifacts": [
+          {
+            "artifact_id": "artifact-in",
+            "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "constraints": {
+          "workdir": "repo/示例",
+          "action_scope": [
+            "read",
+            "write:draft"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "valid": false,
+    "message": {
+      "version": 1,
+      "type": "dispatch",
+      "message_id": "msg-dispatch-3",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-dispatch-3",
+        "source": {
+          "message_ref": "im:original-1"
+        },
+        "initiator": "user-1",
+        "authorization_ref": "auth-1",
+        "target": {
+          "executor_id": "pc-1",
+          "agent_id": "codex-1",
+          "mode": "bind_existing",
+          "threadId": "thread-1"
+        },
+        "instruction": "检查 🧪\nCafé",
+        "input_artifacts": [
+          {
+            "artifact_id": "artifact-in",
+            "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "constraints": {
+          "workdir": "repo/示例",
+          "action_scope": [
+            "read",
+            "write:draft"
+          ]
+        }
+      },
+      "protocol_version": 1
+    }
+  },
+  {
+    "valid": false,
+    "message": {
+      "version": 1,
+      "type": "status",
+      "message_id": "msg-status-1",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-status-1",
+        "event_seq": 2,
+        "execution_state": "running",
+        "turnId": "turn-1",
+        "evidence": "turn_started"
+      }
+    }
+  },
+  {
+    "valid": false,
+    "message": {
+      "version": 1,
+      "type": "status",
+      "message_id": "msg-status-2",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-status-2",
+        "event_seq": 3,
+        "execution_state": "cancelled",
+        "threadId": "thread-1",
+        "turnId": "turn-1",
+        "evidence": "interrupt_ack"
+      }
+    }
+  },
+  {
+    "valid": false,
+    "message": {
+      "version": 1,
+      "type": "status",
+      "message_id": "msg-status-3",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-status-3",
+        "event_seq": 3,
+        "execution_state": "cancel_requested"
+      }
+    }
+  },
+  {
+    "valid": false,
+    "message": {
+      "version": 1,
+      "type": "result",
+      "message_id": "msg-result-1",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-result-1",
+        "event_seq": 3,
+        "execution_state": "accepted",
+        "threadId": "thread-1",
+        "turnId": "turn-1",
+        "evidence": "completed",
+        "summary": "已检查",
+        "artifact_ids": [
+          "artifact-out"
+        ]
+      }
+    }
+  },
+  {
+    "valid": false,
+    "message": {
+      "version": 1,
+      "type": "result",
+      "message_id": "msg-result-2",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-result-2",
+        "event_seq": 3,
+        "execution_state": "succeeded",
+        "threadId": "thread-1",
+        "turnId": "turn-1",
+        "summary": "已检查",
+        "artifact_ids": [
+          "artifact-out"
+        ]
+      }
+    }
+  },
+  {
+    "valid": false,
+    "message": {
+      "version": 1,
+      "type": "result",
+      "message_id": "msg-result-3",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-result-3",
+        "event_seq": 3,
+        "execution_state": "cancelled",
+        "threadId": "thread-1",
+        "turnId": "turn-1",
+        "evidence": "start_revoked",
+        "summary": "已检查",
+        "artifact_ids": [
+          "artifact-out"
+        ]
+      }
+    }
+  },
+  {
+    "valid": false,
+    "message": {
+      "version": 1,
+      "type": "cancel_request",
+      "message_id": "msg-cancel_request-1",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-cancel_request-1",
+        "target": {
+          "executor_id": "pc-1",
+          "agent_id": "codex-1",
+          "mode": "bind_existing",
+          "threadId": "thread-1"
+        },
+        "reason": "用户请求停止",
+        "execution_state": "cancelled"
+      }
+    }
+  },
+  {
+    "valid": false,
+    "message": {
+      "version": 1,
+      "type": "confirmation",
+      "message_id": "msg-confirmation-1",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-confirmation-1",
+        "source": {
+          "message_ref": "im:original-1"
+        },
+        "initiator": "user-1",
+        "authorization_ref": "auth-1",
+        "target": {
+          "executor_id": "pc-1",
+          "agent_id": "codex-1",
+          "mode": "bind_existing",
+          "threadId": "thread-1"
+        },
+        "decision": "approve",
+        "expires_at": 1800000000000
+      }
+    }
+  },
+  {
+    "valid": false,
+    "message": {
+      "version": 1,
+      "type": "artifact_manifest",
+      "message_id": "msg-artifact_manifest-1",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-artifact_manifest-1",
+        "artifact_id": "artifact-out",
+        "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "size": -1,
+        "type": "text/plain",
+        "local_ref": "outputs/result.txt"
+      }
+    }
+  },
+  {
+    "valid": false,
+    "message": {
+      "version": 1,
+      "type": "sync",
+      "message_id": "msg-sync-1",
+      "payload": {
+        "task_id": "task-1",
+        "content_hash": "46739cdcb81f7edf4bf601eeeb80b8f24689dfce72f8c4f19411ed4d33ccd8be",
+        "idempotency_key": "key-sync-1",
+        "event_seq": 3,
+        "last_event_seq": 1,
+        "execution_state": "unknown",
+        "threadId": "thread-1",
+        "turnId": "turn-1",
+        "result_ref": "key-result-1"
+      }
+    }
+  }
+]

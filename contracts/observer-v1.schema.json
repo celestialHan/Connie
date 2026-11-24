@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Connie observer v1",
+  "oneOf": [
+    {"$ref":"#/$defs/session"},
+    {"$ref":"#/$defs/error"},
+    {"$ref":"#/$defs/read"}
+  ],
+  "$defs": {
+    "time":{"type":"string","format":"date-time"},
+    "handle":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+    "task_id":{"type":"string","pattern":"^t_[a-f0-9]{64}$"},
+    "hash":{"type":"string","pattern":"^sha256:[a-f0-9]{64}$"},
+    "seq":{"type":"integer","minimum":0,"maximum":9007199254740991},
+    "execution":{"enum":[null,"accepted","running","unknown","succeeded","failed","cancelled"]},
+    "session":{"type":"object","additionalProperties":false,"required":["authenticated"],"properties":{"authenticated":{"const":true}}},
+    "error":{"type":"object","additionalProperties":false,"required":["code","message"],"properties":{"code":{"enum":["invalid_request","invalid_cursor","observer_disabled","unauthorized","forbidden","not_found","method_not_allowed","cursor_expired","too_large","unsupported_media_type","throttled","unavailable"]},"message":{"type":"string","maxLength":100}}},
+    "task":{
+      "type":"object","additionalProperties":false,
+      "required":["task_id","task_id_hash","execution_state","confirmation_state","confirmation_expires_at","reply_state","cancel_requested","last_event_seq","created_at","updated_at","heartbeat_at","online","progress","artifacts","binding"],
+      "properties":{
+        "task_id":{"$ref":"#/$defs/task_id"},"task_id_hash":{"anyOf":[{"$ref":"#/$defs/hash"},{"type":"null"}]},
+        "execution_state":{"$ref":"#/$defs/execution"},
+        "confirmation_state":{"enum":[null,"none","pending","approve","deny","expired"]},
+        "confirmation_expires_at":{"type":["integer","null"],"minimum":1,"maximum":9007199254740991},
+        "reply_state":{"enum":[null,"none","sent","unknown"]},"cancel_requested":{"type":"boolean"},"last_event_seq":{"$ref":"#/$defs/seq"},
+        "created_at":{"type":"null"},"updated_at":{"type":"null"},"heartbeat_at":{"type":"null"},"online":{"type":"null"},"progress":{"type":"null"},"artifacts":{"type":"null"},"binding":{"type":"null"}
+      }
+    },
+    "event":{
+      "type":"object","additionalProperties":false,"required":["event_seq","kind","execution_state","message_id_hash"],
+      "properties":{"event_seq":{"allOf":[{"$ref":"#/$defs/seq"},{"minimum":1}]},"kind":{"enum":["status","result"]},"execution_state":{"$ref":"#/$defs/execution"},"message_id_hash":{"anyOf":[{"$ref":"#/$defs/hash"},{"type":"null"}]}}
+    },
+    "coverage":{
+      "type":"object","additionalProperties":false,"required":["kind","first_event_seq","last_event_seq","missing_sequences"],
+      "properties":{"kind":{"const":"persisted_status_result"},"first_event_seq":{"anyOf":[{"$ref":"#/$defs/seq"},{"type":"null"}]},"last_event_seq":{"anyOf":[{"$ref":"#/$defs/seq"},{"type":"null"}]},"missing_sequences":{"type":"boolean"}}
+    },
+    "read":{
+      "type":"object","additionalProperties":false,
+      "required":["data","observed_at","snapshot_at","next_cursor","source_status","field_status"],
+      "properties":{
+        "data":{},"observed_at":{"$ref":"#/$defs/time"},
+        "snapshot_at":{"anyOf":[{"$ref":"#/$defs/time"},{"type":"null"}]},
+        "next_cursor":{"anyOf":[{"$ref":"#/$defs/handle"},{"type":"null"}]},
+        "snapshot_id":{"$ref":"#/$defs/handle"},
+        "source_status":{"enum":["connected","not_connected"]},
+        "field_status":{"type":"object","propertyNames":{"enum":["created_at","updated_at","heartbeat_at","online","progress","artifacts","binding","execution_state","confirmation_state","confirmation_expires_at","reply_state","events"]},"additionalProperties":{"enum":["not_connected","absent","unknown"]}},
+        "watermark":{"$ref":"#/$defs/seq"},"coverage":{"$ref":"#/$defs/coverage"}
+      },
+      "if":{"required":["watermark"]},
+      "then":{"required":["coverage"],"properties":{"data":{"type":"array","items":{"$ref":"#/$defs/event"}}}},
+      "else":{"not":{"required":["coverage"]},"properties":{"data":{"anyOf":[{"$ref":"#/$defs/task"},{"type":"array","items":{"$ref":"#/$defs/task"}}]}}}
+    }
+  }
+}
