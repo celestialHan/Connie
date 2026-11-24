@@ -1,0 +1,60 @@
+# 按组件质量要求验收
+
+评审者按变更范围选检查，记录执行结果和证据。在获准环境中从仓库根目录运行命令。本轮只完善规范和[接口用例](interface-cases/cases.md)。文档独立静态复核已通过，本轮未运行检查命令。开发流程见[开发规则](../DEVELOPMENT.md)。
+
+## 组件通过构建或语法检查
+
+**规范要求通过。** Go 服务库通过包编译，服务入口通过可执行文件构建。以下命令沿用[源码指南](../../README.md)和[开发规则](../DEVELOPMENT.md)中的离线参数。执行前准备本地模块缓存和输出目录。
+
+```sh
+GOPROXY=off GOTOOLCHAIN=local GOCACHE="$PWD/.gocache" go build -mod=readonly ./server/...
+GOPROXY=off GOTOOLCHAIN=local GOCACHE="$PWD/.gocache" go build -mod=readonly -buildvcs=false -o ./tmp/connie-source/connie-server ./server/cmd/connie-server
+```
+
+当前 JavaScript 源码没有编译步骤，仓库不使用 TypeScript。对受影响的 JavaScript 源文件逐个运行 `node --check <file>`。Node 的内置解析器只检查指定文件。它不加载依赖、不执行 `import.meta.main`，也无法证明 `node:sqlite` 和 `pino` 可加载。语法检查和导入检查均不算单元测试。
+
+只有读过目标模块及其导入依赖的顶层代码后，才做导入检查。整个导入链须无监听、数据库打开、文件写入和模型启动等顶层副作用。下列入口有单独边界。
+
+| 入口 | 检查边界 |
+| --- | --- |
+| [`local/cli.mjs` 第 80–84 行](../../local/cli.mjs#L80-L84) | 禁止把 `node local/cli.mjs` 当作加载检查。直接执行会进入 CLI，合法参数可启动守护进程并打开数据库。普通导入受 `import.meta.main` 保护，仍会求值依赖。 |
+| [`local/core-smoke.mjs` 第 208–238 行](../../local/core-smoke.mjs#L208-L238) | 模块顶层读取参数并分派 `prepare` 或 `run`，失败时设置退出码。禁止导入或执行 `node local/core-smoke.mjs` 作为加载检查。`run` 设计为启动真实模型。 |
+| [`integration/http-l1.mjs` 第 1–6 行](../../integration/http-l1.mjs#L1-L6) | 顶层打印 `BLOCKED` 并设置退出码 1。双进程测试尚未实现。禁止把 `node integration/http-l1.mjs` 或导入该文件当作加载检查。 |
+| `*.test.mjs` | 通过对应测试入口评估。禁止直接执行或导入作为加载检查。现有测试可启动子进程、打开数据库或监听。 |
+| [`web/app.js` 第 3–12 行](../../web/app.js#L3-L12) | 可用 `node --check` 解析。顶层通过 `byId` 调用 `document.getElementById`。用 Node 加载该浏览器脚本不能验证其行为。 |
+
+**本轮未执行/既有证据。** 未运行构建、语法或导入检查。[`go.mod` 第 3–5 行](../../go.mod#L3-L5)声明 Go `1.26.0` 和 `modernc.org/sqlite v1.63.0`。[`package.json` 第 6–8 行](../../package.json#L6-L8)和[锁文件](../../package-lock.json#L6-L10)声明直接依赖 `pino 10.4.0`。Node 须支持 `node:sqlite` 和 `import.meta.main`，仓库未声明最低版本。当前包脚本没有 `node --check` 或 Go 构建入口。
+
+## 核心路径优先增加单元证据
+
+**规范要求通过。** 鼓励为核心路径增加单元测试。纳入本次验收的现有或新增用例须通过。按风险覆盖状态变化、输入边界和失败恢复。仓库未设全覆盖指标。
+
+**本轮未执行/既有证据。** 未运行 `npm test` 或 `npm run test:go`。[`package.json` 第 2–4 行](../../package.json#L2-L4)的命令如下。
+
+| 入口 | 实际脚本 |
+| --- | --- |
+| `npm test` | `env -u CONNIE_TEST_LOOPBACK node --test --test-isolation=none integration/contract-test.mjs local/local.test.mjs local/logging.test.mjs` |
+| `npm run test:go` | `GOPROXY=off GOTOOLCHAIN=local GOCACHE="$PWD/.gocache" go test -race -mod=readonly -v ./server/...` |
+
+默认 Node 套件不含 [`local/app-server-adapter.test.mjs`](../../local/app-server-adapter.test.mjs)。HTTP L1 在两套脚本之外。`go test -race` 在测试运行时检测数据竞争。它不提供静态结论或覆盖率门槛。历史独立证据以[仓库说明](../../README.md)的范围为准。
+
+## 静态约束以可执行规则为准
+
+**规范要求通过。** 应用现有命令时须满足其实际约束。Go 构建和 Go 测试使用 `-mod=readonly`，禁止命令自动修改 `go.mod`。`GOPROXY=off` 和 `GOTOOLCHAIN=local` 限制模块下载和工具链选择。Go 测试未禁用 vet，执行 `npm run test:go` 时会运行工具链默认的 vet 检查子集。
+
+**本轮未执行/既有证据。** 未运行构建、测试或 vet。默认 vet 子集来自 Go 工具链。仓库无 `.github/`、ESLint、golangci-lint、Staticcheck 配置或仓库内检查脚本。当前 `git diff --check` 和人工评审用于文档过程自查。
+
+下列候选均**尚未实施**。维护者在单独的静态检查任务中按风险和可复现性复核。候选进入规则前，需要确定工具、例外和检查范围。欠项见[技术债](../exec-plans/tech-debt-tracker.md)。
+
+- 查找 `server/`（含 `server/cmd/`）中未处理的 `Close`、`Commit`、`Rollback` 或 `Rename` 错误。评审要区分故意忽略的清理错误。仓库没有 errcheck。
+- 查找 `server/` 中用 `fmt.Sprintf` 或字符串拼接构造并传入数据库接口的 SQL。复核时区分固定内部片段和含动态值的拼接。
+- 查找 `local/` 和 `integration/` 的 `eval`、`new Function` 和 `child_process`。候选允许列表需审查 [`controlled-host.mjs`](../../local/controlled-host.mjs#L51-L67)、[`local.test.mjs`](../../local/local.test.mjs#L1-L5) 和 [`logging.test.mjs`](../../local/logging.test.mjs#L1-L5) 的既有子进程用途。
+- 查找供导入的库模块顶层监听、打开数据库、调用 `process.exit` 或启动模型的路径。排除受 `import.meta.main` 保护的入口分支和测试文件。
+
+## 组件层验收聚焦接口用例
+
+**规范要求通过。** 本轮定义的组件层要求只含接口测试。获准执行时，适用用例须通过。逐项核对前置条件、可观察响应、状态和副作用。验收记录须说明用的是实际实现、合成替身还是契约断言。
+
+**本轮未执行/既有证据。** 本轮未运行接口用例，也未改测试源码。现有源码与测试断言见[接口用例](interface-cases/cases.md)。其中 `fake` 及模拟协议帧的证据限于各自测试边界。真实模型、端到端、生产接入和 Compose 运行不在本轮验证范围。
+
+命令、工具链、接口或证据边界变化时，变更作者同步本页和用例。独立评审者核对实际执行记录与适用条件。
