@@ -13,7 +13,7 @@
 
 | 改动范围 | 阅读入口 |
 | --- | --- |
-| `server/` 或 `local/` | [架构与存储](docs/design-docs/architecture.md)、[决策约束](docs/design-docs/decisions.md) |
+| `server/` 或 `local/` | [架构](docs/design-docs/architecture.md)、[存储](docs/design-docs/storage.md)、[协议](docs/design-docs/protocol.md)、[恢复](docs/design-docs/recovery.md)、[日志](docs/design-docs/logging.md)、[决策约束](docs/design-docs/decisions.md) |
 | `web/` | [观察页设计](docs/DESIGN.md)、[页面说明](web/README.md)、[服务端观察说明](server/OBSERVER.md) |
 | 契约 | [决策约束](docs/design-docs/decisions.md)、[F1 模拟传输](TRANSPORT.md)、[F1 协议](CONTRACT-NOTES.md)，按范围读 [任务信封模式](contracts/v1.schema.json) 或 [观察契约](contracts/observer-v1.md)及[响应模式](contracts/observer-v1.schema.json) |
 

@@ -1,0 +1,40 @@
+# 两端分别提交数据库事实和磁盘制品
+
+## Server 在一个事务中初始化表和来源迁移
+
+现行 Go 定义来自 [初始化和事务](../../server/store.go#L144-L214)及[来源迁移](../../server/observer_read.go#L18-L31)。驱动为 [modernc.org/sqlite](../../go.mod)。下表列出实际列和约束，未把业务状态拆成新列。
+
+| 表 | 列及约束 | 索引 |
+| --- | --- | --- |
+| `feishu_nonce` | `app_id TEXT NOT NULL`、`nonce TEXT NOT NULL`、`expires_at INTEGER NOT NULL`。主键 `(app_id, nonce)`。 | `feishu_nonce_expiry(expires_at)` |
+| `agent` | `executor_id BLOB NOT NULL`、`id BLOB NOT NULL`。主键 `(executor_id, id)`。 | 主键 |
+| `task` | `id BLOB PRIMARY KEY NOT NULL`、`source_ref BLOB NOT NULL UNIQUE`、`executor_id BLOB NOT NULL`、`agent_id BLOB NOT NULL`、`state BLOB NOT NULL`。复合外键 `(executor_id, agent_id)` 引用 `agent(executor_id, id)`。迁移加入 `source_kind TEXT NOT NULL DEFAULT 'unknown'`，仅允许 `unknown`、`fixture`、`production`。 | `task_agent(executor_id,agent_id,id)`、`task_source_kind_id(source_kind,id)` |
+| `artifact` | `task_id BLOB NOT NULL` 引用 `task(id)`。有 `id BLOB NOT NULL`、`hash TEXT NOT NULL`、`size INTEGER NOT NULL`、`media TEXT NOT NULL`、可空 `local_ref BLOB` 和 `storage_key TEXT`。主键 `(task_id,id)`。 | 主键 |
+
+Server 使用一个 SQLite 连接，启用 5000 ms 忙等待、外键、FULL 同步和 immediate 写事务。当前打开参数未显式指定 WAL。Server 在制品目录探测可写性后初始化。基础建表、来源迁移和代理登记在一个事务内提交。迁移先查列是否存在，再补列，并幂等创建索引。旧行读为 `unknown`，保留原状态。新合成任务标 `fixture`，模拟访问允许旧 `unknown`，不能读写 `production`。观察查询只读 `production` 且须有受信宿主接通标志。该接通路径仍未实现到现行入口。见[任务保存与查询](../../server/store.go)、[派发](../../server/task.go)和[观察说明](../../server/OBSERVER.md)。
+
+`task.state` 是序列化业务记录，内含任务视图、原来源与授权、派发资格、取消记录、按信封类型与业务幂等键保存的重放记录和事件。视图含原派发、`confirmation`（状态、期限和绑定摘要）、`cancel_requested`、`execution_state`、`last_event_seq`、`result` 和 `reply`。这些是 JSON 字段。初始连续水位为零，执行状态和结果为空。Server 在事件事务中更新状态、结果和模拟回执，提交成功后才回水位。事务失败时不能以成功回执清理本地队列。见[状态结构](../../server/store.go)、[事件提交](../../server/events.go)和[HTTP 回执](../../server/http.go)。
+
+## Node 在同一数据库更新原生事实和出站投影
+
+[Store 构造函数](../../local/store.mjs#L15-L36)设置 `busy_timeout=5000`、`journal_mode=WAL` 和 `synchronous=FULL`。CLI 要求持久路径。表均为 STRICT。
+
+| 表 | 列及约束 | 用途 |
+| --- | --- | --- |
+| `LocalExecution` | `task_id TEXT NOT NULL PRIMARY KEY`、`record TEXT NOT NULL` | 持久化派发快照、启动资格、执行状态、序号、ACK、出站队列与本地输入输出记录。 |
+| `NativeBinding` | `singleton INTEGER PRIMARY KEY CHECK(singleton=1)`、`record TEXT NOT NULL` | 保存当前原生注册绑定。 |
+| `NativeFact` | `task_id TEXT PRIMARY KEY NOT NULL REFERENCES LocalExecution(task_id)`、可空 `owner_thread TEXT`、`thread_id TEXT`、`turn_id TEXT`，以及 `record TEXT NOT NULL`。唯一约束 `(thread_id,turn_id)`，唯一索引 `NativeUnresolvedThread(owner_thread)`。 | 保存领取、实际线程与轮次、中断和终态证据。未决线程排他，已知映射用实际线程和轮次识别。 |
+
+本地写事务使用 `BEGIN IMMEDIATE` 和同步回调。原生日志更新及 `LocalExecution` 投影共用事务；投影可产生状态、结果和出站信封。提交失败回滚，不能发出依赖该提交的执行操作。网络 I/O 在事务之外，包括制品的 HTTP 下载和发布。原生宿主 RPC `openThread`、`startTurn`、`interrupt` 和 `reconcile` 也在事务之外。见[原生调用](../../local/daemon.mjs#L270-L369)、[本地启动](../../local/daemon.mjs#L602-L636)及[制品传输](../../local/artifacts.mjs#L163-L178)。重开时以原数据库和保留的 ACK 水位恢复。见[本地 Store](../../local/store.mjs)和[daemon](../../local/daemon.mjs)。
+
+当前 CLI 的 fake 路径在同步事务中调用 `adapter.start`。`observe()` 也在同步事务中投影合成事实、调用 fake 的 `adapter.interrupt` 并暂存输出。fake 接缝不得加入 SQLite 回滚无法撤销的外部执行副作用。接入真实执行时，通过 `Daemon` 构造函数的 `nativeHost` 参数注入可信原生宿主，由原生路径在 SQLite 事务外发起 RPC。见 [fake 启动](../../local/daemon.mjs#L626-L636)和[合成观察](../../local/daemon.mjs#L532-L592)。
+
+Connie 技术设计 v0.12 和首片实施任务书只画出 `LocalExecution`。现行代码增加 `NativeBinding` 和 `NativeFact`，仍使用执行端自己的同一个 SQLite。早期独立原生日志库不提供所需跨记录原子性。Server 的来源迁移和防重放表也超出早期三实体示意。
+
+## 制品字节由各端的磁盘目录管理
+
+- Server 接收已验证输入种子，或先保存输出清单、再接收字节。`storage_key` 由 Server 生成，发布后才用于读回。清单上的 `local_ref` 是执行端引用，不能当作 Server 路径。任务内制品 ID 跨输入和输出唯一，摘要与元数据限制重放。
+- 两端限制通过制品路径越出受管根。Node 显式拒绝符号链接根和文件。Go 对配置目录取绝对路径，通过 `os.OpenRoot` 限制读取，要求存储键是单文件名且文件为普通文件。当前 Go 入口未显式拒绝符号链接根。Server 在根内暂存并验证长度和 SHA-256，按任务串行约束发布和配额。执行端验证下载字节，仅从受管路径收集并暂存输出。当前限制为单制品 32 MiB、单任务累计 64 MiB。
+- 文件字节不存入业务表。上传失败或尚未发布的清单不能读取，引用它的结果尚不具备提交条件。重传复用原清单和字节。文件暂存和 SQLite 提交分别可能失败。残留的未引用文件无法证明结果持久化。Server 读回制品需要已提交的 `storage_key` 及验证通过的文件。daemon 补报本地结果需要已提交的 `LocalExecution` 记录引用对应清单和出站结果。见[本地暂存](../../local/artifacts.mjs#L129-L160)。数据库和制品目录分别保留，跨端只传元数据与所需字节。
+
+实现见 [Server 制品](../../server/artifacts.go)、[Server 根目录初始化](../../server/store.go)、[Node 制品](../../local/artifacts.mjs)及 [F1 模拟传输](../../TRANSPORT.md)。配额与摘要是当前约束。磁盘耗尽、备份恢复和容量基线仍待验证。本次未启动数据库或运行用例。字段、迁移或发布边界变化时，更新本页及[接口用例](../testing/interface-cases/cases.md)。
