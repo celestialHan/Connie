@@ -1,167 +1,169 @@
 # Connie
 
-所有命令都必须从仓库根目录运行。根目录是包含本 `README.md`、`package.json`、`go.mod` 和 `compose.yaml` 的目录。
+## 你可以跟踪任务从授权到写回 / You can track a task from authorization to writeback
 
-Run every command from the repository root. It is the directory containing this `README.md`, `package.json`, `go.mod`, and `compose.yaml`.
+Connie 面向需要在受控执行端委派任务并核对结果的开发者和运维人员。你授权任务后，服务端按授权和目标派发。执行端记录与任务匹配的执行证据。服务端接收结果并写回原请求对应的位置。请求已受理只表示任务进入流程。执行成功需要匹配的证据。见[产品目标与现状](docs/PRODUCT_SENSE.md)。
 
-`server/` 提供 Go 任务 HTTP 接口和 SQLite 持久化。`server/feishu.go` 是飞书集成源码，生产飞书链路未接通。`local/` 包含 Node 守护进程、受控 stdio 宿主和协议适配器。
+Connie is for developers and operators who delegate tasks to a controlled executor and need to verify the results. After you authorize a task, the server dispatches it according to that authorization and target. The executor records evidence tied to the task. The server receives the result and writes it back to the location associated with the original request. Acceptance only means the task has entered the workflow. Execution success requires matching evidence. See [product goals and current state](docs/PRODUCT_SENSE.md).
 
-`server/` provides the Go task HTTP API and SQLite persistence. `server/feishu.go` contains Feishu integration source. The production Feishu path is disconnected. `local/` contains the Node daemon, controlled stdio host, and protocol adapter.
+## 当前源码提供本地模拟链路 / The current source provides a local mock workflow
 
-`contracts/` 和 `fixtures/` 提供模式和合成测试数据。`integration/` 包含契约测试和暂不运行的 HTTP L1 占位程序。`web/` 包含观察界面源码，生产链路未接通。`deploy/` 和 `compose.yaml` 包含模拟部署或打包文件，仅做过静态审阅。
+你可以从源码准备并运行本地模拟。当前没有正式安装发行版、已发布的 npm 包或 Docker 镜像、一键安装器或托管服务。[`compose.yaml`](compose.yaml) 只用于模拟部署，已做静态审阅，运行未验证。
 
-`contracts/` and `fixtures/` provide schemas and synthetic test data. `integration/` contains contract tests and a blocked HTTP L1 placeholder. `web/` contains observer UI source. The production path is disconnected. `deploy/` and `compose.yaml` contain mock deployment or packaging files reviewed only statically.
+You can prepare and run the local mock from source. There is no formal installation release, published npm package or Docker image, one-click installer, or hosted service. [`compose.yaml`](compose.yaml) is for mock deployment. It has received static review, and its runtime remains unverified.
 
-## 模拟 Compose 部署 / Mock Compose deployment
-
-`compose.yaml` 将 Go 服务配置为以 UID 65532 在内部网络运行，不发布宿主机端口。同一网络上的测试客户端使用 `http://server:8080`。只读示例配置中的令牌是测试占位值。模拟配置禁用真实外发，模拟发送器只在 SQLite 中记录配置的结果。
-
-`compose.yaml` configures the Go server to run as UID 65532 on an internal network with no published host port. A test client on that network uses `http://server:8080`. The read-only example config uses dummy fixture tokens. The mock disables real outbound delivery. The mock sender only records the configured outcome in SQLite.
-
-重启时保留 `sqlite` 和 `artifacts` 命名卷。容器根目录只读，`/tmp` 是可写的 tmpfs。`deploy/Dockerfile` 使用 `65532:65532` 运行，并以该 UID 和 GID 初始化挂载目录的属主。已有卷或恢复的卷必须允许该 UID 和 GID 写入。保留完整的 SQLite 目录，让 SQLite 管理附属文件。
-
-Keep the `sqlite` and `artifacts` named volumes across restarts. The container root is read-only, and `/tmp` is a writable tmpfs. `deploy/Dockerfile` runs as `65532:65532` and sets that ownership on the initial mount directories. Existing or restored volumes must be writable by that UID and GID. Keep the SQLite directory intact so SQLite can manage its companion files.
-
-镜像构建需要本地 `vendor/` 和本地可用的基础镜像。以下命令用本地模块缓存准备 `vendor/`。`GOCACHE` 指向当前仓库根目录下的缓存，因为旧的绝对路径指向另一个检出目录。
-
-The image build requires a local `vendor/` tree and locally available base images. The following command prepares `vendor/` from the local module cache. `GOCACHE` points to a cache under this repository root because the old absolute path referred to a different checkout.
-
-```sh
-GOPROXY=off GOTOOLCHAIN=local GOCACHE="$PWD/.gocache" go mod vendor
-```
-
-### 启动和重启诊断 / Startup and restart diagnostics
-
-Compose 配置使用 Docker 的 `json-file` 驱动收集标准输出和标准错误，单个日志达到 10 MB 时轮转，每个容器最多保留三个文件。应用向标准错误写入结构化 JSON。同一容器重启时保留日志。替换容器会创建新的日志流，与 SQLite 和制品卷独立。
-
-The Compose config uses Docker's `json-file` driver to capture stdout and stderr, rotate at 10 MB, and keep up to three files per container. The application writes structured JSON to stderr. Logs persist across restarts of the same container. Replacing the container creates a new log stream independent of the SQLite and artifact volumes.
-
-获准部署后，按以下步骤检查服务。
-
-After an authorized deployment, check the service as follows.
-
-1. 运行 `docker compose logs --tail=100 server`。查找 `server.starting`、`sqlite.ready`、`server.ready` 和 `http.listening`。
-
-   Run `docker compose logs --tail=100 server`. Look for `server.starting`, `sqlite.ready`, `server.ready`, and `http.listening`.
-2. 使用已有存储重启时，查找 `server.restarted`。如果服务重放已提交的结果，检查 `reply.replay_suppressed`。
-
-   On restart with existing storage, look for `server.restarted`. If the server replays a committed result, check for `reply.replay_suppressed`.
-3. 启动失败时，检查 `server.start_failed` 或 `process.failed`，并核对配置文件的读取权限和卷的属主。
-
-   On startup failure, check `server.start_failed` or `process.failed`, then verify config readability and volume ownership.
-4. 服务启动后，从内部网络发出 `GET /healthz`。
-
-   After startup, send `GET /healthz` from the internal network.
-
-Docker Compose 配置校验、镜像构建、容器启动、日志轮转和卷权限均未验证。配置和注释不能证明系统已具备生产运行条件。
-
-Docker Compose validation, image builds, container startup, log rotation, and volume permissions remain unverified. Configuration and comments do not establish production readiness.
-
-## 离线检查 / Offline checks
-
-独立测试人员在此源码上记录了以下结果。本次文档编辑未重跑检查。
-
-An independent tester recorded the following results on this source. This documentation edit does not rerun the checks.
-
-| 检查 / Check | 结果 / Result |
+| 目录或文件 / Directory or file | 职责 / Role |
 | --- | --- |
-| Go 构建 / Go build | 退出码 0 / Exit 0 |
-| `go test -race -mod=readonly ./server/...` | 34 个顶层测试和 27 个子测试通过 / 34 top-level tests and 27 subtests passed |
-| `integration/contract-test.mjs` | 12 项通过，0 项失败 / 12 passed, 0 failed |
-| `env -u CONNIE_TEST_LOOPBACK -u NODE_OPTIONS node --test --test-isolation=none local/local.test.mjs` | 34/34 通过，退出码 0 / 34/34 passed, exit 0 |
-| `env -u CONNIE_TEST_LOOPBACK -u NODE_OPTIONS node --test --test-isolation=none local/app-server-adapter.test.mjs` | 14/14 通过，退出码 0 / 14/14 passed, exit 0 |
+| [`server/`](server/) | Go 任务 HTTP 接口和 SQLite 持久化。<br>Go task HTTP API and SQLite persistence. |
+| [`local/`](local/) | Node 守护进程、受控 stdio 宿主和协议适配器。<br>Node daemon, controlled stdio host, and protocol adapter. |
+| [`contracts/`](contracts/) 和 / and [`fixtures/`](fixtures/) | 协议模式和合成数据。<br>Protocol schemas and synthetic data. |
+| [`web/`](web/) | 观察界面源码。<br>Observer UI source. |
+| [`deploy/`](deploy/) 和 / and [`compose.yaml`](compose.yaml) | 模拟部署和打包文件。<br>Mock deployment and packaging files. |
 
-报告路径如下。根目录回归记录时间为 2026-11-23 23:21:06 至 23:21:28（Asia/Shanghai）。
+生产飞书链路和观察界面的生产来源尚未接通。当前 Go 可执行文件未注入观察策略。原生制品按设计保持 `not_connected`。模拟配置禁用真实外发。模拟发送器只在 SQLite 中记录配置的结果。见[观察说明](server/OBSERVER.md)和[模拟传输](TRANSPORT.md)。
 
-The report paths follow. The root regression was recorded on 2026-11-23 from 23:21:06 to 23:21:28 (Asia/Shanghai).
+The production Feishu path and the observer's production source are disconnected. The current Go executable injects no observer policy. Native artifacts remain `not_connected` by design. The mock configuration disables real outbound delivery. The mock sender only records the configured outcome in SQLite. See the [observer notes](server/OBSERVER.md) and [mock transport](TRANSPORT.md).
 
-- `/workspace/tester-out/basic-unit-gate-20261123-A0U0zS/REPORT.md`
-- `/workspace/tester-out/unit-root-regression-20261123-oYrXVm/REPORT.md`
+## 你从仓库根目录准备源码 / Prepare the source from the repository root
 
-仓库提供 `npm test` 和 `npm run test:go`。默认 Node 套件清除 `CONNIE_TEST_LOOPBACK`，使用显式文件列表，包括 `local/logging.test.mjs`，不包括适配器测试。Go 套件使用只读模块模式和真实 SQLite 驱动。`integration/http-l1.mjs` 是需要另行授权的双进程测试占位程序，不属于这两个套件。
+以下步骤以现有检出为起点。每个终端都在仓库根目录执行命令。[`go.mod`](go.mod) 声明 Go `1.26.0` 和 `modernc.org/sqlite`。[`package.json`](package.json) 和 [`package-lock.json`](package-lock.json) 只声明 `pino` `10.4.0` 为直接依赖。Node 需要支持 `node:sqlite` 和 CLI 入口使用的 `import.meta.main`。仓库未声明 Node 最低版本。
 
-The repository provides `npm test` and `npm run test:go`. The default Node suite clears `CONNIE_TEST_LOOPBACK` and uses an explicit file list that includes `local/logging.test.mjs` and excludes the adapter test. The Go suite uses readonly module mode and the real SQLite driver. `integration/http-l1.mjs` is a placeholder for a separately authorized two-process test outside both suites.
+These steps start from an existing checkout. Run commands from the repository root in each terminal. [`go.mod`](go.mod) declares Go `1.26.0` and `modernc.org/sqlite`. [`package.json`](package.json) and [`package-lock.json`](package-lock.json) declare `pino` `10.4.0` as the only direct dependency. Node must support `node:sqlite` and the CLI entry point's `import.meta.main`. The repository specifies no minimum Node version.
 
-独立验证未运行 `local/logging.test.mjs`、默认完整的 `npm test` 套件、监听、真实模型或端到端测试。获准宿主机尚未执行受控原生冒烟测试。
+1. 用锁文件安装 Node 依赖。
 
-Independent verification did not run `local/logging.test.mjs`, the full default `npm test` suite, a listener, a real model, or end-to-end tests. The controlled native smoke has yet to run on an authorized host.
-
-## 单次受控原生冒烟测试 / One controlled native smoke test
-
-`local/core-smoke.mjs` 在私有的 `$RUN` 下准备合成派发请求和测试数据注册表。固定指令见下面的 `instruction` 字段。审批记录 2026-11-23 用户对 Connie MVP 冒烟测试的委托，绑定派发请求的确切字节，仅适用于该合成用例。
-
-`local/core-smoke.mjs` prepares a synthetic dispatch and fixture registry under the private `$RUN`. The `instruction` field below contains the fixed instruction. The approval records the user's 2026-11-23 delegation for the Connie MVP smoke, binds the exact dispatch bytes, and applies only to this synthetic fixture.
-
-宿主继承已安装 CLI 的常规环境，由 CLI 使用现有认证。私有 stdio 无需专用 Codex 主目录或重新登录。子进程使用独立管道和空的私有工作目录。宿主不做 TUI 发现、不重连、不重启。保留永久运行标记 `$RUN/run-claimed.json`。
-
-The host inherits the installed CLI's ordinary environment and lets the CLI resolve its existing authentication. Private stdio requires no dedicated Codex home or new login. The child uses separate pipes and an empty private working directory. The host does not discover a TUI, reconnect, or restart. Keep the permanent run claim at `$RUN/run-claimed.json`.
-
-CLI 参数只表达请求。宿主检查可执行文件路径。`initialize` 建立连接，宿主核对带标记的响应和版本。在发送 `turn/start` 前，宿主检查新的 `thread/start` 响应，要求审批策略为 `never`、沙箱类型为 `readOnly`、网络访问为 false（包括模式默认值），且工作目录与宿主管理的目录完全一致。该轮继承已核对的策略。
-
-CLI arguments express requests. The host checks the executable path. `initialize` establishes the connection, and the host checks the tagged reply and version. Before sending `turn/start`, the host checks a new `thread/start` reply for approval policy `never`, sandbox type `readOnly`, network access false (including the schema default), and the exact working directory owned by the host. The turn inherits the checked policy.
-
-只读模式仍可允许文件读取，不能证明工具或外部副作用已禁用。固定指令要求模型不使用工具、不读取文件。宿主发现超出范围的条目或工具活动时会关闭连接，并判定冒烟测试失败。监控无法撤销副作用。
-
-Read-only mode can allow file reads and does not prove that tools or external side effects are disabled. The fixed instruction asks the model to refrain from using tools and reading files. If the host observes out-of-scope item or tool activity, it closes the connection and fails the smoke. Monitoring cannot undo side effects.
-
-仅在获准宿主机上执行以下步骤。宿主机需要指定版本的 Codex CLI、现有 CLI 认证和模型访问权限、支持 `node:sqlite` 的 Node、现有依赖、本地 Go 工具链和模块缓存，以及监听回环地址和启动私有 stdio 子进程的权限。只运行一次，保留原有沙箱和运行标记，遇到第一个错误就停止。
-
-Follow these steps only on an authorized host. The host needs the tagged Codex CLI, existing CLI authentication and model access, Node with `node:sqlite`, existing dependencies, a local Go toolchain and module cache, and permission to listen on loopback and start the private stdio child. Run once, keep the original sandbox and run claim, and stop at the first error.
-
-1. 从仓库根目录启动。旧的绝对工作目录指向另一个检出目录。`$ROOT` 用于隔离本次运行的缓存和输出。
-
-   Start from the repository root. The old absolute working directory referred to a different checkout. `$ROOT` isolates the cache and output for this run.
+   Install Node dependencies from the lockfile.
 
    ```sh
-   umask 077
-   set -o noclobber
-   ROOT=$(mktemp -d /tmp/connie-core.XXXXXXXX)
-   RUN="$ROOT/run"
-   GOPROXY=off GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOCACHE="$ROOT/gocache" \
-     go build -buildvcs=false -o "$ROOT/connie-server" ./server/cmd/connie-server
-   node local/core-smoke.mjs prepare "$RUN"
-   "$ROOT/connie-server" -listen 127.0.0.1:18765 \
-     -db "$RUN/go.sqlite" -artifacts "$RUN/go-artifacts" -config "$RUN/server.json" \
-     >"$ROOT/go.stdout" 2>"$ROOT/go.stderr" &
-   GO_PID=$!
-   trap 'kill "$GO_PID" 2>/dev/null; wait "$GO_PID" 2>/dev/null' EXIT
+   npm ci
    ```
 
-2. 等待 `http.listening`。审查生成的派发请求，将以下字段写入权限为 `0600` 的普通文件 `$RUN/approval.json`。使用 `prepare` 输出的摘要。将 `expires_at` 设为未来 180 秒以内的 Unix 毫秒时间戳。审批文件须保持私有。
+2. 创建新的私有运行目录，再复制示例配置。目录已存在时，选一个新的目录并在后续命令中使用它。示例配置中的令牌只是合成测试占位值。请勿放入生产凭据。
 
-   Wait for `http.listening`. Review the prepared dispatch and write the following fields to `$RUN/approval.json` as a regular file with mode `0600`. Use the digest reported by `prepare`. Set `expires_at` to a Unix timestamp in milliseconds within the next 180 seconds. Keep the approval file private.
-
-   ```json
-   {
-     "version": "0.171.0",
-     "server": "http://127.0.0.1:18765",
-     "binary": "/absolute/canonical/path/to/codex",
-     "dispatch_sha256": "<prepared dispatch digest>",
-     "delegation_ref": "2026-11-23 user-authorized Connie MVP synthetic smoke",
-     "instruction": "Reply with the single word CONNIE. Do not use tools or read files.",
-     "expires_at": 0,
-     "model_use": "synthetic-smoke-one-new-turn"
-   }
-   ```
-
-3. 在审批有效期内运行受控测试。
-
-   Run the controlled test before the approval expires.
+   Create a new private run directory and copy the example configuration. If the directory exists, choose a new one and use it in the remaining commands. The tokens in the example configuration are synthetic test placeholders. Keep production credentials out of this configuration.
 
    ```sh
-   timeout --signal=TERM --kill-after=20s 180s \
-     node local/core-smoke.mjs run "$RUN" "$RUN/approval.json" \
-     >"$ROOT/core.stdout" 2>"$ROOT/core.stderr"
+   (
+     umask 077
+     mkdir -p ./tmp &&
+       mkdir ./tmp/connie-source &&
+       cp ./config.example.json ./tmp/connie-source/server.json
+   )
    ```
 
-4. 检查原生记录、本地持久化出站队列和 Go HTTP 读回结果。三处的最终代理消息文本都必须精确匹配 `CONNIE`，线程、轮次、结果序号和幂等键也必须一致。
+3. 构建 Go 服务。离线设置要求本机已有 Go 工具链和模块缓存。构建参数来自[开发规则](docs/DEVELOPMENT.md)和服务端入口。本次 README 编辑未执行安装或构建。
 
-   Check the native fact, durable local outbox result, and Go HTTP readback. The final agent-message text must match `CONNIE` exactly in all three, and the thread, turn, result sequence, and idempotency key must agree.
+   Build the Go server. The offline settings require a local Go toolchain and module cache. The build follows the [development rules](docs/DEVELOPMENT.md) and uses the server entry point. This README edit ran neither installation nor the build.
 
-适配器将文本限制在 4 KiB，并按返回的轮次 ID 匹配早到的证据。只有完成状态而无捕获文本时，结果仍未确定。日志证据包含匹配断言和加盐标识符。结果摘要包含实际回复文本。将 Go 和 Node 各自的 SQLite 数据库、请求文件和配置文件保持私有。原生制品按设计保持 `not_connected`。
+   ```sh
+   GOPROXY=off GOTOOLCHAIN=local GOCACHE="$PWD/.gocache" \
+     go build -mod=readonly -buildvcs=false \
+     -o ./tmp/connie-source/connie-server ./server/cmd/connie-server
+   ```
 
-The adapter limits text to 4 KiB and matches early evidence against the returned turn ID. A completion status without captured text leaves the result unresolved. Evidence output contains the match assertion and salted identifiers. The result summary contains the actual reply text. Keep the separate Go and Node SQLite databases, request files, and config files private. Native artifacts remain `not_connected` by design.
+## 你可以在回环地址试跑模拟链路 / Try the mock workflow on loopback
 
-日志在发送结果不明确时保留启动记录，并分别记录中断确认和终止证据。受控测试使用合成测试入口和来源注册，设计上发起一次真实 Codex 模型轮次。
+仅在你有权监听的主机上执行。选一个空闲的回环端口。如果你更换端口，请同时更改三个命令中的地址。这条试跑路径不启动模型。
 
-The journal retains start claims after ambiguous sends and tracks interrupt acknowledgement separately from terminal evidence. The controlled test uses synthetic fixture ingress and source registration and is designed to start one real Codex model turn.
+Run these steps only on a host where you have permission to listen. Choose a free loopback port. If you change the port, update the address in all three commands. This trial does not start a model.
+
+1. 在第一个终端启动 Go 服务。[`server/cmd/connie-server/main.go`](server/cmd/connie-server/main.go) 要求 `-listen`、`-db`、`-artifacts` 和 `-config`。服务调用 `net.Listen`，成功监听后记录 `http.listening`。
+
+   Start the Go server in the first terminal. [`server/cmd/connie-server/main.go`](server/cmd/connie-server/main.go) requires `-listen`, `-db`, `-artifacts`, and `-config`. The server calls `net.Listen` and logs `http.listening` when it starts listening.
+
+   ```sh
+   ./tmp/connie-source/connie-server -listen 127.0.0.1:8080 \
+     -db ./tmp/connie-source/server.sqlite \
+     -artifacts ./tmp/connie-source/server-artifacts \
+     -config ./tmp/connie-source/server.json
+   ```
+
+2. 在第二个终端检查公开的 `GET /healthz`。就绪响应是 HTTP 200，正文为 `{"ok":true}`。健康响应只证明服务就绪。见[服务端路由](server/http.go)和[模拟传输](TRANSPORT.md)。
+
+   Check the public `GET /healthz` endpoint in the second terminal. A ready server returns HTTP 200 with `{"ok":true}`. The health response confirms server readiness only. See the [server routes](server/http.go) and [mock transport](TRANSPORT.md).
+
+   ```sh
+   curl --fail --include http://127.0.0.1:8080/healthz
+   ```
+
+3. 在第二个终端启动 Node 守护进程。将命令中的 `FIXTURE_EXECUTOR_BEARER` 替换为[`config.example.json`](config.example.json) 中 `executors[0].bearer` 的占位值。`pc-1` 和 `codex-1` 是示例配置中的合成标识。`--token` 使用执行端令牌。
+
+   Start the Node daemon in the second terminal. Replace `FIXTURE_EXECUTOR_BEARER` in the command with the placeholder value of `executors[0].bearer` in [`config.example.json`](config.example.json). `pc-1` and `codex-1` are synthetic identifiers from the example configuration. Pass the executor token to `--token`.
+
+   ```sh
+   node local/cli.mjs daemon --server http://127.0.0.1:8080 \
+     --db ./tmp/connie-source/local.sqlite \
+     --artifacts ./tmp/connie-source/local-artifacts \
+     --executor-id pc-1 --agent-id codex-1 \
+     --token FIXTURE_EXECUTOR_BEARER --adapter fake --once
+   ```
+
+   [`local/cli.mjs`](local/cli.mjs) 要求示例中的七个带值选项，且适配器只能是 `fake`。`--once` 完成一轮后退出。省略它时守护进程继续轮询。可选环境变量 `CONNIE_FAKE_OUTCOME` 接受 `succeeded`（默认）、`failed`、`unknown` 或 `hold`。见[模拟传输](TRANSPORT.md)。
+
+   [`local/cli.mjs`](local/cli.mjs) requires the seven options with values shown above and accepts only the `fake` adapter. `--once` exits after one cycle. Omit it to keep polling. The optional `CONNIE_FAKE_OUTCOME` environment variable accepts `succeeded` (default), `failed`, `unknown`, or `hold`. See [mock transport](TRANSPORT.md).
+
+4. 如需核对任务流转，按[模拟传输](TRANSPORT.md)和[示例配置](config.example.json)准备合成输入。示例开启 `confirmation_required`，所以任务必须先获得匹配的确认才能派发。模拟入口和来源记录只供合成测试使用。 按模拟传输说明，用 `POST /fixture/feishu` 提交派发请求，再用 `GET /fixture/tasks/{id}` 读取任务视图。用视图中已保存的 `confirmation.expires_at` 和 `confirmation.binding_hash` 构造匹配的确认，再提交到 `POST /fixture/feishu`。如果第 3 步的 `--once` 守护进程已退出，请在确认后重跑第 3 步的命令，随后读取任务。先在空数据库上运行可选的 `fake --once`，再准备并确认任务，会让任务等到下一轮轮询。这是单轮试跑的顺序问题，不是服务故障。省略 `--once` 时，守护进程持续轮询。
+
+   To check task flow, prepare synthetic input using [mock transport](TRANSPORT.md) and the [example configuration](config.example.json). The example sets `confirmation_required`, so a task needs matching confirmation before dispatch. Mock ingress and source records are for synthetic testing only. Follow the mock transport instructions to submit dispatch with `POST /fixture/feishu`, then fetch the task view with `GET /fixture/tasks/{id}`. Use the saved `confirmation.expires_at` and `confirmation.binding_hash` to construct a matching confirmation and submit it to `POST /fixture/feishu`. If the `--once` daemon from step 3 has exited, rerun that command after confirmation, then read the task. Running the optional `fake --once` on an empty database before preparing and confirming a task leaves the task waiting for the next poll. This is an ordering issue in the single-cycle trial, not a service failure. Omit `--once` to keep polling.
+
+5. 用 SIGINT 或 SIGTERM 停止仍在运行的进程。Go 服务为 `Shutdown` 设置 10 秒期限。Node 守护进程停止轮询并关闭存储。保留两份独立的 SQLite 数据库和两个制品目录。Go 使用 `-db` 和 `-artifacts` 指定的路径。Node 使用 `--db` 和 `--artifacts` 指定的路径。将配置、数据库及其附属文件和制品目录保持私有。
+
+   Send SIGINT or SIGTERM to stop any process still running. The Go server gives `Shutdown` 10 seconds. The Node daemon stops polling and closes its store. Keep both independent SQLite databases and both artifact directories. Go uses the paths passed to `-db` and `-artifacts`. Node uses the paths passed to `--db` and `--artifacts`. Keep the configuration, databases and their companion files, and artifact directories private.
+
+## 你可以按失败点排查 / Diagnose failures at the failing step
+
+- 启动参数缺失、监听失败或配置无法读取或解析时，检查 Go 服务的 `process.failed` 原因。核对四个必填参数、监听地址和配置文件。见[服务端入口](server/cmd/connie-server/main.go)。
+
+  If a required flag is missing, listening fails, or the configuration cannot be read or parsed, check the Go server's `process.failed` reason. Verify the four required flags, the listen address, and the configuration file. See the [server entry point](server/cmd/connie-server/main.go).
+- Node 拒绝缺少必填选项、适配器非 `fake`、`--db :memory:` 和格式无效的令牌。模拟入口令牌只能用于模拟入口相关路由。轮询使用执行端令牌。见 [CLI 入口](local/cli.mjs)和[模拟传输](TRANSPORT.md)。
+
+  Node rejects missing required options, adapters other than `fake`, `--db :memory:`, and malformed tokens. The fixture bearer works only on fixture routes. Polling uses the executor bearer. See the [CLI entry point](local/cli.mjs) and [mock transport](TRANSPORT.md).
+- 找不到 `node:sqlite` 时，检查 Node 是否提供该模块。找不到 `pino` 时，检查锁文件依赖是否已安装。设置 `GOPROXY=off` 后，如果 Go 报模块不可用，请检查本地模块缓存。见[本地存储](local/store.mjs)、[日志入口](local/logging.mjs)和 [Go 模块清单](go.mod)。
+
+  If `node:sqlite` is missing, check that Node provides the module. If `pino` is missing, check that the lockfile dependencies are installed. If Go reports unavailable modules with `GOPROXY=off`, check the local module cache. See [local storage](local/store.mjs), the [logging entry point](local/logging.mjs), and the [Go module manifest](go.mod).
+
+## 独立证据覆盖本地合成链路 / Independent evidence covers the local synthetic workflow
+
+独立测试记录对应提交 `ad4e8d743e630f417f932033166e46c7a1ef6828` 的源码树 `0c76a4fb3821a6f8ffee46f5ef54abb2a5d24910`。测试人员运行实际的 Go HTTP 服务和带 `--adapter fake --once` 的实际 Node 进程。两端完成本地合成任务链路。健康接口返回 HTTP 200 和 `{"ok":true}`，合成入口或任务读取请求成功。之后，测试人员用同一 SQLite 文件启动新的 Go 服务进程，任务 JSON 和原始字节保持一致。`reply.state` 为 `sent` 是模拟回执。测试未发生真实外发。
+
+The independent test record covers source tree `0c76a4fb3821a6f8ffee46f5ef54abb2a5d24910` at commit `ad4e8d743e630f417f932033166e46c7a1ef6828`. Testers ran a real Go HTTP server and a real Node process with `--adapter fake --once`. The two processes completed a local synthetic task workflow. The health endpoint returned HTTP 200 and `{"ok":true}`, and fixture or task reads succeeded. Testers later started a new Go server process with the same SQLite file. The task JSON and raw bytes matched. A `reply.state` of `sent` is a mock receipt. No real outbound delivery occurred.
+
+该记录覆盖本地模拟和读取恢复。端到端测试、真实模型、app-server 协议、制品字节 HTTP 传输、观察界面和生产使用均未运行。本次 README 编辑未执行安装、构建或运行检查。测试入口见[开发规则](docs/DEVELOPMENT.md)。
+
+The record covers local mock execution and readback after restart. It includes no end-to-end, real model, app-server protocol, artifact-byte HTTP transfer, observer UI, or production runs. This README edit ran no installation, build, or runtime checks. See the [development rules](docs/DEVELOPMENT.md) for test entry points.
+
+## 受控原生冒烟需要单独授权 / The controlled native smoke requires separate authorization
+
+[`local/core-smoke.mjs`](local/core-smoke.mjs) 设计为启动一次真实 Codex 模型轮次。默认源码准备和模拟试跑均不调用它。现有记录显示，获准宿主机尚未执行该测试。
+
+[`local/core-smoke.mjs`](local/core-smoke.mjs) is designed to start one real Codex model turn. The default source preparation and mock trial do not invoke it. The available record shows no run on an authorized host.
+
+1. 仅在单独获准的宿主机上准备这项测试。使用私有的 `$RUN` 和空的私有工作目录。先设置 `umask 077` 和 `set -o noclobber`。
+
+   Prepare this test only on a separately authorized host. Use a private `$RUN` and an empty private working directory. Set `umask 077` and `set -o noclobber` first.
+
+2. 审查合成派发。将批准记录写入权限为 `0600` 的普通文件 `$RUN/approval.json`。批准须绑定派发的确切字节摘要，仅覆盖本次合成用例。将到期时间设为未来 180 秒内的 Unix 毫秒时间戳。使用下方原样指令。
+
+   Review the synthetic dispatch. Write the approval record to the regular file `$RUN/approval.json` with mode `0600`. Bind approval to the digest of the exact dispatch bytes and scope it to this synthetic case. Set expiry to a Unix timestamp in milliseconds within the next 180 seconds. Use the exact instruction below.
+
+   ```text
+   Reply with the single word CONNIE. Do not use tools or read files.
+   ```
+
+3. 遇到第一个错误就停止。只运行一次，并保留 `$RUN/run-claimed.json`。受控宿主使用私有 stdio。它不发现 TUI、不重连，也不重启子进程。见[受控宿主](local/controlled-host.mjs)。
+
+   Stop at the first error. Run once and keep `$RUN/run-claimed.json`. The controlled host uses private stdio. It does not discover a TUI, reconnect, or restart its child. See the [controlled host](local/controlled-host.mjs).
+
+4. 用 `initialize` 建立连接并核对带标记的响应和版本。在发送 `turn/start` 前，宿主须检查新的 `thread/start` 响应。审批策略须为 `never`，沙箱须为 `readOnly`，网络访问须为 `false`（含模式默认值），且工作目录须与宿主管理的目录完全一致。
+
+   Use `initialize` to establish the connection and check the tagged response and version. Before sending `turn/start`, the host must check a fresh `thread/start` response. It must show approval policy `never`, sandbox type `readOnly`, network access `false` including the schema default, and the exact working directory managed by the host.
+
+   只读模式仍可允许文件读取，无法证明工具已禁用。宿主发现超出范围的条目或工具活动时关闭连接并判定测试失败。监控无法撤销副作用。
+
+   Read-only mode can still allow file reads and does not prove tools are disabled. The host closes the connection and fails the test if it observes an out-of-scope item or tool activity. Monitoring cannot undo side effects.
+
+## 你可以按任务查阅仓库文档 / Find repository documents for your task
+
+开始任务时先读[任务入口](AGENTS.md)，再读[产品目标与现状](docs/PRODUCT_SENSE.md)、[开发规则](docs/DEVELOPMENT.md)、[文档实施计划](docs/exec-plans/completed/context-system-20261124.md)和[技术债记录](docs/exec-plans/tech-debt-tracker.md)。按改动范围查阅[设计索引](docs/design-docs/index.md)。
+
+At the start of a task, read the [task entry point](AGENTS.md), then the [product goals and current state](docs/PRODUCT_SENSE.md), [development rules](docs/DEVELOPMENT.md), [documentation plan](docs/exec-plans/completed/context-system-20261124.md), and [technical debt tracker](docs/exec-plans/tech-debt-tracker.md). Use the [design index](docs/design-docs/index.md) to find references for the scope of your change.
