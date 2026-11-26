@@ -19,6 +19,7 @@ const defs = {
   'workers list': ['router'], 'collab log': ['router'], 'artifacts list': ['router'],
   dispatch: ['router', 'worker', 'instruction'], steer: ['router', 'task', 'instruction'],
   cancel: ['router', 'task', 'reason'], 'decision request': ['router', 'question'],
+  reply: ['router', 'message', 'text'],
   'collab finish': ['router', 'summary'], 'worker spawn': ['router', 'role', 'cwd', 'tool', 'reason'],
 };
 const fail = (status = 400, code = 'invalid_request') => new HttpError(status, code);
@@ -330,6 +331,7 @@ class CLI {
       case 'steer': return this.post(task() + '/steer', { instruction: text('instruction') }, 202);
       case 'cancel': return this.post(task() + '/cancel', { reason: text('reason') }, 202);
       case 'decision request': return this.post(base + '/decisions', { question: text('question') }, 202);
+      case 'reply': return this.post(base + '/messages/' + encodeURIComponent(key(values.message)) + '/replies', { text: text('text') }, 202);
       case 'collab finish': return this.post(base + '/finish', { summary: text('summary') }, 200);
       case 'worker spawn': {
         if (values.tool !== 'codex') throw unavailable();

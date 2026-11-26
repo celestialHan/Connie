@@ -47,3 +47,7 @@ Server 在已有 SQLite 内维护 `collab_space`、`collab_worker`、`collab_tas
 ## 受管实例文件
 
 管理层在 `CONNIE_HOME` 下分别保存启动身份、配置、数据、日志和运行记录。SQLite 业务表沿用现有定义。受管 Daemon 的本地游标以 Daemon 注册身份关联，同一实例成功改用其他回环端口后仍可恢复游标。见[本机冷启动和发布](cold-start.md)。
+
+阶段 2A 复用 `collab_event` 分别保存结果、执行证据和投递回执。任务 JSON 记录 `result_received`、`execution_stopped` 及冲突标记。重开时从原结果和停止事件回填事实。旧摘要单独结案的数据保留既有终态，随后可补收匹配的停止证据。
+
+`CollabInbox` 先保存分页工作及稳定投递身份，送达后保留去重记录。状态和待发回执在同一个 SQLite 事务保存。 `CollabOutbox` 持久记录退避、错误分类和隔离证据，扫描水位及上次 Server 代次也保存在本地协作库。

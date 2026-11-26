@@ -88,7 +88,8 @@ func (c *collabCall) authenticate() error {
 			return forbidden
 		}
 	}
-	if has(c.auth, "expires_at") && num(c.auth, "expires_at") <= c.now {
+	if has(c.auth, "expires_at") && num(c.auth, "expires_at") <= c.now ||
+		str(c.auth, "task_id") != "" && str(c.auth, "server_epoch") != c.s.serverEpoch {
 		return forbidden
 	}
 	if str(c.auth, "role") == "router" {
@@ -196,6 +197,9 @@ func (c *collabCall) authorizePath() error {
 		if str(c.task, "space_id") != space || role == "worker" && str(c.task, "worker_id") != str(c.auth, "subject") {
 			return forbidden
 		}
+		if role == "worker" && terminal(str(c.task, "state")) && c.route.path != "spaces/:space/tasks/:task/reports" {
+			return forbidden
+		}
 	} else if str(c.auth, "task_id") != "" {
 		return forbidden
 	}
@@ -291,7 +295,7 @@ func (c *collabCall) deliverToken(out Object) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	if num(record, "expires_at") <= c.now {
+	if num(record, "expires_at") <= c.now || str(record, "task_id") != "" && str(record, "server_epoch") != c.s.serverEpoch {
 		return nil, forbidden
 	}
 	if str(record, "role") == "router" {
@@ -359,7 +363,7 @@ func (c *collabCall) issue() (Object, error) {
 				if !c.controlsClaim(claim) {
 					return nil, forbidden
 				}
-				auth["task_id"], auth["claim_id"], auth["scope"] = tid, b["claim_id"], task["scope"]
+				auth["task_id"], auth["claim_id"], auth["scope"], auth["server_epoch"] = tid, b["claim_id"], task["scope"], c.s.serverEpoch
 			}
 		} else {
 			auth["subject"], auth["claim_id"] = space, b["claim_id"]
@@ -416,7 +420,7 @@ func (c *collabCall) apply() (Object, error) {
 		return Object{"code": notReady.Code, "message": notReady.Message, "ws_wakeup": false, "http_fallback": true}, nil
 	case "approvals", "approvals/:spawn", "spawns/:spawn/consume", "spaces/:space/spawns", "spaces/:space/spawns/:spawn":
 		return c.spawn()
-	case "daemons/:daemon/capabilities", "daemons/:daemon/work", "claims", "claims/:claim/events":
+	case "daemons/:daemon/capabilities", "daemons/:daemon/work", "daemons/:daemon/receipts", "claims", "claims/:claim/events":
 		return c.control()
 	}
 	if str(c.auth, "role") == "user" {
@@ -512,6 +516,8 @@ func (c *collabCall) spaceOperation() (Object, error) {
 		return c.dispatch()
 	case "spaces/:space/tasks/:task/reports":
 		return c.report()
+	case "spaces/:space/messages/:item/replies":
+		return c.routerReply()
 	case "spaces/:space/tasks/:task/artifacts", "spaces/:space/tasks/:task/artifacts/:artifact":
 		return c.artifact()
 	}
@@ -578,7 +584,11 @@ func (c *collabCall) spaceOperation() (Object, error) {
 				return nil, err
 			}
 		}
-		return c.notice(kind, Object{"task_id": c.p["task"], field: c.body[field]})
+		work := Object{"task_id": c.p["task"], field: c.body[field]}
+		if kind == "steer" {
+			work["delivery_state"] = "queued"
+		}
+		return c.notice(kind, work)
 	}
 	return nil, notFound
 }
@@ -713,6 +723,9 @@ func (c *collabCall) settleSpace() error {
 func (c *collabCall) notice(kind string, data Object) (Object, error) {
 	key := randomCollabID()
 	data["work_id"], data["space_id"], data["daemon_id"], data["kind"], data["created_at"] = key, c.space["space_id"], c.space["daemon_id"], kind, c.now
+	if has(data, "delivery_state") {
+		data["delivery_id"] = key
+	}
 	_, err := c.event("notice:"+key, kind, str(c.space, "space_id"), 1, data)
 	return data, err
 }
@@ -823,7 +836,7 @@ func (c *collabCall) report() (Object, error) {
 	if seq <= previous {
 		return c.event("task:"+c.p["task"], str(b, "kind"), c.p["space"], seq, data)
 	}
-	if terminal(str(t, "state")) || !enum("running", "unknown")(t["state"]) {
+	if str(b, "kind") != "result" && !enum("running", "unknown")(t["state"]) {
 		return nil, conflict
 	}
 	evidence := obj(b, "evidence")
@@ -832,30 +845,38 @@ func (c *collabCall) report() (Object, error) {
 		if !enum("succeeded", "failed", "cancelled")(evidence["state"]) || !matchingTurn(t, evidence) {
 			return nil, conflict
 		}
-		t["state"] = evidence["state"]
+		var prior string
+		err := c.tx.QueryRow("SELECT data FROM collab_event WHERE stream=? AND kind='result'", "task:"+c.p["task"]).Scan(&prior)
+		if err == nil {
+			if prior == string(jsonBytes(data)) {
+				return Object{"last_seq": previous}, nil
+			}
+			return nil, resultConflict
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		t["result_received"] = true
+		if terminal(str(t, "state")) && t["state"] != evidence["state"] {
+			t["result_conflict"] = true
+		}
+		if err := collabSave(c.tx, tasks, c.p["task"], t); err != nil {
+			return nil, err
+		}
 	}
 	out, err := c.event("task:"+c.p["task"], kind, c.p["space"], seq, data)
 	if err != nil {
 		return nil, err
 	}
+	if kind == "result" && str(c.space, "state") != "finished" {
+		if _, err := c.notice("result_available", Object{"task_id": c.p["task"], "delivery_state": "queued"}); err != nil {
+			return nil, err
+		}
+	}
 	if kind == "blocked" && str(c.space, "state") != "unknown" {
 		if err := c.saveSpace("waiting_user"); err != nil {
 			return nil, err
 		}
-	}
-	if err := collabSave(c.tx, tasks, c.p["task"], t); err != nil {
-		return nil, err
-	}
-	if terminal(str(t, "state")) {
-		cl, err := collabGet(c.tx, claims, str(t, "claim_id"))
-		if err != nil {
-			return nil, err
-		}
-		cl["state"] = "completed"
-		if err := collabSave(c.tx, claims, str(t, "claim_id"), cl); err != nil {
-			return nil, err
-		}
-		return out, c.releaseTask(t)
 	}
 	return out, nil
 }
@@ -944,7 +965,7 @@ func (c *collabCall) control() (Object, error) {
 	case "daemons/:daemon/capabilities":
 		caps := obj(c.body, "capabilities")
 		if !shape(caps, map[string]rule{"tools": array(enum("codex", "claude_code"))}, map[string]rule{
-			"ws_wakeup": boolean, "http_fallback": boolean, "bind_existing": boolean, "input_busy": boolean,
+			"ws_wakeup": boolean, "http_fallback": boolean, "bind_existing": boolean, "input_busy": boolean, "steer_supported": boolean,
 			"exclusive_turn": boolean, "resume": boolean, "orphan_reconcile": boolean, "visible_spawn": boolean,
 		}) {
 			return nil, invalid
@@ -956,6 +977,8 @@ func (c *collabCall) control() (Object, error) {
 		}
 		caps["ws_wakeup"], caps["http_fallback"] = false, true
 		return caps, collabSave(c.tx, daemons, daemon, caps)
+	case "daemons/:daemon/receipts":
+		return c.deliveryReceipt()
 	case "daemons/:daemon/work":
 		return c.work()
 	case "claims":
@@ -964,57 +987,6 @@ func (c *collabCall) control() (Object, error) {
 		return c.claimEvent()
 	}
 	return nil, notFound
-}
-
-func (c *collabCall) work() (Object, error) {
-	items, err := collabRows(c.tx, `SELECT json_set(e.data,'$.cursor',e.cursor) FROM collab_event e
-		JOIN collab_space s ON s.id=e.space_id
-		WHERE json_extract(e.data,'$.daemon_id')=? AND json_extract(s.data,'$.owner_id')=? AND (e.cursor>? OR
-		e.kind='spawn' OR (e.kind IN ('task','wake') AND COALESCE(json_extract(e.data,'$.notification_only'),0)=0 AND NOT EXISTS
-		(SELECT 1 FROM collab_claim c WHERE json_extract(c.data,'$.work_id')=json_extract(e.data,'$.work_id'))))
-		ORDER BY e.cursor`, c.auth["daemon_id"], c.auth["owner_id"], c.after)
-	if err != nil {
-		return nil, err
-	}
-	next := c.after
-	result := []Object{}
-	for _, item := range items {
-		next = max(next, num(item, "cursor"))
-		space, err := collabGet(c.tx, spaces, str(item, "space_id"))
-		if err != nil {
-			return nil, err
-		}
-		if !narrower(obj(space, "scope"), obj(c.auth, "scope")) {
-			continue
-		}
-		if str(item, "kind") == "spawn" {
-			sp, err := collabGet(c.tx, spawns, str(item, "spawn_id"))
-			if err != nil {
-				return nil, err
-			}
-			if str(sp, "state") != "approved" || num(sp, "expires_at") <= c.now || str(sp, "launch_state") != "not_started" ||
-				!within(str(sp, "cwd"), obj(c.auth, "scope")) {
-				continue
-			}
-			item["approval_ticket"] = c.ticket(sp)
-		}
-		result = append(result, item)
-	}
-	active, err := collabRows(c.tx, `SELECT cl.data FROM collab_claim cl
-		JOIN collab_space s ON s.id=json_extract(cl.data,'$.space_id')
-		WHERE json_extract(cl.data,'$.daemon_id')=? AND json_extract(s.data,'$.owner_id')=?
-		AND json_extract(cl.data,'$.state') NOT IN ('completed','failed') ORDER BY cl.id`,
-		c.auth["daemon_id"], c.auth["owner_id"])
-	if err != nil {
-		return nil, err
-	}
-	active = slices.DeleteFunc(active, func(cl Object) bool {
-		return !c.controlsClaim(cl) || !narrower(obj(cl, "scope"), obj(c.auth, "scope"))
-	})
-	for _, cl := range active {
-		publicClaim(cl)
-	}
-	return Object{"items": result, "next_cursor": next, "claims": active}, nil
 }
 
 func (c *collabCall) claim() (Object, error) {
@@ -1200,10 +1172,23 @@ func (c *collabCall) claimEvent() (Object, error) {
 	if seq <= previous {
 		return c.event(stream, kind, space, seq, data)
 	}
+	if kind == "stopped" && str(cl, "kind") == "task" && str(cl, "state") == "completed" {
+		var prior string
+		err := c.tx.QueryRow("SELECT data FROM collab_event WHERE stream=? AND kind='stopped' ORDER BY seq LIMIT 1", stream).Scan(&prior)
+		if err == nil {
+			if prior == string(jsonBytes(data)) {
+				return Object{"last_seq": previous}, nil
+			}
+			return nil, eventConflict
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	}
 	reconcileStoppedRouter := kind == "reconcile" && str(cl, "kind") == "wake" &&
 		str(cl, "state") == "completed" && str(c.space, "state") == "unknown"
-	if str(c.space, "state") == "finished" || str(cl, "state") == "failed" ||
-		str(cl, "state") == "completed" && !reconcileStoppedRouter {
+	if str(c.space, "state") == "finished" && !(str(cl, "kind") == "task" && kind == "stopped") || str(cl, "state") == "failed" ||
+		str(cl, "state") == "completed" && !reconcileStoppedRouter && !(str(cl, "kind") == "task" && kind == "stopped") {
 		return nil, conflict
 	}
 	switch str(cl, "kind") {
@@ -1230,6 +1215,15 @@ func (c *collabCall) taskClaimEvent(cl Object, kind string, e Object) error {
 		return err
 	}
 	if terminal(str(t, "state")) {
+		// Older records may have been completed by the summary alone.
+		if kind == "stopped" && t["execution_stopped"] != true && matchingTurn(t, e) &&
+			enum("succeeded", "failed", "cancelled")(e["state"]) {
+			if t["state"] != e["state"] {
+				t["result_conflict"] = true
+			}
+			t["state"], t["execution_stopped"] = e["state"], true
+			return collabSave(c.tx, tasks, key, t)
+		}
 		return conflict
 	}
 	if str(e, "task_id") != key || str(e, "claim_id") != str(cl, "claim_id") || str(e, "session_id") != str(t, "session_id") {
@@ -1237,6 +1231,12 @@ func (c *collabCall) taskClaimEvent(cl Object, kind string, e Object) error {
 	}
 	switch kind {
 	case "started":
+		if str(t, "state") == "unknown" && str(cl, "state") == "unknown" && str(t, "turn_id") == "" && id(e["turn_id"]) {
+			// An initial start acknowledgement can arrive after a restart.
+			// Record its identity, then require reconciliation of current state.
+			t["turn_id"] = e["turn_id"]
+			break
+		}
 		if str(t, "state") != "accepted" || !id(e["turn_id"]) || str(cl, "state") != "claimed" {
 			return conflict
 		}
@@ -1247,7 +1247,16 @@ func (c *collabCall) taskClaimEvent(cl Object, kind string, e Object) error {
 			return err
 		}
 	case "stopped", "reconcile":
-		if kind == "reconcile" && str(t, "state") == "unknown" && e["verified"] == true && str(t, "turn_id") == "" && id(e["turn_id"]) {
+		if kind == "reconcile" && e["state"] == "running" && str(e, "server_epoch") != c.s.serverEpoch {
+			// Preserve sequence continuity when an old reconciliation is replayed
+			// after another boot. The controller must obtain a current observation.
+			if e["verified"] != true || !id(e["turn_id"]) ||
+				str(t, "turn_id") != "" && !matchingTurn(t, e) {
+				return conflict
+			}
+			return nil
+		}
+		if (kind == "reconcile" || kind == "stopped") && str(t, "state") == "unknown" && e["verified"] == true && str(t, "turn_id") == "" && id(e["turn_id"]) {
 			t["turn_id"] = e["turn_id"]
 		}
 		if !matchingTurn(t, e) && !(str(t, "turn_id") == "" && e["revoked_before_start"] == true && t["cancel_requested"] == true && e["state"] == "cancelled") {
@@ -1260,7 +1269,21 @@ func (c *collabCall) taskClaimEvent(cl Object, kind string, e Object) error {
 		if !enum("succeeded", "failed", "cancelled")(e["state"]) {
 			return conflict
 		}
-		t["state"], cl["state"] = e["state"], "completed"
+		var raw string
+		err := c.tx.QueryRow("SELECT data FROM collab_event WHERE stream=? AND kind='result'", "task:"+key).Scan(&raw)
+		if err == nil {
+			report, err := collabObject([]byte(raw))
+			if err != nil {
+				return err
+			}
+			t["result_received"] = true
+			if obj(report, "evidence")["state"] != e["state"] {
+				t["result_conflict"] = true
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		t["state"], cl["state"], t["execution_stopped"] = e["state"], "completed", true
 	case "cancel_ack":
 		if t["cancel_requested"] != true {
 			return conflict
@@ -1294,6 +1317,11 @@ func (c *collabCall) settleTaskUnknown() error {
 func (c *collabCall) routerClaimEvent(cl Object, kind string, e Object) error {
 	switch kind {
 	case "started", "bound":
+		if kind == "started" && str(cl, "state") == "unknown" && id(e["session_id"]) &&
+			(str(cl, "session_id") == "" || str(cl, "session_id") == str(e, "session_id")) {
+			cl["session_id"] = e["session_id"]
+			return nil
+		}
 		if !id(e["session_id"]) || !enum("claimed", "started")(cl["state"]) || str(cl, "session_id") != "" && str(cl, "session_id") != str(e, "session_id") {
 			return conflict
 		}
@@ -1327,6 +1355,39 @@ func (c *collabCall) routerClaimEvent(cl Object, kind string, e Object) error {
 			savedSession != "" && savedSession != str(e, "session_id") ||
 			savedSession == "" && (kind != "reconcile" || str(e, "claim_id") != str(cl, "claim_id")) {
 			return conflict
+		}
+		if kind == "reconcile" && e["state"] == "running" {
+			if cl["state"] != "unknown" || cl["rewake_required"] == true ||
+				str(e, "claim_id") != str(cl, "claim_id") {
+				return conflict
+			}
+			if str(e, "server_epoch") != c.s.serverEpoch {
+				return nil
+			}
+			latest, err := c.latestRouterClaim(str(c.space, "space_id"))
+			if err != nil {
+				return err
+			}
+			if str(latest, "claim_id") != str(cl, "claim_id") {
+				return conflict
+			}
+			var unknown bool
+			if err := c.tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM collab_task WHERE
+				json_extract(data,'$.space_id')=? AND json_extract(data,'$.state')='unknown')`, c.space["space_id"]).Scan(&unknown); err != nil {
+				return err
+			}
+			if unknown {
+				return notReady
+			}
+			cl["state"], cl["session_id"] = "started", e["session_id"]
+			active, err := c.inFlight("")
+			if err != nil {
+				return err
+			}
+			if active > 0 {
+				return c.saveSpace("running")
+			}
+			return c.settleRouter()
 		}
 		retire := kind == "reconcile" && cl["rewake_required"] == true && str(cl, "state") == "unknown"
 		if !retire && !enum("waiting_user", "unknown")(c.space["state"]) {

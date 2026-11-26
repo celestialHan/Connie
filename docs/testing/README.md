@@ -81,3 +81,5 @@ GOPROXY=off GOTOOLCHAIN=local GOCACHE=/tmp/connie-web-mvp-gocache go test -race 
 ## 冷启动验收
 
 运行 `node --test --test-isolation=none local/manage.test.mjs` 验证参数、脱敏、权限、PID 和 Skill。运行 `CONNIE_RELEASE_DIR=/absolute/version-directory node --test --test-isolation=none integration/cold-start.test.mjs` 验证完整安装版本。制品测试需要回环 TCP 与 Unix socket，在独立家目录运行，命令的 `PATH` 仅含 Node 及注入的测试替身。见[当前验证记录](../exec-plans/connie-cold-start-20261126.md)。
+
+阶段 2A 的失败注入包含单端重启、Outbox 隔离、宿主投递及超大工作扫描。进程内 Go HTTP 与 Node 宿主替身套件可分别验证协议和本地处理，跨进程组合由 `CONNIE_TEST_LOOPBACK=1 npm run test:l1:http` 验收。测试名与断言见[协作阶段 2A](interface-cases/cases.md#协作阶段-2a)。

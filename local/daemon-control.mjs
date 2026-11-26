@@ -47,6 +47,8 @@ export class DaemonControl {
       new Transport(this.server, token).json(method, path, body, { status }));
   }
 
+  invalidateCredentials() { this.#credentials.clear(); }
+
   get(path) { return this.#send(this.#token, 'GET', path, undefined, 200); }
   post(path, payload, requestId = randomUUID()) {
     return this.#send(this.#token, 'POST', path, { ...payload, request_id: requestId }, 200);

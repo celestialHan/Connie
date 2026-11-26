@@ -84,12 +84,12 @@ export function requestGate() {
 }
 
 const spaceFields = ['space_id', 'project_id', 'goal', 'state', 'summary'];
-const taskFields = ['task_id', 'space_id', 'worker_id', 'instruction', 'state', 'queued', 'cancel_requested'];
+const taskFields = ['task_id', 'space_id', 'worker_id', 'instruction', 'state', 'queued', 'cancel_requested', 'result_received', 'execution_stopped', 'result_conflict'];
 const workerFields = ['worker_id', 'space_id', 'tool', 'state', 'activity_state'];
 const artifactFields = ['artifact_id', 'task_id', 'hash', 'size', 'type', 'published'];
 const spawnFields = ['spawn_id', 'space_id', 'daemon_id', 'role', 'cwd', 'tool', 'reason', 'state', 'expires_at', 'binding_hash', 'launch_state', 'worker_id', 'ticket_state'];
-const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'space_id', 'created_at', 'text', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id'];
-const writes = ['message_id', 'reply_id', 'item_id', 'space_id', 'kind', 'text', 'created_at'];
+const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'space_id', 'created_at', 'text', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id', 'delivery_id', 'delivery_state', 'delivery_reason'];
+const writes = ['message_id', 'reply_id', 'item_id', 'space_id', 'kind', 'text', 'created_at', 'delivery_id', 'delivery_state'];
 
 export function readState(status) {
   if (status === 401 || status === 403) return 'forbidden';
@@ -198,9 +198,9 @@ export function approvalMachine(api, id = () => globalThis.crypto.randomUUID()) 
   const key = spawn => JSON.stringify([spawn.space_id, spawn.spawn_id]);
   const read = spawn => records.get(key(spawn));
   async function submit(spawn, decision) {
-    if (!['approve', 'reject'].includes(decision) || spawn.state !== 'pending') return;
+    if (!['approve', 'reject'].includes(decision) || spawn.state !== 'pending' || spawn.ticket_state === 'expired') return;
     const record = read(spawn);
-    if (record?.state === 'submitting' || record?.spawn.state && record.spawn.state !== 'pending') return;
+    if (['submitting', 'expired'].includes(record?.state) || record?.spawn.ticket_state === 'expired' || record?.spawn.state && record.spawn.state !== 'pending') return;
     if (record?.body && (!['unknown', 'failed'].includes(record.state) || record.body.decision !== decision ||
       record.body.binding_hash !== spawn.binding_hash)) return;
     const body = record?.body ?? { request_id: id(), decision, binding_hash: spawn.binding_hash };
@@ -252,7 +252,7 @@ const stateLabels = {
   online: '在线', offline: '离线', unknown: '未知', pending: '待审批', approved: '已批准', rejected: '已拒绝', expired: '已过期',
 };
 const eventNames = {
-  message: '用户消息', reply: '用户回复', question: 'Worker 提问', decision: 'Router 待确认项', task: '任务派发',
+  delivery_receipt: '宿主投递回执', result_available: '任务结果已就绪', message: '用户消息', reply: '用户回复', question: 'Worker 提问', decision: 'Router 待确认项', task: '任务派发',
   wake: 'Router 唤醒请求', spawn: 'Worker 启动审批', progress: '任务进展', result: '任务结果', blocked: '任务受阻',
   started: '启动记录', bound: '绑定记录', stopped: '停止记录', reconcile: '对账记录', unknown: '状态未知',
   failed: '失败记录', resumed: '恢复记录', cancel_ack: '取消回执', cancel: '取消请求', steer: '引导记录',
@@ -467,7 +467,7 @@ function startWorkbench() {
 
   function approvalCard(spawn) {
     const record = approvals.read(spawn);
-    const current = record?.spawn ?? spawn;
+    const current = spawn.ticket_state === 'expired' ? spawn : record?.spawn ?? spawn;
     const phase = approvalPhase(current);
     const focusKey = 'approval:' + spawn.spawn_id;
     const update = async decision => {
@@ -481,13 +481,14 @@ function startWorkbench() {
       render();
     };
     const retry = record?.body && ['unknown', 'failed'].includes(record.state);
-    const canDecide = current.ticket_state !== 'expired' && current.state === 'pending' && current.binding_hash && (!record?.body || retry);
+    const canDecide = record?.state !== 'expired' && current.ticket_state !== 'expired' && current.state === 'pending' && current.binding_hash && (!record?.body || retry);
     return make('article', { class: 'card stack approval', tabindex: '-1', 'data-focus': focusKey },
       make('div', { class: 'row spread' }, make('h3', {}, 'Worker 启动申请'), badge(record?.state === 'expired' || current.ticket_state === 'expired' ? 'expired' : current.state)),
       facts([['空间', current.space_id, true], ['角色', current.role], ['目录', current.cwd, true],
         ['工具', current.tool], ['原因', current.reason], ['期限', date(current.expires_at)],
         ['绑定摘要', current.binding_hash, true]]),
       phase && text(phase),
+      phase === '已过期' && current.launch_state === 'started' && text('另有已启动记录，请核对票据与启动状态。', 'muted'),
       record && !['ready', 'submitting'].includes(record.state) && text(notices[record.state] ?? notices.failed, 'muted'),
       record?.state === 'submitting' && text('正在提交…', 'muted'),
       record?.check && record.check !== record.state && text(notices[record.check] ?? notices.failed, 'muted'),
@@ -511,8 +512,14 @@ function startWorkbench() {
       Number.isFinite(data.created_at) && make('time', { class: 'meta' }, date(data.created_at)));
     const references = data.artifact_ids?.filter(validID).map(id => artifactLink(id, data.task_id));
     const taskID = data.task_id ?? data.task?.task_id;
+    const delivery = ({ queued: '等待宿主接收', delivered: '已送入会话', unsupported: '宿主不支持此操作',
+      failed: '投递失败', unknown: '投递结果待核实', answered: '已收到回复' })[data.delivery_state];
+    const reason = ({ host_unavailable: '宿主缺少投递能力', host_rejected: '宿主拒绝投递',
+      host_unconfirmed: '宿主未返回可验证回执', target_stopped: '目标任务已停止' })[data.delivery_reason];
     return make('article', { class: 'card stack entry ' + (event.kind === 'message' ? 'message' : '') }, heading,
       body && text(body),
+      delivery && badge(data.delivery_state, delivery),
+      reason && text(reason, 'muted'),
       references?.length ? make('div', { class: 'row' }, references) : null,
       taskID && routeLink('查看任务', { ...base(), tab: 'router', view: 'tasks', item: taskID }, { class: 'action' }),
       details('事件记录', event.cursor, facts([['事件序号', String(event.cursor)], ['任务', taskID, true], ['成员', data.worker_id, true]])),
@@ -528,7 +535,14 @@ function startWorkbench() {
     for (const delivery of deliveries.values()) if (delivery.state === 'ready' && delivery.response?.space_id === route.projectId && delivery.response.item_id) replied.add(delivery.response.item_id);
     const spawns = new Map(approvals.forSpace(route.projectId).map(r => [r.spawn.spawn_id, r.spawn]));
     for (const spawn of list('approvals')) if (!spawns.has(spawn.spawn_id)) spawns.set(spawn.spawn_id, spawn);
-    const timeline = events.filter(entry => entry.kind !== 'spawn' || !spawns.has(entry.data.spawn_id));
+    const receipts = new Map(events.filter(e => e.kind === 'delivery_receipt').map(e => [e.data.delivery_id, e.data]));
+    const timeline = events.filter(entry => entry.kind !== 'spawn' || !spawns.has(entry.data.spawn_id)).map(entry => {
+      const receipt = entry.kind !== 'delivery_receipt' && receipts.get(entry.data.delivery_id);
+      const answered = entry.kind === 'message' && replied.has(entry.data.message_id);
+      if (!receipt && !answered) return entry;
+      return { ...entry, data: { ...entry.data, delivery_state: answered ? 'answered' : receipt.delivery_state,
+        delivery_reason: answered ? undefined : receipt.delivery_reason } };
+    });
     const spaceState = view.overview.value?.space.state ?? project?.state;
     const writable = view.log.state === 'ready' && spaceState !== 'finished' && (events.length || list('approvals').length);
     return make('div', { class: 'stack section reading' },
@@ -564,6 +578,9 @@ function startWorkbench() {
         text(detail.instruction),
         facts([['任务', detail.task_id, true], ['成员', detail.worker_id, true], ['排队', detail.queued ? '等待领取' : undefined],
           ['取消请求', detail.cancel_requested ? '已请求' : undefined]]),
+        detail.result_conflict && text('结果摘要与执行停止证据的终态不一致。', 'muted'),
+        detail.result_received && !detail.execution_stopped && text('已收到结果摘要，等待执行停止证据。', 'muted'),
+        detail.execution_stopped && !detail.result_received && text('执行已停止，等待结果摘要。', 'muted'),
         item.result?.summary && text(item.result.summary),
         make('h3', {}, '关联产物'),
         item.artifacts.length ? make('div', { class: 'row' }, item.artifacts.map(a => artifactLink(a.artifact_id, a.task_id))) : text('暂无关联产物。', 'muted'))

@@ -202,7 +202,7 @@ export class Store {
 }
 
 // The collaboration journal is independent from the F1 NativeBinding.
-const collabTables = ['CollabRouter', 'CollabWorker', 'CollabQueue', 'CollabLaunch', 'CollabOutbox'];
+const collabTables = ['CollabRouter', 'CollabWorker', 'CollabQueue', 'CollabLaunch', 'CollabOutbox', 'CollabInbox'];
 
 export class CollabStore {
   constructor(path) {
@@ -215,6 +215,9 @@ export class CollabStore {
       }
       this.db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS CollabExclusiveSession ON CollabWorker(
         json_extract(record,'$.session_id')) WHERE json_extract(record,'$.state') != 'detached'`);
+      this.pendingWork = this.db.prepare(`SELECT rowid AS position, record FROM CollabInbox WHERE rowid>?
+        AND COALESCE(json_extract(record,'$.delivery_state'),'queued') IN ('queued','dispatching','unknown')
+        ORDER BY rowid LIMIT 32`);
       this.tables = new Map(collabTables.map(table => [table, {
         get: this.db.prepare(`SELECT record FROM ${table} WHERE id=?`),
         rows: this.db.prepare(`SELECT record FROM ${table} ORDER BY rowid`),
@@ -253,6 +256,18 @@ export class CollabStore {
     } catch (error) {
       try { this.db.exec('ROLLBACK'); } catch { /* Preserve the write failure. */ }
       throw error;
+    }
+  }
+
+  *pendingCollabWork() {
+    let position = 0;
+    while (true) {
+      const page = this.pendingWork.all(position);
+      if (!page.length) return;
+      for (const row of page) {
+        position = row.position;
+        yield JSON.parse(row.record);
+      }
     }
   }
 

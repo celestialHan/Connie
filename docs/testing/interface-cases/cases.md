@@ -79,3 +79,10 @@
 ## 本机受管 CLI
 
 [管理命令测试](../../../local/manage.test.mjs)覆盖 JSON 结构、参数退出码、陈旧 PID、安全日志及 Skill。完整制品验收由[隔离安装套件](../../../integration/cold-start.test.mjs)覆盖。Server 的挑战签名、日志轮转和跨两次重开的任务与审批独立在 Go 层检查。
+
+## 协作阶段 2A
+
+- Go `TestCollabCompletionChannels` 覆盖两种完成顺序、HTTP 并发、原样重放和终态分歧。Node Outbox 用例覆盖同空间和其他空间继续提交及暂时错误独立退避。
+- Go `TestCollabRestartRecoversRunningClaimsWithNewEpoch` 与 Node 代次用例覆盖旧代次证明、旧凭据及原 claim 恢复。HTTP L1 只重启 Go Server，Daemon 保持原 PID 并通过后台轮询对账。
+- Go `TestCollabWorkbenchDeliveryReceiptsRetainMessageAndReplyBindings` 与 Node 投递用例覆盖宿主目标、消息关联、steer 不支持、拒绝及不明时回查。
+- Go `TestCollabWorkPagesBoundedAndScoped` 与 Node 分页用例覆盖超过 1 MiB 的积压、256 KiB 页上限、分块重组及工作去重。Web 审批用例覆盖过期票据与多种启动状态组合，以及禁止提交决策。

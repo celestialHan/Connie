@@ -49,7 +49,7 @@ func publicSpace(space Object) Object {
 }
 
 func publicTask(task Object) Object {
-	return publicFields(task, "task_id", "space_id", "worker_id", "instruction", "state", "queued", "cancel_requested")
+	return publicFields(task, "task_id", "space_id", "worker_id", "instruction", "state", "queued", "cancel_requested", "result_received", "execution_stopped", "result_conflict")
 }
 
 func (c *collabCall) userSpaceOperation() (Object, error) {
@@ -121,7 +121,7 @@ func (c *collabCall) userLog() (Object, error) {
 		data := obj(item, "data")
 		// Claim and report evidence can contain arbitrary host fields.
 		out := publicFields(data, "work_id", "item_id", "reply_id", "message_id", "space_id", "created_at",
-			"text", "question", "worker_id", "summary", "instruction", "reason", "task_id", "artifact_ids", "spawn_id")
+			"text", "question", "worker_id", "summary", "instruction", "reason", "task_id", "artifact_ids", "spawn_id", "delivery_id", "delivery_state", "delivery_reason")
 		if task := obj(data, "task"); task != nil {
 			out["task"] = publicTask(task)
 		}
@@ -146,12 +146,13 @@ func (c *collabCall) userMessage() (Object, error) {
 		}
 		key := randomCollabID()
 		data["message_id"], data["kind"] = key, "message"
+		c.prepareDelivery(data, key, "router")
 		_, err := c.event("message:"+key, "message", space, 1, data)
-		return data, err
+		return publicFields(data, "space_id", "text", "created_at", "message_id", "reply_id", "item_id", "kind", "delivery_id", "delivery_state"), err
 	}
 
-	var ownerSpace, kind string
-	err := c.tx.QueryRow("SELECT space_id,kind FROM collab_event WHERE stream=? AND seq=1", "notice:"+item).Scan(&ownerSpace, &kind)
+	var ownerSpace, kind, source string
+	err := c.tx.QueryRow("SELECT space_id,kind,data FROM collab_event WHERE stream=? AND seq=1", "notice:"+item).Scan(&ownerSpace, &kind, &source)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, notFound
 	}
@@ -173,8 +174,18 @@ func (c *collabCall) userMessage() (Object, error) {
 		return nil, conflict
 	}
 	data["item_id"], data["reply_id"], data["kind"] = item, randomCollabID(), "reply"
+	if kind == "question" {
+		question, err := collabObject([]byte(source))
+		if err != nil {
+			return nil, err
+		}
+		c.prepareDelivery(data, str(data, "reply_id"), "worker")
+		data["worker_id"] = question["worker_id"]
+	} else {
+		c.prepareDelivery(data, str(data, "reply_id"), "router")
+	}
 	_, err = c.event(stream, "reply", space, 1, data)
-	return data, err
+	return publicFields(data, "space_id", "text", "created_at", "message_id", "reply_id", "item_id", "kind", "delivery_id", "delivery_state"), err
 }
 
 // Redact only the outgoing user projection. Stored events and role responses
@@ -268,4 +279,111 @@ func (c *collabCall) redactUserResponse(result Object) error {
 	}
 	visit(result)
 	return lookupErr
+}
+
+func (c *collabCall) prepareDelivery(data Object, key, target string) {
+	data["work_id"], data["delivery_id"], data["daemon_id"] = key, key, c.space["daemon_id"]
+	data["target_role"], data["delivery_state"] = target, "queued"
+}
+
+func (c *collabCall) deliveryReceipt() (Object, error) {
+	b := c.body
+	if !shape(b, map[string]rule{"request_id": id, "work_id": id,
+		"delivery_state": enum("delivered", "unsupported", "failed", "unknown")},
+		map[string]rule{"delivery_reason": enum("host_unavailable", "host_rejected", "host_unconfirmed", "target_stopped"),
+			"receipt_id": id, "session_id": id, "turn_id": id, "claim_id": id}) {
+		return nil, invalid
+	}
+	if b["delivery_state"] == "delivered" && (!id(b["receipt_id"]) || !id(b["session_id"])) ||
+		b["delivery_state"] != "delivered" && !has(b, "delivery_reason") {
+		return nil, invalid
+	}
+	var raw string
+	err := c.tx.QueryRow(`SELECT e.data FROM collab_event e JOIN collab_space s ON s.id=e.space_id
+  WHERE json_extract(e.data,'$.work_id')=? AND json_extract(e.data,'$.daemon_id')=?
+  AND json_extract(s.data,'$.owner_id')=? AND e.kind IN ('message','reply','steer','result_available','wake')`,
+		b["work_id"], c.auth["daemon_id"], c.auth["owner_id"]).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, notFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	work, err := collabObject([]byte(raw))
+	if err != nil {
+		return nil, err
+	}
+	space, err := collabGet(c.tx, spaces, str(work, "space_id"))
+	if err != nil {
+		return nil, err
+	}
+	if !narrower(obj(space, "scope"), obj(c.auth, "scope")) {
+		return nil, forbidden
+	}
+	if b["delivery_state"] == "delivered" {
+		if err := c.verifyDeliveryTarget(work, b); err != nil {
+			return nil, err
+		}
+	}
+	data := publicFields(b, "work_id", "delivery_state", "delivery_reason", "receipt_id", "session_id", "turn_id")
+	data["delivery_id"], data["space_id"], data["created_at"] = b["work_id"], work["space_id"], c.now
+	for _, key := range []string{"message_id", "reply_id", "item_id", "task_id"} {
+		if has(work, key) {
+			data[key] = work[key]
+		}
+	}
+	_, err = c.event("delivery:"+str(b, "work_id"), "delivery_receipt", str(work, "space_id"), 0, data)
+	return Object{"work_id": b["work_id"]}, err
+}
+
+func (c *collabCall) routerReply() (Object, error) {
+	if !shape(c.body, map[string]rule{"request_id": id, "text": text}, nil) {
+		return nil, invalid
+	}
+	space, item := c.p["space"], c.p["item"]
+	var owner string
+	err := c.tx.QueryRow("SELECT space_id FROM collab_event WHERE stream=? AND seq=1 AND kind='message'", "message:"+item).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, notFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if owner != space {
+		return nil, forbidden
+	}
+	data := Object{"space_id": space, "item_id": item, "reply_id": randomCollabID(), "kind": "reply", "text": c.body["text"], "created_at": c.now}
+	_, err = c.event("router-reply:"+item, "reply", space, 1, data)
+	return data, err
+}
+
+func (c *collabCall) verifyDeliveryTarget(work, receipt Object) error {
+	session := receipt["session_id"]
+	switch {
+	case work["kind"] == "steer":
+		task, err := collabGet(c.tx, tasks, str(work, "task_id"))
+		if err != nil {
+			return err
+		}
+		if session != task["session_id"] || !id(receipt["turn_id"]) || receipt["turn_id"] != task["turn_id"] {
+			return conflict
+		}
+	case work["target_role"] == "worker":
+		worker, err := collabGet(c.tx, workers, str(work, "worker_id"))
+		if err != nil {
+			return err
+		}
+		if session != worker["session_id"] || worker["space_id"] != work["space_id"] {
+			return conflict
+		}
+	default:
+		router, err := collabGet(c.tx, claims, str(receipt, "claim_id"))
+		if err != nil {
+			return err
+		}
+		if router["kind"] != "wake" || !c.controlsClaim(router) || session != router["session_id"] || router["space_id"] != work["space_id"] {
+			return conflict
+		}
+	}
+	return nil
 }

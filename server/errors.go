@@ -17,6 +17,9 @@ var (
 	wrongMethod        = &responseError{405, "method_not_allowed", "method not allowed"}
 	hashConflict       = &responseError{409, "hash_conflict", "immutable hash differs"}
 	conflict           = &responseError{409, "conflict", "inconsistent replay, sequence, or transition"}
+	resultConflict     = &responseError{409, "result_conflict", "a different result was already committed"}
+	eventConflict      = &responseError{409, "event_conflict", "a different event was already committed"}
+	sequenceGap        = &responseError{409, "sequence_gap", "an earlier event has not been committed"}
 	notReady           = &responseError{409, "not_ready", "prerequisite is missing"}
 	expired            = &responseError{410, "expired", "confirmation has expired"}
 	tooLarge           = &responseError{413, "too_large", "byte limit exceeded"}

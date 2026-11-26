@@ -47,6 +47,7 @@ type Options struct {
 	Observer            *ObserverConfig
 }
 type Server struct {
+	serverEpoch         string
 	observer            observerState
 	logger              *slog.Logger
 	db                  *sql.DB
@@ -101,7 +102,7 @@ func Open(cfg Config, dbPath, artifacts string, opts Options) (_ *Server, openEr
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	s := &Server{logger: logger, db: db, dir: dir, config: cfg, now: opts.Now, feishuApps: apps, feishuConfirmations: opts.FeishuConfirmations}
+	s := &Server{serverEpoch: randomCollabID(), logger: logger, db: db, dir: dir, config: cfg, now: opts.Now, feishuApps: apps, feishuConfirmations: opts.FeishuConfirmations}
 	if err := s.SetObserverConfig(opts.Observer); err != nil {
 		db.Close()
 		return nil, err

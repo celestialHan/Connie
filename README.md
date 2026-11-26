@@ -375,3 +375,7 @@ connie stop
 ```
 
 [命令与状态目录 / Commands and state directories](docs/design-docs/cold-start.md) · [验收记录 / Acceptance record](docs/exec-plans/connie-cold-start-20261126.md)
+
+阶段 2A 的协作协议支持独立的摘要和停止证据、Server 单端重启对账、宿主消息回执及工作分页。跨进程验证使用 HTTP L1 的宿主替身。真实本地 Codex 宿主联调属于阶段 2B。见[协议](docs/design-docs/protocol.md#router-协作协议)和[宿主回调](docs/design-docs/router-local-collab.md#阶段-2b-宿主接入点)。
+
+Phase 2A adds independent result and stop evidence, Server-only restart reconciliation, host delivery receipts, and paginated work. HTTP L1 uses test hosts. Phase 2B covers the real local Codex host.

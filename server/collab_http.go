@@ -34,6 +34,7 @@ var collabRoutes = []collabRoute{
 	{"GET", "spaces/:space/tasks", "user", 200},
 	{"GET", "spaces/:space/tasks/:task", "user", 200},
 	{"POST", "spaces/:space/messages", "user", 202},
+	{"POST", "spaces/:space/messages/:item/replies", "router", 202},
 	{"POST", "spaces/:space/inbox/:item/replies", "user", 202},
 	{"POST", "spaces/:space/tasks", "router", 202},
 	{"POST", "spaces/:space/tasks/:task/steer", "router", 202},
@@ -50,6 +51,7 @@ var collabRoutes = []collabRoute{
 	{"POST", "approvals/:spawn", "user", 200},
 	{"POST", "daemons/:daemon/capabilities", "daemon", 200},
 	{"GET", "daemons/:daemon/work", "daemon", 200},
+	{"POST", "daemons/:daemon/receipts", "daemon", 200},
 	{"POST", "claims", "daemon", 200},
 	{"POST", "claims/:claim/events", "daemon", 200},
 	{"POST", "spawns/:spawn/consume", "daemon", 200},
@@ -103,6 +105,8 @@ type collabCall struct {
 	route                           collabRoute
 	secret                          string
 	now, after                      int64
+	workPage                        string
+	workLimit                       int
 	bytes                           []byte
 }
 
@@ -145,6 +149,7 @@ func workbenchOriginAllowed(r *http.Request) bool {
 }
 
 func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr error) {
+	w.Header().Set("X-Connie-Server-Epoch", s.serverEpoch)
 	started := time.Now()
 	c := collabCall{s: s, secret: token(r)}
 	stage := "authenticate"
@@ -241,6 +246,32 @@ func (c *collabCall) decodeRequest(r *http.Request) error {
 		query, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil {
 			return invalid
+		}
+		if c.route.path == "daemons/:daemon/work" {
+			for key, values := range query {
+				if len(values) != 1 || (key != "after" && key != "cursor" && key != "limit") {
+					return invalid
+				}
+			}
+			if query.Has("cursor") {
+				c.workPage = query.Get("cursor")
+				if query.Has("after") || c.workPage == "" || len(c.workPage) > 2048 {
+					return invalid
+				}
+			}
+			if query.Has("limit") {
+				c.workLimit, err = strconv.Atoi(query.Get("limit"))
+				if err != nil || c.workLimit < 1 || c.workLimit > 100 {
+					return invalid
+				}
+			}
+			if query.Has("after") {
+				c.after, err = strconv.ParseInt(query.Get("after"), 10, 64)
+				if err != nil || c.after < 0 {
+					return invalid
+				}
+			}
+			return nil
 		}
 		if len(query) != 0 {
 			if len(query) != 1 || len(query["after"]) != 1 ||
@@ -344,6 +375,8 @@ func (c *collabCall) logOperation() string {
 		return "request_spawn"
 	case "daemons/:daemon/work":
 		return "work"
+	case "daemons/:daemon/receipts":
+		return "delivery_receipt"
 	case "spaces/:space/wake":
 		return "wake"
 	}

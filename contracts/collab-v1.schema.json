@@ -140,6 +140,9 @@
           "items": {
             "$ref": "#/$defs/tool"
           }
+        },
+        "steer_supported": {
+          "$ref": "#/$defs/bool"
         }
       },
       "required": [
@@ -306,6 +309,15 @@
         },
         "result": {
           "type": "object"
+        },
+        "result_received": {
+          "$ref": "#/$defs/bool"
+        },
+        "execution_stopped": {
+          "$ref": "#/$defs/bool"
+        },
+        "result_conflict": {
+          "$ref": "#/$defs/bool"
         }
       },
       "required": [
@@ -900,11 +912,35 @@
           "items": {
             "type": "object"
           }
+        },
+        "server_epoch": {
+          "$ref": "#/$defs/id"
+        },
+        "next_page_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "has_more": {
+          "$ref": "#/$defs/bool"
+        },
+        "checkpoint_after": {
+          "$ref": "#/$defs/millis"
+        },
+        "scan_complete": {
+          "$ref": "#/$defs/bool"
         }
       },
       "required": [
         "items",
-        "next_cursor"
+        "next_cursor",
+        "claims",
+        "server_epoch",
+        "next_page_cursor",
+        "has_more",
+        "checkpoint_after",
+        "scan_complete"
       ],
       "additionalProperties": false
     },
@@ -1286,6 +1322,15 @@
         },
         "cancel_requested": {
           "$ref": "#/$defs/bool"
+        },
+        "result_received": {
+          "$ref": "#/$defs/bool"
+        },
+        "execution_stopped": {
+          "$ref": "#/$defs/bool"
+        },
+        "result_conflict": {
+          "$ref": "#/$defs/bool"
         }
       },
       "required": [
@@ -1566,6 +1611,12 @@
         },
         "created_at": {
           "$ref": "#/$defs/millis"
+        },
+        "delivery_id": {
+          "$ref": "#/$defs/id"
+        },
+        "delivery_state": {
+          "$ref": "#/$defs/delivery_state"
         }
       },
       "required": [
@@ -1600,6 +1651,12 @@
         },
         "created_at": {
           "$ref": "#/$defs/millis"
+        },
+        "delivery_id": {
+          "$ref": "#/$defs/id"
+        },
+        "delivery_state": {
+          "$ref": "#/$defs/delivery_state"
         }
       },
       "required": [
@@ -1609,6 +1666,92 @@
         "kind",
         "text",
         "created_at"
+      ],
+      "additionalProperties": false
+    },
+    "work_chunk": {
+      "type": "object",
+      "properties": {
+        "chunk": {
+          "type": "string",
+          "contentEncoding": "base64"
+        },
+        "digest": {
+          "$ref": "#/$defs/hash"
+        },
+        "length": {
+          "$ref": "#/$defs/size"
+        },
+        "next_page_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "server_epoch": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "chunk",
+        "digest",
+        "length",
+        "next_page_cursor",
+        "server_epoch"
+      ],
+      "additionalProperties": false
+    },
+    "delivery_state": {
+      "enum": [
+        "queued",
+        "delivered",
+        "unsupported",
+        "failed",
+        "unknown"
+      ]
+    },
+    "delivery_receipt": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "work_id": {
+          "$ref": "#/$defs/id"
+        },
+        "delivery_state": {
+          "enum": [
+            "delivered",
+            "unsupported",
+            "failed",
+            "unknown"
+          ]
+        },
+        "delivery_reason": {
+          "enum": [
+            "host_unavailable",
+            "host_rejected",
+            "host_unconfirmed",
+            "target_stopped"
+          ]
+        },
+        "receipt_id": {
+          "$ref": "#/$defs/id"
+        },
+        "session_id": {
+          "$ref": "#/$defs/id"
+        },
+        "turn_id": {
+          "$ref": "#/$defs/id"
+        },
+        "claim_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "request_id",
+        "work_id",
+        "delivery_state"
       ],
       "additionalProperties": false
     }
@@ -2032,7 +2175,65 @@
       ],
       "status": 200,
       "response": {
-        "$ref": "#/$defs/work"
+        "oneOf": [
+          {
+            "$ref": "#/$defs/work"
+          },
+          {
+            "$ref": "#/$defs/work_chunk"
+          }
+        ]
+      },
+      "query": {
+        "after": {
+          "$ref": "#/$defs/millis"
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/daemons/{daemon_id}/receipts",
+      "roles": [
+        "daemon"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "#/$defs/delivery_receipt"
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "work_id": {
+            "$ref": "#/$defs/id"
+          }
+        },
+        "required": [
+          "work_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/messages/{item_id}/replies",
+      "roles": [
+        "router"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "#/$defs/user_text"
+      },
+      "response": {
+        "$ref": "#/$defs/user_reply"
       }
     },
     {

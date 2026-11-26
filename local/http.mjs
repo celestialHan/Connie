@@ -18,6 +18,7 @@ export class HttpError extends Error {
   constructor(status, code) {
     super(`HTTP ${status} ${code}`);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -56,7 +57,12 @@ export class Transport {
             } catch {
               // Preserve the HTTP status even when the error response is malformed.
             }
-            throw new HttpError(response.statusCode, code);
+            const error = new HttpError(response.statusCode, code);
+            error.server_epoch = response.headers['x-connie-server-epoch'];
+            const retry = response.headers['retry-after'];
+            if (retry && /^\d+$/.test(retry) && Number.isSafeInteger(Number(retry) * 1000)) error.retry_after = Number(retry) * 1000;
+            else if (retry && Number.isFinite(Date.parse(retry))) error.retry_after = Math.max(0, Date.parse(retry) - Date.now());
+            throw error;
           }
           if (response.headers['content-encoding'] && response.headers['content-encoding'] !== 'identity') {
             throw new Error('invalid_request: response content encoding');

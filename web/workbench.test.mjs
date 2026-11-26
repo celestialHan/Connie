@@ -150,10 +150,24 @@ test('approval decisions are explicit, preserve the binding and separate approva
 
 test('an expired approval ticket takes precedence over the launch result', async () => {
   const spawn = { spawn_id: 'spawn-a', space_id: 'space-a', state: 'approved',
-    ticket_state: 'expired', launch_state: 'not_started' };
-  const api = createAPI(async () => response(spawn));
-  const result = await approvalMachine(api).verify(spawn);
+    ticket_state: 'expired', binding_hash: 'binding-a' };
+  let writes = 0;
+  const api = createAPI(async (_url, options) => {
+    if (options.method === 'POST') writes++;
+    return response({ ...spawn, launch_state: 'unknown' });
+  });
+  const machine = approvalMachine(api);
+  const result = await machine.verify(spawn);
   assert.equal(approvalPhase(result.spawn), '已过期');
+  for (const launch_state of ['not_started', 'unknown', 'started', 'claimed']) {
+    for (const state of ['approved', 'pending']) {
+      const expired = { ...spawn, state, launch_state };
+      assert.equal(approvalPhase(expired), '已过期');
+      assert.equal(await machine.submit(expired, 'approve'), undefined);
+      assert.equal(await machine.submit(expired, 'reject'), undefined);
+    }
+  }
+  assert.equal(writes, 0);
 });
 
 test('approval timeout preserves unknown and retries only the same request ID and decision', async () => {

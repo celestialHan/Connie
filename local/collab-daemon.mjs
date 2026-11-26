@@ -37,6 +37,8 @@ export class CollabDaemon {
       throw denied();
     }
     this.cursor = meta?.cursor ?? 0;
+    this.serverEpoch = meta?.server_epoch;
+    this.reconciledEpoch = meta?.server_epoch;
     this.identity = identity;
     this.daemonInstanceId = this.store.transaction(() => {
       const record = this.store.get('CollabOutbox', 'instance');
@@ -183,6 +185,7 @@ export class CollabDaemon {
     const visible = await this.visibleHost?.capabilities();
     const caps = {
       ws_wakeup: false, http_fallback: true,
+      steer_supported: bridge?.steer_supported !== false && typeof this.bridge.steer === 'function',
       bind_existing: bridge?.bind_existing === true && typeof this.bridge.inspect === 'function' &&
         typeof this.bridge.installCredential === 'function',
       input_busy: bridge?.input_busy === true && typeof this.bridge.input === 'function',
@@ -198,13 +201,7 @@ export class CollabDaemon {
     const declared = await this.control.post(this.daemonPath + '/capabilities', { capabilities: caps });
     if (declared?.ws_wakeup !== false || declared?.http_fallback !== true) throw notReady();
     this.caps = caps;
-    await this.#flush();
-    const replay = await this.control.get(this.daemonPath + '/work?after=' + this.cursor);
-    await this.#observed('recover', {}, () => this.#recover(replay.claims ?? []));
-    await this.#flush();
-    for (const row of this.store.rows('CollabQueue')) {
-      if (row.release_pending) await this.#release(row.id);
-    }
+    await this.#scan(true);
     for (const worker of this.store.rows('CollabWorker')) await this.queue.reconcileInput(worker);
     this.#ready = true;
   }
@@ -276,20 +273,26 @@ export class CollabDaemon {
 
   cycle() {
     return this.#serial(async () => {
-      await this.#initialize();
-      await this.#flush();
+      if (this.#ready) await this.#scan(false);
+      else await this.#initialize();
       for (const row of this.store.rows('CollabQueue')) {
         if (row.release_pending) await this.#release(row.id);
         if (row.state === 'running' && row.cancel_requested && !row.interrupt_sent) await this.#cancel(row);
       }
-      const work = await this.control.get(this.daemonPath + '/work?after=' + this.cursor);
-      if (!Array.isArray(work.items) || !Number.isSafeInteger(work.next_cursor) || work.next_cursor < this.cursor) throw notReady();
-      for (const item of work.items) {
+      for (const item of this.store.pendingCollabWork()) {
+        if (['dispatching', 'unknown'].includes(item.delivery_state)) {
+          await this.#reconcileDelivery(item);
+          continue;
+        }
+        if (!item.kind || item.delivery_state && item.delivery_state !== 'queued') continue;
         try { await this.#work(item); }
         catch (error) { if (!expected(error)) throw error; }
+        if (!this.store.get('CollabInbox', item.work_id)?.delivery_state) this.store.remove('CollabInbox', item.work_id);
       }
-      this.store.save('CollabOutbox', 'cursor', { identity: this.identity, cursor: work.next_cursor });
-      this.cursor = work.next_cursor;
+      await this.#flush();
+      const { checkpoint, epoch } = this.pendingScan;
+      this.store.save('CollabOutbox', 'cursor', { identity: this.identity, cursor: checkpoint, server_epoch: epoch });
+      this.cursor = checkpoint;
       for (const worker of this.store.rows('CollabWorker')) {
         if (worker.state === 'attached') {
           await this.queue.reconcileInput(worker);
@@ -297,6 +300,82 @@ export class CollabDaemon {
         }
       }
     });
+  }
+
+  async #scan(initial) {
+    const path = this.daemonPath + '/work';
+    let cursor, epoch, checkpoint;
+    const claims = [];
+    do {
+      const page = await this.control.get(path + (cursor ? '?cursor=' + encodeURIComponent(cursor) : '?after=' + this.cursor));
+      if (!Array.isArray(page.items) || !Array.isArray(page.claims) ||
+          typeof page.server_epoch !== 'string' || !page.server_epoch ||
+          !Number.isSafeInteger(page.next_cursor) || page.next_cursor < this.cursor ||
+          (epoch && epoch !== page.server_epoch)) throw notReady();
+      epoch = page.server_epoch;
+      if (epoch !== this.serverEpoch) {
+        this.control.invalidateCredentials();
+        this.serverEpoch = epoch;
+      }
+      const items = [];
+      for (const entry of page.items) items.push(await this.#workDetail(entry, epoch));
+      for (const entry of page.claims) claims.push(await this.#workDetail(entry, epoch));
+      this.store.transaction(() => {
+        for (const item of items) {
+          if (!item?.work_id || item.daemon_id !== this.control.daemonId) throw denied();
+          if (!this.store.get('CollabInbox', item.work_id)) {
+            this.store.save('CollabInbox', item.work_id, item.notification_only && this.router.host.deliver
+              ? { ...item, delivery_state: 'queued' } : item);
+          }
+        }
+      });
+      if (page.has_more && (!page.next_page_cursor || cursor === page.next_page_cursor)) throw notReady();
+      cursor = page.has_more ? page.next_page_cursor : undefined;
+      checkpoint = page.next_cursor;
+    } while (cursor);
+
+    const acknowledged = await this.#flush();
+    for (const claim of claims) {
+      const event = acknowledged.get(claim.claim_id);
+      if (claim.state !== 'unknown' || !event) continue;
+      if (event.kind === 'reconcile' && event.evidence.state === 'running') {
+        if (event.evidence.server_epoch === epoch) claim.state = 'started';
+      } else if (['reconcile', 'stopped', 'bound'].includes(event.kind)) {
+        claim.state = 'completed';
+      }
+    }
+    if (initial || epoch !== this.reconciledEpoch || claims.some(claim => claim.state === 'unknown')) {
+      await this.#observed('recover', {}, () => this.#recover(claims, initial));
+      await this.#flush();
+    }
+    await this.#refreshPendingCredentials();
+    this.pendingScan = { checkpoint, epoch };
+    this.reconciledEpoch = epoch;
+  }
+
+  async #workDetail(entry, epoch) {
+    if (!entry.detail_cursor) return entry;
+    let cursor = entry.detail_cursor;
+    let length, digest, size = 0;
+    const chunks = [];
+    while (cursor) {
+      const page = await this.control.get(this.daemonPath + '/work?cursor=' + encodeURIComponent(cursor));
+      length ??= page.length;
+      digest ??= page.digest;
+      if (page.server_epoch !== epoch || page.length !== length || page.digest !== digest ||
+          !Number.isSafeInteger(length) || length < 1 || length > 4 * 1024 * 1024 ||
+          typeof page.chunk !== 'string' || cursor === page.next_page_cursor) throw notReady();
+      const chunk = Buffer.from(page.chunk, 'base64');
+      size += chunk.length;
+      if (!chunk.length || size > length) throw notReady();
+      chunks.push(chunk);
+      cursor = page.next_page_cursor;
+    }
+    const raw = Buffer.concat(chunks);
+    if (raw.length !== length || hash(raw) !== digest) throw notReady();
+    const record = JSON.parse(raw);
+    if (entry.work_id && record.work_id !== entry.work_id || entry.claim_id && record.claim_id !== entry.claim_id) throw notReady();
+    return record;
   }
 
   async #work(item) {
@@ -319,12 +398,85 @@ export class CollabDaemon {
         }
         break;
       }
-      case 'steer': {
-        const row = this.store.get('CollabQueue', item.task_id);
-        if (row?.space_id !== item.space_id || row.state !== 'running') throw notReady();
-        await this.bridge.steer?.(row.session_id, row.turn_id, item.instruction, item.work_id);
-        break;
-      }
+      case 'steer':
+      case 'message':
+      case 'reply':
+      case 'result_available':
+        return this.#deliver(item);
+    }
+  }
+
+  #deliveryReceipt(item, state, details) {
+    const id = 'delivery:' + item.work_id + ':' + state;
+    this.store.transaction(() => {
+      const { work_id, kind, space_id, target_role, target_session, target_turn, target_claim } = item;
+      this.store.save('CollabInbox', work_id, { work_id, kind, space_id, target_role, target_session, target_turn, target_claim,
+        delivery_state: state });
+      this.store.save('CollabOutbox', id, { id, work_id: item.work_id, space_id: item.space_id,
+        payload: { work_id: item.work_id, delivery_state: state, ...details } });
+    });
+  }
+
+  async #deliver(item) {
+    let host, target, deliver;
+    if (item.kind === 'steer') {
+      host = this.bridge;
+      target = this.store.get('CollabQueue', item.task_id);
+      if (!this.caps.steer_supported) return this.#deliveryReceipt(item, 'unsupported', { delivery_reason: 'host_unavailable' });
+      if (target?.space_id !== item.space_id || target.credential_pending || ['unknown', 'starting', 'claiming'].includes(target.state)) return;
+      if (target.state !== 'running') return this.#deliveryReceipt(item, 'failed', { delivery_reason: 'target_stopped' });
+      deliver = () => host.steer(target.session_id, target.turn_id, item.instruction, item.work_id);
+    } else if (item.target_role === 'worker') {
+      host = this.bridge;
+      target = this.store.get('CollabWorker', item.worker_id);
+      if (target?.space_id !== item.space_id || target.state !== 'attached' || this.queue.active(item.worker_id)) return;
+      deliver = () => host.deliver(target.session_id, item);
+    } else {
+      host = this.router.host;
+      target = this.store.get('CollabRouter', item.space_id);
+      if (target?.state !== 'running' || target.credential_pending) return;
+      if (item.kind === 'wake' && !host.deliver) return;
+      deliver = () => host.deliver(target.session_id, { ...item, claim_id: target.claim_id });
+    }
+    if (item.kind !== 'steer' && !host.deliver) {
+      return this.#deliveryReceipt(item, 'unsupported', { delivery_reason: 'host_unavailable' });
+    }
+    const dispatching = { ...item, target_session: target.session_id,
+      target_turn: item.kind === 'steer' ? target.turn_id : undefined,
+      target_claim: host === this.router.host ? target.claim_id : undefined, delivery_state: 'dispatching' };
+    this.store.save('CollabInbox', item.work_id, dispatching);
+    let receipt;
+    try { receipt = await deliver(); }
+    catch (error) {
+      if (error?.code === 'HOST_UNSUPPORTED') return this.#deliveryReceipt(dispatching, 'unsupported', { delivery_reason: 'host_unavailable' });
+      if (error?.code === 'HOST_REJECTED') return this.#deliveryReceipt(dispatching, 'failed', { delivery_reason: 'host_rejected' });
+    }
+    this.#finishDelivery(dispatching, receipt);
+  }
+
+  #finishDelivery(item, receipt) {
+    if (receipt?.state === 'unsupported') return this.#deliveryReceipt(item, 'unsupported', { delivery_reason: 'host_unavailable' });
+    if (receipt === false || receipt?.state === 'failed') return this.#deliveryReceipt(item, 'failed', { delivery_reason: 'host_rejected' });
+    if (receipt?.state === 'delivered' && receipt.work_id === item.work_id && receipt.session_id === item.target_session &&
+        (!item.target_turn || receipt.turn_id === item.target_turn) &&
+        typeof receipt.receipt_id === 'string' && receipt.receipt_id.length > 0 && Buffer.byteLength(receipt.receipt_id) <= 1024) {
+      return this.#deliveryReceipt(item, 'delivered', { receipt_id: receipt.receipt_id, session_id: item.target_session,
+        ...(item.target_turn ? { turn_id: item.target_turn } : {}),
+        ...(item.target_claim ? { claim_id: item.target_claim } : {}) });
+    }
+    this.#deliveryReceipt(item, 'unknown', { delivery_reason: 'host_unconfirmed' });
+  }
+
+  async #reconcileDelivery(item) {
+    const host = item.kind === 'steer' || item.target_role === 'worker' ? this.bridge : this.router.host;
+    let receipt;
+    try { receipt = await host.reconcileInput?.(item.target_session, item.work_id, item.target_turn); }
+    catch { /* Preserve the uncertain delivery until proof is available. */ }
+    if (receipt?.verified === true && receipt.work_id === item.work_id && receipt.session_id === item.target_session &&
+        (!item.target_turn || item.target_turn === receipt.turn_id)) {
+      this.#finishDelivery(item, receipt);
+    } else if (item.delivery_state === 'dispatching') {
+      this.#deliveryReceipt(item, 'unknown', { delivery_reason: 'host_unconfirmed' });
     }
   }
 
@@ -338,7 +490,11 @@ export class CollabDaemon {
   }
 
   async #wake(item) {
-    if (item.notification_only || !this.caps.resume || !this.caps.orphan_reconcile) return;
+    if (item.notification_only) {
+      if (this.router.host.deliver) return this.#deliver({ ...item, delivery_state: 'queued' });
+      return;
+    }
+    if (!this.caps.resume || !this.caps.orphan_reconcile) return;
     const prior = this.store.get('CollabRouter', item.space_id);
     if (prior?.work_id === item.work_id || prior && prior.state !== 'completed') return;
     if (prior?.session_id && prior.session_id !== item.session_id) throw denied();
@@ -588,20 +744,44 @@ export class CollabDaemon {
   }
 
   async #flush() {
+    const blocked = new Set();
+    const acknowledged = new Map();
+    let attemptsLeft = 24;
     for (const row of this.store.rows('CollabOutbox')) {
-      if (!row.claim_id) continue;
-      const ack = await this.#observed('report', row, () => this.control.post(route('claims', row.claim_id, 'events'), row.payload, row.id));
-      if (!Number.isSafeInteger(ack?.last_seq) || ack.last_seq < row.payload.seq) throw notReady();
+      if (!row.payload || row.state === 'quarantined') continue;
+      const key = row.claim_id ?? row.work_id;
+      if (blocked.has(key)) continue;
+      if (row.next_attempt_at > this.now()) { blocked.add(key); continue; }
+      if (attemptsLeft-- === 0) break;
+      try {
+        const path = row.claim_id ? route('claims', row.claim_id, 'events') : this.daemonPath + '/receipts';
+        const ack = await this.#observed('report', row, () => this.control.post(path, row.payload, row.id));
+        if (row.claim_id && (!Number.isSafeInteger(ack?.last_seq) || ack.last_seq < row.payload.seq) ||
+            !row.claim_id && ack?.work_id !== row.work_id) throw notReady();
+      } catch (error) {
+        const permanent = [400, 403, 404, 410, 413, 422].includes(error?.status) ||
+          error?.status === 409 && !['not_ready', 'sequence_gap'].includes(error.code);
+        const attempts = (row.attempts ?? 0) + 1;
+        const delay = 500 * 2 ** Math.min(attempts, 6);
+        const wait = Math.max(error.retry_after ?? 0, Math.min(delay * (0.8 + Math.random() * 0.4), 30_000));
+        this.store.save('CollabOutbox', row.id, { ...row, attempts, state: permanent ? 'quarantined' : 'retry',
+          next_attempt_at: this.now() + wait, last_error_code: error.code ?? this.#reason(error) });
+        this.#diagnostic('report', permanent ? 'quarantine' : 'backoff', 'failed', this.#reason(error), row);
+        if (!permanent) blocked.add(key);
+        continue;
+      }
       this.checkpoint('before-ack');
       this.store.remove('CollabOutbox', row.id);
+      if (row.claim_id) acknowledged.set(row.claim_id, row.payload);
       this.checkpoint('after-ack');
     }
+    return acknowledged;
   }
 
-  async #recover(claims) {
+  async #recover(claims, initial) {
     if (!Array.isArray(claims)) throw notReady();
     const remote = new Map(claims.map(claim => [claim.claim_id, claim]));
-    for (const table of ['CollabRouter', 'CollabQueue', 'CollabLaunch']) {
+    for (const table of ['CollabQueue', 'CollabRouter', 'CollabLaunch']) {
       for (const row of this.store.rows(table)) {
         if (row.release_pending) continue;
         if (['completed', 'skipped', ...terminal].includes(row.state) || row.kind === 'input') continue;
@@ -613,9 +793,14 @@ export class CollabDaemon {
           continue;
         }
         remote.delete(claim.claim_id);
-        await this.#recoverClaim(table, { ...row, claim_id: claim.claim_id, launch_id: row.launch_id ?? claim.launch_id }, claim);
+        if (!initial && claim.state !== 'unknown') continue;
+        if (this.store.rows('CollabOutbox').some(out => out.claim_id === claim.claim_id &&
+            out.state !== 'quarantined' && out.payload?.kind === 'reconcile')) continue;
+        const mapped = { ...row, claim_id: claim.claim_id, launch_id: row.launch_id ?? claim.launch_id };
+        await this.#recoverClaim(table, mapped, claim);
       }
     }
+    if (!initial) return;
     for (const claim of remote.values()) {
       // A lost claim response can leave a remote assertion without a local
       // execution record. Preserve the ambiguity and never launch it.
@@ -630,15 +815,55 @@ export class CollabDaemon {
     }
   }
 
+  async #refreshPendingCredentials() {
+    const pending = new Set(this.store.rows('CollabOutbox').filter(row => row.state !== 'quarantined').map(row => row.claim_id));
+    for (const table of ['CollabQueue', 'CollabRouter']) {
+      for (const row of this.store.rows(table)) {
+        if (!row.credential_pending || row.state !== 'running' || pending.has(row.claim_id)) continue;
+        const role = table === 'CollabRouter' ? 'router' : 'worker';
+        let fields = { space_id: row.id, claim_id: row.claim_id };
+        try {
+          if (role === 'worker') {
+            const worker = this.store.get('CollabWorker', row.worker_id);
+            if (!worker) continue;
+            const session = await currentSession(this.bridge, worker, worker.scope);
+            fields = workerFields(worker, session, { task_id: row.task_id, claim_id: row.claim_id });
+          }
+          const refresh = () => this.control.role(role, fields);
+          const credential = await refresh();
+          if (role === 'router') {
+            await this.router.host.refreshCredential?.(row.session_id, { claim_id: row.claim_id, token: credential.token, refresh });
+          } else {
+            await this.bridge.refreshCredential?.(row.session_id, row.turn_id, { token: credential.token, refresh });
+          }
+          this.store.save(table, row.id, { ...row, credential_pending: false });
+        } catch (error) {
+          this.#diagnostic('recover', 'credential', 'retry', this.#reason(error), row);
+        }
+      }
+    }
+  }
+
+  async #inspectClaim(row, read) {
+    try { return await read(); }
+    catch (error) {
+      this.#diagnostic('recover', 'inspect', 'retry', this.#reason(error), row);
+      return undefined;
+    }
+  }
+
   async #recoverClaim(table, row, claim) {
     if (claim.daemon_id !== this.control.daemonId) throw denied();
     if (table === 'CollabRouter') {
-      let proof = await this.router.host.inspect?.(row.claim_id);
+      let proof = await this.#inspectClaim(row, () => this.router.host.inspect?.(row.claim_id));
       if (proof?.owned === true && proof.verified === true && proof.state === 'orphaned' &&
           proof.claim_id === row.claim_id && row.session_id && proof.session_id === row.session_id &&
           this.router.host.reclaim) {
-        await this.router.host.reclaim(proof);
-        proof = await this.router.host.inspect(row.claim_id);
+        const orphan = proof;
+        proof = await this.#inspectClaim(row, async () => {
+          await this.router.host.reclaim(orphan);
+          return this.router.host.inspect(row.claim_id);
+        });
       }
       if (proof?.owned === true && proof.verified === true && proof.state === 'stopped' &&
           proof.claim_id === row.claim_id && claim.session_id && proof.session_id === claim.session_id &&
@@ -660,14 +885,24 @@ export class CollabDaemon {
         return;
       }
       if (proof?.owned === true && proof.verified === true && proof.claim_id === row.claim_id &&
-          proof.session_id === row.session_id && proof.state === 'running' && claim.state === 'started') return;
+          proof.session_id && (!row.session_id || proof.session_id === row.session_id) &&
+          (!claim.session_id || proof.session_id === claim.session_id) && proof.state === 'running') {
+        if (claim.state === 'unknown' && claim.requires_rewake !== true) {
+          const running = { ...row, session_id: proof.session_id, state: 'running', credential_pending: true };
+          this.#stage(table, running, 'reconcile', { claim_id: row.claim_id, session_id: proof.session_id,
+            state: 'running', verified: true, server_epoch: this.serverEpoch });
+          await this.#flush();
+          return;
+        }
+        if (claim.state === 'started') return;
+      }
       if (claim.state !== 'unknown') this.#stage(table, { ...row, state: 'unknown' }, 'unknown', {});
       else this.store.save(table, row.id, { ...row, state: 'unknown' });
       return;
     }
     if (table === 'CollabLaunch') {
       if (claim.daemon_instance_id && claim.daemon_instance_id !== this.daemonInstanceId) return;
-      const proof = row.launch_id && await this.visibleHost?.inspect?.(row.launch_id);
+      const proof = row.launch_id && await this.#inspectClaim(row, () => this.visibleHost?.inspect?.(row.launch_id));
       if (proof?.owned === true && proof.verified === true && proof.launch_id === row.launch_id &&
           proof.session_id && (!row.session_id || row.session_id === proof.session_id) &&
           proof.visible === true && proof.intervenable === true && proof.state === 'running') {
@@ -689,9 +924,20 @@ export class CollabDaemon {
       else this.store.save(table, row.id, { ...row, state: 'unknown' });
       return;
     }
-    const proof = await this.bridge.reconcile?.(row.session_id, row.task_id, row.claim_id);
+    const proof = await this.#inspectClaim(row, () => this.bridge.reconcile?.(row.session_id, row.task_id, row.claim_id));
     const mapped = !row.turn_id && proof?.verified === true && proof.turn_id
       ? { ...row, turn_id: proof.turn_id } : row;
+    if (['started', 'unknown'].includes(claim.state) && proof?.verified === true && proof.state === 'running' &&
+        mapped.turn_id && ['task_id', 'session_id', 'turn_id', 'claim_id'].every(key => mapped[key] === proof[key])) {
+      if (claim.state === 'started') {
+        this.store.save(table, row.id, { ...mapped, state: 'running' });
+        return;
+      }
+      this.#stage(table, { ...mapped, state: 'running', credential_pending: true }, 'reconcile',
+        { ...this.#turn(mapped), state: 'running', verified: true, server_epoch: this.serverEpoch });
+      await this.#flush();
+      return;
+    }
     if (proof?.verified === true && this.queue.matches(mapped, proof)) {
       if (!row.turn_id && claim.state !== 'unknown') {
         this.#stage(table, { ...row, state: 'unknown' }, 'unknown', this.#turn(row));
