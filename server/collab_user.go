@@ -1,7 +1,9 @@
 package server
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"regexp"
 	"slices"
@@ -224,19 +226,30 @@ func (c *collabCall) redactUserResponse(result Object) error {
 				return "[redacted]"
 			}
 			parts := strings.Split(candidate, "/")
-			const maxBearerSegments = 8
+			type span struct{ start, end int }
+			var matches []span
+			// Extend each prefix hash in place. Only retain registered matches.
+			for start, part := range parts[:len(parts)-1] {
+				h := sha256.New()
+				_, _ = h.Write([]byte(part))
+				for end := start + 1; end < len(parts); end++ {
+					_, _ = h.Write([]byte{'/'})
+					_, _ = h.Write([]byte(parts[end]))
+					var sum [sha256.Size]byte
+					if c.s.config.collab[hex.EncodeToString(h.Sum(sum[:0]))] != nil {
+						matches = append(matches, span{start, end + 1})
+					}
+				}
+			}
+			slices.SortStableFunc(matches, func(a, b span) int { return (b.end - b.start) - (a.end - a.start) })
 			matched := make([]bool, len(parts))
-			// Match longer spans before shorter overlapping credentials.
-			for width := min(maxBearerSegments, len(parts)); width >= 2; width-- {
-				for start := 0; start+width <= len(parts); start++ {
-					end := start + width
-					if slices.Contains(matched[start:end], true) || !known(strings.Join(parts[start:end], "/")) {
-						continue
-					}
-					parts[start] = "[redacted]"
-					for i := start; i < end; i++ {
-						matched[i] = true
-					}
+			for _, match := range matches {
+				if slices.Contains(matched[match.start:match.end], true) {
+					continue
+				}
+				parts[match.start] = "[redacted]"
+				for i := match.start; i < match.end; i++ {
+					matched[i] = true
 				}
 			}
 			out := parts[:0]

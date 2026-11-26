@@ -89,7 +89,7 @@ func (c *collabCall) authenticate() error {
 		}
 	}
 	if has(c.auth, "expires_at") && num(c.auth, "expires_at") <= c.now ||
-		str(c.auth, "task_id") != "" && str(c.auth, "server_epoch") != c.s.serverEpoch {
+		str(c.auth, "role") == "worker" && str(c.auth, "server_epoch") != c.s.serverEpoch {
 		return forbidden
 	}
 	if str(c.auth, "role") == "router" {
@@ -298,7 +298,7 @@ func (c *collabCall) deliverToken(out Object) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	if num(record, "expires_at") <= c.now || str(record, "task_id") != "" && str(record, "server_epoch") != c.s.serverEpoch {
+	if num(record, "expires_at") <= c.now || str(record, "role") == "worker" && str(record, "server_epoch") != c.s.serverEpoch {
 		return nil, forbidden
 	}
 	if str(record, "role") == "router" {
@@ -322,6 +322,9 @@ func (c *collabCall) issue() (Object, error) {
 	daemon, owner := str(c.auth, "daemon_id"), str(c.auth, "owner_id")
 	auth := Object{"role": role, "daemon_id": daemon, "owner_id": owner, "space_id": space,
 		"grant_id": collabDigest([]byte(c.secret)), "controller": c.auth["subject"], "expires_at": c.now + collabTTL.Milliseconds()}
+	if role == "worker" {
+		auth["server_epoch"] = c.s.serverEpoch
+	}
 	switch {
 	case role == "worker" && space == "":
 		if !id(session) || !id(b["create_request"]) || !collabScope(b["scope"]) {
@@ -346,7 +349,7 @@ func (c *collabCall) issue() (Object, error) {
 		}
 		auth["scope"] = s["scope"]
 		if role == "worker" {
-			if !id(session) || !within(str(b, "cwd"), obj(s, "scope")) || !hash(b["attach_proof_hash"]) {
+			if !id(session) || !within(str(b, "cwd"), obj(s, "scope")) || (!hash(b["attach_proof_hash"]) && (str(b, "task_id") == "" || has(b, "attach_proof_hash"))) {
 				return nil, forbidden
 			}
 			auth["subject"] = collabWorkerSubject(daemon, owner, session, space)
@@ -366,7 +369,24 @@ func (c *collabCall) issue() (Object, error) {
 				if !c.controlsClaim(claim) {
 					return nil, forbidden
 				}
-				auth["task_id"], auth["claim_id"], auth["scope"], auth["server_epoch"] = tid, b["claim_id"], task["scope"], c.s.serverEpoch
+				// A daemon recovering a durable result can reuse the prior proof hash
+				// for this exact task binding after the native Worker has exited.
+				if !has(b, "attach_proof_hash") {
+					var proof string
+					err := c.tx.QueryRow(`SELECT json_extract(data,'$.attach_proof_hash') FROM collab_token
+						WHERE json_extract(data,'$.task_id')=? AND json_extract(data,'$.claim_id')=?
+						AND json_extract(data,'$.grant_id')=? AND json_extract(data,'$.cwd')=?
+						AND json_extract(data,'$.attach_proof_hash') IS NOT NULL LIMIT 1`,
+						tid, b["claim_id"], auth["grant_id"], auth["cwd"]).Scan(&proof)
+					if err == sql.ErrNoRows {
+						return nil, forbidden
+					}
+					if err != nil {
+						return nil, err
+					}
+					auth["attach_proof_hash"] = proof
+				}
+				auth["task_id"], auth["claim_id"], auth["scope"] = tid, b["claim_id"], task["scope"]
 			}
 		} else {
 			auth["subject"], auth["claim_id"] = space, b["claim_id"]
@@ -397,6 +417,9 @@ func (c *collabCall) issue() (Object, error) {
 				(role != "worker" || (str(auth, "task_id") != "") == strings.Contains(route.path, ":task")) {
 			commands = append(commands, route.path)
 		}
+	}
+	if role == "worker" && str(auth, "task_id") != "" && !has(b, "attach_proof_hash") {
+		commands = []string{"spaces/:space/tasks/:task/reports"}
 	}
 	auth["commands"] = commands
 	nonce := randomCollabID()

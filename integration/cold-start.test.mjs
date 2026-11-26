@@ -94,7 +94,8 @@ function client(port) {
   return async (route, token, status, fields) => {
     const response = await fetch('http://127.0.0.1:' + port + '/v1/collab' + route, {
       method: fields ? 'POST' : 'GET',
-      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json',
+        ...(fields && { Origin: 'http://127.0.0.1:' + port }) },
       body: fields ? JSON.stringify({ ...fields, request_id: fields.request_id ?? randomUUID() }) : undefined,
       signal: AbortSignal.timeout(1800),
     });

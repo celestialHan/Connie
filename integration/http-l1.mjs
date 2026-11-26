@@ -75,7 +75,7 @@ async function harness() {
     async function http(path, token, method = 'GET', body) {
       const response = await fetch(origin + path, {
         method, signal: AbortSignal.any([interrupted.signal, AbortSignal.timeout(8000)]),
-        headers: { ...(token && { Authorization: 'Bearer ' + token }), ...(body && { 'Content-Type': 'application/json' }) },
+        headers: { ...(token && { Authorization: 'Bearer ' + token }), ...(body && { 'Content-Type': 'application/json', Origin: origin }) },
         body: body && JSON.stringify(body),
       });
       const text = await response.text();
@@ -204,7 +204,7 @@ async function harness() {
     assert.equal((await decide(approved, 'approve')).state, 'approved');
     await tick();
     await tick();
-    const getSpawn = item => expectHTTP(200, spacePath + '/spawns/' + item.spawn_id, workerToken);
+    const getSpawn = (item, token = workerToken) => expectHTTP(200, spacePath + '/spawns/' + item.spawn_id, token);
     assert.equal((await getSpawn(approved)).launch_state, 'started');
     assert.ok((await getSpawn(approved)).worker_id);
     assert.equal((await getSpawn(rejected)).launch_state, 'not_started');
@@ -266,7 +266,8 @@ async function harness() {
     const epoch = (await expectHTTP(200, workPath, control)).server_epoch;
     assert.notEqual(epoch, oldEpoch);
     const inFlightPath = spacePath + '/tasks/' + inFlightId;
-    const unknown = await expectHTTP(200, spacePath, workerToken);
+    await expectHTTP(403, spacePath, workerToken);
+    const unknown = await expectHTTP(200, spacePath, user);
     assert.equal(unknown.space.state, 'unknown');
     assert.equal(unknown.tasks.find(task => task.task_id === inFlightId).state, 'unknown');
     const oldWorker = await http(inFlightPath + '/reports', oldTaskToken, 'POST', {
@@ -284,7 +285,7 @@ async function harness() {
       assert.fail('background poll failed to converge');
     };
     await waitFor(async () => {
-      const view = await expectHTTP(200, spacePath, workerToken);
+      const view = await expectHTTP(200, spacePath, user);
       return view.space.state === 'running' && view.tasks.find(task => task.task_id === inFlightId).state === 'running' &&
         (await injectedRouter()).CONNIE_ROUTER_TOKEN !== newRouterEnv.CONNIE_ROUTER_TOKEN &&
         (await taskEnv()).CONNIE_WORKER_TOKEN !== oldTaskToken;
@@ -293,8 +294,8 @@ async function harness() {
     assert.equal(recovered.pid, running.pid);
     assert.deepEqual(recovered.turn, running.turn);
     assert.deepEqual(await actionLog(), beforeRestart);
-    assert.equal((await getSpawn(pending)).state, 'pending');
-    assert.equal((await getSpawn(rejected)).state, 'rejected');
+    assert.equal((await getSpawn(pending, user)).state, 'pending');
+    assert.equal((await getSpawn(rejected, user)).state, 'rejected');
     const recoveredTaskToken = (await taskEnv()).CONNIE_WORKER_TOKEN;
     const revivedRouterToken = (await injectedRouter()).CONNIE_ROUTER_TOKEN;
     await expectHTTP(200, spacePath + '/workers', revivedRouterToken);

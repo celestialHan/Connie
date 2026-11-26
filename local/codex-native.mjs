@@ -34,6 +34,16 @@ export function startChild(path, args, options) {
   return { child, closed, stop };
 }
 
+export async function steerNative(rpc, threadId, turnId, text) {
+  let reply;
+  try { reply = await rpc.request('turn/steer', { threadId, expectedTurnId: turnId, input: textInput(text) }); }
+  catch (error) {
+    if (error.code === 'rpc_rejected') error.code = 'HOST_REJECTED';
+    throw error;
+  }
+  if (reply?.turnId !== turnId) throw Error('steer_unconfirmed');
+}
+
 export async function openNative({ probe, home, cwd, env, frame, request, disconnected }) {
   if (!await safeCodexHome(home, env.HOME)) throw Error('unsafe_codex_home');
   assertCodexIdentity(probe);
@@ -77,10 +87,7 @@ export async function openNative({ probe, home, cwd, env, frame, request, discon
         if (!reply?.turn?.id) throw Error('turn_unconfirmed');
         return reply.turn;
       },
-      async steer(threadId, turnId, text) {
-        const reply = await rpc.request('turn/steer', { threadId, expectedTurnId: turnId, input: textInput(text) });
-        if (reply?.turnId !== turnId) throw Error('steer_unconfirmed');
-      },
+      steer: (threadId, turnId, text) => steerNative(rpc, threadId, turnId, text),
       interrupt: (threadId, turnId) => rpc.request('turn/interrupt', { threadId, turnId }),
       get closed() { return rpc.closed; },
       close,

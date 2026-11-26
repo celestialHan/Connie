@@ -863,8 +863,11 @@
             "role",
             "space_id",
             "session_id",
-            "cwd",
-            "attach_proof_hash"
+            "cwd"
+          ],
+          "anyOf": [
+            { "required": ["attach_proof_hash"] },
+            { "required": ["task_id", "claim_id"] }
           ],
           "additionalProperties": false
         },

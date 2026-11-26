@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import { receiveDaemonReply } from '../integration/http-l1-daemon.mjs';
 import { mkdtemp, mkdir, readdir, rm, symlink } from 'node:fs/promises';
@@ -8,7 +8,10 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { CollabDaemon } from './collab-daemon.mjs';
 import { userControlHandler, hash } from './daemon-control.mjs';
-import { HttpError } from './http.mjs';
+import { RealHost } from './real-codex-host.mjs';
+import { steerNative } from './codex-native.mjs';
+import { AppServerTransport } from './app-server-transport.mjs';
+import { HttpError, Transport } from './http.mjs';
 
 async function fixture(t, checkpoint, overrides = {}) {
   const root = await mkdtemp(join(tmpdir(), 'connie-collab-l1-'));
@@ -703,7 +706,7 @@ test('steer unsupported or rejected is reported durably and ambiguous delivery i
   assert.equal(h.receipts.at(-1).receipt_id, 'recovered-receipt');
 });
 
-test('Daemon drains paginated work and chunked details once, with Router messages and Worker replies routed by session', async t => {
+test('Daemon delivers each work page before fetching the next and replays a failed scan without duplicates', async t => {
   const h = await fixture(t);
   await h.attach();
   h.notice('wake', 'router-claim');
@@ -727,6 +730,8 @@ test('Daemon drains paginated work and chunked details once, with Router message
     if (cursor.get('after') === '14') return { ...page, next_cursor: 14 };
     const next = cursor.get('cursor');
     if (next === '2' && interruptScan) {
+      assert.deepEqual(deliveries.map(([, id]) => id), ['record-0', 'record-1']);
+      assert.deepEqual(h.receipts.map(receipt => receipt.work_id), ['record-0', 'record-1']);
       interruptScan = false;
       throw new HttpError(503, 'unavailable');
     }
@@ -746,8 +751,8 @@ test('Daemon drains paginated work and chunked details once, with Router message
   });
   await assert.rejects(h.daemon.cycle(), { status: 503 });
   assert.equal(h.daemon.store.get('CollabOutbox', 'cursor').cursor, 1);
-  assert.equal(h.daemon.store.get('CollabInbox', records[0].work_id).delivery_state, 'queued');
-  assert.equal(deliveries.length, 0);
+  assert.equal(h.daemon.store.get('CollabInbox', records[0].work_id).delivery_state, 'delivered');
+  assert.equal(deliveries.length, 2);
   await h.daemon.cycle();
   await h.daemon.cycle();
   assert.deepEqual(deliveries, records.map((item, i) => [i === 12 ? 'terminal' : 'router-session', item.work_id, item.text.length]));
@@ -772,4 +777,74 @@ test('managed shutdown requires the local user verifier and does not depend on S
   assert.equal(f.calls.length, before);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(stopped, 1);
+});
+
+test('Real Host restores a pending native result from SQLite and marks it accepted after reporting', async t => {
+  const f = await fixture(t);
+  await f.attach();
+  f.task();
+  await f.daemon.cycle();
+  const row = f.daemon.store.get('CollabQueue', 'task');
+  const session = { id: row.session_id, thread: 'native-thread', instance: 'native-host', native: { pid: 999 } };
+  const turn = { session, id: row.turn_id, task: { task_id: row.task_id, claim_id: row.claim_id },
+    terminal: 'succeeded', summary: 'Durable Worker result' };
+  session.active = turn;
+  const oldHost = new RealHost({ store: f.daemon.store });
+  oldHost.finish(session, turn);
+  assert.equal(oldHost.read('task:' + row.claim_id).report_state, 'pending');
+
+  await f.reopen();
+  const restartHost = () => new RealHost({ origin: 'https://example.test', workerHome: f.home });
+  const host = restartHost();
+  const reports = [];
+  t.mock.method(Transport.prototype, 'json', async function (method, path, body) {
+    assert.equal(method, 'POST');
+    assert.equal(path, '/v1/collab/spaces/space/tasks/task/reports');
+    assert.equal(this.token, 'worker:task');
+    reports.push(body);
+    if (reports.length === 1) throw new HttpError(503, 'unavailable');
+    return { last_seq: 1 };
+  });
+  host.restorePendingResults(f.daemon.store, row => f.daemon.recoverResultCredential(row));
+  await host.pump();
+  assert.equal(host.read('task:' + row.claim_id).report_state, 'pending');
+
+  await f.reopen();
+  const retry = restartHost();
+  retry.restorePendingResults(f.daemon.store, row => f.daemon.recoverResultCredential(row));
+  await retry.pump();
+  await retry.pump();
+  assert.equal(reports.length, 2);
+  assert.deepEqual(reports[1], reports[0]);
+  assert.equal(reports[1].summary, turn.summary);
+  assert.equal(reports[1].evidence.turn_id, row.turn_id);
+  assert.equal(retry.read('task:' + row.claim_id).report_state, 'accepted');
+});
+
+test('App-server steer rejection persists a failed receipt and reports host_rejected', async t => {
+  const f = await fixture(t);
+  const readable = new PassThrough();
+  const writable = new PassThrough();
+  const rpc = new AppServerTransport({ readable, writable });
+  t.after(() => rpc.close());
+  writable.on('data', data => {
+    const { id, method, params } = JSON.parse(data);
+    assert.equal(method, 'turn/steer');
+    assert.equal(params.expectedTurnId, 'turn:task');
+    readable.write(JSON.stringify({ id, error: { code: -32000, message: 'rejected' } }) + '\n');
+  });
+  const native = { steer: (...args) => steerNative(rpc, ...args) };
+  const host = new RealHost({ store: f.daemon.store });
+  // Use the production transport and native steer mapping through the Daemon receipt path.
+  f.bridge.steer = (...args) => host.steer(...args);
+  await f.attach();
+  f.task();
+  await f.daemon.cycle();
+  const row = f.daemon.store.get('CollabQueue', 'task');
+  host.sessions.set(row.session_id, { role: 'worker', native, thread: 'thread', active: { id: row.turn_id } });
+  f.notice('steer', 'steer-rejected', { task_id: 'task', instruction: 'Adjust', delivery_state: 'queued' });
+  await f.daemon.cycle();
+  assert.equal(host.reconcileInput(row.session_id, 'steer-rejected', row.turn_id)?.state, 'failed');
+  assert.deepEqual(f.receipts.map(({ work_id, delivery_state, delivery_reason }) =>
+    [work_id, delivery_state, delivery_reason]), [['steer-rejected', 'failed', 'host_rejected']]);
 });

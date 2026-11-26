@@ -83,12 +83,24 @@ func (c *collabCall) work() (Object, error) {
 	budget := collabPageBytes - 4096
 	more := false
 	if !pos.Claims {
-		rows, err := collabRows(c.tx, `SELECT json_object('cursor',e.cursor) FROM collab_event e
-		JOIN collab_space s ON s.id=e.space_id
-		WHERE e.cursor>? AND e.cursor<=? AND json_extract(e.data,'$.daemon_id')=? AND json_extract(s.data,'$.owner_id')=? AND (e.cursor>? OR
-		e.kind='spawn' OR (e.kind IN ('task','wake') AND COALESCE(json_extract(e.data,'$.notification_only'),0)=0 AND NOT EXISTS
-		(SELECT 1 FROM collab_claim c WHERE json_extract(c.data,'$.work_id')=json_extract(e.data,'$.work_id'))))
-		ORDER BY e.cursor LIMIT ?`, pos.Position, pos.Upper, c.auth["daemon_id"], c.auth["owner_id"], pos.After, limit+1)
+		rows, err := collabRows(c.tx, `WITH candidates AS (
+			SELECT cursor, space_id, data FROM collab_event
+			WHERE cursor>max(?,?) AND cursor<=? AND kind!='spawn'
+			UNION ALL
+			SELECT e.cursor, e.space_id, e.data FROM collab_event e
+			WHERE e.cursor>? AND e.cursor<=min(?,?) AND e.kind IN ('task','wake')
+			AND COALESCE(json_extract(e.data,'$.notification_only'),0)=0
+			AND NOT EXISTS (SELECT 1 FROM collab_claim c WHERE json_extract(c.data,'$.work_id')=json_extract(e.data,'$.work_id'))
+			UNION ALL
+			SELECT e.cursor, e.space_id, e.data FROM collab_spawn p
+			JOIN collab_event e ON e.stream='notice:'||json_extract(p.data,'$.work_id') AND e.seq=1
+			WHERE json_extract(p.data,'$.state')='approved' AND json_extract(p.data,'$.launch_state')='not_started'
+			AND json_extract(p.data,'$.expires_at')>? AND e.cursor>? AND e.cursor<=?
+		)
+		SELECT json_object('cursor',e.cursor) FROM candidates e JOIN collab_space s ON s.id=e.space_id
+		WHERE json_extract(e.data,'$.daemon_id')=? AND json_extract(s.data,'$.owner_id')=?
+		ORDER BY e.cursor LIMIT ?`, pos.Position, pos.After, pos.Upper, pos.Position, pos.Upper, pos.After,
+			c.now, pos.Position, pos.Upper, c.auth["daemon_id"], c.auth["owner_id"], limit+1)
 		if err != nil {
 			return nil, err
 		}

@@ -101,7 +101,12 @@ async function probeRuntime(result, options, safe) {
   const parsed = version.ok && parseCodexVersion(version.output.split(/\r?\n/).find(line => /^codex(?:-cli)?\s/i.test(line.trim())) ?? version.output);
   if (!parsed) return { ...result, state: 'incompatible', reason: version.timedOut ? 'version_timeout' : 'version_unknown' };
   Object.assign(result, { version: parsed.version, version_raw: parsed.raw, prerelease: parsed.prerelease,
-    build: parsed.build, probe_level: 'help_only' });
+    build: parsed.build });
+  if (parsed.major === 0 && (parsed.minor < 165 ||
+      parsed.minor === 165 && parsed.patch === 0 && parsed.prerelease)) {
+    return { ...result, state: 'incompatible', reason: 'version_below_minimum' };
+  }
+  result.probe_level = 'help_only';
   const [app, run, resume, login] = await Promise.all([
     ['app-server', '--help'], ['exec', '--help'], ['exec', 'resume', '--help'], ['login', '--help'],
   ].map(args => codexCommand(path, args, options)));

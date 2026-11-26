@@ -383,9 +383,9 @@ Phase 2A adds independent result and stop evidence, Server-only restart reconcil
 
 ### 真实宿主与演示模式 / Real and demo hosts
 
-`connie up` 默认使用 `real`。Router 默认用 app-server，也可显式选 `--router-backend exec`。Codex 缺失、能力不匹配、隔离配置未登录或终端不可用时，工作台仍可启动并报告降级。用 `connie doctor --json` 查看两个配置的探测结果。PATH 上的 Codex 可通过绝对路径 `CONNIE_CODEX_BIN` 覆盖。用单独的 `CONNIE_HOME` 和 `connie up --mock` 启动模拟实例，CLI 与工作台均标记 Mock。
+`connie up` 默认使用 `real`。Router 默认用 app-server，也可显式选 `--router-backend exec`。Codex 缺失、能力不匹配、隔离配置未登录或终端不可用时，工作台仍可启动并报告降级。最低候选版本为 `0.165.0`，运行能力仍须通过探测。用 `connie doctor --json` 查看两个隔离配置的探测结果，任一配置登录失败时会报告降级。PATH 上的 Codex 可通过绝对路径 `CONNIE_CODEX_BIN` 覆盖。用单独的 `CONNIE_HOME` 和 `connie up --mock` 启动模拟实例，CLI 与工作台均标记 Mock。
 
-`connie up` defaults to the real host. The Router uses app-server by default and accepts the explicit `--router-backend exec` option. The workbench remains available in degraded mode if the CLI, isolated sign-ins, capabilities, or a supported terminal are unavailable. `connie doctor --json` reports both profiles. Set `CONNIE_CODEX_BIN` to an absolute executable path to override PATH. Run `connie up --mock` with a separate `CONNIE_HOME` for a labeled demo instance.
+`connie up` defaults to the real host. The Router uses app-server by default and accepts the explicit `--router-backend exec` option. The workbench remains available in degraded mode if the CLI, isolated sign-ins, capabilities, or a supported terminal are unavailable. The minimum candidate version is `0.165.0`, subject to capability checks. `connie doctor --json` reports both profiles and degrades when either isolated sign-in fails. Set `CONNIE_CODEX_BIN` to an absolute executable path to override PATH. Run `connie up --mock` with a separate `CONNIE_HOME` for a labeled demo instance.
 
 在首次启动创建私有目录后，分别登录两个隔离的配置。完整启用需要重启 Connie。
 

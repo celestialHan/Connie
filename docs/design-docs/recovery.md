@@ -46,3 +46,5 @@ Daemon 先对账，再处理新的显式唤醒。结果不明时保存 `unknown`
 Outbox 按 claim 保持序号顺序。暂时错误分开退避，确定冲突与结构错误保留原条目并隔离，其他 claim 和空间继续。已经发给宿主但没有收到可信回执的输入保留为 `unknown`，后续使用宿主查询核对。
 
 受管启动优先使用已认证的管理控制通道停止实例。[本机冷启动](cold-start.md)描述 Darwin 数值 PID 降级边界。业务恢复以 `CollabHost` 中已保存的会话和终态为证据。Daemon 活着时可核对同一原生进程并刷新凭据。Daemon 崩溃且缺少精确证据时保留 `unknown`。已确认停止的 Router 可按同一原生线程显式续接。
+
+真实 Worker 原生终态和待补报摘要先落盘到 `CollabHost`。Daemon 重启从 SQLite 恢复待补报记录，核对本地 task、claim、session 与 turn，重签任务报告凭据，以原请求 ID 补报。收到 ACK 后才推进为 `accepted`。

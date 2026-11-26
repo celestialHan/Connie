@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { Server } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -194,4 +195,40 @@ test('stop uses the management channel before any Darwin-style PID fallback', as
   await stopOwnedProcess('daemon', { ...base, requestShutdown: async () => false,
     signalOwned: signal => { sent.push(signal); owned = false; } });
   assert.deepEqual(sent, ['SIGTERM']);
+});
+
+test('stopped doctor degrades when the isolated Worker login fails while Router is signed in', async t => {
+  try { statSync(join(dev, 'bin', 'connie-server')); }
+  catch { return t.skip('build bin/connie-server for management CLI checks'); }
+  const { env, root } = fixture(t);
+  const binary = join(root, 'codex');
+  env.CONNIE_CODEX_BIN = binary;
+  directory(env.CONNIE_HOME, true);
+  for (const name of ['router-home', 'worker-home']) directory(join(env.CONNIE_HOME, name), true);
+  writeFileSync(binary, `#!/bin/sh
+case "$*" in
+  '--version') echo 'codex-cli 0.171.0' ;;
+  'app-server --help') echo --listen ;;
+  'login --help') echo status ;;
+  'login status')
+    case "$CODEX_HOME" in
+      */router-home) echo 'Logged in' ;;
+      *) echo 'Not logged in'; exit 1 ;;
+    esac ;;
+esac
+`, { mode: 0o700 });
+
+  // The state decision is independent of the actual loopback bind.
+  t.mock.method(Server.prototype, 'listen', function (_port, host, ready) {
+    assert.equal(host, '127.0.0.1');
+    ready();
+    return this;
+  });
+  t.mock.method(Server.prototype, 'close', function (closed) { closed(); return this; });
+  const { code, result } = await run(env, 'doctor');
+  assert.equal(code, 0, JSON.stringify(result.errors));
+  assert.equal(result.codex.login, 'logged_in');
+  assert.equal(result.worker_codex.login, 'not_logged_in');
+  assert.equal(result.state, 'degraded');
+  assert.ok(result.warnings.some(warning => warning.includes('Codex Worker: isolated_home_not_logged_in')));
 });

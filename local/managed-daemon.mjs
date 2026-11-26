@@ -30,7 +30,7 @@ try {
   });
   const host = assembly.host;
   if (host) {
-    host.store = daemon.store;
+    host.restorePendingResults(daemon.store, row => daemon.recoverResultCredential(row));
     host.bootstrap = async (session, goal) => {
       const binding = await daemon.bootstrapWorker(session, goal);
       session.send('Space ' + binding.space_id + ' · Worker ' + binding.worker_id + '. Use delegate to accept tasks.');

@@ -27,7 +27,7 @@ function verifyReceipt(session_id, work_id, turn_id) {
   return { session_id, work_id, input_id: work_id, turn_id, verified: true, state: 'delivered', receipt_id: randomUUID() };
 }
 
-class RealHost {
+export class RealHost {
   sessions = new Map();
   claims = new Map();
   launches = new Map();
@@ -37,6 +37,20 @@ class RealHost {
   closing = false;
 
   constructor(options) { Object.assign(this, options); }
+  restorePendingResults(store, refresh) {
+    this.store = store;
+    for (const record of store.pendingHostResults()) {
+      const { task_id, claim_id, session_id, turn_id, state, verified, summary } = record;
+      const queue = store.get('CollabQueue', task_id);
+      if (!verified || queue?.claim_id !== claim_id || queue.session_id !== session_id ||
+          (queue.turn_id && queue.turn_id !== turn_id)) continue;
+      const session = { origin: this.origin, roleHome: this.workerHome, space: queue.space_id };
+      const turn = { session, summary, task: { refresh: () => refresh(queue) } };
+      const result = { task_id, claim_id, session_id, turn_id, state, verified };
+      this.pendingResults.set(claim_id, { turn, result, record, attempts: 0 });
+    }
+  }
+
   read(key) { return this.store.get('CollabHost', key); }
   save(key, data) { this.store.save('CollabHost', key, data); }
 
@@ -347,7 +361,13 @@ class RealHost {
     const record = this.read('delivery:' + work);
     if (record) return this.reconcileInput(id, work, turn);
     this.save('delivery:' + work, { session_id: id, work_id: work, state: 'dispatching' });
-    await session.native.steer(session.thread, turn, text);
+    try { await session.native.steer(session.thread, turn, text); }
+    catch (error) {
+      if (error.code === 'HOST_REJECTED') {
+        this.save('delivery:' + work, { session_id: id, work_id: work, turn_id: turn, verified: true, state: 'failed' });
+      }
+      throw error;
+    }
     const receipt = verifyReceipt(id, work, turn);
     this.save('delivery:' + work, receipt);
     return receipt;
@@ -371,7 +391,12 @@ class RealHost {
     const turn = await this.turn(s, JSON.stringify({ task_id: task.task_id, instruction: task.instruction, scope: task.scope }), {
       task_id: task.task_id, claim_id: task.claim_id, scope: task.scope, refresh: task.refresh,
     });
-    return evidence(turn);
+    const binding = evidence(turn);
+    if (!turn.closed) {
+      this.save('task:' + task.claim_id, { ...binding, state: 'running',
+        native_thread_id: s.thread, host_instance_id: s.instance, host_pid: s.native.pid });
+    }
+    return binding;
   }
 
   async interrupt(binding) {

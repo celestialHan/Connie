@@ -70,7 +70,7 @@
 | 用户态读取和提交 | 真空结果、403、未接通与网络失败分别显示。请求省略观察 cookie，状态和错误没有凭证或审批票据。 | **L1 离线验证**，[workbench.test.mjs](../../../web/workbench.test.mjs)、[collab_test.go](../../../server/collab_test.go) |
 | `/v1/collab/workbench` 的全部 GET/POST | Router、Worker、Daemon 返回 403。访问他人资源返回 403，本人集合无记录时返回空列表。拒绝请求无任务、事件、幂等或审批变化，原角色接口保持可用。 | **L1 离线验证**，`TestCollabL1WorkbenchRoleIsolation`、`TestCollabL1WorkbenchUserRoutes` |
 | 用户读取携带凭证的目标、指令、提问、结果摘要或审批理由 | Bearer 形态及已知凭证替换为 `[redacted]`，保留公开标识、摘要、审批和启动状态。 | **L1 离线验证**，`TestCollabL1UserProjectionRedactsCredentials` |
-| 回环工作台免头访问及 POST Origin | 实际绑定地址和回环 Host 满足条件时使用本机用户。显式错误凭证、通配监听免头、观察 cookie 和跨站 Origin 返回 403。同源 JSON POST 继续校验审批绑定和幂等。 | `TestCollabL1LoopbackWorkbench` |
+| 回环工作台免头访问及 POST Origin | 实际绑定地址和回环 Host 满足条件时使用本机用户。显式错误凭证、通配监听免头、观察 cookie、缺失 Origin、跨站 Origin 和跨站 Fetch Metadata 返回 403。同源 JSON POST 继续校验审批绑定和幂等。 | `TestCollabL1LoopbackWorkbench` |
 | 用户明确批准或拒绝 | 保留原绑定与请求 ID。410 为过期，409 需核对，超时为结果未知。批准结果与启动证据分别显示，票据过期优先显示「已过期」。 | **L1 离线验证**，[workbench.test.mjs](../../../web/workbench.test.mjs) |
 | GET 两个同源入口及允许资源 | 返回各自原文件、统一安全头。额外路径传递给后续处理器，观察资源兼容。 | **L1 离线验证**，[assets_test.go](../../../web/assets_test.go) |
 
@@ -97,3 +97,12 @@
 | 真实宿主 L2 | 两份隔离配置登录，终端在线，用户明确批准 Worker | 真实线程与回合证据、Worker 停止与结果、消息回执及关联回复均可核对。 |
 
 入口见[宿主验收](../README.md#阶段-2b-宿主验收)。
+
+## 阶段 2B 终验回归
+
+- `TestCollabRecoveredResultReissuesReportOnlyCredentialAfterRestart` 和本地 Real Host SQLite 恢复用例覆盖晚到摘要与补报确认。
+- `TestCollabRestartRecoversRunningClaimsWithNewEpoch` 覆盖普通 Worker 旧会话凭据失效、重签和在途对账。
+- 本地 JSON-RPC 拒绝用例覆盖 `failed/host_rejected`。分页中断用例在下一页失败时核对首批回执、水位和重扫去重。
+- `TestCollabWorkWatermarkSkipsConsumedSpawnAndKeepsLateApproval` 覆盖跨过旧水位仍可重试的审批和已消费 spawn 的过滤。`TestCollabWorkbenchRedactsRegisteredLongSubpath` 覆盖 11 段凭证。
+- 能力探测覆盖 `0.165.0` 下限和较新预发布版。停止态 doctor 用例覆盖仅 Router 登录时报告 Worker 降级。
+- 真实 L2 的 `server-only-restart` 分支核对代次、宿主和启动次数，实机结果待独立验收。

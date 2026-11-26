@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS collab_task(id TEXT PRIMARY KEY NOT NULL, data TEXT N
 CREATE TABLE IF NOT EXISTS collab_claim(id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS collab_claim_work ON collab_claim(json_extract(data,'$.work_id'));
 CREATE TABLE IF NOT EXISTS collab_spawn(id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS collab_spawn_ready ON collab_spawn(json_extract(data,'$.expires_at'))
+ WHERE json_extract(data,'$.state')='approved' AND json_extract(data,'$.launch_state')='not_started';
 CREATE TABLE IF NOT EXISTS collab_token(id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS collab_request(
  subject TEXT NOT NULL, operation TEXT NOT NULL, request_id TEXT NOT NULL,

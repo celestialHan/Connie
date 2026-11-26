@@ -411,6 +411,13 @@ class Instance {
       this.result.warnings.push('Codex Router: ' + this.result.codex.reason +
         '. Install Codex and sign in with CODEX_HOME set to ' + this['router-home'] + '.');
     }
+    if (this.result.worker_codex) {
+      this.result.checks.push({ name: 'worker_login', state: this.result.worker_codex.login });
+      if (this.result.host_mode !== 'mock' && this.result.worker_codex.reason) {
+        this.result.warnings.push('Codex Worker: ' + this.result.worker_codex.reason +
+          '. Install Codex and sign in with CODEX_HOME set to ' + join(this.home, 'worker-home') + '.');
+      }
+    }
     if (this.result.codex && !this.result.codex.reason && !this.result.codex.capabilities.app_server && !this.result.codex.capabilities.exec_resume) {
       this.result.warnings.push('Codex does not advertise a compatible Router backend.');
     }
@@ -662,6 +669,31 @@ function hostState(result) {
   else if (result.host?.state !== 'ready') result.warnings.push('Real Codex host: ' + (result.host?.reason ?? 'unverified') +
     '. Check connie doctor and the isolated router-home and worker-home sign-ins.');
   result.state = result.warnings.length ? 'degraded' : 'ready';
+}
+
+// The L2 harness provides the manifest of the instance it started.
+export async function restartServerForL2(env, expected, signal) {
+  if (env.CONNIE_L2_SMOKE !== '1' || !env.CONNIE_HOME) fail(2, 'L2 requires an explicit isolated home.');
+  const instance = new Instance(env, {});
+  instance.homeDirectories(false);
+  const release = await instance.lock();
+  try {
+    instance.load();
+    const current = instance.manifest;
+    if (current?.host_mode !== 'real' || ['server', 'daemon'].some(name =>
+      !owned(current[name]) || current[name].generation !== expected?.[name]?.generation)) {
+      fail(4, 'The L2 instance no longer matches the processes started by the harness.');
+    }
+    instance.mode = current.host_mode;
+    instance.configIdentity(false);
+    if (!await instance.health() || !await instance.daemonReady()) fail(5, 'The L2 instance is unhealthy.');
+    await instance.terminate('server');
+    await instance.start('server');
+    if (!await waitFor(() => instance.health(), 8500, signal) || !owned(current.daemon)) {
+      fail(5, 'Server-only restart did not preserve the L2 Daemon.');
+    }
+    return { server: current.server.pid, daemon: current.daemon.pid };
+  } finally { await release(); }
 }
 
 export async function manage(command, args, env, options = {}) {

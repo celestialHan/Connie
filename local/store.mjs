@@ -215,6 +215,8 @@ export class CollabStore {
       }
       this.db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS CollabExclusiveSession ON CollabWorker(
         json_extract(record,'$.session_id')) WHERE json_extract(record,'$.state') != 'detached'`);
+      this.hostResults = this.db.prepare(`SELECT record FROM CollabHost
+        WHERE json_extract(record,'$.report_state') = 'pending'`);
       this.pendingWork = this.db.prepare(`SELECT rowid AS position, record FROM CollabInbox WHERE rowid>?
         AND COALESCE(json_extract(record,'$.delivery_state'),'queued') IN ('queued','dispatching','unknown')
         ORDER BY rowid LIMIT 32`);
@@ -257,6 +259,10 @@ export class CollabStore {
       try { this.db.exec('ROLLBACK'); } catch { /* Preserve the write failure. */ }
       throw error;
     }
+  }
+
+  *pendingHostResults() {
+    for (const row of this.hostResults.iterate()) yield JSON.parse(row.record);
   }
 
   *pendingCollabWork() {

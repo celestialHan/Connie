@@ -25,7 +25,7 @@ test('probe detects explicit CLI capabilities and isolates the login probe', asy
   const env = { PATH: root + ':/usr/bin:/bin', HOME: join(root, 'user-home') };
   const binary = join(root, 'codex');
   assert.equal((await probeCodex({ env, home })).reason, 'codex_missing');
-  for (const version of ['0.165.0', '0.171.0-alpha.13.2', '0.171.0']) {
+  for (const version of ['0.164.9', '0.165.0-alpha.1', '0.165.0', '0.171.0-alpha.13.2', '0.171.0']) {
     await writeFile(binary, `#!/bin/sh
 case "$*" in
   '--version') printf 'codex-cli %s\\n' '${version}' ;;
@@ -41,6 +41,12 @@ esac
     const result = await probeCodex({ env, home });
     assert.equal(result.path, binary);
     assert.equal(result.version, version);
+    if (['0.164.9', '0.165.0-alpha.1'].includes(version)) {
+      assert.equal(result.state, 'incompatible');
+      assert.equal(result.reason, 'version_below_minimum');
+      assert.deepEqual(result.capabilities, {});
+      continue;
+    }
     assert.equal(result.state, 'unauthenticated');
     assert.equal(result.login, 'not_logged_in');
     assert.deepEqual(result.capabilities, { app_server: true, exec_json: true, exec_resume: true, login_status: true, exec_isolation: false });
@@ -51,6 +57,6 @@ esac
   assert.equal(unsafe.login, 'unverified');
   await writeFile(binary, '#!/bin/sh\nprintf "unexpected output\\n"\n');
   assert.equal((await probeCodex({ env, home })).reason, 'version_unknown');
-  await writeFile(binary, '#!/bin/sh\n[ "$1" != "--version" ] || printf "codex-cli 0.1.0\\n"\n');
+  await writeFile(binary, '#!/bin/sh\n[ "$1" != "--version" ] || printf "codex-cli 0.165.0\\n"\n');
   assert.equal((await probeCodex({ env, home })).reason, 'backend_unavailable');
 });

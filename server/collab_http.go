@@ -137,9 +137,13 @@ func loopbackWorkbenchHost(authority string) bool {
 }
 
 func workbenchOriginAllowed(r *http.Request) bool {
-	origins, present := r.Header["Origin"]
-	if !present {
-		return true
+	origins := r.Header.Values("Origin")
+	for _, site := range r.Header.Values("Sec-Fetch-Site") {
+		for _, value := range strings.Split(site, ",") {
+			if strings.EqualFold(strings.TrimSpace(value), "cross-site") {
+				return false
+			}
+		}
 	}
 	scheme := "http"
 	if r.TLS != nil {
