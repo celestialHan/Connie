@@ -362,9 +362,9 @@ scripts/build-release.sh linux/amd64 0.1.0-rc.1 ./tmp/releases
 scripts/install.sh ARCHIVE EXPECTED_SHA256
 ```
 
-安装器输出 `connie` 的路径。把其所在目录加入 `PATH` 后，可用以下管理命令。回环工作台打开后直接读取项目和审批。CLI 用户凭证保存在私有的 `CONNIE_HOME/user.json`。当前 box 未完成完整包的回环实跑。
+归档根目录的启动器是 `./connie`。安装器输出该启动器的安装路径。把其所在目录加入 `PATH` 后，可用以下管理命令。回环工作台打开后直接读取项目和审批。CLI 用户凭证保存在私有的 `CONNIE_HOME/user.json`。当前 box 未完成完整包的回环实跑。
 
-Add the printed command's directory to `PATH`, then use the management commands below. Use the user credential from the private `CONNIE_HOME/user.json` to authenticate to the workbench. The complete package still requires loopback acceptance on a suitable host.
+The archive launcher is `./connie` at the package root. Add the installed launcher's directory to `PATH` to use the commands below. The loopback workbench opens directly. The CLI loads its user credential from private `CONNIE_HOME/user.json`.
 
 ```sh
 connie up --no-open
@@ -376,6 +376,32 @@ connie stop
 
 [命令与状态目录 / Commands and state directories](docs/design-docs/cold-start.md) · [验收记录 / Acceptance record](docs/exec-plans/connie-cold-start-20261126.md)
 
-阶段 2A 的协作协议支持独立的摘要和停止证据、Server 单端重启对账、宿主消息回执及工作分页。跨进程验证使用 HTTP L1 的宿主替身。真实本地 Codex 宿主联调属于阶段 2B。见[协议](docs/design-docs/protocol.md#router-协作协议)和[宿主回调](docs/design-docs/router-local-collab.md#阶段-2b-宿主接入点)。
+阶段 2A 的协作协议支持独立的摘要和停止证据、Server 单端重启对账、宿主消息回执及工作分页。跨进程验证使用 HTTP L1 的宿主替身。阶段 2B 接入真实 Codex 宿主，实际模型闭环待宿主 L2。见[协议](docs/design-docs/protocol.md#router-协作协议)和[宿主回调](docs/design-docs/router-local-collab.md#阶段-2b-宿主接入点)。
 
-Phase 2A adds independent result and stop evidence, Server-only restart reconciliation, host delivery receipts, and paginated work. HTTP L1 uses test hosts. Phase 2B covers the real local Codex host.
+Phase 2A adds independent result and stop evidence, Server-only restart reconciliation, host delivery receipts, and paginated work. HTTP L1 uses test hosts. Phase 2B adds the real local Codex host. L2 model and desktop acceptance are pending.
+
+
+### 真实宿主与演示模式 / Real and demo hosts
+
+`connie up` 默认使用 `real`。Router 默认用 app-server，也可显式选 `--router-backend exec`。Codex 缺失、能力不匹配、隔离配置未登录或终端不可用时，工作台仍可启动并报告降级。用 `connie doctor --json` 查看两个配置的探测结果。PATH 上的 Codex 可通过绝对路径 `CONNIE_CODEX_BIN` 覆盖。用单独的 `CONNIE_HOME` 和 `connie up --mock` 启动模拟实例，CLI 与工作台均标记 Mock。
+
+`connie up` defaults to the real host. The Router uses app-server by default and accepts the explicit `--router-backend exec` option. The workbench remains available in degraded mode if the CLI, isolated sign-ins, capabilities, or a supported terminal are unavailable. `connie doctor --json` reports both profiles. Set `CONNIE_CODEX_BIN` to an absolute executable path to override PATH. Run `connie up --mock` with a separate `CONNIE_HOME` for a labeled demo instance.
+
+在首次启动创建私有目录后，分别登录两个隔离的配置。完整启用需要重启 Connie。
+
+After the first startup creates the private directories, sign in to each isolated profile and restart Connie.
+
+```sh
+export CONNIE_HOME="${CONNIE_HOME:-$HOME/.connie}"
+HOME="$CONNIE_HOME/router-home" CODEX_HOME="$CONNIE_HOME/router-home" codex login
+HOME="$CONNIE_HOME/worker-home" CODEX_HOME="$CONNIE_HOME/worker-home" codex login
+connie stop
+connie up --no-open
+connie session open --tool codex --cwd "$CONNIE_HOME/data/workspace"
+```
+
+在打开的 Worker 终端输入 `start 目标` 创建协作项目。终端以人工模式打开，`delegate` 接收派单，`takeover` 请求中断并在取得停止证据后交回输入权，`say 文本` 发起人工回合。Router 发起的新 Worker 必须先在工作台核对绑定并批准。无可接管终端时，Router 和工作台仍可运行，显性 Worker 降级为不可用。
+
+Enter `start GOAL` in the initial Worker terminal to create the collaboration. Use `delegate` to accept dispatch, `takeover` to interrupt and recover manual input after stop evidence, and `say TEXT` to start a manual turn. Approve Router-requested Workers in the workbench after reviewing the binding. Without a controllable terminal, the Router and workbench remain available and visible Workers are disabled.
+
+宿主验证命令及真实 L2 的人工步骤见[质量规范](docs/testing/README.md#阶段-2b-宿主验收)。 Host commands and the interactive L2 procedure are in the [test guide](docs/testing/README.md#阶段-2b-宿主验收).

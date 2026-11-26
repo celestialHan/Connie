@@ -81,17 +81,17 @@ func run(logger *slog.Logger) string {
 		return "listen"
 	}
 	logger.Info("http.listening", "component", "server", "event", "http.listening")
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	httpServer := &http.Server{
 		BaseContext: func(listener net.Listener) context.Context {
 			return server.WorkbenchListenerContext(context.Background(), listener.Addr())
 		},
 		ErrorLog: log.New(httpErrorLog{logger}, "", 0),
-		Handler:  managedHandler(web.Handler(app), instanceKey), ConnContext: app.ConnContext, ReadHeaderTimeout: 5 * time.Second,
+		Handler:  managedHandler(web.Handler(app), instanceKey, stop), ConnContext: app.ConnContext, ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 2 * time.Minute, WriteTimeout: 2 * time.Minute,
 		IdleTimeout: time.Minute,
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	exited := make(chan error, 1)
 	go func() { exited <- httpServer.Serve(ln) }()
 	select {

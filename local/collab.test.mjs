@@ -753,3 +753,23 @@ test('Daemon drains paginated work and chunked details once, with Router message
   assert.deepEqual(deliveries, records.map((item, i) => [i === 12 ? 'terminal' : 'router-session', item.work_id, item.text.length]));
   assert.deepEqual(h.receipts.map(receipt => receipt.work_id), records.map(item => item.work_id));
 });
+
+test('managed shutdown requires the local user verifier and does not depend on Server reachability', async t => {
+  const f = await fixture(t);
+  let handle;
+  let stopped = 0;
+  const userBearerHash = hash('local-user');
+  await f.daemon.startUserControl({
+    runDir: f.root, userBearerHash, shutdown: () => { stopped++; },
+    listen: async (_dir, callback) => { handle = callback; return { close: async () => {} }; },
+  });
+  await assert.rejects(handle('not-the-user', { op: 'shutdown' }), error => error.status === 403);
+  await assert.rejects(handle('local-user', { op: 'shutdown', pid: '123' }), error => error.status === 403);
+  assert.equal(stopped, 0);
+  const before = f.calls.length;
+  const reply = await handle('local-user', { op: 'shutdown' });
+  assert.equal(reply.state, 'stopping');
+  assert.equal(f.calls.length, before);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(stopped, 1);
+});

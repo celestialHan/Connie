@@ -111,6 +111,7 @@
     "capabilities": {
       "type": "object",
       "properties": {
+        "host_mode": { "enum": ["real", "mock"] },
         "bind_existing": {
           "$ref": "#/$defs/bool"
         },
@@ -271,6 +272,7 @@
     "task": {
       "type": "object",
       "properties": {
+        "host_mode": { "enum": ["real", "mock", "unknown"] },
         "task_id": {
           "$ref": "#/$defs/id"
         },
@@ -1302,6 +1304,7 @@
     "user_task": {
       "type": "object",
       "properties": {
+        "host_mode": { "enum": ["real", "mock", "unknown"] },
         "task_id": {
           "$ref": "#/$defs/id"
         },

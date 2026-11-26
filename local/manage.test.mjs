@@ -155,3 +155,43 @@ test('offline package launcher returns code 3 when Node is missing', t => {
     return true;
   });
 });
+
+test('SQLite health checks inspect data pages and preserve the original database', async t => {
+  const { root } = fixture(t);
+  const { DatabaseSync } = await import('node:sqlite');
+  const { checkSQLite } = await import('./sqlite-health.mjs');
+  const path = join(root, 'normal.db');
+  const db = new DatabaseSync(path);
+  db.exec("PRAGMA page_size=512; CREATE TABLE payload(v); INSERT INTO payload VALUES ('example');");
+  const { rootpage } = db.prepare("SELECT rootpage FROM sqlite_schema WHERE name = 'payload'").get();
+  db.close();
+  const original = readFileSync(path);
+  assert.doesNotThrow(() => checkSQLite(path));
+  assert.deepEqual(readFileSync(path), original);
+  const broken = Buffer.from(original);
+  broken[(rootpage - 1) * 512] = 0;
+  const damaged = join(root, 'damaged.db');
+  writeFileSync(damaged, broken);
+  assert.throws(() => checkSQLite(damaged), /damaged|malformed|corrupt/i);
+  assert.deepEqual(readFileSync(damaged), broken);
+  assert.deepEqual(readdirSync(root).sort(), ['damaged.db', 'home', 'normal.db']);
+});
+
+test('stop uses the management channel before any Darwin-style PID fallback', async () => {
+  const { stopOwnedProcess } = await import('./manage.mjs');
+  let owned = true;
+  const sent = [];
+  const base = { isOwned: () => owned, signalOwned: signal => sent.push(signal), wait: exited => exited() };
+  await stopOwnedProcess('daemon', { ...base, requestShutdown: async () => { owned = false; return true; } });
+  assert.deepEqual(sent, []);
+  owned = true;
+  await assert.rejects(stopOwnedProcess('daemon', { ...base, requestShutdown: async () => { throw Error(); } }),
+    /shutdown could not be confirmed/);
+  assert.deepEqual(sent, []);
+  await stopOwnedProcess('daemon', { ...base, requestShutdown: async () => { owned = false; return false; } });
+  assert.deepEqual(sent, []);
+  owned = true;
+  await stopOwnedProcess('daemon', { ...base, requestShutdown: async () => false,
+    signalOwned: signal => { sent.push(signal); owned = false; } });
+  assert.deepEqual(sent, ['SIGTERM']);
+});

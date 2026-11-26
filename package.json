@@ -1,9 +1,10 @@
 {
   "bin": {"connie": "local/cli.mjs"},
   "scripts": {
-    "test": "env -u CONNIE_TEST_LOOPBACK node --test --test-isolation=none integration/contract-test.mjs local/local.test.mjs local/logging.test.mjs local/collab.test.mjs local/collab-cli.test.mjs local/app-server-adapter.test.mjs",
+    "test": "env -u CONNIE_TEST_LOOPBACK node --test --test-isolation=none integration/contract-test.mjs local/local.test.mjs local/logging.test.mjs local/collab.test.mjs local/collab-cli.test.mjs local/app-server-adapter.test.mjs local/codex-capabilities.test.mjs",
     "test:go": "GOPROXY=off GOTOOLCHAIN=local GOCACHE=\"$PWD/.gocache\" go test -race -mod=readonly -v ./server/...",
-    "test:l1:http": "node integration/http-l1.mjs"
+    "test:l1:http": "node integration/http-l1.mjs",
+    "test:l2:real": "node integration/real-codex-l2.mjs"
   },
   "dependencies": {
     "pino": "10.4.0"

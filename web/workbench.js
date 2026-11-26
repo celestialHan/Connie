@@ -308,6 +308,12 @@ function startWorkbench() {
   const main = $('main'), layer = $('layer');
   const serverId = location.origin;
   $('server-name').textContent = location.host;
+  void fetch('/workbench/host.json', { credentials: 'omit', signal: AbortSignal.timeout(4000) })
+    .then(response => response.ok ? response.json() : null)
+    .then(host => {
+      if (host?.host_mode === 'mock') $('server-name').textContent = location.host + ' · Mock 模拟';
+      if (host?.host_mode === 'real') $('server-name').textContent = location.host + ' · Real Codex';
+    }).catch(() => {});
   $('projects').append(icon('chevron'));
   for (const name of ['menu', 'help', 'close']) $(name).append(icon(name, 20));
   const reads = requestGate();

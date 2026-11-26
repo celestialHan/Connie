@@ -6,14 +6,15 @@
 
 单元测试断言可观察行为及相关风险。优先使用可重复的合成数据，覆盖边界和失败。用输入和公开结果表达断言，避免复刻实现。模拟结果只证明模拟场景。
 
-## 仓库声明三个测试脚本
+## 仓库声明四个测试脚本
 
 以下入口来自 [`package.json`](../package.json)，均从仓库根目录运行。
 
 | 入口 | 脚本 |
 | --- | --- |
-| `npm test` | `env -u CONNIE_TEST_LOOPBACK node --test --test-isolation=none integration/contract-test.mjs local/local.test.mjs local/logging.test.mjs local/collab.test.mjs local/collab-cli.test.mjs local/app-server-adapter.test.mjs` |
+| `npm test` | `env -u CONNIE_TEST_LOOPBACK node --test --test-isolation=none integration/contract-test.mjs local/local.test.mjs local/logging.test.mjs local/collab.test.mjs local/collab-cli.test.mjs local/app-server-adapter.test.mjs local/codex-capabilities.test.mjs` |
 | `npm run test:go` | `GOPROXY=off GOTOOLCHAIN=local GOCACHE="$PWD/.gocache" go test -race -mod=readonly -v ./server/...` |
+| `npm run test:l2:real` | `node integration/real-codex-l2.mjs`，需获准的宿主、独立登录和真实终端。 |
 | `npm run test:l1:http` | `node integration/http-l1.mjs`，验收用 `CONNIE_TEST_LOOPBACK=1 npm run test:l1:http`。 |
 
 Node 需要 `node:sqlite`。缺少锁文件依赖 `pino` 时，`local/local.test.mjs` 和

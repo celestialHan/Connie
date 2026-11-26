@@ -28,7 +28,7 @@ JavaScript 以原生 ESM 加载。静态请求沿用 CSP、`no-store`、`nosniff
 使用服务端原有鉴权。工作台拒绝观察 cookie，POST 要求 JSON 并校验随请求发送的 Origin。
 
 工作台接入真实项目与概览、会话流、任务、成员、资料库元数据及启动审批。
-消息和回复写入会话事件。用户响应的自由文本由服务端遮蔽 Bearer 形态和已知协作凭证，保留公开 ID 和摘要哈希。宿主投递、成员实时在线证明及产物字节下载仍未接通。
+消息和回复写入会话事件。用户响应的自由文本由服务端遮蔽 Bearer 形态和已知协作凭证，保留公开 ID 和摘要哈希。宿主投递已接线，真实模型回执和成员实时在线证明待验，产物字节下载待接通。
 见[试用指南](../README.md#本地安装与-macos-工作台试用--local-install-and-macos-workbench-trial)。
 
 **L1 离线验证。** `node --test --test-isolation=none web/workbench.test.mjs`
@@ -37,3 +37,5 @@ JavaScript 以原生 ESM 加载。静态请求沿用 CSP、`no-store`、`nosniff
 **L2 与浏览器真机未验证。** 真实 Codex、浏览器键盘和窄屏操作仍需独立验收。
 
 工作台的会话流按 `delivery_id` 关联消息、回复及宿主投递状态。过期审批票据优先显示「已过期」并禁用批准和拒绝，历史启动证据仍可提示核对。
+
+受管入口的 `/workbench/host.json` 提供顶栏宿主模式。模拟实例显示「Mock 模拟」。

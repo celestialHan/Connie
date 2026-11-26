@@ -447,3 +447,26 @@ test('closeAndDrain suppresses scheduled deliveries and settles callbacks, liste
   for (const event of ['data', 'end', 'close', 'error']) assert.equal(f.readable.listenerCount(event), 0);
   for (const event of ['finish', 'close', 'error']) assert.equal(f.writable.listenerCount(event), 0);
 });
+
+test('the managed transport handles only explicitly delegated server requests', async () => {
+  const readable = new PassThrough();
+  const writable = new PassThrough();
+  const received = [];
+  writable.on('data', chunk => received.push(JSON.parse(chunk.toString())));
+  const rpc = new AppServerTransport({ readable, writable }, undefined, undefined, {
+    onRequest: (method, params) => {
+      if (method !== 'item/tool/call') throw Error('approval denied');
+      return { success: params.tool === 'workers' };
+    },
+  });
+  try {
+    readable.write('{"id":"tool-1","method":"item/tool/call","params":{"tool":"workers"}}\n');
+    readable.write('{"id":"approval-1","method":"item/commandExecution/requestApproval","params":{}}\n');
+    await nextTick();
+    assert.deepEqual(received, [
+      { id: 'approval-1', error: { code: -32601, message: 'Request denied' } },
+      { id: 'tool-1', result: { success: true } },
+    ]);
+    assert.equal(rpc.closed, false);
+  } finally { rpc.close(); }
+});

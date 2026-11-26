@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { contentHash } from '../contracts/hash.mjs';
-import { profile } from './app-server-adapter.mjs';
+import { parseCodexVersion } from './codex-capabilities.mjs';
 import { fileDigest, openControlledHost, privateDirectory } from './controlled-host.mjs';
 import { Daemon } from './daemon.mjs';
 import { serverOrigin, Transport } from './http.mjs';
@@ -57,7 +57,7 @@ function prepare(dir) {
 }
 
 function verifyApproval(approval, dir, digest, dispatch) {
-  if (approval.version !== profile || approval.dispatch_sha256 !== digest ||
+  if (!approval.version || parseCodexVersion(approval.version)?.version !== approval.version || approval.dispatch_sha256 !== digest ||
       approval.delegation_ref !== delegation || approval.instruction !== instruction ||
       !Number.isSafeInteger(approval.expires_at) || approval.expires_at <= Date.now() ||
       approval.expires_at > Date.now() + 180000 ||

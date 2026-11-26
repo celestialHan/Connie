@@ -83,3 +83,23 @@ GOPROXY=off GOTOOLCHAIN=local GOCACHE=/tmp/connie-web-mvp-gocache go test -race 
 运行 `node --test --test-isolation=none local/manage.test.mjs` 验证参数、脱敏、权限、PID 和 Skill。运行 `CONNIE_RELEASE_DIR=/absolute/version-directory node --test --test-isolation=none integration/cold-start.test.mjs` 验证完整安装版本。制品测试需要回环 TCP 与 Unix socket，在独立家目录运行，命令的 `PATH` 仅含 Node 及注入的测试替身。见[当前验证记录](../exec-plans/connie-cold-start-20261126.md)。
 
 阶段 2A 的失败注入包含单端重启、Outbox 隔离、宿主投递及超大工作扫描。进程内 Go HTTP 与 Node 宿主替身套件可分别验证协议和本地处理，跨进程组合由 `CONNIE_TEST_LOOPBACK=1 npm run test:l1:http` 验收。测试名与断言见[协作阶段 2A](interface-cases/cases.md#协作阶段-2a)。
+
+## 阶段 2B 宿主验收
+
+```sh
+npm run test:go
+npm test
+node --test --test-isolation=none web/workbench.test.mjs local/manage.test.mjs
+CONNIE_TEST_LOOPBACK=1 npm run test:l1:http
+for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do
+  GOCACHE="$PWD/.gocache" scripts/build-release.sh "$target" 0.1.0-2b ./tmp/releases
+done
+```
+
+安装本平台归档后，用 `CONNIE_RELEASE_DIR=/absolute/version-dir node --test --test-isolation=none integration/cold-start.test.mjs` 验证 `./connie`。在发行版本目录运行下述 L2 命令。先按 README 准备独立的 Connie 状态目录并分别登录两份 Codex 配置。停止该实例，启动可接管的桌面终端或已有用户客户端的 tmux 后，再运行。
+
+```sh
+CONNIE_HOME=/absolute/private-l2-state CONNIE_L2_SMOKE=1 npm run test:l2:real
+```
+
+脚本使用专用状态目录及本次创建的临时工作区。按输出在首个 Worker 窗口输入 `start`，在工作台核对并批准指定申请，在新窗口输入 `delegate`。脚本核查真实认领、终态与结果摘要、消息回执及 Router 关联回复，然后停止实例。缺少显式许可、登录、终端或回环监听时标记跳过，退出码 77。Router 的 exec 兼容模式、Server 单端重启、人工接管并发和四目标平台冷启动仍需按原独立验收门禁复核。

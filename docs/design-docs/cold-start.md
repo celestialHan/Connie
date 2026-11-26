@@ -1,6 +1,6 @@
 # 本机冷启动和发布
 
-发行包包含内嵌工作台与观察页的 Go Server、Node CLI 和 Daemon、锁定的生产依赖及协作 Skill。发布脚本接受 `linux/amd64`、`linux/arm64`、`darwin/amd64` 和 `darwin/arm64`。安装器在解包前校验调用者提供的归档 SHA256，随后校验文件清单和目标平台。运行需要 Node 22.5 或更高版本，并须能使用 `node:sqlite`。推荐 Node 24。Linux 停机使用内核 pidfd 安全发信号。
+发行包包含内嵌工作台与观察页的 Go Server、Node CLI 和 Daemon、锁定的生产依赖及协作 Skill。发布脚本接受 `linux/amd64`、`linux/arm64`、`darwin/amd64` 和 `darwin/arm64`。包根目录的启动器是 `./connie`，服务端二进制位于 `bin/connie-server`。安装器在解包前校验调用者提供的归档 SHA256，随后校验文件清单和目标平台。运行需要 Node 22.5 或更高版本，并须能使用 `node:sqlite`。推荐 Node 24。Linux 停机使用内核 pidfd 安全发信号。
 
 ## 命令行为
 
@@ -12,11 +12,11 @@
 
 ## 私有状态与恢复
 
-默认家目录为 `~/.connie`。目录使用 `0700`，凭证、配置、运行记录和日志使用 `0600`。初始化只生成用户和 Daemon 控制身份。Server 按现有注册格式保存其摘要。Daemon 初始授权目录限于 `data/workspace`，动作限于 `edit`，Router 与 Worker 仍需经过现有绑定和短时签发流程。现有旧版 CLI 登录文件如未关联受管身份，应使用独立的 `CONNIE_HOME` 启动。初次安装的 Daemon 提供受鉴权 IPC 和基础协作控制。真实 Router、Worker 和显性 spawn 宿主依赖受信宿主桥，当前受管引导声明能力不可用。Router 探测使用独立的 `router-home`，默认 Codex 凭证不参与冷启动。
+默认家目录为 `~/.connie`。目录使用 `0700`，凭证、配置、运行记录和日志使用 `0600`。初始化只生成用户和 Daemon 控制身份。Server 按现有注册格式保存其摘要。Daemon 初始授权目录限于 `data/workspace`，动作限于 `edit`，Router 与 Worker 仍需经过现有绑定和短时签发流程。现有旧版 CLI 登录文件如未关联受管身份，应使用独立的 `CONNIE_HOME` 启动。Daemon 通过受鉴权 IPC 提供协作和管理控制。`up` 默认使用真实宿主，显式 `--mock` 使用独立的 Connie 状态目录。Router 与 Worker 分别使用 `router-home` 和 `worker-home`，各自由用户独立通过 Codex 登录。缺少先决条件时保留核心服务并返回对应降级原因。
 
-启停操作持有同一 inode 的内核独占锁。关闭操作后释放锁，保留私有空锁文件供后续进程使用。启动时，子进程在父进程写入包含启动身份的清单之前不会接受工作。Server 签署随机健康挑战，CLI 验证签名、配置指纹和 `/healthz` 后才检查已鉴权的 Daemon IPC。发现不兼容实例或外部监听时返回冲突。孤立的进程记录在后续受锁的 `up` 或 `stop` 中清理。已退出或身份不匹配的 PID 不参与停机。Linux 通过 pidfd 发信号，macOS 在发信号前重新核对启动时间、命令摘要和每次启动的随机标识。Server 停机窗口为 10 秒。
+启停操作持有同一 inode 的内核独占锁。关闭操作后释放锁，保留私有空锁文件供后续进程使用。启动时，子进程在父进程写入包含启动身份的清单之前不会接受工作。Server 签署随机健康挑战，CLI 验证签名、配置指纹和 `/healthz` 后才检查已鉴权的 Daemon IPC。发现不兼容实例或外部监听时返回冲突。孤立的进程记录在后续受锁的 `up` 或 `stop` 中清理。已退出或身份不匹配的 PID 不参与停机。优雅停机先请求 Daemon 私有 IPC 和 Server HMAC 停机控制端。只有控制入口不可达才使用信号。Linux 使用 pidfd。Darwin POSIX 按数值 PID 发信号，回退前核对启动时间、命令摘要和每次启动的随机标识，核对与发信号之间仍有 PID 复用窗口。控制通道的响应不明时返回错误，保留状态供重试。
 
-Server 和 Daemon 使用独立数据库与日志。管理层用 SQLite 临时库和有界写锁检查做预检。业务表与观察页维持原有实现。受管日志按组件以 1 MiB 为阈值轮转并保留一代，查看时按允许字段输出。
+Server 和 Daemon 使用独立数据库与日志。管理层在临时库验证写入能力，现有业务库使用只读连接与 `PRAGMA quick_check(1)` 检查。有读锁冲突时等待有界。允许读的写保留锁可以与该探针并存。业务表与观察页维持原有实现。受管日志按组件以 1 MiB 为阈值轮转并保留一代，查看时按允许字段输出。
 
 ## Skill 停用和移除
 

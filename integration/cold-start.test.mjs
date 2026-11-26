@@ -191,13 +191,26 @@ test('D1: missing locked dependency and non-executable server are hard failures'
 
 test('D3/D5: Agent probe timeout and isolated login state are soft, with fixed diagnostics', { skip }, async t => {
   const f = await fixture(t);
-  await executable(join(f.path, 'codex'), 'case "$1" in --version) exit 0;; login) echo "Not logged in ' + secret + '" >&2; exit 1;; esac');
-  await executable(join(f.path, 'claude'), 'while :; do :; done');
+  const codex = join(f.path, 'codex');
+  await executable(codex, `case "$*" in
+    --version) echo 'codex-cli 0.171.0-alpha.13.2' ;;
+    'app-server --help') echo --listen ;;
+    'exec --help') echo --json ;;
+    'exec resume --help') echo 'SESSION_ID --json' ;;
+    'login --help') echo status ;;
+    'login status') echo 'Not logged in ${secret}' >&2; exit 1 ;;
+  esac`);
   const port = await openPort(t);
   const state = await f.call(['up', '--port', String(port)]);
-  assert.deepEqual(state.checks.filter(check => ['router_login', 'claude'].includes(check.name)),
-    [{ name: 'claude', state: 'timeout' }, { name: 'router_login', state: 'not_logged_in' }]);
-  assert.equal((await f.call(['doctor'])).state, 'degraded');
+  assert.equal(state.host_mode, 'real');
+  assert.equal(state.host.router.login, 'not_logged_in');
+  assert.equal(state.host.router.version, '0.171.0-alpha.13.2');
+  const doctor = await f.call(['doctor']);
+  assert.equal(doctor.state, 'degraded');
+  assert.equal(doctor.codex.path, codex);
+  assert.equal(doctor.codex.capabilities.app_server, true);
+  await executable(codex, 'while :; do :; done');
+  assert.equal((await f.call(['doctor'])).codex.reason, 'version_timeout');
 });
 
 test('D4: both databases report corruption and external write locking', { skip }, async t => {
@@ -214,7 +227,9 @@ test('D4: both databases report corruption and external write locking', { skip }
     finally { await rm(path); await rename(path + '.saved', path); }
     const db = new DatabaseSync(path);
     try {
-      db.exec('BEGIN IMMEDIATE');
+      db.exec('PRAGMA journal_mode=DELETE; BEGIN IMMEDIATE');
+      assert.equal((await f.call(['doctor'])).state, 'degraded');
+      db.exec('ROLLBACK; BEGIN EXCLUSIVE');
       assert.match((await f.call(['doctor'], 3)).errors.join(' '), /locked/);
       assert.match((await f.call(['up'], 3)).errors.join(' '), /locked/);
     } finally { db.close(); }

@@ -73,3 +73,47 @@ func TestManagedLogRotationAndPermissions(t *testing.T) {
 		t.Fatal("managed log followed a symlink")
 	}
 }
+
+func TestManagedShutdownRejectsHealthProof(t *testing.T) {
+	key := strings.Repeat("c", 64)
+	challenge := strings.Repeat("d", 64)
+	sign := func(domain string) string {
+		mac := hmac.New(sha256.New, []byte(key))
+		mac.Write([]byte(domain + challenge))
+		return hex.EncodeToString(mac.Sum(nil))
+	}
+	for _, tc := range []struct {
+		method, signature string
+		status            int
+	}{
+		{"GET", sign("stop:"), 403},
+		{"POST", sign(""), 403},
+		{"POST", "", 403},
+		{"POST", sign("stop:"), 202},
+	} {
+		var stopped bool
+		handler := managedHandler(http.NotFoundHandler(), key, func() { stopped = true })
+		req := httptest.NewRequest(tc.method, "/_connie/shutdown", nil)
+		req.Header.Set("X-Connie-Challenge", challenge)
+		req.Header.Set("X-Connie-Shutdown", tc.signature)
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		if resp.Code != tc.status || stopped != (tc.status == 202) {
+			t.Fatalf("status %d stopped %v", resp.Code, stopped)
+		}
+		if stopped && resp.Header().Get("X-Connie-Instance") != sign("stopping:") {
+			t.Fatal("wrong shutdown response proof")
+		}
+	}
+}
+
+func TestManagedWorkbenchMode(t *testing.T) {
+	t.Setenv("CONNIE_HOST_MODE", "mock")
+	resp := httptest.NewRecorder()
+	handler := managedHandler(http.NotFoundHandler(), strings.Repeat("a", 64))
+	handler.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/workbench/host.json", nil))
+	if resp.Code != 200 || resp.Header().Get("Cache-Control") != "no-store" ||
+		resp.Body.String() != "{\"host_mode\":\"mock\"}\n" {
+		t.Fatal("workbench did not expose the managed mock mode")
+	}
+}

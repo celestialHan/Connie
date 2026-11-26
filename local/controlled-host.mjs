@@ -1,8 +1,9 @@
+import { codexCommand, isolatedCodexEnv, parseCodexVersion } from './codex-capabilities.mjs';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, realpathSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
-import { AppServerAdapter, profile } from './app-server-adapter.mjs';
+import { AppServerAdapter } from './app-server-adapter.mjs';
 import { jsonObject } from './app-server-transport.mjs';
 
 export async function fileDigest(path) {
@@ -20,13 +21,13 @@ export function privateDirectory(path) {
   return actual;
 }
 
-function checkInitialize(reply) {
+function checkInitialize(reply, version) {
   if (!jsonObject(reply) || typeof reply.codexHome !== 'string' || !isAbsolute(reply.codexHome) ||
       typeof reply.platformFamily !== 'string' || reply.platformFamily.length === 0 ||
       typeof reply.platformOs !== 'string' || reply.platformOs.length === 0 ||
       typeof reply.userAgent !== 'string') throw new Error('runtime_initialize_schema');
   const product = reply.userAgent.split(/\s+/, 1)[0];
-  if (product.slice(product.lastIndexOf('/') + 1) !== profile || !product.includes('/')) {
+  if (parseCodexVersion(product.slice(product.lastIndexOf('/') + 1))?.version !== version || !product.includes('/')) {
     throw new Error('runtime_version_unverified');
   }
 }
@@ -54,6 +55,9 @@ export async function openControlledHost({ approval, server, dispatch, observe, 
   const info = statSync(binary);
   if (binary !== realpathSync(binary) || !info.isFile() || (info.mode & 0o6022) ||
       ![0, process.getuid()].includes(info.uid)) throw new Error('runtime_path_unverified');
+  const probe = await codexCommand(binary, ['--version'], { cwd: workdir, env: isolatedCodexEnv(process.env, workdir) });
+  const reported = probe.output.split(/\r?\n/).find(line => /^codex(?:-cli)?\s/i.test(line.trim())) ?? probe.output;
+  if (!probe.ok || parseCodexVersion(reported)?.version !== approval.version) throw new Error('runtime_version_unverified');
   signal.throwIfAborted();
   if (Date.now() >= expiresAt) throw new Error('approval_expired');
 
@@ -73,9 +77,9 @@ export async function openControlledHost({ approval, server, dispatch, observe, 
   const terminate = () => { if (alive) child.kill('SIGTERM'); };
   const connection = Object.freeze({ readable: child.stdout, writable: child.stdin });
   const registration = Object.freeze({ server, executorId: target.executor_id, agentId: target.agent_id,
-    nativeEnvironmentId: dispatch.payload.task_id, endpoint: `stdio:${randomUUID()}`, version: profile });
+    nativeEnvironmentId: dispatch.payload.task_id, endpoint: `stdio:${randomUUID()}`, version: approval.version });
   const adapter = new AppServerAdapter({ connection, registration, controlled: Object.freeze({
-    dispatch, expiresAt, checkInitialize, checkThread: reply => checkThread(reply, workdir),
+    dispatch, expiresAt, checkInitialize: reply => checkInitialize(reply, approval.version), checkThread: reply => checkThread(reply, workdir),
     active: () => alive && child.exitCode === null && child.signalCode === null &&
       !signal.aborted && Date.now() < expiresAt,
     onDisconnect: terminate, capture,

@@ -51,3 +51,5 @@ Server 在已有 SQLite 内维护 `collab_space`、`collab_worker`、`collab_tas
 阶段 2A 复用 `collab_event` 分别保存结果、执行证据和投递回执。任务 JSON 记录 `result_received`、`execution_stopped` 及冲突标记。重开时从原结果和停止事件回填事实。旧摘要单独结案的数据保留既有终态，随后可补收匹配的停止证据。
 
 `CollabInbox` 先保存分页工作及稳定投递身份，送达后保留去重记录。状态和待发回执在同一个 SQLite 事务保存。 `CollabOutbox` 持久记录退避、错误分类和隔离证据，扫描水位及上次 Server 代次也保存在本地协作库。
+
+阶段 2B 在本地协作库增加 `CollabHost`。它保存 Router 原生线程映射、启动意图、投递回执和 Worker 终态证据。调用前保存可能已送出的身份，终态与回执来自关联的原生事件或 RPC 回复。凭据与终端输入缓冲留在进程内。Server 将宿主模式存入现有 claim/task JSON。

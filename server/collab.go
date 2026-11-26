@@ -156,6 +156,9 @@ func (c *collabCall) controlsClaim(claim Object) bool {
 }
 
 func publicClaim(claim Object) Object {
+	if str(claim, "host_mode") == "" {
+		claim["host_mode"] = "unknown"
+	}
 	delete(claim, "controller_grant")
 	delete(claim, "rewake_required")
 	return claim
@@ -967,6 +970,7 @@ func (c *collabCall) control() (Object, error) {
 		if !shape(caps, map[string]rule{"tools": array(enum("codex", "claude_code"))}, map[string]rule{
 			"ws_wakeup": boolean, "http_fallback": boolean, "bind_existing": boolean, "input_busy": boolean, "steer_supported": boolean,
 			"exclusive_turn": boolean, "resume": boolean, "orphan_reconcile": boolean, "visible_spawn": boolean,
+			"host_mode": enum("real", "mock"),
 		}) {
 			return nil, invalid
 		}
@@ -1036,6 +1040,11 @@ func (c *collabCall) claim() (Object, error) {
 	}
 	kind := str(item, "kind")
 	cl := Object{"claim_id": key, "work_id": key, "kind": kind, "space_id": space, "daemon_id": daemon, "scope": c.space["scope"], "state": "claimed", "controller": c.auth["subject"], "controller_grant": collabDigest([]byte(c.secret)), "owner_id": c.auth["owner_id"], "work": item}
+	hostMode := str(caps, "host_mode")
+	if hostMode == "" {
+		hostMode = "unknown"
+	}
+	cl["host_mode"] = hostMode
 	switch kind {
 	case "wake":
 		if str(c.space, "state") != "ready" || !collabCapabilities(caps, "resume", "orphan_reconcile") {
@@ -1100,6 +1109,7 @@ func (c *collabCall) claim() (Object, error) {
 			return nil, conflict
 		}
 		t["claim_id"], t["queued"], t["session_id"] = key, false, w["session_id"]
+		t["host_mode"] = hostMode
 		cl["task_id"], cl["scope"], cl["session_id"] = t["task_id"], t["scope"], w["session_id"]
 		if err := c.saveSpace("running"); err != nil {
 			return nil, err

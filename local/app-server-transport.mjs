@@ -26,11 +26,13 @@ export class AppServerTransport {
   #timeout;
   #onFrame;
   #onClose;
+  #onRequest;
+  #serverPending = new Set();
   #observe;
   #closed = false;
 
   constructor(connection, onFrame, onClose, { frameBytes = 1024 * 1024,
-    maxPending = 16, timeoutMs = 15000, observe } = {}) {
+    maxPending = 16, timeoutMs = 15000, observe, onRequest } = {}) {
     const { readable, writable } = connection ?? {};
     if (!(readable instanceof Readable) || !(writable instanceof Writable || writable instanceof Duplex) ||
         !readable.readable || !writable.writable || readable.readableEncoding ||
@@ -52,6 +54,7 @@ export class AppServerTransport {
     this.#onFrame = onFrame;
     this.#onClose = onClose;
     this.#observe = observe;
+    this.#onRequest = onRequest;
     for (const stream of this.#streams) {
       stream.on('error', this.#streamError);
       stream.on('close', this.#end);
@@ -93,9 +96,18 @@ export class AppServerTransport {
     const result = Object.hasOwn(frame, 'result');
     const error = Object.hasOwn(frame, 'error');
     if (Object.hasOwn(frame, 'method')) {
-      if (hasId) return this.#stop('server_request');
+      if (hasId && !this.#onRequest) return this.#stop('server_request');
       if (result || error || typeof frame.method !== 'string' || !frame.method) {
         return this.#stop('invalid_frame');
+      }
+      if (hasId) {
+        if ((!Number.isSafeInteger(frame.id) && typeof frame.id !== 'string') ||
+            this.#serverPending.has(frame.id) || this.#serverPending.size >= this.#maxPending) {
+          return this.#stop('invalid_server_request');
+        }
+        this.#serverPending.add(frame.id);
+        this.#handleRequest(frame);
+        return;
       }
       this.#observe?.(frame.method, frame, false);
       this.#onFrame?.(frame.method, frame.params);
@@ -111,6 +123,16 @@ export class AppServerTransport {
     if (error) pending.reject(new NativeRpcError('rpc_rejected'));
     else pending.resolve(frame.result);
     this.#observe?.(pending.method, frame, true);
+  }
+
+  async #handleRequest({ id, method, params }) {
+    let response;
+    try { response = { id, result: await this.#onRequest(method, params) }; }
+    catch { response = { id, error: { code: -32601, message: 'Request denied' } }; }
+    this.#serverPending.delete(id);
+    if (this.#closed) return;
+    try { this.#write(this.#encode(response)); }
+    catch { this.#stop('server_response_failed'); }
   }
 
   #encode(message) {

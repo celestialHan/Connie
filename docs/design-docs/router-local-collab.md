@@ -219,3 +219,5 @@ Server 保存协作会话、挂载关系、任务、授权、认领与结果。D
 阶段 2A 的注入接口由 `CollabDaemon` 调用。 `router.host.deliver(sessionId, delivery)` 接收用户消息和通知， `bridge.deliver(sessionId, delivery)` 接收 Worker 回复。 `bridge.steer(sessionId, turnId, instruction, workId)` 处理指定轮次的实时输入。成功返回 `{ state: 'delivered', work_id, session_id, receipt_id }`，steer 还须返回 `turn_id`。宿主以 `work_id` 去重并在其输入控制边界确认实际接收。明确拒绝可返回 `{ state: 'failed' }`，能力缺失可返回 `{ state: 'unsupported' }`。无法确认时用 `reconcileInput(sessionId, workId, turnId)` 回查带 `verified: true` 的原投递证明。
 
 Worker 的 `bridge.reconcile(sessionId, taskId, claimId)` 返回匹配的已验证 session、task、claim 和 turn 以及原生状态。Router 的 `router.host.inspect(claimId)` 返回已核验的 claim、session、归属及运行状态。存活宿主可通过启动接口提供的 `refresh` 回调按需取得短时凭据。 `router.host.refreshCredential(sessionId, binding)` 与 `bridge.refreshCredential(sessionId, turnId, binding)` 可在对账完成后接收更新的凭据及相同范围的刷新回调。
+
+阶段 2B 的显性 Worker 使用 Connie 终端输入桥和真实 Codex app-server。受管窗口提供人工回合、委派、接管及显式发起空间。现有普通 TUI 会话缺少控制证明，当前接口不挂载。终端离线或无可接管终端时保留明确降级。用户在分配给 Connie 的两个 Codex 配置中分别登录。双方通过受限的动态工具调用角色 CLI，由宿主提供对应短时绑定。

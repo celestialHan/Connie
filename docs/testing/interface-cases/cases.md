@@ -86,3 +86,14 @@
 - Go `TestCollabRestartRecoversRunningClaimsWithNewEpoch` 与 Node 代次用例覆盖旧代次证明、旧凭据及原 claim 恢复。HTTP L1 只重启 Go Server，Daemon 保持原 PID 并通过后台轮询对账。
 - Go `TestCollabWorkbenchDeliveryReceiptsRetainMessageAndReplyBindings` 与 Node 投递用例覆盖宿主目标、消息关联、steer 不支持、拒绝及不明时回查。
 - Go `TestCollabWorkPagesBoundedAndScoped` 与 Node 分页用例覆盖超过 1 MiB 的积压、256 KiB 页上限、分块重组及工作去重。Web 审批用例覆盖过期票据与多种启动状态组合，以及禁止提交决策。
+
+## I. 受管 Codex 与健康检查
+
+| 入口 | 前置条件 | 可观察结果 |
+| --- | --- | --- |
+| CLI 探测 | 合成版本、缺失程序、无法解析输出或未登录 | 保留 prerelease/build，能力据帮助输出探测，登录结论限定所选隔离目录。 |
+| 实例停机 | 私有 IPC 已授权，或 Server 已验证独立停机 HMAC | 优先优雅停机。未授权和响应不明确时不会降级发信号，通道不可达后重新核对归属。 |
+| SQLite 诊断 | 正常库与数据页损坏副本 | 只读 `quick_check(1)` 区分正常与业务页损坏，文件字节保持相同。 |
+| 真实宿主 L2 | 两份隔离配置登录，终端在线，用户明确批准 Worker | 真实线程与回合证据、Worker 停止与结果、消息回执及关联回复均可核对。 |
+
+入口见[宿主验收](../README.md#阶段-2b-宿主验收)。

@@ -1,3 +1,4 @@
+import { codexCommand, isolatedCodexEnv, probeCodex, resolveExecutable } from './codex-capabilities.mjs';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
@@ -18,14 +19,14 @@ const defaultPort = 8787;
 const hex = /^[0-9a-f]{64}$/;
 const random = () => randomBytes(32).toString('hex');
 const commandOptions = {
-  up: { port: 'string', 'no-open': 'boolean', foreground: 'boolean', 'force-skill': 'boolean', 'no-skill-sync': 'boolean' },
+  up: { mock: 'boolean', 'router-backend': 'string', port: 'string', 'no-open': 'boolean', foreground: 'boolean', 'force-skill': 'boolean', 'no-skill-sync': 'boolean' },
   status: {}, stop: {}, doctor: {},
   logs: { component: 'string', tail: 'string', follow: 'boolean' },
 };
 const origin = port => 'http://127.0.0.1:' + port;
 const validPort = port => Number.isSafeInteger(port) && port > 0 && port <= 65535;
 const cleanEnvironment = env => Object.fromEntries(
-  ['PATH', 'HOME', 'LANG', 'LC_ALL', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS']
+  ['PATH', 'HOME', 'CONNIE_CODEX_BIN', 'TERM', 'LANG', 'LC_ALL', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS']
     .filter(key => env[key] !== undefined).map(key => [key, env[key]]),
 );
 
@@ -48,7 +49,8 @@ function argumentsFor(command, args) {
     }
     if ((values.port !== undefined && !validPort(values.port)) ||
         (values.tail !== undefined && (!Number.isSafeInteger(values.tail) || values.tail > 100000)) ||
-        (values.component && !['server', 'daemon', 'all'].includes(values.component)) ||
+        (values['router-backend'] !== undefined && !['app-server', 'exec'].includes(values['router-backend'])) ||
+        (values.mock && values['router-backend']) || (values.component && !['server', 'daemon', 'all'].includes(values.component)) ||
         values.component === '' || (values['force-skill'] && values['no-skill-sync'])) throw Error();
     return values;
   } catch { fail(2, 'Invalid options. Check the options for this command.'); }
@@ -91,6 +93,22 @@ async function waitFor(test, ms, signal) {
     await delay(80, undefined, { signal });
   } while (Date.now() < until);
   return false;
+}
+
+export async function stopOwnedProcess(name, { isOwned, requestShutdown, signalOwned, wait = waitFor }) {
+  if (!isOwned()) return;
+  let graceful;
+  try { graceful = await requestShutdown(); }
+  catch { fail(5, 'Managed ' + name + ' shutdown could not be confirmed. Retry shortly.'); }
+  const exited = () => !isOwned();
+  if (graceful) {
+    if (await wait(exited, 20000)) return;
+    fail(5, 'Managed ' + name + ' accepted shutdown but did not exit in time.');
+  }
+  if (isOwned()) signalOwned('SIGTERM');
+  if (await wait(exited, name === 'server' ? 10500 : 3000)) return;
+  if (isOwned()) signalOwned('SIGKILL');
+  if (!await wait(exited, 1500)) fail(5, 'Managed ' + name + ' did not exit.');
 }
 
 async function portAvailable(port) {
@@ -155,7 +173,7 @@ class Instance {
     this.manifest = this.read(this.manifestFile);
     const m = this.manifest;
     if (m && (m.schema_version !== 1 || !validPort(m.port) || typeof m.version !== 'string' ||
-        Object.keys(m).some(key => !['schema_version', 'port', 'version', 'server', 'daemon'].includes(key)) ||
+        Object.keys(m).some(key => !['schema_version', 'port', 'version', 'server', 'daemon', 'host_mode', 'backend'].includes(key)) ||
         ['server', 'daemon'].some(name => m[name] && (
           !Number.isSafeInteger(m[name].pid) || m[name].pid < 2 ||
           typeof m[name].start !== 'string' || !hex.test(m[name].command ?? '') || !hex.test(m[name].generation ?? '') ||
@@ -163,8 +181,10 @@ class Instance {
       fail(3, 'Invalid instance manifest. Inspect private run/instance.json before proceeding.');
     }
     const settings = this.read(this.portFile);
-    if (settings && (settings.schema_version !== 1 || !validPort(settings.port))) fail(3, 'Invalid port in config/cli.json.');
+    if (settings && (settings.schema_version !== 1 || !validPort(settings.port) ||
+        settings.host_mode !== undefined && !['real', 'mock'].includes(settings.host_mode))) fail(3, 'Invalid port in config/cli.json.');
     this.savedPort = settings?.port ?? defaultPort;
+    this.savedMode = settings?.host_mode;
   }
 
   runtime() {
@@ -193,12 +213,12 @@ class Instance {
   }
 
   async sqlite() {
-    const { DatabaseSync } = await import('node:sqlite');
+    const { checkSQLite, checkSQLiteWrite } = await import('./sqlite-health.mjs');
     let temporary;
     try {
       const base = inspect(this.data) ? this.data : inspect(this.home) ? this.home : dirname(this.home);
       temporary = mkdtempSync(join(base, '.connie-check-'));
-      this.probeDatabase(DatabaseSync, join(temporary, 'probe.db'));
+      checkSQLiteWrite(join(temporary, 'probe.db'));
     } catch { fail(3, 'Cannot create and write a temporary SQLite database. Check CONNIE_HOME permissions and disk space.'); }
     finally { if (temporary) rmSync(temporary, { force: true, recursive: true }); }
     for (const [name, path] of [['Server', this.serverDB], ['Daemon', this.daemonDB]]) {
@@ -206,23 +226,14 @@ class Instance {
         for (const file of [path, path + '-wal', path + '-shm', path + '-journal']) {
           if (inspect(file)) closeSync(privateFile(file));
         }
-        if (inspect(path)) this.probeDatabase(DatabaseSync, path);
+        if (inspect(path)) checkSQLite(path);
       } catch (error) {
         const reason = /locked|busy/i.test(error.message) ? 'locked; release the external SQLite transaction and retry' :
-          /malformed|not a database|corrupt/i.test(error.message) ? 'damaged; inspect or restore the database' :
+          /malformed|not a database|corrupt|damaged/i.test(error.message) ? 'damaged; inspect or restore the database' :
             'unavailable; check ownership, permissions and file type';
         fail(3, name + ' database is ' + reason + '.');
       }
     }
-  }
-
-  probeDatabase(DatabaseSync, path) {
-    const db = new DatabaseSync(path);
-    try {
-      db.exec('PRAGMA busy_timeout=250; BEGIN IMMEDIATE');
-      db.prepare('SELECT name FROM sqlite_schema LIMIT 1').get();
-      db.exec('ROLLBACK');
-    } finally { db.close(); }
   }
 
   configIdentity(initialize) {
@@ -310,21 +321,60 @@ class Instance {
     } catch { return false; }
   }
 
+  async daemonControl(op) {
+    if (!this.identity || !this.manifest) return;
+    const pointer = this.read(this.pointer);
+    if (pointer?.server !== origin(this.manifest.port) || typeof pointer.connectionFile !== 'string') return;
+    const folder = dirname(pointer.connectionFile);
+    if (dirname(folder) !== this.run || !/^cc-[A-Za-z0-9]+$/.test(folder.slice(this.run.length + 1)) ||
+        join(folder, 'connection.json') !== pointer.connectionFile) return;
+    directory(folder);
+    const connection = this.read(pointer.connectionFile);
+    if (connection?.socketPath !== join(folder, 'control.sock') || !inspect(connection.socketPath)?.isSocket()) return;
+    return callUserControl(connection, this.identity.user, { op }, { timeoutMs: 550 });
+  }
+
   async daemonReady() {
     const entry = this.manifest?.daemon;
-    if (!owned(entry) || !this.identity) return false;
+    if (!owned(entry)) return false;
     try {
-      const pointer = this.read(this.pointer);
-      if (pointer?.server !== origin(this.manifest.port) || typeof pointer.connectionFile !== 'string') return false;
-      const folder = dirname(pointer.connectionFile);
-      if (dirname(folder) !== this.run || !/^cc-[A-Za-z0-9]+$/.test(folder.slice(this.run.length + 1)) ||
-          join(folder, 'connection.json') !== pointer.connectionFile) return false;
-      directory(folder);
-      const connection = this.read(pointer.connectionFile);
-      if (connection?.socketPath !== join(folder, 'control.sock') || !inspect(connection.socketPath)?.isSocket()) return false;
-      const reply = await callUserControl(connection, this.identity.user, { op: 'status' }, { timeoutMs: 550 });
-      return reply.state === 'running' && reply.daemon_id === this.identity.daemon_id && owned(entry);
+      const reply = await this.daemonControl('status');
+      if (reply?.state !== 'running' || reply.daemon_id !== this.identity.daemon_id || !owned(entry)) return false;
+      this.result.host_mode = reply.host_mode ?? 'unknown';
+      if (reply.host) this.result.host = reply.host;
+      return true;
     } catch { return false; }
+  }
+
+  async requestShutdown(name, record) {
+    if (name === 'daemon') {
+      try {
+        const reply = await this.daemonControl('shutdown');
+        if (!reply) return false;
+        if (reply.state === 'stopping' && reply.daemon_id === this.identity.daemon_id) return true;
+        throw Error('shutdown_unverified');
+      } catch (error) {
+        // An HTTP response or an ambiguous timeout does not authorize a signal.
+        if (['ENOENT', 'ECONNREFUSED'].includes(error.code) ||
+            !this.manifest.host_mode && error.status === 403) return false;
+        throw error;
+      }
+    }
+    const challenge = random();
+    const mac = purpose => createHmac('sha256', record.key).update(purpose + challenge).digest('hex');
+    try {
+      const reply = await fetch(origin(this.manifest.port) + '/_connie/shutdown', {
+        method: 'POST', headers: { 'X-Connie-Challenge': challenge, 'X-Connie-Shutdown': mac('stop:') },
+        signal: AbortSignal.timeout(550), redirect: 'error',
+      });
+      await reply.body?.cancel();
+      if (reply.status === 404 && !this.manifest.host_mode) return false;
+      if (reply.status === 202 && reply.headers.get('X-Connie-Instance') === mac('stopping:')) return true;
+      throw Error('shutdown_unverified');
+    } catch (error) {
+      if (error.cause?.code === 'ECONNREFUSED') return false;
+      throw error;
+    }
   }
 
   async healthChecks() {
@@ -341,39 +391,29 @@ class Instance {
   }
 
   async optional({ sync = false, force = false, skip = false } = {}) {
-    const routerHome = this['router-home'];
-    const probeEnv = { ...this.childEnv, HOME: routerHome, CODEX_HOME: routerHome,
-      XDG_CONFIG_HOME: routerHome, XDG_DATA_HOME: routerHome, XDG_STATE_HOME: routerHome };
-    const probe = async (tool, args) => {
-      try {
-        const { stdout, stderr } = await exec(tool, args, {
-          env: probeEnv, cwd: inspect(routerHome) ? routerHome : '/', timeout: 800,
-          killSignal: 'SIGKILL', maxBuffer: 4096,
-        });
-        return { state: 'available', text: stdout + stderr };
-      } catch (error) {
-        return { state: error.code === 'ENOENT' ? 'missing' : error.killed ? 'timeout' : 'unknown',
-          text: typeof error.stdout === 'string' ? error.stdout + (error.stderr ?? '') : '' };
-      }
-    };
-    const tools = await Promise.all(['codex', 'claude'].map(async name => [name, await probe(name, ['--version'])]));
-    for (const [name, check] of tools) {
-      this.result.checks.push({ name, state: check.state });
-      if (check.state !== 'available') this.result.warnings.push(name + ' CLI: ' + check.state + '.');
+    if (this.result.command === 'doctor') {
+      [this.result.codex, this.result.worker_codex] = await Promise.all(['router-home', 'worker-home']
+        .map(name => probeCodex({ env: this.childEnv, home: join(this.home, name) })));
+    } else if (this.result.host_mode === 'real') {
+      this.result.codex = await probeCodex({ env: this.childEnv, home: this['router-home'] });
     }
-    let router = 'unverified';
-    const routerAuth = inspect(join(routerHome, 'auth.json'));
-    const fallbackHome = inspect(join(routerHome, '.codex'));
-    if (tools[0][1].state === 'available' && inspect(routerHome) &&
-        (!routerAuth || (routerAuth.isFile() && routerAuth.nlink === 1 && (routerAuth.mode & 0o077) === 0)) &&
-        !fallbackHome?.isSymbolicLink()) {
-      const login = await probe('codex', ['login', 'status']);
-      router = /\bnot logged in\b/i.test(login.text) ? 'not_logged_in' :
-        login.state === 'available' && /\blogged in\b/i.test(login.text) ? 'logged_in' : login.state === 'timeout' ? 'timeout' : 'unverified';
+    if (this.result.codex) {
+      this.result.checks.push({ name: 'codex', state: this.result.codex.path ? 'available' : 'missing' },
+        { name: 'router_login', state: this.result.codex.login });
+      const claude = await resolveExecutable('claude', this.childEnv);
+      const check = claude && await codexCommand(claude, ['--version'], {
+        env: isolatedCodexEnv(this.childEnv, this['router-home']), timeout: 800,
+      });
+      this.result.checks.push({ name: 'claude', state: !claude ? 'missing' : check.ok ? 'available' :
+        check.timedOut ? 'timeout' : 'unknown' });
     }
-    this.result.checks.push({ name: 'router_login', state: router });
-    if (router !== 'logged_in') this.result.warnings.push('Router login ' + router + '. Set CODEX_HOME to the router-home directory under CONNIE_HOME before running codex login.');
-    this.result.warnings.push('Verified Agent host integration is unavailable. The workbench and user collaboration API remain available.');
+    if (this.result.host_mode !== 'mock' && this.result.codex?.reason) {
+      this.result.warnings.push('Codex Router: ' + this.result.codex.reason +
+        '. Install Codex and sign in with CODEX_HOME set to ' + this['router-home'] + '.');
+    }
+    if (this.result.codex && !this.result.codex.reason && !this.result.codex.capabilities.app_server && !this.result.codex.capabilities.exec_resume) {
+      this.result.warnings.push('Codex does not advertise a compatible Router backend.');
+    }
     if (!skip) {
       let results;
       try { results = skills(resolve(this.env.HOME ?? homedir()), this.version, { force, preview: !sync }); }
@@ -390,7 +430,7 @@ class Instance {
     const key = server ? random() : undefined;
     const generation = random();
     const args = server ? ['--managed-generation', generation, '--listen', '127.0.0.1:' + this.manifest.port, '--db', this.serverDB,
-      '--artifacts', this.artifacts, '--config', this.configFile] : [daemonEntry, this.home, origin(this.manifest.port), generation];
+      '--artifacts', this.artifacts, '--config', this.configFile] : [daemonEntry, this.home, origin(this.manifest.port), generation, this.mode, this.backend];
     const path = join(this.logs, name + '.log');
     const previous = join(this.logs, name + '.log.1');
     let child;
@@ -399,7 +439,7 @@ class Instance {
       closeSync(privateFile(path, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND, true));
       child = spawn(server ? this.binary : process.execPath, args, {
         detached: true, env: { ...this.childEnv,
-          ...(key ? { CONNIE_MANAGED_INSTANCE: key, CONNIE_MANAGED_LOG: path } : {}) },
+          ...(key ? { CONNIE_MANAGED_INSTANCE: key, CONNIE_MANAGED_LOG: path, CONNIE_HOST_MODE: this.mode } : {}) },
         stdio: ['pipe', 'ignore', 'ignore'],
       });
       child.stdin.on('error', () => {});
@@ -418,7 +458,6 @@ class Instance {
 
   async terminate(name) {
     const record = this.manifest?.[name];
-    if (!owned(record)) return;
     const send = signal => {
       if (!owned(record)) return;
       if (process.platform === 'linux') {
@@ -426,14 +465,14 @@ class Instance {
           [record.pid, record.start, record.command, signal].join(',')], this.childEnv);
         if (!result && owned(record)) fail(5, 'Could not safely signal the managed ' + name + '.');
       } else {
+        // Darwin POSIX signals address numeric PIDs. The ownership check narrows
+        // but cannot eliminate reuse between ps and kill on the fallback path.
         try { process.kill(record.pid, signal); }
         catch (error) { if (error.code !== 'ESRCH') throw error; }
       }
     };
-    send('SIGTERM');
-    if (await waitFor(() => !owned(record), name === 'server' ? 10500 : 3000)) return;
-    send('SIGKILL');
-    if (!await waitFor(() => !owned(record), 1500)) fail(5, 'Managed ' + name + ' did not exit.');
+    await stopOwnedProcess(name, { isOwned: () => owned(record), signalOwned: send,
+      requestShutdown: () => this.requestShutdown(name, record) });
   }
 
   clearChannel() {
@@ -444,9 +483,11 @@ class Instance {
   }
 
   async stop() {
+    this.identity = this.read(this.identityFile);
     await this.terminate('daemon');
     await this.terminate('server');
     this.clearChannel();
+    rmSync(join(this.run, 'worker.sock'), { force: true });
     rmSync(this.manifestFile, { force: true });
     this.result.state = 'stopped';
   }
@@ -462,6 +503,12 @@ async function runUp(instance, values, result, signal, foreground) {
   try {
     instance.load();
     const old = instance.manifest;
+    instance.mode = values.mock ? 'mock' : 'real';
+    instance.backend = values['router-backend'] ?? 'app-server';
+    result.host_mode = instance.mode;
+    if (instance.savedMode && instance.savedMode !== instance.mode) {
+      fail(4, 'This CONNIE_HOME belongs to ' + instance.savedMode + ' mode. Use a separate directory for ' + instance.mode + ' mode.');
+    }
     const port = values.port ?? old?.port ?? instance.savedPort;
     const active = ['server', 'daemon'].some(name => owned(old?.[name]));
     if (active && (old.port !== port || old.version !== instance.version || foreground)) {
@@ -472,14 +519,18 @@ async function runUp(instance, values, result, signal, foreground) {
     result.checks.push({ name: 'sqlite', state: 'ready' });
     instance.configIdentity(true);
     result.checks.push({ name: 'config', state: 'ready' });
-    const reuseServer = old?.port === port && await instance.health();
+    let reuseServer = old?.port === port && await instance.health();
+    if (reuseServer && old.host_mode && (old.host_mode !== instance.mode || old.backend !== instance.backend)) {
+      fail(4, 'Stop the managed instance before changing host mode or Router backend.');
+    }
     await instance.optional({ sync: true, force: values['force-skill'], skip: values['no-skill-sync'] });
     signal.throwIfAborted();
-    if (!reuseServer) {
+    if (!reuseServer || !old.host_mode) {
       await instance.terminate('daemon');
       await instance.terminate('server');
       instance.clearChannel();
-      instance.manifest = { schema_version: 1, version: instance.version, port };
+      reuseServer = false;
+      instance.manifest = { schema_version: 1, version: instance.version, port, host_mode: instance.mode, backend: instance.backend };
       if (!await portAvailable(port)) conflict(port);
     }
     const started = [];
@@ -504,7 +555,9 @@ async function runUp(instance, values, result, signal, foreground) {
       if (!await instance.healthChecks()) fail(5, 'A component exited before startup completed. Run connie logs.');
       signal.throwIfAborted();
       instance.saveUser(port);
-      if (port !== instance.savedPort) writeJSON(instance.portFile, { schema_version: 1, port });
+      if (port !== instance.savedPort || !instance.savedMode) {
+        writeJSON(instance.portFile, { schema_version: 1, port, host_mode: instance.mode });
+      }
     } catch (error) {
       for (const name of started.reverse()) {
         await instance.terminate(name);
@@ -518,7 +571,7 @@ async function runUp(instance, values, result, signal, foreground) {
   } finally {
     await release();
   }
-  result.state = result.warnings.length ? 'degraded' : 'ready';
+  hostState(result);
   if (!values.json && !values['no-open']) await openBrowser(instance, result);
   if (!foreground) return;
   foreground();
@@ -604,12 +657,20 @@ async function logs(instance, values, result, emit, signal) {
   }
 }
 
+function hostState(result) {
+  if (result.host_mode === 'mock') result.warnings.push('Mock host · simulated execution.');
+  else if (result.host?.state !== 'ready') result.warnings.push('Real Codex host: ' + (result.host?.reason ?? 'unverified') +
+    '. Check connie doctor and the isolated router-home and worker-home sign-ins.');
+  result.state = result.warnings.length ? 'degraded' : 'ready';
+}
+
 export async function manage(command, args, env, options = {}) {
   const result = { schema_version: 1, command, state: 'error', checks: [], warnings: [], errors: [] };
   const json = args.some(arg => arg === '--json' || arg.startsWith('--json='));
   const output = options.stdout ?? process.stdout;
   const emit = item => output.write((json ? JSON.stringify(item) :
-    [item.command + ' ' + (item.state ?? item.event), item.url, item.component,
+    [item.command + ' ' + (item.state ?? item.event), item.url, item.component, item.host_mode && 'host_mode ' + item.host_mode,
+      item.host && JSON.stringify(item.host), item.codex && JSON.stringify(item.codex), item.worker_codex && JSON.stringify(item.worker_codex),
       ...(item.entries ?? []).map(entry => JSON.stringify(entry)),
       ...(item.checks ?? []).map(check => check.name + ' ' + check.state + (check.pid ? ' pid ' + check.pid : '')),
       ...(item.warnings ?? []), ...(item.errors ?? [])].filter(Boolean).join('\n')) + '\n');
@@ -645,16 +706,19 @@ export async function manage(command, args, env, options = {}) {
     } else {
       instance.load();
       const before = instance.manifest;
+      result.host_mode = before?.host_mode ?? instance.savedMode;
       if (command === 'doctor' || before) instance.configIdentity(false);
       const active = before && ['server', 'daemon'].some(name => owned(before[name]));
       if (command === 'doctor') {
         await instance.sqlite();
         result.checks.push({ name: 'sqlite', state: 'ready' });
         if (active && !await instance.healthChecks()) fail(5, 'Managed instance is unhealthy. See connie logs and restart it.');
+        result.host_mode ??= 'real';
+        await instance.optional();
         if (!active && !await portAvailable(before?.port ?? instance.savedPort)) conflict(before?.port ?? instance.savedPort);
         result.checks.push({ name: 'loopback', state: 'ready' });
-        await instance.optional();
-        result.state = result.warnings.length ? 'degraded' : 'ready';
+        if (active) hostState(result);
+        else result.state = result.warnings.length ? 'degraded' : 'ready';
       } else if (!before) {
         result.state = 'stopped';
         code = 6;
@@ -663,8 +727,7 @@ export async function manage(command, args, env, options = {}) {
         result.errors.push(active ? 'A managed component is unavailable.' : 'Recorded processes have exited or no longer match their start identity.');
         code = 6;
       } else {
-        result.state = 'degraded';
-        result.warnings.push('Verified Agent host integration is unavailable.');
+        hostState(result);
       }
     }
   } catch (error) {

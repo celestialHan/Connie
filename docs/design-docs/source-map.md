@@ -41,3 +41,5 @@
 | 执行与观察入口 | [CLI](../../local/cli.mjs)、[受控宿主](../../local/controlled-host.mjs)、[观察说明](../../server/OBSERVER.md) | 现行 CLI 使用 fake。真实适配器与生产接入待核。 |
 
 来源更新、设计被替代或运行证据变化时，维护者更新对应行及目标页。
+
+阶段 2B 以《Real Local Codex Host 接入 CollabDaemon 与 P0/P1 缺陷修复最小可用方案》、冷启动验收门禁和阶段一评审报告为输入。分别迁入能力探测、真实宿主装配、闭环验收与受控停机、SQLite 诊断和入口校对。普通 Codex TUI 迁入、实际模型与目标平台证据仍待独立验收。

@@ -49,7 +49,11 @@ func publicSpace(space Object) Object {
 }
 
 func publicTask(task Object) Object {
-	return publicFields(task, "task_id", "space_id", "worker_id", "instruction", "state", "queued", "cancel_requested", "result_received", "execution_stopped", "result_conflict")
+	out := publicFields(task, "host_mode", "task_id", "space_id", "worker_id", "instruction", "state", "queued", "cancel_requested", "result_received", "execution_stopped", "result_conflict")
+	if str(out, "host_mode") == "" {
+		out["host_mode"] = "unknown"
+	}
+	return out
 }
 
 func (c *collabCall) userSpaceOperation() (Object, error) {
