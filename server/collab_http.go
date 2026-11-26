@@ -1,10 +1,12 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -104,22 +106,74 @@ type collabCall struct {
 	bytes                           []byte
 }
 
+type workbenchListenerKey struct{}
+
+// WorkbenchListenerContext records the bound listener address before net/http
+// supplies the per-connection address, which can be loopback on a wildcard listener.
+func WorkbenchListenerContext(ctx context.Context, addr net.Addr) context.Context {
+	tcp, ok := addr.(*net.TCPAddr)
+	return context.WithValue(ctx, workbenchListenerKey{}, ok &&
+		(tcp.IP.Equal(net.IPv4(127, 0, 0, 1)) || tcp.IP.Equal(net.IPv6loopback)))
+}
+
+func loopbackWorkbench(r *http.Request) bool {
+	loopback, _ := r.Context().Value(workbenchListenerKey{}).(bool)
+	return loopback && loopbackWorkbenchHost(r.Host)
+}
+
+func loopbackWorkbenchHost(authority string) bool {
+	host, _, err := net.SplitHostPort(authority)
+	if err != nil {
+		host = authority
+		if authority == "[::1]" {
+			return true
+		}
+	}
+	return host == "127.0.0.1" || strings.EqualFold(host, "localhost") || host == "::1" && err == nil
+}
+
+func workbenchOriginAllowed(r *http.Request) bool {
+	origins, present := r.Header["Origin"]
+	if !present {
+		return true
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return len(origins) == 1 && loopbackWorkbenchHost(r.Host) && origins[0] == scheme+"://"+r.Host
+}
+
 func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr error) {
 	started := time.Now()
 	c := collabCall{s: s, secret: token(r)}
 	stage := "authenticate"
 	var status int
 	defer func() { c.logRequest(stage, outErr, status, started) }()
-	secret := c.secret
-	if secret == "" || len(r.CookiesNamed(observerCookie)) != 0 {
+	if len(r.CookiesNamed(observerCookie)) != 0 {
 		return forbidden
+	}
+	routeErr := c.matchRequest(r)
+	workbench := strings.HasPrefix(c.route.path, workbenchRoutePrefix)
+	_, hasAuthorization := r.Header["Authorization"]
+	localUser := workbench && !hasAuthorization && loopbackWorkbench(r)
+	if c.secret == "" && !localUser {
+		return forbidden
+	}
+	if workbench && r.Method == http.MethodPost && !workbenchOriginAllowed(r) {
+		return forbidden
+	}
+	decodeErr := routeErr
+	if decodeErr == nil {
+		decodeErr = c.decodeRequest(r)
 	}
 	var response json.RawMessage
 	var rejection error
-	decodeErr := c.decodeRequest(r)
 	err := s.transact(r.Context(), func(tx *sql.Tx) error {
 		c.tx, c.now = tx, s.now().UnixMilli()
-		if err := c.authenticate(); err != nil {
+		if localUser {
+			c.auth = Object{"role": "user", "subject": "local-user"}
+		} else if err := c.authenticate(); err != nil {
 			return err
 		}
 		c.logRequest("authenticate", nil, 200, started)
@@ -172,15 +226,16 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 	return nil
 }
 
-func (c *collabCall) decodeRequest(r *http.Request) error {
+func (c *collabCall) matchRequest(r *http.Request) error {
 	segments, err := escapedSegments(r.URL.EscapedPath())
 	if err != nil {
 		return err
 	}
 	c.route, c.p, err = matchCollab(r.Method, segments[2:])
-	if err != nil {
-		return err
-	}
+	return err
+}
+
+func (c *collabCall) decodeRequest(r *http.Request) error {
 	switch r.Method {
 	case "GET":
 		query, err := url.ParseQuery(r.URL.RawQuery)
@@ -213,13 +268,14 @@ func (c *collabCall) decodeRequest(r *http.Request) error {
 		if !contentType(r, "application/octet-stream") || !identity(r) {
 			return invalid
 		}
-		c.bytes, err = io.ReadAll(io.LimitReader(r.Body, maxArtifact+1))
+		data, err := io.ReadAll(io.LimitReader(r.Body, maxArtifact+1))
 		if err != nil {
 			return invalid
 		}
-		if len(c.bytes) > maxArtifact {
+		if len(data) > maxArtifact {
 			return tooLarge
 		}
+		c.bytes = data
 	}
 	return nil
 }

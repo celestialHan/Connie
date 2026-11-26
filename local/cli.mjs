@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+import { existsSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { serverOrigin } from './http.mjs';
@@ -6,6 +10,14 @@ import { checkRef } from './wire.mjs';
 
 export async function runCLI(argv, env = process.env, createDaemon, logger, options) {
   const [command, subcommand] = argv.filter(value => value !== '--json');
+  const home = env.CONNIE_HOME ?? join(env.HOME ?? homedir(), '.connie');
+  const legacyStatus = options?.control || options?.transport || env.CONNIE_CONNECTION_FILE ||
+    (!existsSync(join(home, 'config', 'identity.json')) && (env.CONNIE_SERVER || existsSync(join(home, 'user.json'))));
+  if (['up', 'stop', 'doctor', 'logs'].includes(command) ||
+      (command === 'status' && !legacyStatus && !argv.some(arg => /^--(?:worker|watch|intervene)(?:=|$)/.test(arg)))) {
+    const { manage } = await import('./manage.mjs');
+    return manage(command, argv.slice(argv.indexOf(command) + 1).concat(argv.slice(0, argv.indexOf(command))), env, options);
+  }
   if (command !== 'daemon' || !subcommand?.startsWith('--')) {
     const { run } = await import('./collab-cli.mjs');
     if (options?.signal || !argv.includes('--watch')) return run(argv, { ...options, env });
@@ -92,7 +104,7 @@ async function runDaemon(argv, env, createDaemon, log, context, fatal = error =>
   }
 }
 
-if (import.meta.main) {
+if (process.argv[1] && (import.meta.main ?? (import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href))) {
   runCLI(process.argv.slice(2)).then(code => { process.exitCode = code ?? 0; }).catch(() => {
     process.exitCode = 1;
   });

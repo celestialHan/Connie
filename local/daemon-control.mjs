@@ -136,7 +136,7 @@ export async function listenUserControl(runDir, handle) {
   }
 }
 
-export function callUserControl({ socketPath }, userToken, operation) {
+export function callUserControl({ socketPath }, userToken, operation, { timeoutMs = 15_000 } = {}) {
   if (typeof userToken !== 'string' || !/^[A-Za-z0-9._~+\/-]+=*$/.test(userToken)) return Promise.reject(denied());
   const body = JSON.stringify(operation);
   return new Promise((resolve, reject) => {
@@ -150,7 +150,8 @@ export function callUserControl({ socketPath }, userToken, operation) {
       } catch (error) { reject(error); }
     });
     req.on('error', reject);
-    req.setTimeout(15_000, () => req.destroy(notReady()));
+    const timer = setTimeout(() => req.destroy(notReady()), timeoutMs);
+    req.on('close', () => clearTimeout(timer));
     req.end(body);
   });
 }

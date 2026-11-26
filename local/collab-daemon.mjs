@@ -15,7 +15,7 @@ export class CollabDaemon {
   #closed = false;
   #releaseBackoff = new Map();
 
-  constructor({ db, bridge, router, visibleHost, maxActive = 3, hostTimeout = 5000, log = event => process.stderr.write(JSON.stringify({ component: 'collab_daemon', ...event }) + '\n'), checkpoint = () => {}, ...options }) {
+  constructor({ db, bridge, router, visibleHost, maxActive = 3, hostTimeout = 5000, log = event => process.stderr.write(JSON.stringify({ component: 'collab_daemon', ...event }) + '\n'), checkpoint = () => {}, managedIdentity, ...options }) {
     this.control = new DaemonControl(options);
     if (!Number.isSafeInteger(hostTimeout) || hostTimeout < 1 || hostTimeout > 30_000) throw notReady();
     this.log = log;
@@ -30,7 +30,7 @@ export class CollabDaemon {
     this.store = new CollabStore(db);
     this.queue = new WorkerQueue(this.store, this.bridge);
     this.daemonPath = route('daemons', this.control.daemonId);
-    const identity = [this.control.server, this.control.daemonId];
+    const identity = [managedIdentity ?? this.control.server, this.control.daemonId];
     const meta = this.store.get('CollabOutbox', 'cursor');
     if (meta && JSON.stringify(meta.identity) !== JSON.stringify(identity)) {
       this.store.close();

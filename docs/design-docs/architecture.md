@@ -134,3 +134,7 @@ sequenceDiagram
 3. 查技术约束时读 [F1 模拟传输](../../TRANSPORT.md)、[F1 契约备注](../../CONTRACT-NOTES.md)和[设计来源沿革](source-map.md)。观察相关改动读[观察页设计](../DESIGN.md)及[观察服务](../../server/OBSERVER.md)。评审使用[开发规则](../DEVELOPMENT.md)和[质量规范](../testing/README.md)。
 
 生产飞书、观察策略接入、两机传输、真实 app-server 协议和原生制品均有独立边界。原生制品按设计保持 `not_connected`。受控冒烟设计为启动一次真实 Codex 模型轮次，现有记录未在获准宿主机执行。架构或证据变化时更新本页及相关专题。
+
+## 受管本机部署
+
+受管 CLI 从统一包启动同一 Go Server 和协作 Daemon，分别使用独立 SQLite 文件。鉴权健康挑战负责实例归属检查，已有用户控制 IPC 负责 Daemon 就绪验证。外部 Agent 的宿主桥继续按独立能力检测。见[本机冷启动和发布](cold-start.md)。

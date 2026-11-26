@@ -77,3 +77,7 @@ GOPROXY=off GOTOOLCHAIN=local GOCACHE=/tmp/connie-web-mvp-gocache go test -race 
 
 **L2 与浏览器真机未验证。** 测试不启动真实模型或浏览器，不核证设备上的版式、
 焦点、动效、辅助技术或真实 Codex 执行。
+
+## 冷启动验收
+
+运行 `node --test --test-isolation=none local/manage.test.mjs` 验证参数、脱敏、权限、PID 和 Skill。运行 `CONNIE_RELEASE_DIR=/absolute/version-directory node --test --test-isolation=none integration/cold-start.test.mjs` 验证完整安装版本。制品测试需要回环 TCP 与 Unix socket，在独立家目录运行，命令的 `PATH` 仅含 Node 及注入的测试替身。见[当前验证记录](../exec-plans/connie-cold-start-20261126.md)。

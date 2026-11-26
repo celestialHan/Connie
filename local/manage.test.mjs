@@ -1,0 +1,157 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { runCLI } from './cli.mjs';
+import { directory, privateFile, skills, writeJSON } from './manage-files.mjs';
+
+const dev = fileURLToPath(new URL('..', import.meta.url));
+
+function fixture(t) {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'connie-test-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, 'home');
+  mkdirSync(home, { mode: 0o700 });
+  return { root, home, env: { HOME: home, CONNIE_HOME: join(root, 'state'), PATH: '/usr/bin:/bin' } };
+}
+
+function statusFixture(state, pid) {
+  directory(state, true);
+  const run = join(state, 'run');
+  directory(run, true);
+  writeJSON(join(run, 'instance.json'), {
+    schema_version: 1, version: 'dev', port: 8787,
+    server: { pid, start: 'old-start', generation: 'd'.repeat(64), command: 'a'.repeat(64), key: 'b'.repeat(64), config_hash: 'c'.repeat(64) },
+    daemon: { pid, start: 'old-start', generation: 'd'.repeat(64), command: 'a'.repeat(64) },
+  });
+}
+
+async function run(env, ...args) {
+  let stdout = '';
+  const code = await runCLI([...args, '--json'], env, undefined, undefined, { stdout: { write: value => { stdout += value; } } });
+  const result = JSON.parse(stdout);
+  assert.equal(result.schema_version, 1);
+  assert.equal(result.command, args[0]);
+  for (const key of ['checks', 'warnings', 'errors']) assert(Array.isArray(result[key]));
+  return { code, result, stdout };
+}
+
+test('management JSON, stopped status and argument errors exclude input values', async t => {
+  const { env } = fixture(t);
+  assert.equal((await run(env, 'status')).code, 6);
+  assert.equal((await run(env, 'status')).result.state, 'stopped');
+  assert.equal((await run(env, 'stop')).code, 0);
+  const secret = 'SYNTHETIC-AUTH-91';
+  for (const args of [['up', '--port', secret], ['logs', '--component', secret], ['logs', '--tail', '-1'],
+    ['status', '--unknown'], ['doctor', '--json'], ['up', '--force-skill', '--no-skill-sync']]) {
+    const { code, stdout } = await run(env, ...args);
+    assert.equal(code, 2);
+    assert(!stdout.includes(secret));
+  }
+  assert.deepEqual((await run(env, 'logs')).result.entries, []);
+});
+
+test('stale records cannot treat a live, unrelated PID as an instance', async t => {
+  const { env } = fixture(t);
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 500)'], { stdio: 'ignore' });
+  await once(child, 'spawn');
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exit = once(child, 'exit');
+      child.kill();
+      await exit;
+    }
+  });
+  statusFixture(env.CONNIE_HOME, child.pid);
+  const { code, result } = await run(env, 'status');
+  assert.equal(code, 6);
+  assert.equal(result.state, 'stopped');
+  assert(result.checks.every(check => check.pid === undefined));
+  process.kill(child.pid, 0);
+  let binary;
+  try { binary = statSync(join(dev, 'bin', 'connie-server')); } catch { /* Standalone unit test. */ }
+  if (binary) {
+    assert.equal((await run(env, 'stop')).code, 0);
+    assert.equal((await run(env, 'stop')).code, 0);
+    process.kill(child.pid, 0);
+    assert(!readdirSync(join(env.CONNIE_HOME, 'run')).includes('instance.json'));
+  }
+});
+
+test('logs are private, filter secrets, and honor component and tail', async t => {
+  const { env } = fixture(t);
+  directory(env.CONNIE_HOME, true);
+  const logs = join(env.CONNIE_HOME, 'logs');
+  directory(logs, true);
+  const secret = 'SYNTHETIC-AUTH-91';
+  writeFileSync(join(logs, 'server.log'),
+    JSON.stringify({ event: 'http.listening', time: '2026-11-26T00:00:00Z', authorization: 'Bearer ' + secret }) + '\n',
+    { mode: 0o600 });
+  writeFileSync(join(logs, 'daemon.log'), secret + '\n' + JSON.stringify({ event: 'daemon.ready',
+    time: '2026-11-26T00:00:01Z', reason: secret }) + '\n', { mode: 0o600 });
+  const { result, stdout } = await run(env, 'logs', '--tail', '1');
+  assert.deepEqual(result.entries.map(entry => entry.event), ['daemon.ready']);
+  assert(!stdout.includes(secret));
+  assert.equal((await run(env, 'logs', '--component', 'server')).result.entries[0].event, 'http.listening');
+});
+
+test('private writes survive umask 000 and reject links', t => {
+  const { root } = fixture(t);
+  const umask = process.umask(0);
+  try {
+    const path = join(root, 'private');
+    directory(path, true);
+    writeJSON(join(path, 'secret'), { sample: 'fixture' });
+    assert.equal(statSync(path).mode & 0o777, 0o700);
+    assert.equal(statSync(join(path, 'secret')).mode & 0o777, 0o600);
+    symlinkSync(join(path, 'secret'), join(path, 'link'));
+    assert.throws(() => privateFile(join(path, 'link')));
+  } finally { process.umask(umask); }
+});
+
+test('Skill sync is idempotent, protects local changes, and keeps backups', t => {
+  const { home, root } = fixture(t);
+  assert.deepEqual(skills(home, 'v1'), []);
+  for (const host of ['.codex', '.cursor']) mkdirSync(join(home, host), { mode: 0o700 });
+  const auth = join(home, '.codex', 'auth.json');
+  symlinkSync('/path/that/does/not/exist', auth);
+  assert(skills(home, 'v1', { preview: true }).every(result => result.state === 'pending'));
+  assert.deepEqual(readdirSync(join(home, '.cursor')), []);
+  assert(skills(home, 'v1').every(result => result.state === 'synced'));
+  const target = join(home, '.codex', 'skills', 'connie-collab');
+  const skill = join(target, 'SKILL.md');
+  const outside = join(root, 'sentinel');
+  writeFileSync(outside, 'outside');
+  const mtime = statSync(skill).mtimeMs;
+  assert(skills(home, 'v1').every(result => result.state === 'current'));
+  assert.equal(statSync(skill).mtimeMs, mtime);
+  assert(skills(home, 'v2').every(result => result.state === 'synced'));
+  writeFileSync(skill, 'user changes');
+  assert.equal(skills(home, 'v2')[0].state, 'modified');
+  assert.equal(readFileSync(skill, 'utf8'), 'user changes');
+  assert.equal(skills(home, 'v2', { force: true })[0].state, 'synced');
+  const backup = readdirSync(target).find(entry => entry.startsWith('backup-'));
+  assert.equal(readFileSync(join(target, backup, 'SKILL.md'), 'utf8'), 'user changes');
+  mkdirSync(join(home, '.claude'), { mode: 0o700 });
+  symlinkSync(root, join(home, '.claude', 'skills'));
+  assert.equal(skills(home, 'v2', { force: true })[2].state, 'unsafe_or_unwritable');
+  rmSync(skill);
+  symlinkSync(outside, skill);
+  assert.equal(skills(home, 'v2', { force: true })[0].state, 'unsafe_or_unwritable');
+  assert.equal(readFileSync(outside, 'utf8'), 'outside');
+  assert.notEqual(home, homedir());
+});
+
+test('offline package launcher returns code 3 when Node is missing', t => {
+  const { root } = fixture(t);
+  const command = join(dev, 'scripts', 'connie');
+  assert.throws(() => execFileSync(command, ['doctor', '--json'], { env: { PATH: root } }), error => {
+    assert.equal(error.status, 3);
+    assert.equal(JSON.parse(error.stdout.toString()).command, 'doctor');
+    return true;
+  });
+});

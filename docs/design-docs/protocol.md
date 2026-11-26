@@ -55,4 +55,4 @@
 
 `/v1/collab` 提供空间、Worker、任务、认领、审批、回执和制品接口。Daemon 通过 HTTP 拉取，声明 `ws_wakeup=false` 和 `http_fallback=true`。用户、Worker 和 Router 各用对应的短时凭据或用户登记。协作越权返回 403，原 `/v1/poll` 的鉴权和传输保留。接口见 [协作契约](../../contracts/collab-v1.schema.json)，验收状态见 [执行计划](../exec-plans/router-local-mvp.md)。
 
-浏览器的 `/v1/collab/workbench` 命名空间仅允许 `user` 角色。资源读取和写入按 owner 校验，列表按 owner 过滤。用户自由文本在响应投影时脱敏。语义和验证范围见[工作台前端设计](web-ui.md#用户态接口映射)。
+浏览器的 `/v1/collab/workbench` 命名空间仅允许 `user` 角色。绑定回环地址的监听器对回环 Host、缺少 Authorization 头且匹配工作台路由的请求使用 `local-user`。显式 Authorization 和其他协作路由沿用 Bearer 鉴权。观察 cookie 一律拒绝。工作台 POST 要求 JSON，随请求发送的 Origin 必须与回环访问地址同源。资源读取和写入按 owner 校验，列表按 owner 过滤。用户自由文本在响应投影时脱敏。语义和验证范围见[工作台前端设计](web-ui.md#用户态接口映射)。

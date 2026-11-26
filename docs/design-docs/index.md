@@ -18,3 +18,5 @@
 - 现行。[质量规范](../testing/README.md)和[组件接口用例](../testing/interface-cases/cases.md)记录检查要求、接口断言和证据边界。依据见[仓库脚本](../../package.json)、[Go 模块](../../go.mod)、[开发规则](../DEVELOPMENT.md)及用例所引的测试。执行待核，本轮未执行。
 
 文档新增、移动、职责或状态变化时，维护者更新本页。
+
+- [本机冷启动和发布](cold-start.md)记录受管实例、离线制品、命令和状态边界。

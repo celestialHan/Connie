@@ -22,10 +22,10 @@
 JavaScript 以原生 ESM 加载。静态请求沿用 CSP、`no-store`、`nosniff` 和
 `no-referrer`，拒绝查询串与请求体。工作台与 `/observe/` 并存。
 
-在顶栏「认证」输入当前源站的用户 Bearer。凭证只留在页面内存。
-工作台 API 专用前缀为 `/v1/collab/workbench`，服务端仅允许 `user` 角色，并校验空间所有权。
-请求显式使用 `credentials: 'omit'` 并发送 `Authorization: Bearer`，
-观察 cookie 继续用于独立观察入口。刷新整个页面需要重新认证。
+打开回环工作台即读取 `local-user` 的项目和待审批项。请求显式使用
+`credentials: 'omit'`。遇到 403 时页面提示检查 Server 监听地址和访问地址。
+工作台 API 按 `user` 角色及空间所有权授权。非回环监听和显式 Bearer 请求
+使用服务端原有鉴权。工作台拒绝观察 cookie，POST 要求 JSON 并校验随请求发送的 Origin。
 
 工作台接入真实项目与概览、会话流、任务、成员、资料库元数据及启动审批。
 消息和回复写入会话事件。用户响应的自由文本由服务端遮蔽 Bearer 形态和已知协作凭证，保留公开 ID 和摘要哈希。宿主投递、成员实时在线证明及产物字节下载仍未接通。

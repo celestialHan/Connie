@@ -65,12 +65,17 @@
 
 | 前置与入口 | 可观察结果 | 证据 |
 | --- | --- | --- |
-| 用户 Bearer，源站和空间存在，进入 hash 深链 | 还原项目、Tab、条目及返回来源。外站或未知项目停在不可用，非法子参数局部回退。 | **L1 离线验证**，[workbench.test.mjs](../../../web/workbench.test.mjs) |
+| 回环工作台，源站和空间存在，进入 hash 深链 | 还原项目、Tab、条目及返回来源。外站或未知项目停在不可用，非法子参数局部回退。 | **L1 离线验证**，[workbench.test.mjs](../../../web/workbench.test.mjs) |
 | 切项目且前一项目响应晚到 | 旧请求被取消或忽略，页面保持当前项目数据。 | **L1 离线验证**，[workbench.test.mjs](../../../web/workbench.test.mjs) |
 | 用户态读取和提交 | 真空结果、403、未接通与网络失败分别显示。请求省略观察 cookie，状态和错误没有凭证或审批票据。 | **L1 离线验证**，[workbench.test.mjs](../../../web/workbench.test.mjs)、[collab_test.go](../../../server/collab_test.go) |
 | `/v1/collab/workbench` 的全部 GET/POST | Router、Worker、Daemon 返回 403。访问他人资源返回 403，本人集合无记录时返回空列表。拒绝请求无任务、事件、幂等或审批变化，原角色接口保持可用。 | **L1 离线验证**，`TestCollabL1WorkbenchRoleIsolation`、`TestCollabL1WorkbenchUserRoutes` |
 | 用户读取携带凭证的目标、指令、提问、结果摘要或审批理由 | Bearer 形态及已知凭证替换为 `[redacted]`，保留公开标识、摘要、审批和启动状态。 | **L1 离线验证**，`TestCollabL1UserProjectionRedactsCredentials` |
-| 用户明确批准或拒绝 | 保留原绑定与请求 ID。410 为过期，409 需核对，超时为结果未知。批准结果与启动证据分别显示。 | **L1 离线验证**，[workbench.test.mjs](../../../web/workbench.test.mjs) |
+| 回环工作台免头访问及 POST Origin | 实际绑定地址和回环 Host 满足条件时使用本机用户。显式错误凭证、通配监听免头、观察 cookie 和跨站 Origin 返回 403。同源 JSON POST 继续校验审批绑定和幂等。 | `TestCollabL1LoopbackWorkbench` |
+| 用户明确批准或拒绝 | 保留原绑定与请求 ID。410 为过期，409 需核对，超时为结果未知。批准结果与启动证据分别显示，票据过期优先显示「已过期」。 | **L1 离线验证**，[workbench.test.mjs](../../../web/workbench.test.mjs) |
 | GET 两个同源入口及允许资源 | 返回各自原文件、统一安全头。额外路径传递给后续处理器，观察资源兼容。 | **L1 离线验证**，[assets_test.go](../../../web/assets_test.go) |
 
 以上入口和 UI **已实施**。**L2 与浏览器真机未验证**。
+
+## 本机受管 CLI
+
+[管理命令测试](../../../local/manage.test.mjs)覆盖 JSON 结构、参数退出码、陈旧 PID、安全日志及 Skill。完整制品验收由[隔离安装套件](../../../integration/cold-start.test.mjs)覆盖。Server 的挑战签名、日志轮转和跨两次重开的任务与审批独立在 Go 层检查。

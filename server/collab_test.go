@@ -2,10 +2,13 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -937,6 +940,78 @@ func TestCollabL1WorkbenchUserRoutes(t *testing.T) {
 	}
 }
 
+func TestCollabL1LoopbackWorkbench(t *testing.T) {
+	l := newCollabL1(t)
+	for _, principal := range l.config.collab {
+		if principal["owner_id"] == "owner" {
+			principal["owner_id"] = "local-user"
+		}
+		if principal["subject"] == "owner" {
+			principal["subject"] = "local-user"
+		}
+	}
+	l.setup()
+	spawn := l.write(l.space+"/spawns", l.router, "local-spawn", Object{
+		"role": "reviewer", "cwd": "/workspace/project", "tool": "codex", "reason": "Bearer user-a",
+	}, 202)
+	approvalPath := "/workbench/approvals/" + str(spawn, "spawn_id")
+	request := func(method, path, host, boundIP string, header http.Header, body Object, status int) Object {
+		t.Helper()
+		req := httptest.NewRequest(method, "http://"+host+collabURL+path, bytes.NewReader(jsonBytes(body)))
+		req.Header = header
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		ctx := WorkbenchListenerContext(req.Context(), &net.TCPAddr{IP: net.ParseIP(boundIP), Port: 8787})
+		// On a wildcard listener net/http still exposes a loopback connection address.
+		ctx = context.WithValue(ctx, http.LocalAddrContextKey, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8787})
+		w := httptest.NewRecorder()
+		l.app.ServeHTTP(w, req.WithContext(ctx))
+		l.expect(w, status)
+		out, err := collabObject(w.Body.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	const host, loopback = "127.0.0.1:8787", "127.0.0.1"
+	for _, pair := range [][2]string{{host, loopback}, {"localhost:8787", loopback}, {"[::1]:8787", "::1"}} {
+		items := list(request("GET", "/workbench/spaces", pair[0], pair[1], http.Header{}, nil, 200), "items")
+		if len(items) != 1 {
+			t.Fatal(items)
+		}
+	}
+	for _, authorization := range []string{"Bearer " + l.router, "Bearer " + l.worker, "Bearer daemon-a", "Bearer invalid", ""} {
+		request("GET", "/workbench/approvals", host, loopback, http.Header{"Authorization": {authorization}}, nil, 403)
+	}
+	request("GET", "/spaces", host, loopback, http.Header{}, nil, 403)
+	request("GET", "/workbench/spaces", host, "0.0.0.0", http.Header{}, nil, 403)
+	request("GET", "/workbench/spaces", "external.example:8787", loopback, http.Header{}, nil, 403)
+	request("GET", "/workbench/spaces", host, "0.0.0.0", http.Header{"Authorization": {"Bearer user-a"}}, nil, 200)
+	request("GET", "/workbench/spaces", host, loopback, http.Header{"Cookie": {observerCookie + "=sample"}}, nil, 403)
+	items := list(request("GET", "/workbench/approvals", host, loopback, http.Header{}, nil, 200), "items")
+	if len(items) != 1 || strings.Contains(str(items[0].(Object), "reason"), "user-a") {
+		t.Fatal(items)
+	}
+	binding := items[0].(Object)["binding_hash"]
+	decision := Object{"request_id": "local-approval", "decision": "approve", "binding_hash": binding}
+	for _, origin := range []string{"https://external.example", "http://localhost:8787", "http://127.0.0.1:9999", ""} {
+		request("POST", approvalPath, host, loopback, http.Header{"Origin": {origin}}, decision, 403)
+	}
+	sameOrigin := http.Header{"Origin": {"http://" + host}}
+	request("POST", approvalPath, host, loopback, sameOrigin, nil, 400)
+	decision["binding_hash"] = "incorrect"
+	request("POST", approvalPath, host, loopback, sameOrigin, decision, 403)
+	decision["binding_hash"] = binding
+	approved := request("POST", approvalPath, host, loopback, sameOrigin, decision, 200)
+	replayed := request("POST", approvalPath, host, loopback, http.Header{}, decision, 200)
+	if str(approved, "state") != "approved" || !same(approved, replayed) {
+		t.Fatal(approved, replayed)
+	}
+	decision["decision"] = "reject"
+	request("POST", approvalPath, host, loopback, sameOrigin, decision, 409)
+}
+
 func TestCollabL1WorkbenchRoleIsolation(t *testing.T) {
 	l := newCollabL1(t)
 	l.setup()
@@ -1074,4 +1149,46 @@ func TestCollabL1UserProjectionRedactsCredentials(t *testing.T) {
 	assertClean("space detail", l.call("GET", wb+l.space, "user-a", nil, 200), spaceID, taskID, "instruction ", "finish ")
 	assertClean("task details", l.call("GET", wb+taskPath, "user-a", nil, 200), taskID, "result ", "instruction ")
 	assertClean("event log", l.call("GET", wb+l.space+"/log?after=0", "user-a", nil, 200), taskID, "question ", "result ", "reason ", "instruction ")
+}
+
+func TestCollabColdStartPreservesTaskAndApprovals(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	task, _ := l.task()
+	create := func(request string) (string, Object) {
+		t.Helper()
+		spawn := l.write(l.space+"/spawns", l.router, request, Object{
+			"role": "reviewer", "cwd": "/workspace/project", "tool": "codex", "reason": "review",
+		}, 202)
+		id := str(spawn, "spawn_id")
+		path := "/workbench" + l.space + "/spawns/" + id
+		return id, l.call("GET", path, "user-a", nil, 200)
+	}
+	approvedID, draft := create("cold-approved")
+	pendingID, pending := create("cold-pending")
+	approved := l.write("/workbench/approvals/"+approvedID, "user-a", "cold-decision",
+		Object{"decision": "approve", "binding_hash": draft["binding_hash"]}, 200)
+	taskPath := "/workbench" + l.space + "/tasks/" + str(task, "task_id")
+	before := l.call("GET", taskPath, "user-a", nil, 200)
+	for range 2 {
+		l.reopen()
+		for id, want := range map[string]Object{pendingID: pending, approvedID: approved} {
+			live := l.call("GET", "/workbench"+l.space+"/spawns/"+id, "user-a", nil, 200)
+			if !same(live, want) {
+				t.Fatal("approval identity, binding or decision changed during restart")
+			}
+		}
+		if !same(l.call("GET", taskPath, "user-a", nil, 200), before) {
+			t.Fatal("task changed during restart")
+		}
+		l.call("GET", taskPath, l.router, nil, 403)
+		l.call("GET", taskPath, l.worker, nil, 403)
+	}
+	*l.now = l.now.Add(collabTTL + time.Second)
+	l.reopen()
+	l.call("GET", l.space, l.worker, nil, 403)
+	l.call("GET", l.space, l.router, nil, 403)
+	l.call("GET", taskPath, "user-a", nil, 200)
+	l.write("/workbench/approvals/"+pendingID, "user-a", "cold-expired",
+		Object{"decision": "approve", "binding_hash": pending["binding_hash"]}, 410)
 }

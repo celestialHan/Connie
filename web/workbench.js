@@ -102,21 +102,13 @@ export function readState(status) {
 const safeFailure = state => ({ state });
 export const listState = result => result.state === 'ready' && !result.value.length ? 'empty' : result.state;
 
-const displayTextFields = new Set(['goal', 'summary', 'question', 'instruction', 'reason', 'text', 'cwd', 'role']);
-
-export function createAPI(token, fetcher = globalThis.fetch, timeout = () => AbortSignal.timeout(8000)) {
-  // The server redacts user-visible text. Conceal the current credential in
-  // display fields as a fallback without modifying protocol identifiers.
-  const literal = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const displayCredential = token && new RegExp('(?<![A-Za-z0-9_~+=-])' + literal + '(?![A-Za-z0-9_~+=-])', 'g');
+export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSignal.timeout(8000)) {
   function pick(value, fields) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error();
     const out = {};
     for (const key of fields) {
       const field = value[key];
-      if (typeof field === 'string') {
-        out[key] = displayCredential && displayTextFields.has(key) ? field.replace(displayCredential, '[已隐藏]') : field;
-      } else if (typeof field === 'boolean' || Number.isFinite(field)) out[key] = field;
+      if (typeof field === 'string' || typeof field === 'boolean' || Number.isFinite(field)) out[key] = field;
       else if (key === 'artifact_ids' && Array.isArray(field)) {
         out[key] = field.filter(item => typeof item === 'string');
       }
@@ -127,14 +119,12 @@ export function createAPI(token, fetcher = globalThis.fetch, timeout = () => Abo
   const project = fields => value => pick(value, fields);
   const listOf = (field, fields) => value => list(value, field, project(fields));
   async function request(path, projectValue, { signal, body, detail = false } = {}) {
-    if (!token) return safeFailure('auth');
     const deadline = timeout();
     try {
       const response = await fetcher('/v1/collab/workbench' + path, {
         method: body ? 'POST' : 'GET', credentials: 'omit', redirect: 'error', cache: 'no-store',
         signal: signal ? AbortSignal.any([deadline, signal]) : deadline,
-        headers: { Authorization: 'Bearer ' + token, ...(body && { 'Content-Type': 'application/json' }) },
-        ...(body && { body: JSON.stringify(body) }),
+        ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
       });
       if (!response.ok) return safeFailure(response.status === 404 && !detail ? 'unconnected' : readState(response.status));
       return { state: 'ready', value: projectValue(await response.json()) };
@@ -194,6 +184,7 @@ export async function loadView(api, route, signal) {
 }
 
 export function approvalPhase(spawn) {
+  if (spawn.ticket_state === 'expired' || spawn.state === 'expired') return '已过期';
   if (spawn.state !== 'approved') return undefined;
   return ({
     started: '已启动', failed: '启动失败', claimed: '已认领，等待启动证据',
@@ -267,8 +258,8 @@ const eventNames = {
   failed: '失败记录', resumed: '恢复记录', cancel_ack: '取消回执', cancel: '取消请求', steer: '引导记录',
 };
 const notices = {
-  loading: '正在读取…', auth: '请输入当前 Server 的用户 Bearer 以打开工作台。',
-  forbidden: '无权访问，或凭证已失效。请检查当前用户的授权。',
+  loading: '正在读取…',
+  forbidden: '工作台访问被拒绝。请确认 Server 监听本机回环地址，并使用该地址打开工作台。',
   unconnected: '此服务尚未接通。', missing: '该条目不可用。', failed: '读取失败。请检查网络或 Server 后重试。',
   empty: '暂无记录。', conflict: '发生冲突，请核对服务端现态。', expired: '服务端确认请求已过期。',
   unknown: '提交结果未知。请核对最新记录，或重试相同提交。',
@@ -320,9 +311,9 @@ function startWorkbench() {
   $('projects').append(icon('chevron'));
   for (const name of ['menu', 'help', 'close']) $(name).append(icon(name, 20));
   const reads = requestGate();
-  let api = createAPI(''), approvals = approvalMachine(api), generation = 0, authenticated = false;
+  const api = createAPI(), approvals = approvalMachine(api);
   let projects, route, view, opener;
-  let drafts = new Map(), positions = new Map(), expanded = new Map(), deliveries = new Map();
+  const drafts = new Map(), positions = new Map(), expanded = new Map(), deliveries = new Map();
 
   const viewKey = current => routeHash(current);
   const base = () => ({ serverId, projectId: route.projectId });
@@ -342,62 +333,31 @@ function startWorkbench() {
     });
   }
 
-  function setAuth(token) {
-    reads.cancel();
-    ++generation;
-    authenticated = Boolean(token);
-    api = createAPI(token);
-    approvals = approvalMachine(api);
-    projects = route = view = undefined;
-    drafts = new Map(); positions = new Map(); expanded = new Map(); deliveries = new Map();
-    void navigate({ refreshProjects: true });
-  }
-
   function showLayer(mode, trigger) {
     if (opener !== trigger) opener?.setAttribute('aria-expanded', 'false');
     opener = trigger;
     opener.setAttribute('aria-expanded', 'true');
     layer.dataset.mode = mode;
-    const titles = { nav: '工作台视图', projects: '按源站选择项目', help: '工作台帮助', connect: '用户认证' };
+    const titles = { nav: '工作台视图', projects: '按源站选择项目', help: '工作台帮助' };
     $('layer-title').textContent = titles[mode];
     fillLayer(mode);
     if (!layer.open) layer.showModal();
-    if (mode === 'connect') $('bearer').focus();
   }
 
   function fillLayer(mode) {
     const content = $('layer-content');
-    if (mode === 'connect') {
-      const input = make('input', { id: 'bearer', type: 'password', autocomplete: 'off', required: true, spellcheck: 'false' });
-      content.replaceChildren(make('form', { class: 'stack', autocomplete: 'off', on: { submit: event => {
-        event.preventDefault();
-        const token = input.value.trim();
-        if (!/^[A-Za-z0-9._~+\/-]+=*$/.test(token)) {
-          input.setCustomValidity('请输入有效的用户 Bearer。');
-          input.reportValidity();
-          return;
-        }
-        input.value = '';
-        layer.close();
-        setAuth(token);
-      } } }, make('label', { for: 'bearer' }, '用户 Bearer'), input,
-      text('凭证保存在本页内存中。重新载入页面需要再次认证。', 'muted'),
-      make('div', { class: 'row' }, make('button', { class: 'primary' }, '连接'),
-        authenticated && button('清除凭证', () => { layer.close(); setAuth(''); }))));
-      input.addEventListener('input', () => input.setCustomValidity(''));
-    } else if (mode === 'projects') {
+    if (mode === 'projects') {
       content.replaceChildren(make('h3', {}, '当前源站'), text(serverId, 'mono muted'),
         projectList().map(project => routeLink(project.goal, { serverId, projectId: project.project_id },
           { class: 'action list-link', 'aria-current': project.project_id === route?.projectId ? 'page' : undefined })),
         ...(projectList().length ? [] : [failure(projects, '此用户暂无项目。')]),
-        make('div', { class: 'row' }, refresh(), button('用户认证', () => showLayer('connect', $('projects')))));
+        refresh());
     } else if (mode === 'nav') {
       content.replaceChildren(make('nav', { 'aria-label': '工作台视图' }, navLinks()),
         ...(route?.state === 'ready' ? [] : [text('请选择可访问的项目。')]));
     } else {
       content.replaceChildren(
-        facts([['当前源站', serverId, true], ['项目读取', projects?.state === 'ready' ? '已连接' : notices[projects?.state ?? 'auth']]]),
-        text('工作台使用用户 Bearer 读取本源站的项目和待审批项。请在顶部「认证」输入用户凭证。'),
+        facts([['当前源站', serverId, true], ['项目读取', projects?.state === 'ready' ? '已连接' : notices[projects?.state ?? 'loading']]]),
         text('批准后可回查启动状态。消息和回复保存到会话流。资料库显示元数据，下载尚未接通。'),
         text('观察页使用独立认证。'), make('a', { class: 'action', href: '/observe/' }, '打开观察页'));
     }
@@ -410,7 +370,7 @@ function startWorkbench() {
   });
   layer.addEventListener('click', event => { if (event.target === layer) layer.close(); });
   $('close').addEventListener('click', () => layer.close());
-  for (const [id, mode] of [['menu', 'nav'], ['projects', 'projects'], ['connect', 'connect'], ['help', 'help']]) {
+  for (const [id, mode] of [['menu', 'nav'], ['projects', 'projects'], ['help', 'help']]) {
     $(id).addEventListener('click', () => showLayer(mode, $(id)));
   }
   globalThis.matchMedia('(min-width: 768px)').addEventListener('change', event => {
@@ -483,11 +443,9 @@ function startWorkbench() {
       }
       const body = prior?.state !== 'ready' && prior?.body.text === content
         ? prior.body : { request_id: crypto.randomUUID(), text: content };
-      const identity = generation;
       deliveries.set(key, { state: 'submitting', body });
       render();
       const result = item ? await api.reply(id, item, body) : await api.message(id, body);
-      if (identity !== generation) return;
       if (result.state === 'ready') {
         if (drafts.get(key)?.trim() === content) drafts.delete(key);
         deliveries.set(key, { state: 'ready', body, response: result.value });
@@ -513,19 +471,19 @@ function startWorkbench() {
     const phase = approvalPhase(current);
     const focusKey = 'approval:' + spawn.spawn_id;
     const update = async decision => {
-      const machine = approvals, context = viewKey(route), identity = generation;
+      const machine = approvals, context = viewKey(route);
       const pending = decision ? machine.submit(current, decision) : machine.verify(current);
       render();
       const outcome = await pending;
-      if (identity !== generation || route?.state !== 'ready' || viewKey(route) !== context) return;
+      if (route?.state !== 'ready' || viewKey(route) !== context) return;
       if (outcome?.check) announce(notices[outcome.check] ?? notices.failed);
-      if (outcome?.state === 'ready') announce(stateLabels[outcome.spawn.state] ?? '');
+      if (outcome?.state === 'ready') announce(stateLabels[outcome.spawn.ticket_state === 'expired' ? 'expired' : outcome.spawn.state] ?? '');
       render();
     };
     const retry = record?.body && ['unknown', 'failed'].includes(record.state);
-    const canDecide = current.state === 'pending' && current.binding_hash && (!record?.body || retry);
+    const canDecide = current.ticket_state !== 'expired' && current.state === 'pending' && current.binding_hash && (!record?.body || retry);
     return make('article', { class: 'card stack approval', tabindex: '-1', 'data-focus': focusKey },
-      make('div', { class: 'row spread' }, make('h3', {}, 'Worker 启动申请'), badge(record?.state === 'expired' ? 'expired' : current.state)),
+      make('div', { class: 'row spread' }, make('h3', {}, 'Worker 启动申请'), badge(record?.state === 'expired' || current.ticket_state === 'expired' ? 'expired' : current.state)),
       facts([['空间', current.space_id, true], ['角色', current.role], ['目录', current.cwd, true],
         ['工具', current.tool], ['原因', current.reason], ['期限', date(current.expires_at)],
         ['绑定摘要', current.binding_hash, true]]),
@@ -656,16 +614,14 @@ function startWorkbench() {
     const focusKey = active?.dataset.focus;
     const selection = focusKey && typeof active.setSelectionRange === 'function' ? [active.selectionStart, active.selectionEnd] : null;
     $('project-name').textContent = activeProject()?.goal ?? '选择项目';
-    $('connect').textContent = authenticated ? '凭证' : '认证';
     $('nav').replaceChildren(...navLinks());
     if (route?.state !== 'ready') {
-      const state = route?.state ?? (authenticated ? 'loading' : 'auth');
+      const state = route?.state ?? 'loading';
       const message = ({ empty: '此用户暂无项目。', unavailable: '该源站或项目不可用，请选择有权访问的项目。',
         invalid: '工作台地址无效，请重新选择项目。' })[state];
       main.replaceChildren(make('div', { class: 'page stack reading' }, make('h1', {}, '项目工作台'), notice(state, message),
-        make('div', { class: 'row' }, state === 'auth' || state === 'forbidden'
-          ? button('用户认证', () => showLayer('connect', $('connect')), { class: 'primary' })
-          : button('选择项目', () => showLayer('projects', $('projects'))), authenticated && refresh())));
+        state !== 'forbidden' && state !== 'loading' && make('div', { class: 'row' },
+          button('选择项目', () => showLayer('projects', $('projects'))), refresh())));
       return;
     }
     const conversationView = route.tab === 'router' && route.view !== 'tasks';
@@ -695,7 +651,7 @@ function startWorkbench() {
 
   function syncRoute() { void navigate({ focus: true }); }
   globalThis.addEventListener('hashchange', syncRoute);
-  render();
+  void navigate();
 }
 
 if (typeof document !== 'undefined') startWorkbench();
