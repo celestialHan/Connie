@@ -766,3 +766,5 @@ export class Daemon {
     }
   }
 }
+
+export { CollabDaemon } from './collab-daemon.mjs';

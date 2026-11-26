@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connie · 项目工作台</title>
+  <link rel="stylesheet" href="/workbench/workbench.css">
+  <script type="module" src="/workbench/workbench.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <button id="menu" class="icon-button mobile" type="button" aria-label="打开工作台导航" aria-haspopup="dialog" aria-expanded="false"></button>
+    <span class="brand">Connie</span>
+    <button id="projects" class="project-switch" type="button" aria-haspopup="dialog" aria-expanded="false">
+      <span><strong id="project-name">选择项目</strong><small id="server-name"></small></span>
+    </button>
+    <button id="connect" class="quiet" type="button" aria-haspopup="dialog" aria-expanded="false">认证</button>
+    <button id="help" class="icon-button" type="button" aria-label="帮助" aria-haspopup="dialog" aria-expanded="false"></button>
+  </header>
+  <div class="workspace">
+    <aside class="rail" aria-label="工作台导航"><nav id="nav" aria-label="工作台视图"></nav></aside>
+    <main id="main" tabindex="-1"></main>
+  </div>
+  <dialog id="layer" aria-labelledby="layer-title">
+    <header class="dialog-head"><h2 id="layer-title"></h2><button id="close" class="icon-button" type="button" aria-label="关闭"></button></header>
+    <div id="layer-content" class="stack"></div>
+  </dialog>
+  <div id="announcement" class="sr-only" role="status"></div>
+</body>
+</html>

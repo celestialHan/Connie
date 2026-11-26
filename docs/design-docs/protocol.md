@@ -50,3 +50,9 @@
 - 两机 WSS 和 HTTPS 属于 Connie 技术设计 v0.12。当前跨端通信为 HTTP 轮询、回报和制品传输。生产飞书尚未接通。两机部署和实际 app-server 协议尚待验证。
 
 接口、状态语义或证据边界变化时，维护者同步本页、模式、[恢复](recovery.md)和[接口用例](../testing/interface-cases/cases.md)。
+
+## Router 协作协议
+
+`/v1/collab` 提供空间、Worker、任务、认领、审批、回执和制品接口。Daemon 通过 HTTP 拉取，声明 `ws_wakeup=false` 和 `http_fallback=true`。用户、Worker 和 Router 各用对应的短时凭据或用户登记。协作越权返回 403，原 `/v1/poll` 的鉴权和传输保留。接口见 [协作契约](../../contracts/collab-v1.schema.json)，验收状态见 [执行计划](../exec-plans/router-local-mvp.md)。
+
+浏览器的 `/v1/collab/workbench` 命名空间仅允许 `user` 角色。资源读取和写入按 owner 校验，列表按 owner 过滤。用户自由文本在响应投影时脱敏。语义和验证范围见[工作台前端设计](web-ui.md#用户态接口映射)。

@@ -19,17 +19,17 @@ const keywords = new Set([
   '$schema', 'title', '$defs', '$ref', 'type', 'properties', 'required',
   'additionalProperties', 'dependentRequired', 'minLength', 'maxLength',
   'minimum', 'maximum', 'pattern', 'items', 'const', 'enum', 'if', 'then',
-  'else', 'not', 'allOf', 'anyOf', 'oneOf',
+  'else', 'not', 'allOf', 'anyOf', 'oneOf', '$id', 'description', 'x-http', 'minItems',
 ]);
-function matches(value, rule) {
+function matches(value, rule, root = schema) {
   for (const key of Object.keys(rule)) assert.ok(keywords.has(key), key);
-  const check = (subrule) => matches(value, subrule);
+  const check = (subrule) => matches(value, subrule, root);
   if (rule.$ref) {
     assert.match(rule.$ref, /^#\/\$defs\/\w+$/);
-    if (!check(schema.$defs[rule.$ref.split('/').at(-1)])) return false;
+    if (!check(root.$defs[rule.$ref.split('/').at(-1)])) return false;
   }
   const object = value !== null && typeof value === 'object' && !Array.isArray(value);
-  const kinds = { object, array: Array.isArray(value), string: typeof value === 'string', integer: Number.isSafeInteger(value) };
+  const kinds = { object, boolean: typeof value === 'boolean', array: Array.isArray(value), string: typeof value === 'string', integer: Number.isSafeInteger(value) };
   if (rule.type && !kinds[rule.type]) return false;
   if (Object.hasOwn(rule, 'const') && value !== rule.const) return false;
   if (rule.enum && !rule.enum.includes(value)) return false;
@@ -48,7 +48,7 @@ function matches(value, rule) {
     }
     for (const [key, child] of Object.entries(value)) {
       if (Object.hasOwn(rule.properties ?? {}, key)) {
-        if (!matches(child, rule.properties[key])) return false;
+        if (!matches(child, rule.properties[key], root)) return false;
       } else if (rule.additionalProperties === false) return false;
     }
   }
@@ -58,7 +58,8 @@ function matches(value, rule) {
     if (rule.pattern && !new RegExp(rule.pattern, 'u').test(value)) return false;
   }
   if (typeof value === 'number' && (value < rule.minimum || value > rule.maximum)) return false;
-  return !Array.isArray(value) || !rule.items || value.every((item) => matches(item, rule.items));
+  return !Array.isArray(value) || (value.length >= (rule.minItems ?? 0) &&
+    (!rule.items || value.every(item => matches(item, rule.items, root))));
 }
 
 for (const type of types) {
@@ -173,4 +174,65 @@ test('停止请求和 interrupt 回执不改变执行状态，终态按匹配的
   assert.equal(applyReport(settled, { ...interrupted, event_seq: 4 }), settled);
   assert.equal(applyReport(requested, interrupted).execution_state, 'cancelled');
   assert.equal(byType('result', 3).evidence, 'start_revoked');
+});
+
+test('collab-v1 fixture, role routes and HTTP fallback', () => {
+  const contract = json('../contracts/collab-v1.schema.json');
+  const fixture = fixtures('collab-v1');
+  assert.ok(matches(fixture, contract, contract));
+  assert.equal(fixture.wake.ws_wakeup, false);
+  assert.equal(fixture.wake.http_fallback, true);
+  assert.equal(fixture.spawn.state, 'pending');
+  assert.equal(fixture.spawn.launch_state, 'not_started');
+  const paths = contract['x-http'].map(operation => operation.method + ' ' + operation.path);
+  assert.equal(paths.length, 45);
+  assert.equal(new Set(paths).size, paths.length);
+  for (const operation of contract['x-http']) {
+    assert.ok(operation.path.startsWith('/v1/collab/'));
+    if (operation.method === 'POST') {
+      const body = contract.$defs[operation.request.$ref.split('/').at(-1)];
+      const variants = body.oneOf ?? [body];
+      assert.ok(variants.every(variant => variant.required.includes('request_id')));
+    }
+  }
+  assert.deepEqual(contract['x-http'].find(x => x.path === '/v1/collab/approvals').roles, ['user']);
+  const invalid = structuredClone(fixture);
+  invalid.spawn.state = 'running';
+  assert.equal(matches(invalid, contract, contract), false);
+});
+
+test('collab-v1 declares all workbench routes with user-only roles', () => {
+  const contract = json('../contracts/collab-v1.schema.json');
+  const prefix = '/v1/collab/workbench';
+  const routes = contract['x-http'].filter(route => route.path.startsWith(prefix + '/'));
+  const space = '/spaces/{space_id}';
+  const expected = [
+    'GET /spaces', 'GET ' + space, 'GET ' + space + '/log', 'GET ' + space + '/workers',
+    'GET ' + space + '/artifacts', 'GET ' + space + '/tasks', 'GET ' + space + '/tasks/{task_id}',
+    'GET ' + space + '/spawns/{spawn_id}', 'POST ' + space + '/messages',
+    'POST ' + space + '/inbox/{item_id}/replies', 'GET /approvals', 'POST /approvals/{spawn_id}',
+  ];
+  assert.deepEqual(routes.map(route => route.method + ' ' + route.path.slice(prefix.length)).sort(), expected.sort());
+  for (const route of routes) {
+    assert.deepEqual(route.roles, ['user']);
+    const legacy = contract['x-http'].find(item => item.method === route.method &&
+      item.path === '/v1/collab' + route.path.slice(prefix.length));
+    assert.deepEqual(route.request, legacy.request);
+    assert.deepEqual(route.response, legacy.responseByRole?.user ?? legacy.response);
+    assert.equal(route.status, legacy.status);
+  }
+});
+
+test('collab-v1 instance-bound spawn grant and expired ticket view', () => {
+  const contract = json('../contracts/collab-v1.schema.json');
+  const sample = fixtures('collab-v1');
+  const { daemon_instance_id, ...missingInstance } = sample.consume;
+  assert.ok(daemon_instance_id);
+  assert.equal(matches(missingInstance, contract.$defs.consume, contract), false);
+  for (const grant_outcome of ['granted', 'already_consumed', 'unknown']) {
+    assert.ok(matches({ ...sample.launch, grant_outcome }, contract.$defs.launch_record, contract));
+  }
+  assert.equal(matches({ ...sample.launch, grant_outcome: 'claimed' }, contract.$defs.launch_record, contract), false);
+  assert.equal(sample.approved_spawn.state, 'approved');
+  assert.equal(sample.approved_spawn.ticket_state, 'expired');
 });

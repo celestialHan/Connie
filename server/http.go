@@ -151,6 +151,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveObserver(w, r)
 		return
 	}
+	if path == "/v1/collab" || strings.HasPrefix(path, "/v1/collab/") {
+		if err := s.serveCollab(w, r); err != nil {
+			sendError(w, err)
+		}
+		return
+	}
 	if (strings.HasPrefix(path, "/fixture/") || strings.HasPrefix(path, "/v1/")) && len(r.CookiesNamed(observerCookie)) != 0 {
 		sendError(w, observerForbidden)
 		return

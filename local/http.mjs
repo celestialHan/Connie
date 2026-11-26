@@ -75,9 +75,9 @@ export class Transport {
     });
   }
 
-  async json(method, path, json, { poll = false } = {}) {
+  async json(method, path, json, { poll = false, status = 200 } = {}) {
     const { buffer, headers } = await this.request(method, path, {
-      json, limit: poll ? CONTROL_LIMIT + 15 : CONTROL_LIMIT,
+      json, status, limit: poll ? CONTROL_LIMIT + 15 : CONTROL_LIMIT,
     });
     if (!/^application\/json(?:;\s*charset=utf-8)?$/i.test(headers['content-type'] ?? '')) {
       throw new Error('invalid_request: expected JSON response');

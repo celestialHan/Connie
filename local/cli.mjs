@@ -1,12 +1,27 @@
+#!/usr/bin/env node
 import { parseArgs } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Daemon } from './daemon.mjs';
-import { createLogger, fatal } from './logging.mjs';
 import { serverOrigin } from './http.mjs';
 import { checkRef } from './wire.mjs';
 
-export async function runCLI(argv, env = process.env, createDaemon, logger) {
-  const ownedLogger = logger === undefined ? createLogger() : undefined;
+export async function runCLI(argv, env = process.env, createDaemon, logger, options) {
+  const [command, subcommand] = argv.filter(value => value !== '--json');
+  if (command !== 'daemon' || !subcommand?.startsWith('--')) {
+    const { run } = await import('./collab-cli.mjs');
+    if (options?.signal || !argv.includes('--watch')) return run(argv, { ...options, env });
+    const shutdown = new AbortController();
+    const stop = () => shutdown.abort();
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
+    try { return await run(argv, { ...options, env, signal: shutdown.signal }); }
+    finally {
+      process.removeListener('SIGINT', stop);
+      process.removeListener('SIGTERM', stop);
+    }
+  }
+  const logging = logger === undefined || createDaemon === undefined ? await import('./logging.mjs') : undefined;
+  const create = createDaemon ?? (({ Daemon }) => (config, log) => new Daemon(config, undefined, log))(await import('./daemon.mjs'));
+  const ownedLogger = logger === undefined ? logging.createLogger() : undefined;
   const log = (...args) => {
     try { (logger ?? ownedLogger)(...args); } catch { /* Diagnostics must not affect execution. */ }
   };
@@ -14,7 +29,7 @@ export async function runCLI(argv, env = process.env, createDaemon, logger) {
   let failed = false;
   log('info', 'cli_startup');
   try {
-    await runDaemon(argv, env, createDaemon ?? (config => new Daemon(config, undefined, log)), log, context);
+    await runDaemon(argv, env, config => create(config, log), log, context, logging?.fatal);
   } catch (error) {
     failed = true;
     log('error', 'cli_error', context, error);
@@ -25,7 +40,7 @@ export async function runCLI(argv, env = process.env, createDaemon, logger) {
   }
 }
 
-async function runDaemon(argv, env, createDaemon, log, context) {
+async function runDaemon(argv, env, createDaemon, log, context, fatal = error => [401, 403].includes(error?.status)) {
   const [command, ...args] = argv;
   if (command !== 'daemon') throw new Error('usage: cli.mjs daemon --server URL --db PATH --artifacts PATH --executor-id ID --agent-id ID --token TOKEN --adapter fake [--once]');
   const required = ['server', 'db', 'artifacts', 'executor-id', 'agent-id', 'token', 'adapter'];
@@ -78,7 +93,7 @@ async function runDaemon(argv, env, createDaemon, log, context) {
 }
 
 if (import.meta.main) {
-  runCLI(process.argv.slice(2)).catch(() => {
+  runCLI(process.argv.slice(2)).then(code => { process.exitCode = code ?? 0; }).catch(() => {
     process.exitCode = 1;
   });
 }

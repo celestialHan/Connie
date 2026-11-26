@@ -19,7 +19,8 @@ GOPROXY=off GOTOOLCHAIN=local GOCACHE="$PWD/.gocache" go build -mod=readonly -bu
 | --- | --- |
 | [`local/cli.mjs` 第 80–84 行](../../local/cli.mjs#L80-L84) | 禁止把 `node local/cli.mjs` 当作加载检查。直接执行会进入 CLI，合法参数可启动守护进程并打开数据库。普通导入受 `import.meta.main` 保护，仍会求值依赖。 |
 | [`local/core-smoke.mjs` 第 208–238 行](../../local/core-smoke.mjs#L208-L238) | 模块顶层读取参数并分派 `prepare` 或 `run`，失败时设置退出码。禁止导入或执行 `node local/core-smoke.mjs` 作为加载检查。`run` 设计为启动真实模型。 |
-| [`integration/http-l1.mjs` 第 1–6 行](../../integration/http-l1.mjs#L1-L6) | 顶层打印 `BLOCKED` 并设置退出码 1。双进程测试尚未实现。禁止把 `node integration/http-l1.mjs` 或导入该文件当作加载检查。 |
+| [`integration/http-l1.mjs`](../../integration/http-l1.mjs) | 有显式许可才构建并启动临时 Go Server 与 Node Daemon。加载检查使用 `node --check`。 |
+| [`local/collab-smoke.mjs`](../../local/collab-smoke.mjs) | 默认拒绝真实 L2 执行。加载检查使用 `node --check`。 |
 | `*.test.mjs` | 通过对应测试入口评估。禁止直接执行或导入作为加载检查。现有测试可启动子进程、打开数据库或监听。 |
 | [`web/app.js` 第 3–12 行](../../web/app.js#L3-L12) | 可用 `node --check` 解析。顶层通过 `byId` 调用 `document.getElementById`。用 Node 加载该浏览器脚本不能验证其行为。 |
 
@@ -29,14 +30,14 @@ GOPROXY=off GOTOOLCHAIN=local GOCACHE="$PWD/.gocache" go build -mod=readonly -bu
 
 **规范要求通过。** 鼓励为核心路径增加单元测试。纳入本次验收的现有或新增用例须通过。按风险覆盖状态变化、输入边界和失败恢复。仓库未设全覆盖指标。
 
-**本轮未执行/既有证据。** 未运行 `npm test` 或 `npm run test:go`。[`package.json` 第 2–4 行](../../package.json#L2-L4)的命令如下。
+当前测试入口如下。结果见 [Router MVP 执行计划](../exec-plans/router-local-mvp.md)。
 
 | 入口 | 实际脚本 |
 | --- | --- |
-| `npm test` | `env -u CONNIE_TEST_LOOPBACK node --test --test-isolation=none integration/contract-test.mjs local/local.test.mjs local/logging.test.mjs` |
+| `npm test` | `env -u CONNIE_TEST_LOOPBACK node --test --test-isolation=none integration/contract-test.mjs local/local.test.mjs local/logging.test.mjs local/collab.test.mjs local/collab-cli.test.mjs local/app-server-adapter.test.mjs` |
 | `npm run test:go` | `GOPROXY=off GOTOOLCHAIN=local GOCACHE="$PWD/.gocache" go test -race -mod=readonly -v ./server/...` |
 
-默认 Node 套件不含 [`local/app-server-adapter.test.mjs`](../../local/app-server-adapter.test.mjs)。HTTP L1 在两套脚本之外。`go test -race` 在测试运行时检测数据竞争。它不提供静态结论或覆盖率门槛。历史独立证据以[仓库说明](../../README.md)的范围为准。
+`CONNIE_TEST_LOOPBACK=1 npm run test:l1:http` 独立运行双进程 L1，需允许 TCP 回环和 Unix socket。缺少许可或监听失败均退出非零。默认 Node 套件保留依赖 `pino` 的旧测试，协作 mock 子集可独立离线运行。`go test -race` 在测试运行时检测数据竞争。它不提供静态结论或覆盖率门槛。历史独立证据以[仓库说明](../../README.md)的范围为准。
 
 ## 静态约束以可执行规则为准
 
@@ -58,3 +59,21 @@ GOPROXY=off GOTOOLCHAIN=local GOCACHE="$PWD/.gocache" go build -mod=readonly -bu
 **本轮未执行/既有证据。** 本轮未运行接口用例，也未改测试源码。现有源码与测试断言见[接口用例](interface-cases/cases.md)。其中 `fake` 及模拟协议帧的证据限于各自测试边界。真实模型、端到端、生产接入和 Compose 运行不在本轮验证范围。
 
 命令、工具链、接口或证据边界变化时，变更作者同步本页和用例。独立评审者核对实际执行记录与适用条件。
+
+## 工作台 W1–W3
+
+**已实施。** 工作台是独立原生 ESM 页面，页面入口有 document 守卫，可在 Node 导入纯逻辑。
+从仓库根目录执行以下自检。
+
+```sh
+node --check web/workbench.js
+node --test --test-isolation=none web/workbench.test.mjs
+GOPROXY=off GOTOOLCHAIN=local GOCACHE=/tmp/connie-web-mvp-gocache go test -race -count=1 -mod=readonly ./web
+```
+
+**L1 离线验证。** Node 用 mock fetch 核对 hash 与返回导航、旧项目响应抑制、用户态端点、
+审批幂等与失败状态、鉴权和凭证隔离。Go 使用进程内 HTTP 测试验证静态文件允许列表、
+安全头和观察页兼容。见[工作台用例](interface-cases/cases.md#g-工作台真实数据与离线状态机)。
+
+**L2 与浏览器真机未验证。** 测试不启动真实模型或浏览器，不核证设备上的版式、
+焦点、动效、辅助技术或真实 Codex 执行。

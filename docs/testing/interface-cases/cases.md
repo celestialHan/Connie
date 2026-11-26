@@ -41,7 +41,7 @@
 | Node 单轮与合成结果 | `node local/cli.mjs daemon`、`--once` | 直接启动入口，使用 `fake` 和合成任务 | `import.meta.main` 保护直接入口。`--once` 在一轮结束后退出。可用 `CONNIE_FAKE_OUTCOME` 选合成结果。 | [cli.mjs:49–84](../../../local/cli.mjs#L49-L84)、[fake.mjs:6–10](../../../local/fake.mjs#L6-L10)、[传输契约](../../../TRANSPORT.md) | [local.test.mjs:186–210](../../../local/local.test.mjs#L186-L210)检查默认成功和回写重放。[仓库说明](../../../README.md)记录单轮模拟进程证据。 |
 | 适配器协议证据 | 适配器 `interrupt`、协议帧 | 有精确的会话和轮次授权，收到空回执后再收到对应中断终态 | 错误或已使用的授权被拒绝。空回执只表示受理。匹配中断证据产生取消终态。 | [app-server-adapter.mjs:406–429](../../../local/app-server-adapter.mjs#L406-L429) | [app-server-adapter.test.mjs:327–348](../../../local/app-server-adapter.test.mjs#L327-L348)，协议替身。默认 Node 套件之外，未验证真实模型。 |
 
-[`core-smoke.mjs` 第 208–238 行](../../../local/core-smoke.mjs#L208-L238)是受控原生冒烟入口，设计为启动一个真实模型轮次。它需要单独授权，在默认安装和本轮接口验收范围之外。[`http-l1.mjs` 第 1–6 行](../../../integration/http-l1.mjs#L1-L6)是未实现的双进程测试入口，当前输出 `BLOCKED` 并以非零状态退出。两者均未执行。
+[`core-smoke.mjs` 第 208–238 行](../../../local/core-smoke.mjs#L208-L238)是受控原生冒烟入口，设计为启动一个真实模型轮次。它需要单独授权，在默认安装和本轮接口验收范围之外。[`http-l1.mjs`](../../../integration/http-l1.mjs)在显式回环许可下启动真实 Go Server 与 Node Daemon，执行宿主使用 mock。当前沙箱因监听返回 `EPERM` 未进入闭环。协作 L1 与 L2 状态见 [执行计划](../../exec-plans/router-local-mvp.md)。
 
 ## E. 合成数据与生产来源隔离
 
@@ -60,3 +60,17 @@
 | 观察与业务认证分开 | `/observe/v1`、`/fixture/`、`/v1/` | 自定义宿主注入观察策略。携带观察 cookie 请求业务路径。 | 观察路由单独处理。业务路由带观察 cookie 时拒绝。当前可执行文件不注入观察策略。 | [http.go:147–157](../../../server/http.go#L147-L157)、[main.go:47–68](../../../server/cmd/connie-server/main.go#L47-L68)、[观察说明](../../../server/OBSERVER.md) | [observer_test.go:218–235](../../../server/observer_test.go#L218-L235)检查会话和业务拒绝。测试注入策略，生产观察来源未接通。 |
 
 接口契约、来源标签或断言变化时，变更作者更新对应行和验证边界。独立评审者检查引用及执行证据。
+
+## G. 工作台真实数据与离线状态机
+
+| 前置与入口 | 可观察结果 | 证据 |
+| --- | --- | --- |
+| 用户 Bearer，源站和空间存在，进入 hash 深链 | 还原项目、Tab、条目及返回来源。外站或未知项目停在不可用，非法子参数局部回退。 | **L1 离线验证**，[workbench.test.mjs](../../../web/workbench.test.mjs) |
+| 切项目且前一项目响应晚到 | 旧请求被取消或忽略，页面保持当前项目数据。 | **L1 离线验证**，[workbench.test.mjs](../../../web/workbench.test.mjs) |
+| 用户态读取和提交 | 真空结果、403、未接通与网络失败分别显示。请求省略观察 cookie，状态和错误没有凭证或审批票据。 | **L1 离线验证**，[workbench.test.mjs](../../../web/workbench.test.mjs)、[collab_test.go](../../../server/collab_test.go) |
+| `/v1/collab/workbench` 的全部 GET/POST | Router、Worker、Daemon 返回 403。访问他人资源返回 403，本人集合无记录时返回空列表。拒绝请求无任务、事件、幂等或审批变化，原角色接口保持可用。 | **L1 离线验证**，`TestCollabL1WorkbenchRoleIsolation`、`TestCollabL1WorkbenchUserRoutes` |
+| 用户读取携带凭证的目标、指令、提问、结果摘要或审批理由 | Bearer 形态及已知凭证替换为 `[redacted]`，保留公开标识、摘要、审批和启动状态。 | **L1 离线验证**，`TestCollabL1UserProjectionRedactsCredentials` |
+| 用户明确批准或拒绝 | 保留原绑定与请求 ID。410 为过期，409 需核对，超时为结果未知。批准结果与启动证据分别显示。 | **L1 离线验证**，[workbench.test.mjs](../../../web/workbench.test.mjs) |
+| GET 两个同源入口及允许资源 | 返回各自原文件、统一安全头。额外路径传递给后续处理器，观察资源兼容。 | **L1 离线验证**，[assets_test.go](../../../web/assets_test.go) |
+
+以上入口和 UI **已实施**。**L2 与浏览器真机未验证**。

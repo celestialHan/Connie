@@ -1,0 +1,213 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { approvalMachine, approvalPhase, createAPI, listState, loadView, parseRoute, requestGate, returnRoute, routeHash } from './workbench.js';
+
+const serverId = 'http://127.0.0.1:8080';
+const projects = [{ project_id: 'space-a' }, { project_id: 'space-b' }];
+const base = { serverId, projectId: 'space-a' };
+const parse = hash => parseRoute(hash, serverId, projects);
+const response = (value, status = 200) => new Response(JSON.stringify(value), { status });
+
+test('hash restores views and library returns to the verified source', () => {
+  const asset = { ...base, tab: 'library', item: 'artifact:/1', from: 'router-tasks', fromItem: 'task-a' };
+  assert.deepEqual(parse(routeHash(asset)), { ...asset, state: 'ready', warnings: [] });
+  assert.deepEqual(returnRoute(asset, ['task-a']), { ...base, tab: 'router', view: 'tasks', item: 'task-a' });
+  assert.equal(returnRoute(asset, []).item, undefined);
+  assert.equal(returnRoute({ ...asset, from: 'router' }, []).tab, 'router');
+  assert.equal(returnRoute({ ...asset, from: undefined }, []).tab, 'library');
+  const member = { ...base, tab: 'members', item: '成员/A' };
+  assert.equal(parse(routeHash(member)).item, member.item);
+  assert.equal(parse('').projectId, 'space-a');
+  assert.equal(parseRoute('', serverId, []).state, 'empty');
+});
+
+test('invalid params recover only within a known project', () => {
+  const path = routeHash(base);
+  assert.equal(parse('#/session/old').state, 'invalid');
+  assert.equal(parse(routeHash({ ...base, serverId: 'https://127.0.0.1:8080' })).state, 'unavailable');
+  assert.equal(parse(routeHash({ ...base, projectId: 'missing' })).state, 'unavailable');
+  assert.equal(parse(path.replace('tab/router', 'tab/other')).tab, 'router');
+  assert.equal(parse(path + '?view=invalid').warnings.length, 1);
+  const legacy = parse(path + '?goal=task-a');
+  assert.equal(legacy.canonical, true);
+  assert.equal(routeHash(legacy), path + '?view=tasks&item=task-a');
+  const malformed = parse(path + '?view=tasks&item=first&item=second');
+  assert.equal(malformed.item, undefined);
+  assert.equal(malformed.warnings.length, 1);
+  const invalidOrigin = parse(path.replace('tab/router', 'tab/library') + '?item=file&from=router-tasks');
+  assert.equal(invalidOrigin.from, undefined);
+  assert.equal(returnRoute(invalidOrigin, ['task-a']).tab, 'library');
+});
+
+test('a late response from the previous project cannot replace the selected view', async () => {
+  const gate = requestGate();
+  let finishA;
+  const api = createAPI('synthetic-browser-key', url => {
+    if (url === '/v1/collab/workbench/spaces/space-a') return new Promise(resolve => { finishA = resolve; });
+    if (url === '/v1/collab/workbench/spaces/space-b') return response({ space: { space_id: 'space-b' }, tasks: [] });
+    return response({ items: [] });
+  });
+  let shown;
+  async function select(projectId) {
+    const ticket = gate.begin();
+    const view = await loadView(api, { ...base, projectId, tab: 'router', view: 'tasks' }, ticket.signal);
+    if (ticket.current()) shown = view.overview.value.space.space_id;
+    return ticket;
+  }
+  const a = select('space-a');
+  await select('space-b');
+  finishA(response({ space: { space_id: 'space-a' }, tasks: [] }));
+  assert.equal((await a).signal.aborted, true);
+  assert.equal(shown, 'space-b');
+  const current = gate.begin();
+  gate.cancel();
+  assert.equal(current.current(), false);
+});
+
+test('workbench loads genuine view data and submits only the user API shapes', async () => {
+  const calls = [];
+  const data = {
+    '/v1/collab/workbench/spaces': { items: [{ space_id: 'space-a', project_id: 'space-a', goal: 'project' }] },
+    '/v1/collab/workbench/spaces/space-a': { space: { space_id: 'space-a', goal: 'project' }, tasks: [{ task_id: 'task-a' }] },
+    '/v1/collab/workbench/spaces/space-a/log?after=0': { items: [{ cursor: 1, kind: 'message', seq: 1, data: { text: '<script>plain</script>' } }] },
+    '/v1/collab/workbench/spaces/space-a/tasks': { items: [{ task_id: 'task-a', state: 'running' }] },
+    '/v1/collab/workbench/spaces/space-a/tasks/task-a': { task: { task_id: 'task-a' }, artifacts: [{ artifact_id: 'file' }], result: { summary: 'done' } },
+    '/v1/collab/workbench/spaces/space-a/workers': { workers: [{ worker_id: 'worker-a', state: 'attached', activity_state: 'unknown' }] },
+    '/v1/collab/workbench/spaces/space-a/artifacts': { artifacts: [{ artifact_id: 'file', published: true }] },
+    '/v1/collab/workbench/approvals': { items: [{ space_id: 'space-a', spawn_id: 'spawn-a' }, { space_id: 'space-b', spawn_id: 'spawn-b' }] },
+    '/v1/collab/workbench/spaces/space-a/messages': { message_id: 'message-a', text: 'hello' },
+    '/v1/collab/workbench/spaces/space-a/inbox/item-a/replies': { reply_id: 'reply-a', item_id: 'item-a' },
+  };
+  const api = createAPI('synthetic-browser-key', async (url, options) => {
+    calls.push([url, options]);
+    assert.equal(options.credentials, 'omit');
+    assert.equal(options.headers.Authorization, 'Bearer synthetic-browser-key');
+    assert.ok(data[url], url);
+    return response(data[url], options.method === 'POST' ? 202 : 200);
+  });
+  assert.equal((await api.spaces()).value[0].project_id, 'space-a');
+  const conversation = await loadView(api, { ...base, tab: 'router' });
+  assert.deepEqual(conversation.approvals.value.map(item => item.spawn_id), ['spawn-a']);
+  assert.equal(conversation.log.value[0].data.text, '<script>plain</script>');
+  const task = await loadView(api, { ...base, tab: 'router', view: 'tasks', item: 'task-a' });
+  assert.equal(task.task.value.result.summary, 'done');
+  const members = await loadView(api, { ...base, tab: 'members', item: 'worker-a' });
+  assert.equal(members.workers.value[0].activity_state, 'unknown');
+  const library = await loadView(api, { ...base, tab: 'library', item: 'file', from: 'router-tasks' });
+  assert.equal(library.artifacts.value[0].published, true);
+  assert.equal(library.tasks.value[0].task_id, 'task-a');
+  const input = { request_id: 'once', text: 'hello', token: 'discard' };
+  assert.equal((await api.message('space-a', input)).value.message_id, 'message-a');
+  assert.equal((await api.reply('space-a', 'item-a', input)).value.reply_id, 'reply-a');
+  assert.deepEqual(calls.slice(-2).map(([, options]) => JSON.parse(options.body)), [
+    { request_id: 'once', text: 'hello' }, { request_id: 'once', text: 'hello' },
+  ]);
+});
+
+test('empty, unauthorized, unconnected, unavailable detail and network failure remain distinct', async () => {
+  const statuses = [200, 403, 404, 404, 503];
+  const api = createAPI('synthetic-browser-key', async () => response({ items: [] }, statuses.shift()));
+  assert.equal(listState(await api.spaces()), 'empty');
+  assert.deepEqual(await api.spaces(), { state: 'forbidden' });
+  assert.deepEqual(await api.spaces(), { state: 'unconnected' });
+  assert.deepEqual(await api.task('space-a', 'missing'), { state: 'missing' });
+  assert.deepEqual(await api.spaces(), { state: 'failed' });
+  assert.deepEqual(await createAPI('').spaces(), { state: 'auth' });
+  assert.deepEqual(await createAPI('synthetic-browser-key', async () => { throw new Error('offline'); }).spaces(), { state: 'failed' });
+});
+
+test('approval decisions are explicit, preserve the binding and separate approval from launch', async () => {
+  const spawn = { spawn_id: 'spawn-a', space_id: 'space-a', binding_hash: 'binding-a', state: 'pending' };
+  const calls = [];
+  let status = 200;
+  let answer = { ...spawn, state: 'approved', launch_state: 'not_started' };
+  const api = createAPI('synthetic-browser-key', async (url, options) => {
+    calls.push({ url, method: options.method, body: options.body && JSON.parse(options.body) });
+    return response(answer, status);
+  });
+  let ids = 0;
+  const machine = approvalMachine(api, () => 'request-' + ++ids);
+  assert.deepEqual(calls, []);
+  const request = machine.submit(spawn, 'approve');
+  assert.equal(machine.read(spawn).state, 'submitting');
+  assert.equal(await machine.submit(spawn, 'reject'), undefined);
+  assert.equal(approvalPhase((await request).spawn), '已批准，启动结果未知');
+  assert.deepEqual(calls[0], { url: '/v1/collab/workbench/approvals/spawn-a', method: 'POST',
+    body: { request_id: 'request-1', decision: 'approve', binding_hash: 'binding-a' } });
+  answer = { ...answer, launch_state: 'started' };
+  assert.equal(approvalPhase((await machine.verify(spawn)).spawn), '已启动');
+  assert.equal(calls[1].url, '/v1/collab/workbench/spaces/space-a/spawns/spawn-a');
+  assert.equal(calls[1].method, 'GET');
+  answer = { ...spawn, spawn_id: 'spawn-b', state: 'rejected' };
+  assert.equal((await machine.submit({ ...spawn, spawn_id: 'spawn-b' }, 'reject')).spawn.state, 'rejected');
+  for (const [code, state] of [[410, 'expired'], [409, 'conflict']]) {
+    status = code;
+    const next = { ...spawn, spawn_id: String(code) };
+    assert.equal((await machine.submit(next, 'approve')).state, state);
+    assert.equal(await machine.submit(next, 'approve'), undefined);
+  }
+});
+
+test('approval timeout preserves unknown and retries only the same request ID and decision', async () => {
+  const spawn = { spawn_id: 'spawn-a', space_id: 'space-a', binding_hash: 'binding-a', state: 'pending' };
+  const posted = [];
+  const api = createAPI('synthetic-browser-key', async (_url, options) => {
+    if (options.method === 'GET') return response(spawn);
+    posted.push(JSON.parse(options.body));
+    if (posted.length === 1) throw new DOMException('private detail', 'TimeoutError');
+    return response({ ...spawn, state: 'approved', launch_state: 'unknown' });
+  });
+  let ids = 0;
+  const machine = approvalMachine(api, () => 'request-' + ++ids);
+  assert.equal((await machine.submit(spawn, 'approve')).state, 'unknown');
+  assert.equal((await machine.verify(spawn)).state, 'unknown');
+  assert.equal(await machine.submit(spawn, 'reject'), undefined);
+  assert.equal((await machine.submit(spawn, 'approve')).spawn.state, 'approved');
+  assert.deepEqual(posted[0], posted[1]);
+  assert.equal(ids, 1);
+});
+
+test('credentials and approval tickets stay out of state, URLs and error messages', async () => {
+  const token = 'synthetic-browser-key';
+  let url;
+  const api = createAPI(token, async (input, options) => {
+    url = input;
+    assert.equal(options.credentials, 'omit');
+    if (input.endsWith('/missing')) throw new Error('private-ticket ' + token);
+    return response({ spawn_id: 'spawn-a', space_id: 'space-a', state: 'approved',
+      ticket_state: 'consumed', reason: 'contains ' + token,
+      approval_ticket: 'private-ticket', worker_token: 'private-worker-token' });
+  });
+  const machine = approvalMachine(api, () => 'request-a');
+  const approved = await machine.submit({ spawn_id: 'spawn-a', space_id: 'space-a', state: 'pending' }, 'approve');
+  const failed = await api.spawn('space-a', 'missing');
+  const serialized = JSON.stringify([api, approved, failed, routeHash(base), url]);
+  for (const secret of [token, 'approval_ticket', 'private-ticket', 'private-worker-token']) assert.ok(!serialized.includes(secret));
+  assert.equal(approved.spawn.ticket_state, 'consumed');
+  assert.deepEqual(failed, { state: 'failed' });
+});
+
+test('a short Bearer preserves structured fields and the approval binding', async () => {
+  const spawn = {
+    spawn_id: 'spawn-a', space_id: 'space-a', binding_hash: 'a1'.repeat(32),
+    state: 'pending', launch_state: 'not_started', reason: 'a can review data',
+  };
+  const posted = [];
+  const api = createAPI('a', async (url, options) => {
+    assert.equal(options.headers.Authorization, 'Bearer a');
+    if (options.method === 'POST') {
+      posted.push([url, JSON.parse(options.body)]);
+      return response({ ...spawn, state: 'approved' });
+    }
+    return response({ items: [spawn] });
+  });
+  const pending = (await api.approvals()).value[0];
+  assert.deepEqual(pending, { ...spawn, reason: '[已隐藏] can review data' });
+  const approval = await approvalMachine(api, () => 'request-a').submit(pending, 'approve');
+  assert.deepEqual(posted, [['/v1/collab/workbench/approvals/spawn-a', {
+    request_id: 'request-a', decision: 'approve', binding_hash: spawn.binding_hash,
+  }]]);
+  assert.equal(approval.spawn.spawn_id, spawn.spawn_id);
+  assert.equal(approval.spawn.binding_hash, spawn.binding_hash);
+  assert.equal(approval.spawn.state, 'approved');
+});

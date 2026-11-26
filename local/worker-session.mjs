@@ -1,0 +1,38 @@
+import { hash, notReady, route, scopedPath } from './daemon-control.mjs';
+
+export const attachmentCapabilities = Object.freeze({ bind_existing: true, input_busy: true, exclusive_turn: true });
+
+export async function currentSession(bridge, expected, scope) {
+  if (expected.tool !== 'codex') throw notReady();
+  const proof = await bridge.inspect(expected.session_id);
+  if (!proof || proof.identity_verified !== true || proof.authorized !== true ||
+      proof.session_id !== expected.session_id || !proof.session_id ||
+      proof.visible !== true || proof.intervenable !== true || proof.exclusive !== true ||
+      typeof proof.input_busy !== 'boolean' || typeof proof.user_turn !== 'boolean' ||
+      typeof proof.lease !== 'string' || !proof.lease ||
+      typeof proof.attach_proof !== 'string' || !proof.attach_proof) throw notReady();
+  const cwd = await scopedPath(proof.cwd, scope);
+  if (cwd !== await scopedPath(expected.cwd, scope)) throw notReady();
+  return { ...proof, cwd };
+}
+
+export function workerFields(worker, proof, extra = {}) {
+  return { space_id: worker.space_id, session_id: worker.session_id, cwd: proof.cwd,
+    attach_proof_hash: hash(proof.attach_proof), ...extra };
+}
+
+export async function attachWorker(control, bridge, expected, scope, requestId) {
+  const proof = await currentSession(bridge, expected, scope);
+  const fields = workerFields(expected, proof);
+  const credential = await control.role('worker', fields);
+  const worker = await control.asRole(credential, route('spaces', expected.space_id, 'attachments'), {
+    tool: 'codex', session_id: expected.session_id, cwd: proof.cwd,
+    capabilities: attachmentCapabilities, attach_proof: proof.attach_proof,
+  }, 201, requestId);
+  if (worker?.space_id !== expected.space_id || worker?.session_id !== expected.session_id ||
+      worker?.daemon_id !== control.daemonId || worker?.cwd !== proof.cwd || !worker?.worker_id) throw notReady();
+  await bridge.installCredential(expected.session_id, proof.lease, {
+    env: { CONNIE_WORKER_TOKEN: credential.token }, refresh: () => control.role('worker', fields),
+  });
+  return worker;
+}

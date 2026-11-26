@@ -32,3 +32,7 @@ Server 用原来源、目标、摘要和允许取消的条件核对请求并锁�
 ## 评审从故障点找既有断言
 
 [组件接口用例](../testing/interface-cases/cases.md)列出确认绑定、取消与结果竞态、未知状态跨重开、ACK 提交失败以及中断 ACK 非终态。Server 检查见 [server_test.go](../../server/server_test.go)，Node 检查见 [local.test.mjs](../../local/local.test.mjs)。这些是已存在的断言和合成条件。此次恢复文档未执行它们。任意真实进程的无损恢复、生产渠道交付与多机故障演练未验证。资格、事务或证据规则变化时同步本页及相关用例。
+
+## Router 对账与显式续接
+
+Daemon 先对账，再处理新的显式唤醒。结果不明时保存 `unknown`，进程回执丢失不会产生第二次启动资格。Router 已验证停止后可使用原 `session_id` 续接，新的显式唤醒使用新的工作项。待确认 spawn 在 Server 重启后仍等待批准。进程内 L1 覆盖恢复与重放，真实宿主行为待 L2。见 [执行计划](../exec-plans/router-local-mvp.md)。

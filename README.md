@@ -61,6 +61,184 @@ These steps start from an existing checkout. Run commands from the repository ro
      -o ./tmp/connie-source/connie-server ./server/cmd/connie-server
    ```
 
+## 本地安装与 macOS 工作台试用 / Local install and macOS workbench trial
+
+从维护者提供的地址检出包含工作台的分支或标签，或解压同一版本的源码归档。已检出的用户从环境检查开始。
+
+~~~sh
+printf '仓库 Git URL: '
+read -r CONNIE_GIT_URL
+printf '包含工作台的分支或标签: '
+read -r CONNIE_REF
+git clone --branch "$CONNIE_REF" "$CONNIE_GIT_URL" connie
+cd connie
+~~~
+
+安装 Go 1.26.0 或更新的兼容工具链。Node 需支持 node:sqlite 和 import.meta.main，例如 Node 24.22.1。npm ci 从锁文件安装 pino。离线准备需要预热 Go 模块和 npm 缓存，可用 npm ci --offline。Daemon 和 CLI 直接运行仓库源码。CLI 的 bin 指向 local/cli.mjs，可直接用 node local/cli.mjs，也可把该可执行入口链接为 PATH 上的 connie。
+
+~~~sh
+go version
+node --input-type=module -e 'await import("node:sqlite"); if (typeof import.meta.main !== "boolean") process.exit(1)'
+npm ci
+~~~
+
+### L1 离线验证环境下的 mock 试用
+
+以下步骤使用真实 Go Server、Node Daemon 和仓库的 [L1 mock 宿主](integration/http-l1-daemon.mjs)。该宿主生成合成会话和启动证据，不启动真实模型。示例凭证均为合成占位值，仅供私有回环试用，请勿替换为生产凭据。完整浏览器试用属于 **L2 与浏览器真机未验证**。
+
+**终端 A · 配置并启动 Server。** 从检出根目录执行。模块已缓存时可给构建命令加 GOPROXY=off。短运行路径为 macOS Unix socket 留出空间。
+
+~~~sh
+umask 077
+export CONNIE_REPO="$(pwd -P)"
+CONNIE_RUN="$(mktemp -d /tmp/connie-wb.XXXXXX)"
+export CONNIE_RUN="$(cd "$CONNIE_RUN" && pwd -P)"
+export CONNIE_HOME="$CONNIE_RUN/cli"
+export CONNIE_SERVER=http://127.0.0.1:8787
+export CONNIE_USER_TOKEN=demo-workbench-user
+export CONNIE_TEST_LOOPBACK=1
+mkdir "$CONNIE_HOME" "$CONNIE_RUN/project" "$CONNIE_RUN/router-home" "$CONNIE_RUN/router-cwd"
+
+node --input-type=module <<'JS'
+import { createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const keys = ['CONNIE_REPO', 'CONNIE_RUN', 'CONNIE_HOME', 'CONNIE_SERVER', 'CONNIE_USER_TOKEN', 'CONNIE_TEST_LOOPBACK'];
+const { CONNIE_RUN, CONNIE_HOME, CONNIE_USER_TOKEN } = process.env;
+const hash = token => createHash('sha256').update(token).digest('hex');
+const control = 'demo-workbench-control';
+const cwd = join(CONNIE_RUN, 'project');
+const scope = { directories: [cwd], actions: ['edit'] };
+writeFileSync(join(CONNIE_RUN, 'server.json'), JSON.stringify({
+  mock: true, fixture_bearer: 'demo-workbench-fixture',
+  executors: [], mock_sources: [], artifact_media_types: ['text/plain'],
+  collab_credentials: [
+    { bearer_hash: hash(CONNIE_USER_TOKEN), role: 'user', subject: 'demo-owner' },
+    { bearer_hash: hash(control), role: 'daemon', subject: 'demo-controller', daemon_id: 'daemon', owner_id: 'demo-owner', scope },
+  ],
+}));
+writeFileSync(join(CONNIE_HOME, 'host.json'), JSON.stringify({
+  cwd, scope, control, proof: 'demo-workbench-session-proof',
+  routerHome: join(CONNIE_RUN, 'router-home'), routerCwd: join(CONNIE_RUN, 'router-cwd'),
+}));
+const quote = value => "'" + value.replaceAll("'", "'\"'\"'") + "'";
+writeFileSync(join(CONNIE_RUN, 'env.sh'), keys.map(key => 'export ' + key + '=' + quote(process.env[key])).join('\n') + '\n');
+JS
+
+go build -mod=readonly -o "$CONNIE_RUN/connie-server" ./server/cmd/connie-server
+printf '在终端 B、C 先执行：. "%s/env.sh"\n' "$CONNIE_RUN"
+"$CONNIE_RUN/connie-server" -listen 127.0.0.1:8787 \
+  -db "$CONNIE_RUN/server.db" -artifacts "$CONNIE_RUN/artifacts" -config "$CONNIE_RUN/server.json"
+~~~
+
+**终端 B · 登录并启动 Daemon。** 先执行终端 A 打印的环境加载命令。mock 宿主由当前 Node 进程持有 IPC，以下包装调用真实的 daemon start / daemon stop，并定期推进一轮。
+
+~~~sh
+cd "$CONNIE_REPO"
+node local/cli.mjs login --json
+node --input-type=module <<'JS'
+import { setTimeout as delay } from 'node:timers/promises';
+import { runCLI } from './local/cli.mjs';
+import * as host from './integration/http-l1-daemon.mjs';
+
+const stop = new AbortController();
+for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => stop.abort());
+const cli = args => runCLI([...args, '--json'], process.env, undefined, undefined, { daemonHost: host });
+if (await cli(['daemon', 'start'])) process.exitCode = 1;
+else {
+  try {
+    while (!stop.signal.aborted) {
+      await host.daemonRPC({ op: 'tick' });
+      await delay(750, undefined, { signal: stop.signal });
+    }
+  } catch (error) {
+    if (!stop.signal.aborted) throw error;
+  } finally {
+    await cli(['daemon', 'stop']);
+  }
+}
+JS
+~~~
+
+**浏览器 · 认证。** 打开 http://127.0.0.1:8787/workbench/，在「认证」输入 demo-workbench-user。凭证只留在当前页面内存，重新载入页面后需再次输入。请勿把 Router 或 Worker token 粘进工作台。/observe/ 仍是独立入口。
+
+**终端 C · 发起协同并提出启动申请。** 同样先加载终端 A 打印的环境文件。以下包装为实际的 collab start --goal 提供 L1 合成绑定证明，随后由 mock Router 创建真实 Server 审批记录。角色凭证留在当前包装进程和 mock 宿主的私有运行目录。
+
+~~~sh
+cd "$CONNIE_REPO"
+node --input-type=module <<'JS'
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { runCLI } from './local/cli.mjs';
+import { callUserControl } from './local/daemon-control.mjs';
+
+const { CONNIE_HOME, CONNIE_RUN, CONNIE_SERVER, CONNIE_USER_TOKEN } = process.env;
+const read = async file => JSON.parse(await readFile(file, 'utf8'));
+const { cwd, scope, proof, control } = await read(join(CONNIE_HOME, 'host.json'));
+const { connectionFile } = await read(join(CONNIE_HOME, 'daemon.json'));
+const connection = await read(connectionFile);
+const request_id = randomUUID();
+const session_id = 'mock-terminal';
+const grant = await fetch(CONNIE_SERVER + '/v1/collab/tokens', {
+  method: 'POST',
+  headers: { Authorization: 'Bearer ' + control, 'Content-Type': 'application/json' },
+  body: JSON.stringify({ request_id: randomUUID(), role: 'worker', session_id, cwd, scope, create_request: request_id }),
+});
+if (!grant.ok) throw new Error('mock Worker 准备失败，HTTP ' + grant.status);
+const env = { CONNIE_SERVER, CONNIE_ROLE_HOME: join(CONNIE_RUN, 'worker-state'), CONNIE_WORKER_TOKEN: (await grant.json()).token };
+const session = () => ({ request_id, session_id, scope, proof, control: async command => {
+  const attached = await callUserControl(connection, CONNIE_USER_TOKEN, command);
+  Object.assign(env, await read(join(CONNIE_HOME, 'worker-env.json')));
+  return attached;
+} });
+const start = await runCLI(['collab', 'start', '--goal', '工作台试用：检查合成项目', '--json'],
+  env, undefined, undefined, { session });
+if (start) process.exit(start);
+
+const deadline = Date.now() + 10000;
+let router;
+while (Date.now() < deadline) {
+  try {
+    const candidate = await read(join(CONNIE_HOME, 'router-env.json'));
+    if (candidate.CONNIE_SPACE_ID === env.CONNIE_SPACE_ID) {
+      const check = await fetch(CONNIE_SERVER + '/v1/collab/spaces/' + encodeURIComponent(env.CONNIE_SPACE_ID) + '/workers',
+        { headers: { Authorization: 'Bearer ' + candidate.CONNIE_ROUTER_TOKEN } });
+      await check.body?.cancel();
+      if (check.ok) { router = candidate; break; }
+    }
+  } catch (error) { if (!['ENOENT', 'SyntaxError'].includes(error.code ?? error.name)) throw error; }
+  await delay(250);
+}
+if (!router) throw new Error('等待 mock Router 超时，请检查终端 B');
+process.exitCode = await runCLI(['worker', 'spawn', '--role', 'reviewer', '--cwd', cwd,
+  '--tool', 'codex', '--reason', '工作台审批试用', '--json'], router);
+JS
+
+node local/cli.mjs approvals list --json
+~~~
+
+回到工作台点「刷新」，选择刚创建的项目，在会话流核对申请详情后明确点击「批准」或「拒绝」。批准后可点「回查状态」读取 mock 启动证据。也可从 CLI 审批，先把以下变量替换为 approvals list 返回的同一申请的 ID 与绑定摘要，只选一种审批方式。
+
+~~~sh
+SPAWN_ID='替换为 spawn_id'
+BINDING_HASH='替换为 binding_hash'
+node local/cli.mjs approvals approve --binding-hash "$BINDING_HASH" "$SPAWN_ID" --json
+# 拒绝时把 approve 换为 reject。
+~~~
+
+结束时先用 Ctrl-C 停止终端 B，再停止终端 A。运行目录包含合成凭证与 SQLite 数据，按私有试用数据保管。下方旧 /v1/poll 指南使用独立的模拟入口与凭证。
+
+### L2 与浏览器真机未验证
+
+真实 Codex CLI 需要单独授权、可信的真实会话提供器与 Daemon 宿主，以及经明确授权的独立 Router CODEX_HOME。Router 目录须与用户默认及当前 Codex home 分离。先用 node local/collab-smoke.mjs --help 核对参数。获准后提供 CONNIE_HOME、CONNIE_SERVER、CONNIE_CONNECTION_FILE、CONNIE_SESSION_PROVIDER、CONNIE_L2_ROUTER_HOME，并显式设置 CONNIE_L2_SMOKE=1 才可执行带 --goal 的冒烟入口。
+
+其中 `CONNIE_HOME`、`CONNIE_CONNECTION_FILE`、`CONNIE_SESSION_PROVIDER`、
+`CONNIE_L2_ROUTER_HOME` 必须是绝对路径。冒烟入口校验 Router home 的独立性后交给 CLI，
+实际 Router home 由可信 Daemon 宿主配置，须与 `CONNIE_L2_ROUTER_HOME` 指向同一目录。
+该入口的首次检查点是唤醒受理，真实 Router 轮次、Worker 结果和恢复需分别核验。
+
 ## 你可以在回环地址试跑模拟链路 / Try the mock workflow on loopback
 
 仅在你有权监听的主机上执行。选一个空闲的回环端口。如果你更换端口，请同时更改三个命令中的地址。这条试跑路径不启动模型。
@@ -167,3 +345,8 @@ The record covers local mock execution and readback after restart. It includes n
 开始任务时先读[任务入口](AGENTS.md)，再读[产品目标与现状](docs/PRODUCT_SENSE.md)、[开发规则](docs/DEVELOPMENT.md)、[文档实施计划](docs/exec-plans/completed/context-system-20261124.md)和[技术债记录](docs/exec-plans/tech-debt-tracker.md)。按改动范围查阅[设计索引](docs/design-docs/index.md)。
 
 At the start of a task, read the [task entry point](AGENTS.md), then the [product goals and current state](docs/PRODUCT_SENSE.md), [development rules](docs/DEVELOPMENT.md), [documentation plan](docs/exec-plans/completed/context-system-20261124.md), and [technical debt tracker](docs/exec-plans/tech-debt-tracker.md). Use the [design index](docs/design-docs/index.md) to find references for the scope of your change.
+
+
+## Router 本地协作
+
+`/v1/collab`、Daemon 与角色 CLI 已实现。旧 `/v1/poll` 模拟链路仍可使用。默认 `npm test` 纳入协作 mock 与适配器测试，并保留依赖 `pino` 的旧测试。编码方宿主已用 `CONNIE_TEST_LOOPBACK=1 npm run test:l1:http` 完成双进程 HTTP L1 复跑，执行宿主使用 mock。真实 Codex CLI L2 与浏览器真机未验证。观察页保持现有范围。工作台试用入口见上文，协作实施与证据见 [Router MVP 执行计划](docs/exec-plans/router-local-mvp.md)。

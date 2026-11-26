@@ -1,0 +1,140 @@
+package server
+
+import (
+	"database/sql"
+	"errors"
+)
+
+func initializeCollab(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+CREATE TABLE IF NOT EXISTS collab_space(id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS collab_worker(id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS collab_worker_session ON collab_worker(
+ json_extract(data,'$.daemon_id'), json_extract(data,'$.tool'), json_extract(data,'$.session_id')
+) WHERE json_extract(data,'$.state') != 'detached';
+CREATE TABLE IF NOT EXISTS collab_task(id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS collab_claim(id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS collab_claim_work ON collab_claim(json_extract(data,'$.work_id'));
+CREATE TABLE IF NOT EXISTS collab_spawn(id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS collab_token(id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS collab_request(
+ subject TEXT NOT NULL, operation TEXT NOT NULL, request_id TEXT NOT NULL,
+ hash TEXT NOT NULL, status INTEGER NOT NULL, response TEXT NOT NULL,
+ PRIMARY KEY(subject,operation,request_id)
+);
+CREATE TABLE IF NOT EXISTS collab_event(
+ cursor INTEGER PRIMARY KEY, space_id TEXT NOT NULL, stream TEXT NOT NULL,
+ seq INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, UNIQUE(stream,seq)
+);
+CREATE TABLE IF NOT EXISTS collab_daemon(id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS collab_artifact(
+ task_id TEXT NOT NULL, id TEXT NOT NULL, metadata TEXT NOT NULL, bytes BLOB,
+ PRIMARY KEY(task_id,id)
+);
+UPDATE collab_claim SET data=CASE WHEN json_extract(data,'$.kind')='wake' THEN
+ json_set(data,'$.state','unknown','$.router_epoch',COALESCE(json_extract(data,'$.router_epoch'),0)+1)
+ ELSE json_set(data,'$.state','unknown') END
+ WHERE json_extract(data,'$.state') IN ('claimed','started')
+ AND (json_extract(data,'$.kind') IN ('task','wake') OR EXISTS(
+ SELECT 1 FROM collab_spawn s WHERE s.id=json_extract(collab_claim.data,'$.spawn_id')
+ AND json_extract(s.data,'$.launch_state')='claimed'));
+UPDATE collab_task SET data=json_set(data,'$.state','unknown')
+ WHERE json_extract(data,'$.state') IN ('accepted','running') AND json_extract(data,'$.claim_id') != '';
+UPDATE collab_spawn SET data=json_set(data,'$.launch_state','unknown')
+ WHERE json_extract(data,'$.launch_state')='claimed';
+UPDATE collab_space SET data=json_set(data,'$.state','unknown')
+ WHERE json_extract(data,'$.state') IN ('running','waiting_user');
+`)
+	return err
+}
+
+type collabTable string
+
+const (
+	spaces  collabTable = "collab_space"
+	workers collabTable = "collab_worker"
+	tasks   collabTable = "collab_task"
+	claims  collabTable = "collab_claim"
+	spawns  collabTable = "collab_spawn"
+	tokens  collabTable = "collab_token"
+	daemons collabTable = "collab_daemon"
+)
+
+func collabObject(raw []byte) (Object, error) {
+	v, err := decode(raw)
+	if err != nil {
+		return nil, err
+	}
+	o, ok := v.(Object)
+	if !ok {
+		return nil, invalid
+	}
+	return o, nil
+}
+
+func collabGet(tx *sql.Tx, table collabTable, key string) (Object, error) {
+	var raw []byte
+	err := tx.QueryRow("SELECT data FROM "+string(table)+" WHERE id=?", key).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, notFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return collabObject(raw)
+}
+
+func collabSave(tx *sql.Tx, table collabTable, key string, value Object) error {
+	_, err := tx.Exec("INSERT INTO "+string(table)+"(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data", key, jsonBytes(value))
+	return err
+}
+
+func collabRows(tx *sql.Tx, query string, args ...any) ([]Object, error) {
+	rows, err := tx.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []Object{}
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		o, err := collabObject(raw)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, o)
+	}
+	return result, rows.Err()
+}
+
+func collabList(tx *sql.Tx, table collabTable, space string) ([]Object, error) {
+	return collabRows(tx, "SELECT data FROM "+string(table)+" WHERE json_extract(data,'$.space_id')=? ORDER BY id", space)
+}
+
+func (c *collabCall) event(stream, kind, space string, seq int64, data Object) (Object, error) {
+	var last int64
+	if err := c.tx.QueryRow("SELECT COALESCE(MAX(seq),0) FROM collab_event WHERE stream=?", stream).Scan(&last); err != nil {
+		return nil, err
+	}
+	if seq == 0 {
+		seq = last + 1
+	}
+	reply := Object{"last_seq": last}
+	if seq <= last {
+		var prior string
+		err := c.tx.QueryRow("SELECT data FROM collab_event WHERE stream=? AND seq=? AND kind=?", stream, seq, kind).Scan(&prior)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && prior != string(jsonBytes(data)) {
+			return nil, conflict
+		}
+		return reply, err
+	}
+	if seq != last+1 {
+		return nil, conflict
+	}
+	_, err := c.tx.Exec("INSERT INTO collab_event(space_id,stream,seq,kind,data) VALUES(?,?,?,?,?)", space, stream, seq, kind, jsonBytes(data))
+	reply["last_seq"] = seq
+	return reply, err
+}
