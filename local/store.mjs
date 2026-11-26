@@ -200,3 +200,61 @@ export class Store {
     this.report('close', true);
   }
 }
+
+// The collaboration journal is independent from the F1 NativeBinding.
+const collabTables = ['CollabRouter', 'CollabWorker', 'CollabQueue', 'CollabLaunch', 'CollabOutbox'];
+
+export class CollabStore {
+  constructor(path) {
+    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    this.db = new DatabaseSync(path);
+    try {
+      this.db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
+      for (const table of collabTables) {
+        this.db.exec(`CREATE TABLE IF NOT EXISTS ${table} (id TEXT PRIMARY KEY, record TEXT NOT NULL) STRICT`);
+      }
+      this.db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS CollabExclusiveSession ON CollabWorker(
+        json_extract(record,'$.session_id')) WHERE json_extract(record,'$.state') != 'detached'`);
+      this.tables = new Map(collabTables.map(table => [table, {
+        get: this.db.prepare(`SELECT record FROM ${table} WHERE id=?`),
+        rows: this.db.prepare(`SELECT record FROM ${table} ORDER BY rowid`),
+        save: this.db.prepare(`INSERT INTO ${table} VALUES (?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record`),
+        remove: this.db.prepare(`DELETE FROM ${table} WHERE id=?`),
+      }]));
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
+  }
+
+  get(table, id) {
+    const row = this.tables.get(table).get.get(id);
+    return row && JSON.parse(row.record);
+  }
+
+  rows(table) {
+    return this.tables.get(table).rows.all().map(row => JSON.parse(row.record));
+  }
+
+  save(table, id, record) {
+    this.tables.get(table).save.run(id, JSON.stringify(record));
+  }
+
+  remove(table, id) {
+    this.tables.get(table).remove.run(id);
+  }
+
+  transaction(write) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = write();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      try { this.db.exec('ROLLBACK'); } catch { /* Preserve the write failure. */ }
+      throw error;
+    }
+  }
+
+  close() { this.db.close(); }
+}

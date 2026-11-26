@@ -4,18 +4,21 @@
 
 评审者核对改动范围和授权，逐条核对事实来源。跨端变更检查 Go、Node 和契约的一致性。持久化改动检查旧数据、原子性、重试和重放。证据不足时保留未决状态。描述请求受理时，只写受理事实。执行成功需要对应证据。
 
-单元测试断言可观察行为及相关风险。优先使用可重复的合成数据，覆盖边界和失败。用输入和公开结果表达断言，避免复刻实现。模拟结果只证明模拟场景。本次文档变更未修改测试。
+单元测试断言可观察行为及相关风险。优先使用可重复的合成数据，覆盖边界和失败。用输入和公开结果表达断言，避免复刻实现。模拟结果只证明模拟场景。
 
-## 仓库声明两个测试脚本
+## 仓库声明三个测试脚本
 
-[`package.json`](../package.json)只声明 `test` 和 `test:go`。以下命令均从仓库根目录运行。
+以下入口来自 [`package.json`](../package.json)，均从仓库根目录运行。
 
 | 入口 | 脚本 |
 | --- | --- |
-| `npm test` | `env -u CONNIE_TEST_LOOPBACK node --test --test-isolation=none integration/contract-test.mjs local/local.test.mjs local/logging.test.mjs` |
+| `npm test` | `env -u CONNIE_TEST_LOOPBACK node --test --test-isolation=none integration/contract-test.mjs local/local.test.mjs local/logging.test.mjs local/collab.test.mjs local/collab-cli.test.mjs local/app-server-adapter.test.mjs` |
 | `npm run test:go` | `GOPROXY=off GOTOOLCHAIN=local GOCACHE="$PWD/.gocache" go test -race -mod=readonly -v ./server/...` |
+| `npm run test:l1:http` | `node integration/http-l1.mjs`，验收用 `CONNIE_TEST_LOOPBACK=1 npm run test:l1:http`。 |
 
-Node 工作需要 `node:sqlite`。默认 Node 套件不包含 `local/app-server-adapter.test.mjs`。HTTP L1 占位程序在两套脚本之外。[仓库说明](../README.md)保留历史独立检查及未运行项。本次未运行脚本。
+Node 需要 `node:sqlite`。缺少锁文件依赖 `pino` 时，`local/local.test.mjs` 和
+`local/logging.test.mjs` 无法运行。独立 HTTP L1 需要 TCP 回环和 Unix socket，
+使用 Go Server、Node Daemon 和 mock 宿主。验证证据见[质量规范](testing/README.md)。
 
 基线目录树无 `.github/`，未见仓库内 CI 流水线文件。远程流水线、必过检查、平台规则和权限均未核验。
 
@@ -23,10 +26,10 @@ Node 工作需要 `node:sqlite`。默认 Node 套件不包含 `local/app-server-
 
 命令、风险条件和适用范围见[质量规范](testing/README.md)。组件用例放在 [interface-cases/](testing/interface-cases/) 的[固定用例页](testing/interface-cases/cases.md)。
 
-| 规则 | 规范要求通过 | 本轮未执行/既有证据 |
+| 规则 | 规范要求通过 | 历史文档归档证据 |
 | --- | --- | --- |
 | 组件构建与语法 | Go 服务库包编译和入口构建须通过。JavaScript 用 `node --check <file>` 逐文件检查。导入检查须先审阅整个导入链的副作用。 | 未构建、解析或导入。源码指南保留构建命令，包脚本缺少构建和语法入口。 |
-| 核心路径单元测试 | 鼓励核心路径测试。纳入验收的用例须通过，无全覆盖指标。 | 未运行上表两套脚本。现有断言只作证据来源。 |
+| 核心路径单元测试 | 鼓励核心路径测试。纳入验收的用例须通过，无全覆盖指标。 | 历史文档归档轮次未运行测试脚本。 |
 | 静态约束 | 现有命令按实际约束通过。Go 使用只读模块模式，测试包含工具链默认 vet 子集。 | 未运行构建、测试或 vet。反模式检测器尚未实施，文档差异检查只用于评审。 |
 | 组件接口 | 本轮定义的组件层验收只要求适用接口测试通过，核对请求前置、响应、状态及副作用。 | 未执行接口测试。现有测试引用见固定用例页，合成和真实边界分别标明。 |
 
@@ -46,7 +49,7 @@ Node 工作需要 `node:sqlite`。默认 Node 套件不包含 `local/app-server-
 | 设计来源、版本取代或证据边界 | 变更作者更新[来源矩阵](design-docs/source-map.md)、[设计索引](design-docs/index.md)和对应设计页，记录迁入、未迁入及原因。 |
 | 对外用法或验证表述 | 同步[仓库说明](../README.md)中的中文和英文。 |
 | 公开入口、阅读链或文档路径 | 核对[任务入口](../AGENTS.md)、[仓库导航](../README.md)和[设计索引](design-docs/index.md)，更新每处受影响的链接及锚点。 |
-| 测试、CI 或评审规则 | [开发规则](DEVELOPMENT.md)，同步[质量规范](testing/README.md)和[组件接口用例](testing/interface-cases/cases.md)。影响运行说明或验证记录时同步[仓库说明](../README.md)。本轮 README 冻结，运行说明同步延后，本次未执行。 |
+| 测试、CI 或评审规则 | [开发规则](DEVELOPMENT.md)，同步[质量规范](testing/README.md)和[组件接口用例](testing/interface-cases/cases.md)。影响运行说明或验证记录时同步[仓库说明](../README.md)。仓库说明中的运行与验证表述已同步。 |
 | 实施状态、风险或遗留事项 | [当前计划](exec-plans/completed/context-system-20261124.md)和[技术债](exec-plans/tech-debt-tracker.md)。 |
 
 ## 独立验收后才归档计划

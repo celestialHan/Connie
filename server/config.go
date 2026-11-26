@@ -39,6 +39,7 @@ type seed struct {
 }
 
 type Config struct {
+	collab    map[string]Object // bootstrap bearer digest to verified registration
 	mock      bool
 	fixture   string
 	executors map[string]string // bearer to executor ID
@@ -81,6 +82,7 @@ func ParseConfig(raw []byte) (Config, error) {
 		"artifact_media_types": array(mediaType),
 	}
 	optional := map[string]rule{
+		"collab_credentials":       array(collabRegistration),
 		"confirmation_ttl_seconds": integer(1, 1800),
 		"input_seeds": array(func(v any) bool {
 			return shape(v, map[string]rule{"artifact_id": id, "type": mediaType, "bytes_base64": func(v any) bool { _, ok := v.(string); return ok }}, nil)
@@ -144,6 +146,21 @@ func ParseConfig(raw []byte) (Config, error) {
 		}
 		digest := sha256.Sum256(data)
 		c.seeds[key] = seed{media, hex.EncodeToString(digest[:]), data}
+	}
+	c.collab = map[string]Object{}
+	for _, entry := range list(o, "collab_credentials") {
+		reg := entry.(Object)
+		key := str(reg, "bearer_hash")
+		if c.collab[key] != nil || key == collabDigest([]byte(c.fixture)) {
+			return Config{}, fmt.Errorf("duplicate collaboration credential")
+		}
+		for secret := range c.executors {
+			if key == collabDigest([]byte(secret)) {
+				return Config{}, fmt.Errorf("overlapping collaboration credential")
+			}
+		}
+		delete(reg, "bearer_hash")
+		c.collab[key] = reg
 	}
 	return c, nil
 }

@@ -188,7 +188,7 @@ CREATE TABLE IF NOT EXISTS artifact (
 				}
 			}
 		}
-		return nil
+		return initializeCollab(tx)
 	})
 }
 

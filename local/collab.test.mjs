@@ -1,0 +1,609 @@
+import assert from 'node:assert/strict';
+import { Readable } from 'node:stream';
+import { EventEmitter } from 'node:events';
+import { receiveDaemonReply } from '../integration/http-l1-daemon.mjs';
+import { mkdtemp, mkdir, readdir, rm, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { CollabDaemon } from './collab-daemon.mjs';
+import { userControlHandler, hash } from './daemon-control.mjs';
+import { HttpError } from './http.mjs';
+
+async function fixture(t, checkpoint, overrides = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'connie-collab-l1-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const [cwd, home, routerCwd, userHome] = ['project', 'router-home', 'router-cwd', 'user'].map(dir => join(root, dir));
+  await Promise.all([cwd, home, routerCwd, join(userHome, '.codex')].map(dir => mkdir(dir, { recursive: true })));
+  const scope = { directories: [cwd], actions: ['edit'] };
+  const calls = [], routerStarts = [], workerStarts = [], launches = [], inputs = [], interrupts = [], installed = [];
+  const items = [], claims = new Map(), events = new Map(), requests = new Map();
+  const proofs = new Map(), reservations = new Map(), routerProof = new Map();
+  const proof = session_id => ({ session_id, cwd, lease: 'lease:' + session_id, attach_proof: 'proof:' + session_id,
+    identity_verified: true, authorized: true, visible: true, intervenable: true, exclusive: true, input_busy: false, user_turn: false });
+  proofs.set('terminal', proof('terminal'));
+  const bridge = {
+    capabilities: async () => ({ bind_existing: true, input_busy: true, exclusive_turn: true, orphan_reconcile: true }),
+    inspect: async session => proofs.get(session),
+    installCredential: async (session, lease, credential) => { installed.push({ session, lease, ...credential.env }); },
+    reserve: async (session, lease, task) => {
+      if (reservations.has(session) || proofs.get(session)?.lease !== lease || proofs.get(session)?.input_busy || proofs.get(session)?.user_turn) return false;
+      reservations.set(session, task);
+      return true;
+    },
+    start: async (session_id, lease, task) => {
+      assert.equal(reservations.get(session_id), task.task_id);
+      assert.equal(lease, proofs.get(session_id).lease);
+      workerStarts.push(task);
+      return { session_id, task_id: task.task_id, claim_id: task.claim_id, turn_id: 'turn:' + task.task_id };
+    },
+    release: async (session, task) => { if (reservations.get(session) === task) reservations.delete(session); },
+    interrupt: async turn => { interrupts.push(turn); return { accepted: true }; },
+    input: async (_session, _lease, input) => { inputs.push(input); },
+    reconcile: async () => undefined,
+  };
+  const routerHost = {
+    capabilities: async () => ({ resume: true, orphan_reconcile: true }),
+    inspect: async id => routerProof.get(id),
+    start: async spec => {
+      routerStarts.push(spec);
+      const handle = { claim_id: spec.claim_id, session_id: spec.session_id ?? 'router-session' };
+      routerProof.set(spec.claim_id, { ...handle, owned: true, verified: true, state: 'running' });
+      return handle;
+    },
+  };
+  const visibleHost = {
+    capabilities: async () => ({ visible_spawn: true, orphan_reconcile: true }),
+    available: async () => true,
+    inspect: async () => undefined,
+    start: async spec => {
+      launches.push(spec);
+      proofs.set('spawn-session', proof('spawn-session'));
+      return { launch_id: spec.launch_id, session_id: 'spawn-session', visible: true, intervenable: true };
+    },
+  };
+  const now = 1_780_000_000_000;
+  let userValid = true;
+  const send = async (token, method, path, body, status) => {
+    calls.push({ method, path });
+    if (path === '/v1/collab/approvals') {
+      if (token !== 'local-user' || !userValid) throw new HttpError(403, 'unauthorized');
+      return { items: [] };
+    }
+    if (path.endsWith('/capabilities')) {
+      assert.equal(body.capabilities.ws_wakeup, false);
+      assert.equal(body.capabilities.http_fallback, true);
+      return body.capabilities;
+    }
+    if (path.includes('/work?after=')) {
+      const after = Number(path.split('=').at(-1));
+      return { items: items.filter(item => item.cursor > after ||
+        ['task', 'wake', 'spawn'].includes(item.kind) && !claims.has(item.work_id)),
+      next_cursor: Math.max(after, items.length), claims: [...claims.values()].filter(claim => claim.state !== 'completed') };
+    }
+    if (path === '/v1/collab/tokens') {
+      assert.equal(token, 'control');
+      return { token: body.role + ':' + (body.task_id ?? body.claim_id ?? body.session_id), expires_at: now + 1_800_000 };
+    }
+    if (path === '/v1/collab/spaces' && method === 'POST') {
+      assert.equal(token, 'worker:terminal');
+      assert.equal(body.request_id, 'first-request');
+      assert.equal(status, 201);
+      return { space_id: 'new-space', state: 'awaiting_attach' };
+    }
+    if (path.endsWith('/attachments')) {
+      assert.equal(status, 201);
+      assert.equal(token, 'worker:' + body.session_id);
+      return { worker_id: 'worker:' + body.session_id, session_id: body.session_id, cwd: body.cwd, space_id: 'space',
+        daemon_id: 'daemon', state: 'attached', tool: 'codex' };
+    }
+    if (token.startsWith('router:')) {
+      const claim = claims.get(token.slice('router:'.length));
+      if (claim?.state !== 'started' || [...claims.values()].findLast(row => row.kind === 'wake' && row.space_id === claim.space_id) !== claim) {
+        throw new HttpError(403, 'unauthorized');
+      }
+      return { accepted: true };
+    }
+    assert.equal(token, 'control');
+    if (path === '/v1/collab/claims') {
+      const item = items.find(candidate => candidate.work_id === body.work_id);
+      if (claims.has(item.work_id)) return claims.get(item.work_id);
+      const claim = { work_id: item.work_id, claim_id: item.work_id, space_id: item.space_id, daemon_id: 'daemon',
+        kind: item.kind, scope, state: 'claimed', session_id: body.session_id ?? item.session_id, task_id: item.task?.task_id,
+        spawn_id: item.spawn_id, work: item };
+      claims.set(item.work_id, claim);
+      return claim;
+    }
+    if (path.endsWith('/consume')) {
+      if (body.approval_ticket !== 'a'.repeat(64)) throw new HttpError(403, 'unauthorized');
+      const claim = claims.get(body.claim_id);
+      assert.ok(body.daemon_instance_id);
+      const grant_outcome = claim.launch_id ? 'already_consumed' : 'granted';
+      claim.launch_id ??= 'launch:' + claim.spawn_id;
+      claim.daemon_instance_id ??= body.daemon_instance_id;
+      return { spawn_id: claim.spawn_id, launch_id: claim.launch_id, claim_id: claim.claim_id, launch_state: 'claimed', grant_outcome };
+    }
+    if (path.endsWith('/events')) {
+      const id = path.split('/').at(-2);
+      const previous = requests.get(body.request_id);
+      if (previous) {
+        assert.deepEqual(previous, body);
+        return { last_seq: body.seq };
+      }
+      requests.set(body.request_id, structuredClone(body));
+      const stream = events.get(id) ?? [];
+      assert.equal(body.seq, stream.length + 1);
+      stream.push(body);
+      events.set(id, stream);
+      const claim = claims.get(id);
+      claim.state = ({ started: 'started', stopped: 'completed', reconcile: 'completed', unknown: 'unknown', bound: 'completed' })[body.kind];
+      claim.session_id = body.evidence.session_id ?? claim.session_id;
+      return { last_seq: body.seq };
+    }
+    throw new Error('unexpected route ' + path);
+  };
+  const options = { db: join(root, 'daemon.sqlite'), bridge, router: { host: routerHost, home, cwd: routerCwd, defaultHome: userHome },
+    visibleHost, server: 'https://example.test', daemonId: 'daemon', controlToken: 'control', send, now: () => now, checkpoint, log: () => {}, ...overrides };
+  let daemon = new CollabDaemon(options);
+  t.after(() => daemon.close());
+  return {
+    get daemon() { return daemon; },
+    send,
+    another() { return new CollabDaemon({ ...options, db: join(root, 'another.sqlite') }); },
+    expireUser() { userValid = false; },
+    async reopen() { await daemon.close(); daemon = new CollabDaemon(options); },
+    cwd, home, root, routerCwd, scope, proof, proofs, bridge, claims, routerProof, reservations, calls, events,
+    routerStarts, workerStarts, launches, inputs, interrupts, installed, now,
+    notice(kind, work_id, extra = {}) {
+      const item = { cursor: items.length + 1, kind, work_id, daemon_id: 'daemon', space_id: 'space', ...extra };
+      items.push(item);
+      return item;
+    },
+    attach(tool = 'codex') { return daemon.attach({ session_id: 'terminal', cwd, space_id: 'space', tool }, scope); },
+    task(id = 'task') { return this.notice('task', id, { task: { task_id: id, space_id: 'space', worker_id: 'worker:terminal', scope, instruction: 'work' } }); },
+  };
+}
+
+test('L1 Router isolation, explicit resume, and role-only process injection', async t => {
+  const f = await fixture(t);
+  await f.attach();
+  f.notice('wake', 'wake-1');
+  await f.daemon.cycle();
+  assert.equal(f.routerStarts.length, 1);
+  const initial = f.routerStarts[0];
+  assert.deepEqual(initial.args, ['app-server']);
+  assert.equal(initial.replaceEnv, true);
+  assert.deepEqual(initial.env, { CODEX_HOME: f.home, CONNIE_ROUTER_TOKEN: 'router:wake-1',
+    CONNIE_SERVER: 'https://example.test', CONNIE_SPACE_ID: 'space', CONNIE_ROLE_HOME: join(f.home, 'connie-router'),
+    CONNIE_SESSION: JSON.stringify({ scope: f.scope }) });
+  assert.equal(initial.cwd, f.routerCwd);
+  assert.equal(initial.visible, false);
+  assert.deepEqual(await readdir(f.home), []);
+  assert.equal(f.installed[0].CONNIE_WORKER_TOKEN, 'worker:terminal');
+  f.routerProof.get('wake-1').state = 'stopped';
+  await f.reopen();
+  await f.daemon.cycle();
+  assert.equal(f.routerStarts.length, 1);
+  assert.equal(f.events.get('wake-1').at(-1).kind, 'stopped');
+  const assertRevoked = async () => {
+    const before = [f.events.size, f.claims.size];
+    for (const verb of ['tasks', 'spawns']) {
+      await assert.rejects(f.send(initial.env.CONNIE_ROUTER_TOKEN, 'POST', '/v1/collab/spaces/space/' + verb, {}), { status: 403 });
+    }
+    assert.deepEqual([f.events.size, f.claims.size], before);
+  };
+  await assertRevoked();
+  f.notice('wake', 'notification', { notification_only: true, session_id: 'router-session' });
+  await f.daemon.cycle();
+  assert.equal(f.routerStarts.length, 1);
+  f.notice('wake', 'wake-2', { session_id: 'router-session' });
+  await f.daemon.cycle();
+  assert.equal(f.routerStarts.length, 2);
+  assert.equal(f.routerStarts[1].session_id, 'router-session');
+  await assertRevoked();
+  await assert.rejects(initial.refresh(), { status: 403 });
+  assert.equal((await f.routerStarts[1].refresh()).token, 'router:wake-2');
+});
+
+test('L1 attachment fails closed without identity, occupancy, exclusivity or safe real path', async t => {
+  const f = await fixture(t);
+  for (const key of ['identity_verified', 'input_busy', 'exclusive', 'lease']) {
+    const value = f.proof('terminal');
+    delete value[key];
+    f.proofs.set('terminal', value);
+    await assert.rejects(f.attach(), { status: 409 });
+  }
+  f.proofs.set('terminal', f.proof('terminal'));
+  await assert.rejects(f.attach('claude_code'), { status: 409 });
+  const outside = join(f.root, 'external');
+  await mkdir(outside);
+  const link = join(f.cwd, 'link');
+  await symlink(outside, link);
+  f.proofs.get('terminal').cwd = link;
+  await assert.rejects(f.attach(), { status: 403 });
+  assert.equal(f.installed.length, 0);
+  f.proofs.set('terminal', f.proof('terminal'));
+  await f.attach();
+  assert.equal(f.installed.length, 1);
+});
+
+test('L1 busy and user turns queue work, interrupt ACK and mismatched stop retain lease', async t => {
+  const f = await fixture(t);
+  await f.attach();
+  f.task();
+  const proof = f.proofs.get('terminal');
+  proof.input_busy = true;
+  await f.daemon.cycle();
+  proof.input_busy = false;
+  proof.user_turn = true;
+  await f.daemon.cycle();
+  assert.equal(f.workerStarts.length, 0);
+  proof.user_turn = false;
+  await f.daemon.cycle();
+  assert.deepEqual(f.workerStarts[0].env, { CONNIE_WORKER_TOKEN: 'worker:task' });
+  f.task('next');
+  await f.daemon.userInput('worker:terminal', 'user text');
+  await f.daemon.intervene('worker:terminal');
+  assert.equal(f.interrupts.length, 1);
+  assert.equal(f.inputs.length, 0);
+  await assert.rejects(f.daemon.complete('task', { ...f.interrupts[0], turn_id: 'wrong', state: 'cancelled' }), { status: 409 });
+  await f.daemon.cycle();
+  assert.equal(f.workerStarts.length, 1);
+  assert.equal(f.reservations.get('terminal'), 'task');
+  await f.daemon.complete('task', { ...f.interrupts[0], state: 'cancelled' });
+  assert.equal(f.reservations.size, 0);
+  await f.daemon.cycle();
+  await f.daemon.complete('next', { task_id: 'next', session_id: 'terminal', turn_id: 'turn:next', claim_id: 'next', state: 'succeeded' });
+  await f.daemon.cycle();
+  assert.deepEqual(f.inputs, ['user text']);
+});
+
+for (const point of ['task-claimed','task-before-start','task-after-start','task-result-saved','before-ack','after-ack']) {
+  test('L1 crash recovery at ' + point, async t => {
+    let armed = false;
+    const f = await fixture(t, stage => {
+      if (armed && stage === point) { armed = false; throw new Error('crash'); }
+    });
+    await f.attach();
+    f.task();
+    const resultPhase = ['task-result-saved', 'before-ack', 'after-ack'].includes(point);
+    if (resultPhase) {
+      await f.daemon.cycle();
+      armed = true;
+      await assert.rejects(f.daemon.complete('task', { task_id: 'task', session_id: 'terminal', turn_id: 'turn:task',
+        claim_id: 'task', state: 'succeeded' }), /crash/);
+    } else {
+      armed = true;
+      await assert.rejects(f.daemon.cycle(), /crash/);
+    }
+    const launches = f.workerStarts.length;
+    await f.reopen();
+    await f.daemon.cycle();
+    assert.equal(f.workerStarts.length, launches);
+    assert.equal(f.events.get('task').at(-1).kind, resultPhase ? 'stopped' : 'unknown');
+    assert.equal(f.events.get('task').filter(event => event.kind === 'stopped').length, resultPhase ? 1 : 0);
+    assert.equal(f.reservations.has('terminal'), !resultPhase);
+  });
+}
+
+test('L1 approval gates visible spawn, binding tampering and duplicate work never launch', async t => {
+  const f = await fixture(t);
+  const item = (id, extra) => {
+    const fields = { spawn_id: id, state: 'approved', cwd: f.cwd, role: 'reviewer', tool: 'codex',
+      launch_state: 'not_started', reason: '<review>', expires_at: f.now + 10_000, approval_ticket: 'a'.repeat(64), ...extra };
+    fields.binding_hash ??= hash(JSON.stringify([id, 'space', 'daemon', fields.role, fields.cwd, fields.tool, fields.reason, fields.expires_at]));
+    return f.notice('spawn', id, fields);
+  };
+  item('pending', { state: 'pending' });
+  item('rejected', { state: 'rejected' });
+  item('expired', { expires_at: f.now });
+  item('missing', { approval_ticket: undefined });
+  item('forged', { approval_ticket: 'b'.repeat(64) });
+  item('wrong-binding', { binding_hash: '0'.repeat(64) });
+  await f.daemon.cycle();
+  assert.equal(f.launches.length, 0);
+  item('valid', {});
+  await f.daemon.cycle();
+  assert.equal(f.launches.length, 1);
+  assert.equal(f.launches[0].visible, true);
+  assert.equal(f.launches[0].intervenable, true);
+  assert.equal(f.events.get('valid').at(-1).kind, 'bound');
+  assert.equal(f.installed.at(-1).CONNIE_WORKER_TOKEN, 'worker:spawn-session');
+  await f.reopen();
+  await f.daemon.cycle();
+  assert.equal(f.launches.length, 1);
+});
+
+test('L1 Router capacity queues a fourth flow until a slot is stopped', async t => {
+  const f = await fixture(t);
+  for (let i = 0; i < 4; i++) f.notice('wake', 'wake-' + i, { space_id: 'space-' + i });
+  await f.daemon.cycle();
+  assert.equal(f.routerStarts.length, 3);
+  const proof = f.routerProof.get('wake-0');
+  proof.state = 'stopped';
+  await f.daemon.routerStopped('wake-0', proof);
+  await f.daemon.cycle();
+  assert.equal(f.routerStarts.length, 4);
+  assert.equal(f.routerStarts.at(-1).space_id, 'space-3');
+});
+
+test('L1 spawn receipt loss after launch never consumes or launches again', async t => {
+  let armed = true;
+  const f = await fixture(t, stage => {
+    if (armed && stage === 'spawn-after-start') { armed = false; throw new Error('crash'); }
+  });
+  const expires_at = f.now + 10_000;
+  f.notice('spawn', 'lost-spawn', { spawn_id: 'lost-spawn', role: 'reviewer', tool: 'codex', cwd: f.cwd,
+    reason: 'review', state: 'approved', launch_state: 'not_started', expires_at, approval_ticket: 'a'.repeat(64),
+    binding_hash: hash(JSON.stringify(['lost-spawn', 'space', 'daemon', 'reviewer', f.cwd, 'codex', 'review', expires_at])) });
+  await assert.rejects(f.daemon.cycle(), /crash/);
+  await f.reopen();
+  await f.daemon.cycle();
+  assert.equal(f.launches.length, 1);
+  assert.equal(f.calls.filter(call => call.path.endsWith('/consume')).length, 1);
+  assert.equal(f.events.get('lost-spawn').at(-1).kind, 'unknown');
+});
+
+async function mockUserClient(daemon, runDir) {
+  let handler;
+  await daemon.startUserControl({ runDir, userBearerHash: hash('local-user'), listen: async (_dir, handle) => {
+    handler = userControlHandler(handle);
+    return { close: async () => {} };
+  } });
+  return async (token, command) => {
+    const req = Readable.from([Buffer.from(JSON.stringify(command))]);
+    Object.assign(req, { method: 'POST', url: '/control', headers: { authorization: 'Bearer ' + token } });
+    let status, body;
+    await handler(req, { writeHead: code => { status = code; }, end: raw => { body = JSON.parse(raw); } });
+    if (status !== 200) throw new HttpError(status, body.code);
+    return body;
+  };
+}
+
+test('L1 local HTTP control client queries Worker and requests authenticated intervention', async t => {
+  const f = await fixture(t);
+  await f.attach();
+  f.task();
+  await f.daemon.cycle();
+  const call = await mockUserClient(f.daemon, f.root);
+  const status = await call('local-user', { op: 'status', worker_id: 'worker:terminal' });
+  assert.deepEqual(status.workers[0].tasks, [{ task_id: 'task', state: 'running' }]);
+  assert.equal(status.workers[0].intervenable, true);
+  assert.deepEqual(await call('local-user', { op: 'intervene', worker_id: 'worker:terminal' }),
+    { state: 'accepted', worker_id: 'worker:terminal' });
+  assert.equal(f.interrupts.length, 1);
+  assert.equal(f.reservations.get('terminal'), 'task');
+  assert.ok(!f.calls.some(call => call.path.endsWith('/cancel')));
+  for (const credential of ['router-forged', 'worker-forged', 'control', 'fake']) {
+    await assert.rejects(call(credential, { op: 'intervene', worker_id: 'worker:terminal' }), { status: 403 });
+  }
+  for (const op of ['dispatch', 'report', 'finish', 'spawn', 'approve', 'tokens', 'consume']) {
+    await assert.rejects(call('local-user', { op }), { status: 403 });
+  }
+  f.expireUser();
+  await assert.rejects(call('local-user', { op: 'status' }), { status: 403 });
+  assert.equal(f.interrupts.length, 1);
+});
+
+test('L1 Worker preparation requires process-bound proof and replies without role credentials', async t => {
+  const f = await fixture(t);
+  await f.attach();
+  let claimed = false;
+  const tokens = [];
+  f.bridge.claimCLI = async (proof, binding) => {
+    if (proof !== 'session-verified' || claimed || binding.worker_id !== 'worker:terminal') return;
+    claimed = true;
+    return { verified: true, worker_id: 'worker:terminal', session_id: 'terminal',
+      inject: async ({ env }) => {
+        assert.deepEqual(Object.keys(env), ['CONNIE_WORKER_TOKEN']);
+        tokens.push(env.CONNIE_WORKER_TOKEN);
+        return true;
+      },
+    };
+  };
+  const call = await mockUserClient(f.daemon, f.root);
+  const request = { op: 'prepare_worker', worker_id: 'worker:terminal' };
+  await assert.rejects(call('local-user', request), { status: 403 });
+  await assert.rejects(call('local-user', { ...request, proof: 'forged' }), { status: 403 });
+  assert.deepEqual(tokens, []);
+  const result = await call('local-user', { ...request, proof: 'session-verified' });
+  assert.deepEqual(result, { state: 'prepared', space_id: 'space', worker_id: 'worker:terminal' });
+  assert.deepEqual(tokens, ['worker:terminal']);
+  assert.ok(!JSON.stringify(result).includes('CONNIE_WORKER_TOKEN'));
+  await assert.rejects(call('local-user', { ...request, proof: 'session-verified' }), { status: 403 });
+  assert.equal(tokens.length, 1);
+});
+
+
+test('L1 current-session proof binds preparation for a single create request', async t => {
+  const f = await fixture(t);
+  let result;
+  f.bridge.claimCLI = async (proof, binding) => {
+    if (proof !== 'launch-proof' || binding.request_id !== 'first-request') return;
+    return { verified: true, session_id: 'terminal', request_id: 'first-request', cwd: f.cwd, scope: f.scope,
+      inject: async ({ env }) => {
+        result = await f.send(env.CONNIE_WORKER_TOKEN, 'POST', '/v1/collab/spaces',
+          { request_id: 'first-request', scope: f.scope, goal: 'test' }, 201);
+        return true;
+      },
+    };
+  };
+  const call = await mockUserClient(f.daemon, f.root);
+  await assert.rejects(call('local-user', { op: 'prepare_worker', request_id: 'modified', proof: 'launch-proof' }),
+    { status: 403 });
+  assert.equal(result, undefined);
+  assert.deepEqual(await call('local-user', { op: 'prepare_worker', request_id: 'first-request', proof: 'launch-proof' }),
+    { state: 'prepared', request_id: 'first-request' });
+  assert.deepEqual(result, { space_id: 'new-space', state: 'awaiting_attach' });
+});
+
+test('L1 two SQLite Daemons share a spawn ticket with a single global start', async t => {
+  const logs = [];
+  const f = await fixture(t, undefined, { log: event => logs.push(event) });
+  const other = f.another();
+  t.after(() => other.close());
+  assert.notEqual(f.daemon.daemonInstanceId, other.daemonInstanceId);
+  const item = { spawn_id: 'shared', role: 'reviewer', tool: 'codex', cwd: f.cwd, reason: 'review',
+    state: 'approved', launch_state: 'not_started', expires_at: f.now + 1000, approval_ticket: 'a'.repeat(64) };
+  item.binding_hash = hash(JSON.stringify([item.spawn_id, 'space', 'daemon', item.role, item.cwd, item.tool, item.reason, item.expires_at]));
+  f.notice('spawn', 'shared', item);
+  await Promise.all([f.daemon.cycle(), other.cycle()]);
+  assert.equal(f.launches.length, 1);
+  assert.equal(f.calls.filter(row => row.path.endsWith('/consume')).length, 2);
+  assert.ok(logs.some(event => event.operation === 'consume' && event.reason === 'already_consumed'));
+  assert.equal(logs.filter(event => event.operation === 'consume' && event.stage === 'execute').length, 2);
+  assert.ok(!JSON.stringify(logs).includes(item.approval_ticket));
+  assert.deepEqual([f.daemon, other].map(daemon => daemon.store.get('CollabLaunch', 'shared').state).sort(),
+    ['completed', 'skipped']);
+  const instance = f.daemon.daemonInstanceId;
+  await f.reopen();
+  await Promise.all([f.daemon.cycle(), other.cycle()]);
+  assert.equal(f.daemon.daemonInstanceId, instance);
+  assert.equal(f.launches.length, 1);
+});
+
+test('L1 lost queued input receipt stays unknown and never replays without evidence', async t => {
+  const f = await fixture(t, undefined, { hostTimeout: 25 });
+  await f.attach();
+  f.task();
+  await f.daemon.cycle();
+  await f.daemon.userInput('worker:terminal', 'private-input', 'input-once');
+  f.bridge.input = async () => { f.inputs.push('delivered'); return new Promise(() => {}); };
+  await f.daemon.complete('task', { task_id: 'task', session_id: 'terminal', claim_id: 'task', turn_id: 'turn:task', state: 'succeeded' });
+  await f.daemon.cycle();
+  assert.equal(f.daemon.store.get('CollabQueue', 'input-once').state, 'unknown');
+  await f.reopen();
+  f.task('blocked-behind-input');
+  await f.daemon.cycle();
+  assert.deepEqual(f.inputs, ['delivered']);
+  assert.equal(f.workerStarts.length, 1);
+  f.bridge.reconcileInput = async (session_id, input_id) => ({ verified: true, session_id, input_id, state: 'delivered' });
+  await f.reopen();
+  await f.daemon.cycle();
+  assert.equal(f.daemon.store.get('CollabQueue', 'input-once').state, 'delivered');
+  assert.equal(f.workerStarts.length, 2);
+  assert.deepEqual(f.inputs, ['delivered']);
+});
+
+test('L1 a silent host cancel keeps exclusivity and allows close; logs redact payloads', async t => {
+  const records = [];
+  const f = await fixture(t, undefined, { hostTimeout: 25, log: event => records.push(event) });
+  await f.attach();
+  f.task('private-task-id');
+  await f.daemon.cycle();
+  f.bridge.interrupt = async () => new Promise(() => {});
+  await f.daemon.intervene('worker:terminal');
+  assert.equal(f.daemon.store.get('CollabQueue', 'private-task-id').state, 'unknown');
+  assert.equal(f.reservations.get('terminal'), 'private-task-id');
+  await f.reopen();
+  for (const op of ['recover', 'claim', 'start', 'cancel', 'report']) {
+    assert.ok(records.some(record => record.operation === op));
+  }
+  assert.ok(records.some(record => record.reason === 'host_timeout'));
+  for (const record of records) assert.equal(typeof record.elapsed_ms, 'number');
+  const raw = JSON.stringify(records);
+  for (const text of ['private-task-id', f.cwd, 'worker:terminal', 'Authorization', 'approval_ticket']) {
+    assert.ok(!raw.includes(text));
+  }
+});
+
+test('L1 IPC ignores a late reply from a timed-out command', async () => {
+  const ipc = Object.assign(new EventEmitter(), { connected: true, exitCode: null, signalCode: null });
+  const sent = [];
+  ipc.send = command => { sent.push(command); };
+  await assert.rejects(receiveDaemonReply(ipc, { op: 'tick' }, 10), /reply timeout/);
+  const next = receiveDaemonReply(ipc, { op: 'stop' });
+  assert.notEqual(sent[0].request_id, sent[1].request_id);
+  ipc.emit('message', { request_id: sent[0].request_id, ok: 'stale' });
+  ipc.emit('message', { request_id: sent[1].request_id, ok: 'current' });
+  assert.equal((await next).ok, 'current');
+  assert.equal(ipc.listenerCount('message'), 0);
+});
+
+test('L1 live Router refresh fails after verified stop and claim rollover', async t => {
+  const f = await fixture(t);
+  f.notice('wake', 'current');
+  await f.daemon.cycle();
+  const original = f.routerStarts[0];
+  assert.equal((await original.refresh()).token, 'router:current');
+  const evidence = f.routerProof.get('current');
+  evidence.state = 'stopped';
+  await f.daemon.routerStopped('current', evidence);
+  const before = f.calls.filter(call => call.path.endsWith('/tokens')).length;
+  await assert.rejects(original.refresh(), { status: 403 });
+  assert.equal(f.calls.filter(call => call.path.endsWith('/tokens')).length, before);
+  f.notice('wake', 'replacement', { session_id: evidence.session_id });
+  await f.daemon.cycle();
+  await assert.rejects(original.refresh(), { status: 403 });
+  assert.equal((await f.routerStarts[1].refresh()).token, 'router:replacement');
+});
+
+test('L1 authenticated attach_worker registers binding before wake and injects only Worker credentials', async t => {
+  const f = await fixture(t);
+  const injected = [];
+  f.bridge.claimCLI = async (proof, binding) => {
+    if (proof !== 'verified-host-proof') return;
+    return { ...binding, verified: true, cwd: f.cwd, scope: f.scope, session_id: 'terminal',
+      inject: async ({ env }) => { injected.push(env); return true; } };
+  };
+  const call = await mockUserClient(f.daemon, f.root);
+  const command = { op: 'attach_worker', space_id: 'space', request_id: 'mount' };
+  await assert.rejects(call('local-user', { ...command, proof: 'invalid' }), { status: 403 });
+  assert.equal(f.daemon.store.rows('CollabWorker').length, 0);
+  const attached = await call('local-user', { ...command, proof: 'verified-host-proof' });
+  assert.deepEqual(attached, { space_id: 'space', worker_id: 'worker:terminal', state: 'attached' });
+  assert.equal(f.daemon.store.get('CollabWorker', attached.worker_id).session_id, 'terminal');
+  assert.deepEqual(injected, [{ CONNIE_WORKER_TOKEN: 'worker:terminal', CONNIE_SPACE_ID: 'space',
+    CONNIE_WORKER_ID: 'worker:terminal' }]);
+  assert.ok(!JSON.stringify(attached).includes('TOKEN'));
+});
+
+test('L1 silent release backs off per Worker while healthy work and input drain continue', async t => {
+  const records = [];
+  let now = 1_780_000_000_000;
+  const f = await fixture(t, undefined, { db: ':memory:', now: () => now, hostTimeout: 25, log: event => records.push(event) });
+  await f.attach();
+  f.proofs.set('healthy', f.proof('healthy'));
+  await f.daemon.attach({ session_id: 'healthy', cwd: f.cwd, space_id: 'space', tool: 'codex' }, f.scope);
+  f.task('private-release-task');
+  await f.daemon.cycle();
+  let attempts = 0;
+  const release = f.bridge.release;
+  f.bridge.release = async (session, task) => {
+    if (session !== 'terminal') return release(session, task);
+    attempts++;
+    return new Promise(() => {});
+  };
+  const pending = f.daemon.store.get('CollabQueue', 'private-release-task');
+  await f.daemon.complete(pending.task_id, { ...pending, state: 'succeeded' });
+  f.task('blocked-on-release');
+  f.notice('task', 'healthy-task', { task: {
+    task_id: 'healthy-task', space_id: 'space', worker_id: 'worker:healthy', scope: f.scope, instruction: 'work',
+  } });
+  const polls = () => f.calls.filter(call => call.path.includes('/work?after=')).length;
+  const before = polls();
+  await f.daemon.cycle();
+  assert.equal(attempts, 1);
+  const healthy = f.daemon.store.get('CollabQueue', 'healthy-task');
+  assert.equal(healthy.state, 'running');
+  await f.daemon.queue.userInput(f.daemon.store.get('CollabWorker', 'worker:healthy'), 'queued input', 'healthy-input');
+  await f.daemon.complete(healthy.task_id, { ...healthy, state: 'succeeded' });
+  now += 1000;
+  await f.daemon.cycle();
+  await f.daemon.cycle();
+  assert.equal(polls() - before, 3);
+  assert.equal(attempts, 2);
+  assert.deepEqual(f.workerStarts.map(task => task.task_id), ['private-release-task', 'healthy-task']);
+  assert.equal(f.daemon.store.get('CollabQueue', 'private-release-task').release_pending, true);
+  assert.equal(f.reservations.get('terminal'), 'private-release-task');
+  assert.deepEqual(f.inputs, ['queued input']);
+  const retries = records.filter(record => record.operation === 'release');
+  assert.equal(retries.length, 2);
+  for (const record of retries) {
+    assert.equal(record.reason, 'host_timeout');
+    assert.equal(record.task_id_hash, hash('private-release-task'));
+  }
+  for (const secret of ['private-release-task', f.cwd, 'worker:terminal', 'queued input', 'approval_ticket']) {
+    assert.ok(!JSON.stringify(records).includes(secret));
+  }
+});

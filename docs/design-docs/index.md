@@ -1,6 +1,7 @@
 # 按改动范围阅读设计
 
 - 现行。[架构](architecture.md)说明两端职责、任务关系和主流程。两机部署为设计，待核。
+- 协作控制链路已实现，真实 Codex 闭环待 L2。[Router 与本地协同](router-local-collab.md)说明后台隐身 Router、前台显性 Worker、角色化 CLI 与 Token 硬隔离、新建 Worker 的人工确认门禁，以及需 Tony 拍板的残留边界。
 - 现行。[存储](storage.md)对照两端表、索引、迁移和制品目录。迁移与容量未验证。
 - 现行。[协议](protocol.md)记录 HTTP、证据与 ACK。实际 app-server 协议待核。
 - 现行。[恢复](recovery.md)记录授权、取消、重开与重放边界。生产故障恢复未验证。

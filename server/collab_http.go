@@ -1,0 +1,298 @@
+package server
+
+import (
+	"database/sql"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type collabRoute struct {
+	method, path, roles string
+	status              int
+}
+
+const workbenchRoutePrefix = "workbench/"
+
+var collabRoutes = []collabRoute{
+	{"POST", "spaces", "worker", 201},
+	{"GET", "spaces", "user", 200},
+	{"GET", "spaces/:space", "worker router user", 200},
+	{"POST", "spaces/:space/attachments", "worker", 201},
+	{"POST", "spaces/:space/workers/:worker/detach", "worker", 202},
+	{"POST", "spaces/:space/wake", "worker", 202},
+	{"GET", "spaces/:space/workers", "router user", 200},
+	{"GET", "spaces/:space/log", "router user", 200},
+	{"GET", "spaces/:space/artifacts", "router user", 200},
+	{"GET", "spaces/:space/tasks", "user", 200},
+	{"GET", "spaces/:space/tasks/:task", "user", 200},
+	{"POST", "spaces/:space/messages", "user", 202},
+	{"POST", "spaces/:space/inbox/:item/replies", "user", 202},
+	{"POST", "spaces/:space/tasks", "router", 202},
+	{"POST", "spaces/:space/tasks/:task/steer", "router", 202},
+	{"POST", "spaces/:space/tasks/:task/cancel", "router", 202},
+	{"POST", "spaces/:space/tasks/:task/reports", "worker", 200},
+	{"POST", "spaces/:space/tasks/:task/artifacts", "worker", 201},
+	{"PUT", "spaces/:space/tasks/:task/artifacts/:artifact", "worker", 204},
+	{"POST", "spaces/:space/questions", "worker", 202},
+	{"POST", "spaces/:space/decisions", "router", 202},
+	{"POST", "spaces/:space/finish", "router", 200},
+	{"POST", "spaces/:space/spawns", "router", 202},
+	{"GET", "spaces/:space/spawns/:spawn", "worker router user", 200},
+	{"GET", "approvals", "user", 200},
+	{"POST", "approvals/:spawn", "user", 200},
+	{"POST", "daemons/:daemon/capabilities", "daemon", 200},
+	{"GET", "daemons/:daemon/work", "daemon", 200},
+	{"POST", "claims", "daemon", 200},
+	{"POST", "claims/:claim/events", "daemon", 200},
+	{"POST", "spawns/:spawn/consume", "daemon", 200},
+	{"POST", "tokens", "daemon", 200},
+	{"GET", "wake", "worker router user daemon", 409},
+	{"GET", workbenchRoutePrefix + "spaces", "user", 200},
+	{"GET", workbenchRoutePrefix + "spaces/:space", "user", 200},
+	{"GET", workbenchRoutePrefix + "spaces/:space/workers", "user", 200},
+	{"GET", workbenchRoutePrefix + "spaces/:space/log", "user", 200},
+	{"GET", workbenchRoutePrefix + "spaces/:space/artifacts", "user", 200},
+	{"GET", workbenchRoutePrefix + "spaces/:space/tasks", "user", 200},
+	{"GET", workbenchRoutePrefix + "spaces/:space/tasks/:task", "user", 200},
+	{"POST", workbenchRoutePrefix + "spaces/:space/messages", "user", 202},
+	{"POST", workbenchRoutePrefix + "spaces/:space/inbox/:item/replies", "user", 202},
+	{"GET", workbenchRoutePrefix + "spaces/:space/spawns/:spawn", "user", 200},
+	{"GET", workbenchRoutePrefix + "approvals", "user", 200},
+	{"POST", workbenchRoutePrefix + "approvals/:spawn", "user", 200},
+}
+
+func matchCollab(method string, segments []string) (collabRoute, map[string]string, error) {
+	err := error(notFound)
+	for _, route := range collabRoutes {
+		parts := strings.Split(route.path, "/")
+		if len(parts) != len(segments) {
+			continue
+		}
+		params := map[string]string{}
+		for i, part := range parts {
+			if strings.HasPrefix(part, ":") {
+				params[part[1:]] = segments[i]
+			} else if part != segments[i] {
+				params = nil
+				break
+			}
+		}
+		if params != nil {
+			if route.method == method {
+				return route, params, nil
+			}
+			err = wrongMethod
+		}
+	}
+	return collabRoute{}, nil, err
+}
+
+type collabCall struct {
+	s                               *Server
+	tx                              *sql.Tx
+	auth, body, space, task, result Object
+	p                               map[string]string
+	route                           collabRoute
+	secret                          string
+	now, after                      int64
+	bytes                           []byte
+}
+
+func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr error) {
+	started := time.Now()
+	c := collabCall{s: s, secret: token(r)}
+	stage := "authenticate"
+	var status int
+	defer func() { c.logRequest(stage, outErr, status, started) }()
+	secret := c.secret
+	if secret == "" || len(r.CookiesNamed(observerCookie)) != 0 {
+		return forbidden
+	}
+	var response json.RawMessage
+	var rejection error
+	decodeErr := c.decodeRequest(r)
+	err := s.transact(r.Context(), func(tx *sql.Tx) error {
+		c.tx, c.now = tx, s.now().UnixMilli()
+		if err := c.authenticate(); err != nil {
+			return err
+		}
+		c.logRequest("authenticate", nil, 200, started)
+		stage = "authorize"
+		if c.route.path == "" {
+			return decodeErr
+		}
+		if !strings.Contains(" "+c.route.roles+" ", " "+str(c.auth, "role")+" ") {
+			return forbidden
+		}
+		// The matched route enforces its role before sharing the operation and replay key.
+		c.route.path = strings.TrimPrefix(c.route.path, workbenchRoutePrefix)
+		if err := c.authorizePath(); err != nil {
+			return err
+		}
+		if decodeErr != nil {
+			stage = "decode"
+			return decodeErr
+		}
+		stage = "transaction"
+		status = c.route.status
+		result, err := c.execute()
+		if err == expired {
+			rejection = err
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if str(c.auth, "role") == "user" {
+			if err := c.redactUserResponse(result); err != nil {
+				return err
+			}
+		}
+		c.result = result
+		response = jsonBytes(result)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if rejection != nil {
+		return rejection
+	}
+	if status == 204 {
+		w.WriteHeader(status)
+		return nil
+	}
+	writeJSON(w, status, response)
+	return nil
+}
+
+func (c *collabCall) decodeRequest(r *http.Request) error {
+	segments, err := escapedSegments(r.URL.EscapedPath())
+	if err != nil {
+		return err
+	}
+	c.route, c.p, err = matchCollab(r.Method, segments[2:])
+	if err != nil {
+		return err
+	}
+	switch r.Method {
+	case "GET":
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			return invalid
+		}
+		if len(query) != 0 {
+			if len(query) != 1 || len(query["after"]) != 1 ||
+				!strings.HasSuffix(c.route.path, "/log") && !strings.HasSuffix(c.route.path, "/work") {
+				return invalid
+			}
+			c.after, err = strconv.ParseInt(query.Get("after"), 10, 64)
+			if err != nil || c.after < 0 {
+				return invalid
+			}
+		}
+	case "POST":
+		if !contentType(r, "application/json") || !identity(r) {
+			return invalid
+		}
+		raw, err := io.ReadAll(io.LimitReader(r.Body, maxEnvelope+1))
+		if err != nil || len(raw) > maxEnvelope {
+			return invalid
+		}
+		c.body, err = collabObject(raw)
+		if err != nil || !id(c.body["request_id"]) {
+			return invalid
+		}
+	case "PUT":
+		if !contentType(r, "application/octet-stream") || !identity(r) {
+			return invalid
+		}
+		c.bytes, err = io.ReadAll(io.LimitReader(r.Body, maxArtifact+1))
+		if err != nil {
+			return invalid
+		}
+		if len(c.bytes) > maxArtifact {
+			return tooLarge
+		}
+	}
+	return nil
+}
+
+func (c *collabCall) logRequest(stage string, err error, status int, started time.Time) {
+	level, reason, result := slog.LevelInfo, "ok", "accepted"
+	if err != nil {
+		level, reason, status = logFailure(err)
+		result = "rejected"
+	} else if status == 409 {
+		level, reason, result = slog.LevelWarn, "not_ready", "rejected"
+	}
+	operation := "authenticate"
+	if stage != "authenticate" {
+		operation = c.logOperation()
+	}
+	fields := []any{"operation", operation, "stage", stage, "result", result, "reason", reason,
+		"http_status", status, "elapsed_ms", time.Since(started).Milliseconds()}
+	for _, pair := range []struct{ label, value string }{
+		{"space_id", firstCollabID(c.p["space"], str(c.space, "space_id"), str(c.auth, "space_id"), str(c.result, "space_id"))},
+		{"claim_id", firstCollabID(c.p["claim"], str(c.body, "claim_id"), str(c.auth, "claim_id"), str(c.result, "claim_id"))},
+		{"spawn_id", firstCollabID(c.p["spawn"], str(c.result, "spawn_id"))}, {"request_id", str(c.body, "request_id")},
+		{"daemon_id", firstCollabID(str(c.auth, "daemon_id"), c.p["daemon"])},
+	} {
+		if id(pair.value) {
+			fields = append(fields, pair.label+"_hash", "sha256:"+collabDigest([]byte(pair.value)))
+		}
+	}
+	c.s.log(level, "collab.request", logLink{}, fields...)
+}
+
+func firstCollabID(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func (c *collabCall) logOperation() string {
+	switch c.route.path {
+	case "claims":
+		return "claim"
+	case "spawns/:spawn/consume":
+		return "consume"
+	case "claims/:claim/events":
+		switch str(c.body, "kind") {
+		case "started", "bound":
+			return "start"
+		case "stopped", "cancel_ack":
+			return "stop"
+		case "reconcile", "resumed", "unknown", "failed":
+			return "reconcile"
+		}
+		return "claim_event"
+	case "spaces/:space/tasks/:task/cancel":
+		return "cancel"
+	case "spaces/:space/tasks/:task/reports":
+		return "report"
+	case "tokens":
+		return "issue_token"
+	case "approvals/:spawn":
+		return "approval"
+	case "spaces/:space/spawns":
+		return "request_spawn"
+	case "daemons/:daemon/work":
+		return "work"
+	case "spaces/:space/wake":
+		return "wake"
+	}
+	if c.route.method == "GET" {
+		return "read"
+	}
+	return "write"
+}

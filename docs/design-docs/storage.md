@@ -38,3 +38,8 @@ Connie 技术设计 v0.12 和首片实施任务书只画出 `LocalExecution`。�
 - 文件字节不存入业务表。上传失败或尚未发布的清单不能读取，引用它的结果尚不具备提交条件。重传复用原清单和字节。文件暂存和 SQLite 提交分别可能失败。残留的未引用文件无法证明结果持久化。Server 读回制品需要已提交的 `storage_key` 及验证通过的文件。daemon 补报本地结果需要已提交的 `LocalExecution` 记录引用对应清单和出站结果。见[本地暂存](../../local/artifacts.mjs#L129-L160)。数据库和制品目录分别保留，跨端只传元数据与所需字节。
 
 实现见 [Server 制品](../../server/artifacts.go)、[Server 根目录初始化](../../server/store.go)、[Node 制品](../../local/artifacts.mjs)及 [F1 模拟传输](../../TRANSPORT.md)。配额与摘要是当前约束。磁盘耗尽、备份恢复和容量基线仍待验证。本次未启动数据库或运行用例。字段、迁移或发布边界变化时，更新本页及[接口用例](../testing/interface-cases/cases.md)。
+
+
+## Router 本地协作增量表
+
+Server 在已有 SQLite 内维护 `collab_space`、`collab_worker`、`collab_task`、`collab_claim`、`collab_spawn`、`collab_event`、`collab_token` 和 `collab_request`。认领和幂等请求有唯一约束，凭据存摘要。本地 Daemon 维护 `CollabRouter`、`CollabWorker`、`CollabQueue`、`CollabLaunch` 与 `CollabOutbox`。既有 F1 表和单例 `NativeBinding` 保留。迁移与补报由进程内 L1 覆盖，真实宿主行为待 L2。见 [执行计划](../exec-plans/router-local-mvp.md)。

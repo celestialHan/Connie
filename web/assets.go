@@ -5,10 +5,10 @@ import (
 	"net/http"
 )
 
-//go:embed index.html app.css app.js
+//go:embed index.html app.css app.js workbench.html workbench.css workbench.js
 var assets embed.FS
 
-// Handler mounts the observer UI without routing other paths into the asset FS.
+// Handler mounts the observer and workbench UIs without routing other paths into the asset FS.
 func Handler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var file, mediaType string
@@ -19,6 +19,12 @@ func Handler(next http.Handler) http.Handler {
 			file, mediaType = "app.css", "text/css; charset=utf-8"
 		case "/observe/app.js":
 			file, mediaType = "app.js", "text/javascript; charset=utf-8"
+		case "/workbench/":
+			file, mediaType = "workbench.html", "text/html; charset=utf-8"
+		case "/workbench/workbench.css":
+			file, mediaType = "workbench.css", "text/css; charset=utf-8"
+		case "/workbench/workbench.js":
+			file, mediaType = "workbench.js", "text/javascript; charset=utf-8"
 		default:
 			next.ServeHTTP(w, r)
 			return
