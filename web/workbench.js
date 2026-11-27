@@ -442,7 +442,7 @@ function startWorkbench() {
 
   function details(title, key, ...children) {
     const id = viewKey(route) + ':' + key;
-    const result = make('details', {}, make('summary', {}, title), children);
+    const result = make('details', {}, make('summary', { 'data-focus': 'details:' + id }, title), children);
     result.open = expanded.get(id) ?? false;
     result.addEventListener('toggle', () => expanded.set(id, result.open));
     return result;
@@ -530,11 +530,11 @@ function startWorkbench() {
       from: route.view === 'tasks' ? 'router-tasks' : 'router', fromItem: route.view === 'tasks' ? route.item : undefined }, { class: 'action mono' });
   }
 
-  function eventCard(event, allowReply, replied) {
+  function eventCard(event, allowReply, replied, chatRole) {
     const data = event.data;
     const body = data.text ?? data.question ?? data.summary ?? data.instruction ?? data.reason ?? data.task?.instruction;
-    const heading = make('div', { class: 'row spread' }, make('h3', {}, eventNames[event.kind] ?? '协作事件'),
-      Number.isFinite(data.created_at) && make('time', { class: 'meta' }, date(data.created_at)));
+    const label = chatRole === 'agent' && event.kind === 'reply' ? 'Router 回复' : eventNames[event.kind] ?? '协作事件';
+    const timestamp = Number.isFinite(data.created_at) && make('time', { class: 'meta' }, date(data.created_at));
     const references = data.artifact_ids?.filter(validID).map(id => artifactLink(id, data.task_id));
     const taskID = data.task_id ?? data.task?.task_id;
     const workerID = data.worker_id ?? data.task?.worker_id ??
@@ -543,13 +543,28 @@ function startWorkbench() {
       failed: '投递失败', unknown: '投递结果待核实', answered: '已收到回复' })[data.delivery_state];
     const reason = ({ host_unavailable: '宿主缺少投递能力', host_rejected: '宿主拒绝投递',
       host_unconfirmed: '宿主未返回可验证回执', target_stopped: '目标任务已停止' })[data.delivery_reason];
-    return make('article', { class: 'card stack entry ' + (event.kind === 'message' ? 'message' : '') }, heading,
+    const member = nameOf(workerID);
+    const eventFacts = facts([['事件序号', String(event.cursor)], ['任务', taskID, true], ['成员', member]]);
+    const content = [
       body && text(body),
       delivery && badge(data.delivery_state, delivery),
       reason && text(reason, 'muted'),
       references?.length ? make('div', { class: 'row' }, references) : null,
       taskID && routeLink('查看任务', { ...base(), tab: 'router', view: 'tasks', item: taskID }, { class: 'action' }),
-      details('事件记录', event.cursor, facts([['事件序号', String(event.cursor)], ['任务', taskID, true], ['成员', nameOf(workerID)]])),
+    ];
+    if (chatRole === 'system') {
+      return make('article', { class: 'entry chat-system' },
+        details([make('span', {}, label), member && make('span', { class: 'member-name' }, '· ' + member),
+          delivery && make('span', {}, '· ' + delivery)], event.cursor,
+        make('div', { class: 'stack system-details' }, timestamp, content, eventFacts)));
+    }
+    const heading = chatRole
+      ? make('div', { class: 'row meta' }, make('h3', { class: 'meta' }, label), timestamp)
+      : make('div', { class: 'row spread' }, make('h3', {}, label), timestamp);
+    const entryClass = chatRole ? 'stack entry chat-bubble chat-' + chatRole :
+      'card stack entry' + (event.kind === 'message' ? ' message' : '');
+    return make('article', { class: entryClass },
+      heading, content, details('事件记录', event.cursor, eventFacts),
       allowReply && ['question', 'decision'].includes(event.kind) && validID(data.work_id) &&
         (replied.has(data.work_id) ? badge('ready', '已回复') : composer(data.work_id)));
   }
@@ -557,6 +572,7 @@ function startWorkbench() {
   function conversation() {
     const events = list('log');
     const project = activeProject();
+    const messageIDs = new Set(events.filter(e => e.kind === 'message').map(e => e.data.message_id).filter(validID));
     const replied = new Set(events.filter(e => e.kind === 'reply').map(e => e.data.item_id));
     // Also hold a confirmed reply while a refresh is unavailable.
     for (const delivery of deliveries.values()) if (delivery.state === 'ready' && delivery.response?.space_id === route.projectId && delivery.response.item_id) replied.add(delivery.response.item_id);
@@ -576,8 +592,14 @@ function startWorkbench() {
       make('section', { class: 'stack', 'aria-label': '启动审批' },
         make('h2', {}, '启动审批'), view.approvals.state !== 'ready' && failure(view.approvals),
         spawns.size ? [...spawns.values()].map(approvalCard) : view.approvals.state === 'ready' && text('暂无待审批申请。', 'muted')),
-      make('section', { class: 'stack', 'aria-label': '会话记录' },
-        timeline.length ? timeline.map(e => eventCard(e, writable, replied)) :
+      make('section', { class: 'stack chat-stream', 'aria-label': '会话记录' },
+        timeline.length ? timeline.map(e => {
+          // Router replies reference a user message or use a work item without a user reply ID.
+          const routerReply = e.kind === 'reply' && (messageIDs.has(e.data.item_id) || (e.data.work_id && !e.data.reply_id));
+          const role = e.kind === 'message' || (e.kind === 'reply' && !routerReply) ? 'user' :
+            routerReply || ['question', 'decision', 'result'].includes(e.kind) ? 'agent' : 'system';
+          return eventCard(e, writable, replied, role);
+        }) :
           failure(view.log, events.length ? '暂无其他会话记录。' : '暂无会话记录。')),
       writable && composer());
   }

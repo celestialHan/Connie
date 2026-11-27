@@ -243,7 +243,7 @@ test('member headings use the session name with a safe legacy fallback', () => {
   assert.equal(memberName(undefined, '/private/local/path'), '成员');
 });
 
-test('members, tasks, events and approvals render names as text beside intact badges', async () => {
+test('members, tasks, events and approvals render names as text beside intact badges', async t => {
   const workerID = 'ab'.repeat(32);
   const name = '<img src=x onerror=alert(1)>' + '长会话'.repeat(30);
   const task = { task_id: 'task-a', worker_id: workerID, instruction: 'review', execution_mode: 'cooperative',
@@ -260,19 +260,29 @@ test('members, tasks, events and approvals render names as text beside intact ba
     '/spaces/space-a/log?after=0': { items: [
       { cursor: 1, seq: 1, kind: 'progress', data: { task_id: task.task_id } },
       { cursor: 2, seq: 1, kind: 'reply', data: { reply_id: 'reply-a', text: '用户回复', delivery_state: 'queued' } },
+      { cursor: 3, kind: 'message', data: { message_id: 'message-a', text: '请检查结果' } },
+      { cursor: 4, kind: 'reply', data: { reply_id: 'reply-b', item_id: 'message-a', text: '检查完毕' } },
+      { cursor: 5, kind: 'question', data: { work_id: 'question-a', question: '需要复查吗？', worker_id: workerID } },
+      { cursor: 6, kind: 'wake', data: { instruction: '等待唤醒' } },
+      { cursor: 7, kind: 'reply', data: { work_id: 'reply-c', item_id: 'question-a', text: '请复查', worker_id: workerID } },
+      { cursor: 8, kind: 'decision', data: { work_id: 'decision-a', question: '确认范围？' } },
     ] },
-    '/approvals': { items: [{ spawn_id: 'spawn-a', space_id: space.space_id, worker_id: workerID, state: 'pending' }] },
+    '/approvals': { items: [{ spawn_id: 'spawn-a', space_id: space.space_id, worker_id: workerID, state: 'pending',
+      binding_hash: 'cd'.repeat(32), cwd: '/fixture/project', tool: 'codex', reason: '检查结果', expires_at: 1000 }] },
   };
+  const requests = [];
+  let completeDecision;
 
   // Exercise the browser entry point with text nodes kept distinct from elements.
   class Element {
     constructor(tag) { this.tag = tag; }
     children = [];
     attributes = {};
+    listeners = {};
     setAttribute(key, value) { this.attributes[key] = value; }
     append(...children) { this.children.push(...children); }
     replaceChildren(...children) { this.children = children; }
-    addEventListener() {}
+    addEventListener(event, listener) { this.listeners[event] = listener; }
     focus() {}
     set innerHTML(_) { assert.fail('HTML insertion is unsafe'); }
     get textContent() { return this.children.map(child => typeof child === 'string' ? child : child.textContent).join(''); }
@@ -296,9 +306,12 @@ test('members, tasks, events and approvals render names as text beside intact ba
     addEventListener: (_, listener) => { navigate = listener; },
     matchMedia: () => ({ addEventListener() {} }),
     scrollTo() {},
-    fetch: async url => {
+    fetch: async (url, options) => {
       if (url === '/workbench/host.json') return response(null, 404);
-      const data = paths[url.replace('/v1/collab/workbench', '')];
+      const path = url.replace('/v1/collab/workbench', '');
+      requests.push({ path, ...options });
+      if (path === '/approvals/spawn-a') return new Promise(resolve => { completeDecision = resolve; });
+      const data = paths[path];
       return data ? response(data) : response(null, 404);
     },
   };
@@ -346,6 +359,61 @@ test('members, tasks, events and approvals render names as text beside intact ba
     paths['/spaces/space-a/log?after=0'].items[1].data.delivery_state = 'read';
     assert.equal(replyBadge(await show({ tab: 'router' })).textContent, '成员已确认接收');
 
+    const entryWith = body => timeline.find(element => classIs(element, 'entry') && element.textContent.includes(body));
+    await t.test('user messages and replies use right-side bubbles, Router and Worker messages use left-side bubbles', () => {
+      for (const body of ['请检查结果', '用户回复']) {
+        assert.ok(classIs(entryWith(body), 'chat-bubble') && classIs(entryWith(body), 'chat-user'));
+      }
+      for (const body of ['检查完毕', '需要复查吗？', '请复查', '确认范围？']) {
+        assert.ok(classIs(entryWith(body), 'chat-bubble') && classIs(entryWith(body), 'chat-agent'));
+      }
+      assert.ok(entryWith('检查完毕').textContent.includes('Router 回复'));
+      assert.ok(entryWith('需要复查吗？').textContent.includes('已回复'));
+      assert.ok([...entryWith('确认范围？').walk()].some(element => element.tag === 'textarea'));
+    });
+    await t.test('wake and member activity use collapsed system notices with accessible details', () => {
+      const activity = timeline.find(element => classIs(element, 'chat-system') && element.textContent.includes('任务进展'));
+      for (const entry of [entryWith('Router 唤醒请求'), activity]) {
+        assert.ok(classIs(entry, 'chat-system') && !classIs(entry, 'chat-bubble') && !classIs(entry, 'card'));
+        const [details] = entry.children;
+        assert.equal(details.tag, 'details');
+        assert.equal(details.open, false);
+        assert.equal(details.children[0].tag, 'summary');
+      }
+      assert.ok(activity.children[0].children[0].textContent.includes(name));
+    });
+    await t.test('approval card retains binding, decision controls, failure and status lookup', async () => {
+      const approval = () => [...get('main').walk()].find(element => classIs(element, 'approval'));
+      const control = action => [...approval().walk()].find(element => element.attributes['data-focus'] === 'approval:spawn-a:' + action);
+      const spawn = paths['/approvals'].items[0];
+      for (const value of ['待审批', spawn.binding_hash, spawn.cwd, spawn.tool, spawn.reason, '期限']) {
+        assert.ok(approval().textContent.includes(value));
+      }
+      assert.equal(control('reject').textContent, '拒绝');
+      assert.equal(control('verify').textContent, '回查状态');
+      const approve = control('approve').listeners.click();
+      assert.ok(approval().textContent.includes('正在提交'));
+      for (const action of ['approve', 'reject', 'verify']) assert.equal(control(action), undefined);
+      const request = requests.at(-1);
+      assert.equal(request.path, '/approvals/spawn-a');
+      assert.equal(request.method, 'POST');
+      const posted = JSON.parse(request.body);
+      assert.ok(posted.request_id);
+      assert.deepEqual(posted, { request_id: posted.request_id, decision: 'approve', binding_hash: spawn.binding_hash });
+      completeDecision(response(null, 503));
+      await approve;
+      assert.ok(approval().textContent.includes('读取失败'));
+      assert.equal(control('approve').textContent, '重试批准');
+      assert.equal(control('reject'), undefined);
+      paths['/spaces/space-a/spawns/spawn-a'] = { ...spawn, state: 'approved', launch_state: 'started' };
+      await control('verify').listeners.click();
+      assert.equal(requests.at(-1).path, '/spaces/space-a/spawns/spawn-a');
+      assert.equal(requests.at(-1).method, 'GET');
+      assert.ok(approval().textContent.includes('已批准'));
+      assert.ok(approval().textContent.includes('已启动'));
+      assert.equal(control('approve'), undefined);
+    });
+
     delete worker.session_name;
     const legacy = await show({ tab: 'members' });
     assert.equal(legacy.find(element => classIs(element, 'member-name')).textContent, '成员 #ababab');
@@ -357,6 +425,9 @@ test('members, tasks, events and approvals render names as text beside intact ba
   }
 
   const css = readFileSync(new URL('./workbench.css', import.meta.url), 'utf8');
+  assert.match(css, /\.chat-user\s*\{[^}]*justify-self:\s*end;/);
+  assert.match(css, /\.chat-agent\s*\{[^}]*justify-self:\s*start;/);
+  assert.match(css, /\.chat-system\s*\{[^}]*justify-self:\s*center;/);
   assert.match(css, /\.badge\s*\{[^}]*flex-shrink:\s*0;[^}]*white-space:\s*nowrap;/);
   assert.match(css, /\.list-link\s*\{[^}]*display:\s*flex;[^}]*min-width:\s*0;/);
   assert.match(css, /\.list-label\s*\{[^}]*min-width:\s*0;/);
