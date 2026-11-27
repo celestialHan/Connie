@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { approvalMachine, approvalPhase, createAPI, listState, loadView, parseRoute, requestGate, returnRoute, routeHash } from './workbench.js';
+import { approvalMachine, approvalPhase, createAPI, listState, loadView, memberName, parseRoute, requestGate, returnRoute, routeHash } from './workbench.js';
 
 const serverId = 'http://127.0.0.1:8080';
 const projects = [{ project_id: 'space-a' }, { project_id: 'space-b' }];
@@ -232,4 +233,119 @@ test('workbench preserves structured fields and the approval binding', async () 
   assert.equal(approval.spawn.spawn_id, spawn.spawn_id);
   assert.equal(approval.spawn.binding_hash, spawn.binding_hash);
   assert.equal(approval.spawn.state, 'approved');
+});
+
+test('member headings use the session name with a safe legacy fallback', () => {
+  const id = 'ab'.repeat(29) + '123456';
+  assert.equal(memberName({ worker_id: id, session_name: '主会话', display_name: '别名' }), '主会话');
+  assert.equal(memberName({ worker_id: id, session_name: id, display_name: '旧版会话' }), '旧版会话');
+  assert.equal(memberName({ worker_id: id }), '成员 #123456');
+  assert.equal(memberName(undefined, '/private/local/path'), '成员');
+});
+
+test('members, tasks, events and approvals render names as text beside intact badges', async () => {
+  const workerID = 'ab'.repeat(32);
+  const name = '<img src=x onerror=alert(1)>' + '长会话'.repeat(30);
+  const task = { task_id: 'task-a', worker_id: workerID, instruction: 'review' };
+  const worker = { worker_id: workerID, session_name: name, activity_state: 'unknown' };
+  const space = { space_id: 'space-a', project_id: 'space-a', goal: 'project' };
+  const paths = {
+    '/spaces': { items: [space] },
+    '/spaces/space-a': { space, tasks: [task] },
+    '/spaces/space-a/workers': { workers: [worker] },
+    '/spaces/space-a/tasks': { items: [task] },
+    '/spaces/space-a/tasks/task-a': { task, artifacts: [] },
+    '/spaces/space-a/log?after=0': { items: [{ cursor: 1, seq: 1, kind: 'progress', data: { task_id: task.task_id } }] },
+    '/approvals': { items: [{ spawn_id: 'spawn-a', space_id: space.space_id, worker_id: workerID, state: 'pending' }] },
+  };
+
+  // Exercise the browser entry point with text nodes kept distinct from elements.
+  class Element {
+    constructor(tag) { this.tag = tag; }
+    children = [];
+    attributes = {};
+    setAttribute(key, value) { this.attributes[key] = value; }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
+    addEventListener() {}
+    focus() {}
+    set innerHTML(_) { assert.fail('HTML insertion is unsafe'); }
+    get textContent() { return this.children.map(child => typeof child === 'string' ? child : child.textContent).join(''); }
+    set textContent(value) { this.children = [value]; }
+    *walk() {
+      yield this;
+      for (const child of this.children) if (child instanceof Element) yield* child.walk();
+    }
+  }
+
+  const nodes = new Map();
+  const get = id => {
+    if (!nodes.has(id)) nodes.set(id, new Element(id));
+    return nodes.get(id);
+  };
+  const location = { origin: serverId, host: '127.0.0.1:8080' };
+  let navigate;
+  const globals = {
+    document: { getElementById: get, createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag) },
+    location,
+    addEventListener: (_, listener) => { navigate = listener; },
+    matchMedia: () => ({ addEventListener() {} }),
+    scrollTo() {},
+    fetch: async url => {
+      if (url === '/workbench/host.json') return response(null, 404);
+      const data = paths[url.replace('/v1/collab/workbench', '')];
+      return data ? response(data) : response(null, 404);
+    },
+  };
+  const restore = Object.fromEntries(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, value });
+  const show = async route => {
+    location.hash = routeHash({ ...base, ...route });
+    if (navigate) navigate();
+    else await import('./workbench.js?member-rendering');
+    await new Promise(resolve => setImmediate(resolve));
+    const elements = [...get('main').walk()];
+    assert.ok(elements.every(element => element.tag !== 'img' && element.tag !== 'script'));
+    return elements;
+  };
+  const classIs = (node, name) => node.attributes.class?.split(' ').includes(name);
+  try {
+    const members = await show({ tab: 'members', item: workerID });
+    const row = members.find(element => classIs(element, 'list-link'));
+    const [label, badge] = row.children;
+    assert.equal(label.textContent, name);
+    assert.ok(classIs(label, 'list-label') && classIs(label, 'member-name') && !classIs(label, 'mono'));
+    assert.ok(classIs(badge, 'badge'));
+    assert.equal(badge.textContent, '未知');
+    assert.ok(members.some(element => element.tag === 'h2' && element.textContent === name));
+    assert.ok(members.some(element => element.tag === 'dd' && classIs(element, 'mono') && element.textContent === workerID));
+
+    const tasks = await show({ tab: 'router', view: 'tasks', item: task.task_id });
+    assert.ok(tasks.some(element => element.tag === 'dd' && element.textContent === name));
+    assert.ok(!get('main').textContent.includes(workerID));
+
+    const timeline = await show({ tab: 'router' });
+    for (const kind of ['entry', 'approval']) {
+      const card = timeline.find(element => classIs(element, kind));
+      assert.ok([...card.walk()].some(element => element.tag === 'dd' && element.textContent === name));
+    }
+    assert.ok(!get('main').textContent.includes(workerID));
+
+    delete worker.session_name;
+    const legacy = await show({ tab: 'members' });
+    assert.equal(legacy.find(element => classIs(element, 'member-name')).textContent, '成员 #ababab');
+  } finally {
+    for (const [key, descriptor] of Object.entries(restore)) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  }
+
+  const css = readFileSync(new URL('./workbench.css', import.meta.url), 'utf8');
+  assert.match(css, /\.badge\s*\{[^}]*flex-shrink:\s*0;[^}]*white-space:\s*nowrap;/);
+  assert.match(css, /\.list-link\s*\{[^}]*display:\s*flex;[^}]*min-width:\s*0;/);
+  assert.match(css, /\.list-label\s*\{[^}]*min-width:\s*0;/);
+  assert.match(css, /\.member-name\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/);
+  const source = readFileSync(new URL('./workbench.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /\b(?:innerHTML|outerHTML|insertAdjacentHTML)\b/);
 });

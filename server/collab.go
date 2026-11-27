@@ -354,6 +354,13 @@ func (c *collabCall) issue() (Object, error) {
 			}
 			auth["subject"] = collabWorkerSubject(daemon, owner, session, space)
 			auth["session_id"], auth["cwd"], auth["attach_proof_hash"] = session, filepath.Clean(str(b, "cwd")), b["attach_proof_hash"]
+			name, err := c.safeCollabName(str(b, "session_name"))
+			if err != nil {
+				return nil, err
+			}
+			if name != "" {
+				auth["session_name"] = name
+			}
 			if tid := str(b, "task_id"); tid != "" {
 				task, err := collabGet(c.tx, tasks, tid)
 				if err != nil {
@@ -666,16 +673,33 @@ func (c *collabCall) attach() (Object, error) {
 		!slices.Contains(list(registered, "tools"), "codex") {
 		return nil, notReady
 	}
+	name, err := c.safeCollabName(str(b, "session_name"))
+	if err != nil {
+		return nil, err
+	}
+	if name == "" {
+		name = str(c.auth, "session_name")
+	}
+	if strings.Contains(name, str(b, "attach_proof")) {
+		name = ""
+	}
 	key := str(c.auth, "subject")
 	existing, err := collabGet(c.tx, workers, key)
 	if err == nil && str(existing, "state") != "detached" {
 		if str(existing, "space_id") != c.p["space"] || !same(existing["capabilities"], b["capabilities"]) {
 			return nil, conflict
 		}
+		if name != "" && name != str(existing, "session_name") {
+			existing["session_name"] = name
+			return existing, collabSave(c.tx, workers, key, existing)
+		}
 		return existing, nil
 	}
 	if err != nil && err != notFound {
 		return nil, err
+	}
+	if name == "" {
+		name = str(existing, "session_name")
 	}
 	var n int
 	if err = c.tx.QueryRow(`SELECT count(*) FROM collab_worker WHERE json_extract(data,'$.daemon_id')=? AND
@@ -688,6 +712,9 @@ func (c *collabCall) attach() (Object, error) {
 	}
 	w := Object{"worker_id": key, "space_id": c.p["space"], "daemon_id": c.auth["daemon_id"], "tool": b["tool"],
 		"session_id": b["session_id"], "cwd": c.auth["cwd"], "state": "attached", "capabilities": b["capabilities"]}
+	if name != "" {
+		w["session_name"] = name
+	}
 	if err := collabSave(c.tx, workers, key, w); err != nil {
 		return nil, err
 	}
@@ -818,6 +845,13 @@ func (c *collabCall) dispatch() (Object, error) {
 	key := randomCollabID()
 	t := Object{"task_id": key, "space_id": c.space["space_id"], "worker_id": b["worker_id"], "instruction": b["instruction"], "scope": b["scope"],
 		"state": "accepted", "claim_id": "", "queued": true, "cancel_requested": false}
+	title, err := c.safeCollabName(str(b, "title"))
+	if err != nil {
+		return nil, err
+	}
+	if title != "" {
+		t["title"] = title
+	}
 	if err := collabSave(c.tx, tasks, key, t); err != nil {
 		return nil, err
 	}

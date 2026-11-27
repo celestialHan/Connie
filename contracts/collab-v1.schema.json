@@ -224,6 +224,7 @@
       ],
       "additionalProperties": false
     },
+    "member_label": { "type": "string", "minLength": 1, "maxLength": 128 },
     "worker": {
       "type": "object",
       "properties": {
@@ -239,6 +240,7 @@
         "tool": {
           "$ref": "#/$defs/tool"
         },
+        "session_name": { "$ref": "#/$defs/member_label" },
         "session_id": {
           "$ref": "#/$defs/id"
         },
@@ -282,6 +284,7 @@
         "worker_id": {
           "$ref": "#/$defs/id"
         },
+        "title": { "$ref": "#/$defs/member_label" },
         "instruction": {
           "$ref": "#/$defs/text"
         },
@@ -424,6 +427,7 @@
         "tool": {
           "$ref": "#/$defs/tool"
         },
+        "session_name": { "$ref": "#/$defs/member_label" },
         "session_id": {
           "$ref": "#/$defs/id"
         },
@@ -468,6 +472,7 @@
         "worker_id": {
           "$ref": "#/$defs/id"
         },
+        "title": { "$ref": "#/$defs/member_label" },
         "instruction": {
           "$ref": "#/$defs/text"
         },
@@ -848,6 +853,7 @@
             "cwd": {
               "$ref": "#/$defs/path"
             },
+            "session_name": { "$ref": "#/$defs/member_label" },
             "attach_proof_hash": {
               "$ref": "#/$defs/hash"
             },
@@ -1351,6 +1357,8 @@
     "user_worker": {
       "type": "object",
       "properties": {
+        "session_name": { "$ref": "#/$defs/member_label" },
+        "display_name": { "$ref": "#/$defs/member_label" },
         "worker_id": {
           "$ref": "#/$defs/id"
         },

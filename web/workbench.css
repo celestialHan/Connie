@@ -108,7 +108,7 @@ main { min-width: 0; padding: 24px 32px 40px; overflow-wrap: anywhere; }
 .entry { border-left: 3px solid var(--border-hairline-strong); }
 .entry.message { border-left-color: var(--accent); }
 .prose { white-space: pre-wrap; overflow-wrap: anywhere; }
-.badge { display: inline-flex; gap: 6px; align-items: center; padding: 2px 8px; border-radius: var(--radius-sm); background: var(--bg-inset); color: var(--ink-2); font-size: 12px; }
+.badge { display: inline-flex; flex-shrink: 0; white-space: nowrap; gap: 6px; align-items: center; padding: 2px 8px; border-radius: var(--radius-sm); background: var(--bg-inset); color: var(--ink-2); font-size: 12px; }
 .badge.online { color: var(--status-online); background: var(--status-online-bg); }
 .badge.offline { color: var(--status-offline); }
 .badge.unknown { color: var(--status-unknown); background: var(--status-unknown-bg); }
@@ -116,8 +116,9 @@ main { min-width: 0; padding: 24px 32px 40px; overflow-wrap: anywhere; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 .facts { display: grid; grid-template-columns: minmax(64px, max-content) minmax(0, 1fr); align-items: baseline; gap: 4px 12px; }
 .split { display: grid; grid-template-columns: minmax(240px, 280px) minmax(0, 1fr); align-items: start; gap: 16px; }
-.list-link { display: flex; justify-content: space-between; text-align: left; min-height: 52px; padding: 8px 12px; }
-.list-label { overflow-wrap: anywhere; }
+.list-link { display: flex; min-width: 0; justify-content: space-between; text-align: left; min-height: 52px; padding: 8px 12px; }
+.list-label { min-width: 0; overflow-wrap: anywhere; }
+.member-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list-link[aria-current] { border-color: var(--accent); background: var(--accent-soft); }
 textarea {
   width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--border-control);
