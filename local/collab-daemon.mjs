@@ -274,7 +274,8 @@ export class CollabDaemon {
       const { cwd, id: session_id } = session;
       const scope = { directories: [cwd], actions: ['edit'] };
       if (session.bootstrap && session.bootstrap.goal !== goal) throw denied();
-      const prior = session.bootstrap ??= { goal, request: randomUUID() };
+      session.bootstrap ??= { goal, request: randomUUID() };
+      const prior = session.bootstrap;
       const credential = await this.control.role('worker', { cwd, session_id, scope, create_request: prior.request });
       const created = await this.control.asRole(credential, route('spaces'), { goal, scope }, 201, prior.request);
       const space_id = created.space_id;

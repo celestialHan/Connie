@@ -1,0 +1,34 @@
+{
+  "root": false,
+  "files": {
+    "includes": [
+      "**/*.js",
+      "**/*.mjs",
+      "**/*.css",
+      "**/*.json",
+      "!!.git",
+      "!!.agents",
+      "!!.aws",
+      "!!.codex",
+      "!!.gocache",
+      "!!server/.gocache",
+      "!!node_modules",
+      "!!vendor",
+      "!!tmp",
+      "!!server-artifacts",
+      "!!local-artifacts",
+      "!web/index.html",
+      "!web/app.js",
+      "!web/app.css"
+    ]
+  },
+  "formatter": { "enabled": false },
+  "assist": { "enabled": false },
+  "linter": {
+    "rules": {
+      "style": { "useConst": "error" },
+      "suspicious": { "noVar": "error" }
+    }
+  },
+  "plugins": ["./no-raw-html.grit"]
+}

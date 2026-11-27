@@ -133,10 +133,11 @@ async function fixture(t) {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', resolve);
   });
-  const config = mock.config = {
+  const config = {
     server: `http://127.0.0.1:${server?.address().port ?? 1}`, db: join(dir, 'db.sqlite'),
     artifacts: join(dir, 'artifacts'), token: 'local-test', executorId: 'pc-1', agentId: 'codex-1',
   };
+  mock.config = config;
   mock.open = (outcome, adapter, nativeHost) => {
     const daemon = new Daemon({ ...config, outcome }, adapter, mock.log, nativeHost);
     if (!server) daemon.transport.send = mockSend(handler);
@@ -660,6 +661,7 @@ test('native same connection rolls back facts, projection and envelopes and reje
     escaped = tx;
     tx.save('atomic', { ...tx.get('atomic'), claimed: 'resume' });
     assert.equal(db.prepare('SELECT owner_thread FROM NativeFact WHERE task_id = ?').get('atomic').owner_thread, 'native-thread');
+    // biome-ignore lint/suspicious/noThenProperty: Exercise the transaction guard against thenables.
     return { then() {} };
   }), /thenable/);
   assert.throws(() => escaped.get('atomic'), /inactive/);

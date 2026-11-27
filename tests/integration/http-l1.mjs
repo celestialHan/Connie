@@ -356,6 +356,7 @@ async function harness() {
       }
       if (!page.body.next_page_cursor) break;
       page = await http(workPath + '?cursor=' + encodeURIComponent(page.body.next_page_cursor), control);
+    // biome-ignore lint/correctness/noConstantCondition: Each page decides whether to stop before fetching the next.
     } while (true);
     assert.deepEqual(observed, ids);
     await waitFor(async () => {
@@ -432,6 +433,7 @@ async function harness() {
     try {
       const cleanup = await Promise.allSettled([stop(), stopProcess(server)]);
       if (cleanup.some(result => result.status === 'rejected' && !interrupted.signal.aborted)) {
+        // biome-ignore lint/correctness/noUnsafeFinally: Report a cleanup failure even when the workflow threw.
         throw new Error('HTTP L1 child cleanup failed');
       }
     } finally {

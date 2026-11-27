@@ -208,6 +208,7 @@ async function main() {
       worker_host_instance_id: native.host_instance_id, host_check: 'native_terminal_event' });
   } finally {
     const stop = await management(home, 'stop');
+    // biome-ignore lint/correctness/noUnsafeFinally: Report failure to stop the managed process.
     if (stop.code !== 0) throw Error('managed_stop_failed_' + stop.code);
   }
 }

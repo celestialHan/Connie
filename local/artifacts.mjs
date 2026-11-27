@@ -39,6 +39,7 @@ export class Artifacts {
   }
 
   path(name) {
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: Reject literal NUL in artifact paths.
     if (!name || name === '.' || name === '..' || /[\/\\\x00]/.test(name) ||
         (process.platform === 'win32' && /[:. ]$|:/.test(name)) ||
         realpathSync(this.root) !== this.root) throw new Error('invalid artifact path');
@@ -84,6 +85,7 @@ export class Artifacts {
       try {
         unlinkSync(temporary);
       } catch (error) {
+        // biome-ignore lint/correctness/noUnsafeFinally: Surface unexpected cleanup failures.
         if (error.code !== 'ENOENT') throw error;
       }
     }

@@ -1,0 +1,79 @@
+name: Lint
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: ${{ matrix.item }}
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - item: structure
+            go: true
+          - item: go
+            go: true
+            tools: golangci-lint
+          - item: web
+            tools: biome
+          - item: docs-contracts
+            go: true
+            tools: lychee
+          - item: security-workflow
+            tools: gitleaks actionlint
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: ${{ matrix.item == 'security-workflow' && '0' || '1' }}
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        if: matrix.go
+        with:
+          go-version-file: go.mod
+      - name: Populate Go module cache
+        if: matrix.go && matrix.item != 'structure'
+        run: go mod download
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: matrix.tools != ''
+        with:
+          node-version: '24'
+      - name: Install locked tools
+        if: matrix.tools != ''
+        env:
+          LINT_TOOLS: ${{ matrix.tools }}
+        run: sh scripts/lint/install-tools.sh
+      - name: Run lint
+        env:
+          LINT_ITEM: ${{ matrix.item }}
+        run: sh scripts/lint.sh "$LINT_ITEM"
+
+  external-links:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Install locked tools
+        env:
+          LINT_TOOLS: lychee
+        run: sh scripts/lint/install-tools.sh
+      - run: sh scripts/lint.sh external-links

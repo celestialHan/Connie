@@ -22,7 +22,7 @@
 | 执行、取消和回报 | `status.accepted`、`result.accepted`、`sync.accepted`、`sync.rejected`。首次回复和重放分别看 `reply.sent`、`reply.unknown`、`reply.replay_suppressed`。模拟 `reply.sent` 对应已保存的模拟回执。 | `start_claimed`、`status_running`、`result_persisted`、`outbox_send`、`event_acknowledged`、`outbox_retry`、`sync_conflict` 和 `restart_unknown_no_auto_start`。取消看 `result_start_revoked`、`interrupt_requested`、`interrupt_returned`、`cancel_terminal` 和 `interrupt_terminal_race`。中断响应仅证明受理。错误分类含 `invalid_ack`、`conflict`、`fatal`、`operation_failed`。 |
 | 制品 | `artifact_manifest.accepted`、`artifact_upload.accepted`、`artifact_download.accepted` 和 `artifact_download.failed`。失败原因含 `artifact_hash_mismatch`、`artifact_size_mismatch`、`artifact_size_limit`、`artifact_quota_exceeded`。上传的 `published` 区分新发布和重用已验证副本。 | `artifact_input_rejected`、`artifact_output_rejected` 和 `artifact_publish_rejected`。固定原因含 `hash_mismatch`、`size_mismatch`、`size_limit`、`unsafe_path`、`quota_exceeded`、`media_type` 和 `duplicate_id`。 |
 
-INFO 用于里程碑，WARN 用于拒绝、可恢复失败或未决状态，ERROR 用于服务或操作失败。锁定业务状态时，应先查事务与事件。SQLite 成功日志只在对应阶段成功后输出。阶段清单和使用示例见 [Server 日志说明](../../server/LOGGING.md#L3-L31)及 [Node 日志说明](../../local/LOGGING.md#L8-L38)。
+INFO 用于里程碑，WARN 用于拒绝、可恢复失败或未决状态，ERROR 用于服务或操作失败。锁定业务状态时，应先查事务与事件。SQLite 成功日志只在对应阶段成功后输出。阶段清单和使用示例见 [Server 日志说明](../../server/LOGGING.md)及 [Node 日志说明](../../local/LOGGING.md)。
 
 ## 以相同的原字节关联两端日志
 
@@ -34,7 +34,7 @@ INFO 用于里程碑，WARN 用于拒绝、可恢复失败或未决状态，ERRO
 
 **Node 现行。** [包清单](../../package.json#L6-L8)声明 Pino 10.4.0，[锁文件](../../package-lock.json#L109-L114)锁定 SonicBoom 4.2.1。默认目标在 fd 2 异步写，`maxLength` 为 32 KiB，`minLength` 为 0，不使用传输 worker，也没有额外队列。原始目标返回 `write(false)` 后丢弃 INFO，直到收到 `drain`。WARN 和 ERROR 可用剩余缓冲。注入的 Writable 在背压时暂停全部级别。超缓冲的记录由 `drop` 计数。流错误包括 EPIPE，首次发生即禁用输出，无需向坏管道再写诊断。
 
-`log.health()` 返回进程内快照。包含失效、背压、关闭状态，及 `streamErrors`、`writeErrors`、`saturations`、`droppedBackpressure`、`droppedBuffer`、`droppedUnavailable`、`shutdownTimeouts`。失效或超时后无法精确统计已缓冲或部分写入的损失。`log.shutdown()` 停止接收，等待异步排空及关闭最多 250 ms，超时请求清理。关闭同步退出刷新，保留 fd 2；已经发出的系统写可能超过等待期限。CLI 和 daemon 只关闭自有 logger，注入者管理自己的实例。见 [Node 缓冲及计数](../../local/logging.mjs#L66-L153)、[退出](../../local/logging.mjs#L179-L208)、[CLI](../../local/cli.mjs#L8-L25)、[daemon](../../local/daemon.mjs#L104-L133)和 [Node 日志说明](../../local/LOGGING.md#L40-L68)。
+`log.health()` 返回进程内快照。包含失效、背压、关闭状态，及 `streamErrors`、`writeErrors`、`saturations`、`droppedBackpressure`、`droppedBuffer`、`droppedUnavailable`、`shutdownTimeouts`。失效或超时后无法精确统计已缓冲或部分写入的损失。`log.shutdown()` 停止接收，等待异步排空及关闭最多 250 ms，超时请求清理。关闭同步退出刷新，保留 fd 2；已经发出的系统写可能超过等待期限。CLI 和 daemon 只关闭自有 logger，注入者管理自己的实例。见 [Node 缓冲及计数](../../local/logging.mjs#L66-L153)、[退出](../../local/logging.mjs#L179-L208)、[CLI](../../local/cli.mjs#L8-L25)、[daemon](../../local/daemon.mjs#L104-L133)和 [Node 日志说明](../../local/LOGGING.md#buffer-and-shutdown)。
 
 ## 宿主负责日志保留和轮转
 
@@ -44,8 +44,8 @@ INFO 用于里程碑，WARN 用于拒绝、可恢复失败或未决状态，ERRO
 
 | 范围 | 已有记录及本轮状态 |
 | --- | --- |
-| Server Round 4 | 历史记录为离线 Go race、真实 SQLite 和进程内 HTTP handler 通过。监听、双进程 HTTP、Docker、生产飞书和采集器轮转为 NOT RUN。本轮均未执行。见 [Server 日志说明](../../server/LOGGING.md#L28-L31)。 |
-| Node Round 4 | 历史记录为变更 JavaScript 的语法已检查。投影与错误分类、SQLite 阶段和重放、异步 EPIPE、慢消费者、背压与丢弃、排空及超时、真实关闭管道和本地轮转为 NOT RUN。本轮均未执行。见 [Node 日志说明](../../local/LOGGING.md#L70-L75)。 |
+| Server Round 4 | 历史记录为离线 Go race、真实 SQLite 和进程内 HTTP handler 通过。监听、双进程 HTTP、Docker、生产飞书和采集器轮转为 NOT RUN。本轮均未执行。见 [Server 日志说明](../../server/LOGGING.md)。 |
+| Node Round 4 | 历史记录为变更 JavaScript 的语法已检查。投影与错误分类、SQLite 阶段和重放、异步 EPIPE、慢消费者、背压与丢弃、排空及超时、真实关闭管道和本地轮转为 NOT RUN。本轮均未执行。见 [Node 日志说明](../../local/LOGGING.md)。 |
 | 历史环境阻塞 | 回环监听曾被环境以 EPERM 拒绝。日志子进程用例也曾在 `spawnSync node` 处因 EPERM 失败，子进程未启动，未形成异步 stderr 崩溃或正常退出的证据。该场景仍为 NOT RUN。本轮未重试。见[用例入口](../../local/logging.test.mjs#L111-L132)。 |
 
 **已废弃判断。** Connie 基础设施选型原稿与修正稿曾记录「包清单尚未声明 Pino」「版本未锁定」「Node 自行构造 stderr 日志」。当前包清单、锁文件和 Node logger 已取代这些状态。标准库分工、固定字段、背压隔离、宿主轮转及测试边界仍适用，沿革见[来源矩阵](source-map.md)。

@@ -16,7 +16,7 @@ const release = process.env.CONNIE_RELEASE_DIR;
 const candidate = process.env.CONNIE_BIN ? resolve(process.env.CONNIE_BIN) : undefined;
 const legacyRoot = release ? resolve(release) : fileURLToPath(new URL('../..', import.meta.url));
 const skip = !release && !candidate && 'Set CONNIE_RELEASE_DIR or CONNIE_BIN to the candidate.';
-const secret = 'SYNTHETIC-SECRET-D5-91';
+const secret = 'SYNTHETIC-SECRET-D5-91'; // gitleaks:allow synthetic redaction fixture
 const hash = value => createHash('sha256').update(value).digest('hex');
 
 function closeServer(server) {

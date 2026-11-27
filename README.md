@@ -73,3 +73,9 @@ connie detach --session CS_ID --json
 目录选择、提问和汇报进度见[自主协作协议](docs/design-docs/protocol.md#已有会话自主协作)。
 
 See the [cooperative protocol](docs/design-docs/protocol.md#已有会话自主协作) for selecting a directory, asking questions, and reporting progress.
+
+## 开发检查 / Development checks
+
+在仓库根目录运行 `sh scripts/lint.sh all`。分项命令和工具版本见[开发与验证](AGENTS.md#开发与验证)。
+
+Run `sh scripts/lint.sh all` from the repository root. See the [development guide](AGENTS.md#开发与验证) for individual checks and tool versions.

@@ -7,6 +7,7 @@ const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 export function decodeJSON(bytes, poll = false) {
   const source = utf8.decode(bytes);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: JSON strings cannot contain unescaped control characters.
   const tokens = /[ \t\n\r]+|"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"|[0-9]+|true|false|null|[{}\[\],:]/y;
   const colon = /[ \t\n\r]*:/y;
   const scopes = [];
