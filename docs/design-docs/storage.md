@@ -42,7 +42,7 @@ Connie 技术设计 v0.12 和首片实施任务书只画出 `LocalExecution`。�
 
 ## Router 本地协作增量表
 
-Server 在已有 SQLite 内维护 `collab_space`、`collab_worker`、`collab_task`、`collab_claim`、`collab_spawn`、`collab_event`、`collab_token` 和 `collab_request`。认领和幂等请求有唯一约束，凭据存摘要。本地 Daemon 维护 `CollabRouter`、`CollabWorker`、`CollabQueue`、`CollabLaunch` 与 `CollabOutbox`。既有 F1 表和单例 `NativeBinding` 保留。迁移与补报由进程内 L1 覆盖，真实宿主行为待 L2。见 [执行计划](../exec-plans/router-local-mvp.md)。
+Server 在已有 SQLite 内维护 `collab_space`、`collab_worker`、`collab_task`、`collab_claim`、`collab_spawn`、`collab_event`、`collab_token` 和 `collab_request`。认领和幂等请求有唯一约束，凭据存摘要。本地 Daemon 维护 `CollabRouter`、`CollabWorker`、`CollabQueue`、`CollabLaunch` 与 `CollabOutbox`。既有 F1 表和单例 `NativeBinding` 保留。迁移与补报由进程内 L1 覆盖，真实宿主行为待 L2。
 
 已清洗的显式会话名和任务标题分别保存为现有 Worker 与任务 JSON 的可选字段。旧记录直接参与名称推导，无需回填。推导出的名称只出现在用户投影中。
 

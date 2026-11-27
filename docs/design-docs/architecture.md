@@ -48,7 +48,7 @@ flowchart LR
 
 ## Router 与 Worker 的协调边界
 
-Server 持久化空间、任务、认领及审批。Daemon 通过 HTTP 拉取工作并对接受信宿主。每条协作流关联一个 Router 会话，Router 使用独立家目录与工作目录。显性 Worker 通过会话桥挂载，新 Worker 的启动须经明确批准并消费启动资格。用户态 CLI 通过本机控制通道查询状态或请求介入。旧模拟执行链路保持原 HTTP 轮询与 fake 适配器。协作运行时已跑进程内 L1 mock，真实 Codex 待 L2。见 [执行计划](../exec-plans/router-local-mvp.md)。
+Server 持久化空间、任务、认领及审批。Daemon 通过 HTTP 拉取工作并对接受信宿主。每条协作流关联一个 Router 会话，Router 使用独立家目录与工作目录。显性 Worker 通过会话桥挂载，新 Worker 的启动须经明确批准并消费启动资格。用户态 CLI 通过本机控制通道查询状态或请求介入。旧模拟执行链路保持原 HTTP 轮询与 fake 适配器。协作运行时已跑进程内 L1 mock，真实 Codex 待 L2。
 
 ## 业务关系按存储所有权落地
 
