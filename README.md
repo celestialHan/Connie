@@ -8,44 +8,50 @@ Connie coordinates local Codex sessions for developers and operators. The Router
 
 ## 安装 / Install
 
-运行需要支持 `node:sqlite` 的 Node.js（推荐 Node.js 24）。使用真实 Worker 时，还需要支持所需能力的 Codex CLI（`0.165.0` 或更高版本）。从源码打包还需要 Go `1.26.0` 或兼容的更新版本。
+运行需要支持 `node:sqlite` 和 `import.meta.main` 的 Node.js（推荐 Node.js 24）。远程安装器会在下载前校验这两项能力。使用真实 Worker 时，还需要 Codex CLI `0.165.0` 或更高版本及所需能力。
 
-Connie requires Node.js with `node:sqlite` support. Node.js 24 is recommended. Real Workers also require Codex CLI `0.165.0` or later with the required capabilities. Building from source also requires Go `1.26.0` or a compatible newer version.
+Connie requires Node.js with `node:sqlite` and `import.meta.main`. The remote installers check both before downloading. Node.js 24 is recommended. Real Workers also require Codex CLI `0.165.0` or later with the required capabilities.
 
-### 构建安装包 / Build a package
-
-在仓库根目录执行以下命令，以 Apple Silicon Mac 为例。其他打包目标为 `darwin/amd64`、`linux/arm64` 和 `linux/amd64`。前两条命令准备离线构建所需的依赖缓存。
-
-Run these commands from the repository root. The example targets Apple Silicon Macs. Other build targets are `darwin/amd64`, `linux/arm64`, and `linux/amd64`. The first two commands populate the caches used by the offline build.
+### macOS / Linux
 
 ```sh
-npm ci --ignore-scripts
-go mod download
-scripts/build-release.sh darwin/arm64 dev ./tmp/releases
+curl -fsSL https://raw.githubusercontent.com/celestialHan/Connie/main/scripts/install.sh | sh
 ```
 
-### 安装并启动 / Install and start
+按安装器输出的命令设置 PATH，然后运行 `connie up`。
 
-已有安装包时，从这一步开始。下面用随包提供的 `.sha256` 文件读取预期校验值。
+Run the PATH command printed by the installer, then run `connie up`.
 
-If you already have a package, start here. The example reads the expected checksum from the accompanying `.sha256` file.
+### Windows
 
-```sh
-archive=./tmp/releases/connie-dev-darwin-arm64.tar.gz
-sha256=$(awk 'NR == 1 {print $1}' "$archive.sha256")
-connie_bin=$(scripts/install.sh "$archive" "$sha256")
-export PATH="$(dirname "$connie_bin"):$PATH"
-export CONNIE_HOME="${CONNIE_HOME:-$HOME/.connie}"
-connie up
+需要默认 WSL 2 Linux 发行版。在该发行版的登录 shell PATH 上安装对应架构的 Linux Node.js。使用真实 Worker 时，也在该发行版内安装 Codex CLI。
+
+Set up a default WSL 2 Linux distribution and install Linux Node.js for your architecture on its login shell PATH. Install Codex CLI in the same distribution for real Workers.
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/celestialHan/Connie/main/scripts/install.ps1 | iex"
 ```
+
+打开新终端并运行 `connie up`。
+
+Open a new terminal and run `connie up`.
+
+### Router / Worker 登录 / Sign-in
 
 默认工作台地址是 http://127.0.0.1:8787/workbench/。首次启动会创建独立的 Router 和 Worker 配置。要启用真实 Codex 执行，分别登录这两份配置，然后重启 Connie。
 
 The default workbench URL is http://127.0.0.1:8787/workbench/. The first start creates separate Router and Worker profiles. To enable real Codex execution, sign in to both profiles and restart Connie.
 
+Windows 用户先运行 `wsl` 并在默认发行版内执行以下命令。
+
+On Windows, run `wsl` and execute these commands inside the default distribution.
+
 ```sh
+export CONNIE_HOME="${CONNIE_HOME:-$HOME/.connie}"
 HOME="$CONNIE_HOME/router-home" CODEX_HOME="$CONNIE_HOME/router-home" codex login
 HOME="$CONNIE_HOME/worker-home" CODEX_HOME="$CONNIE_HOME/worker-home" codex login
-connie stop
-connie up
 ```
+
+回到运行安装器的终端，执行 `connie stop` 和 `connie up`。
+
+Return to the installation terminal and run `connie stop` and `connie up`.

@@ -2,7 +2,7 @@
 
 ## 授权、进度和结果必须能对应到同一任务
 
-[产品判断](../PRODUCT_SENSE.md)要求用户知道谁获准执行、任务是否结束、结果回到哪里。Server 管理授权来源、派发和结果视图。Node daemon 管理本地启动和执行证据。执行 Agent 承担实际工作。两端以任务标识、内容摘要和连续事件水位对账。用户看到完成前，Server 必须收到与该执行匹配的证据。
+[产品设计](../PRODUCT_DESIGN.md)要求用户知道谁获准执行、任务是否结束、结果回到哪里。Server 管理授权来源、派发和结果视图。Node daemon 管理本地启动和执行证据。执行 Agent 承担实际工作。两端以任务标识、内容摘要和连续事件水位对账。用户看到完成前，Server 必须收到与该执行匹配的证据。
 
 **目标层。** 同一套 Connie 支持个人和团队两种部署目标。个人 Server 连接所有者自己电脑上的一个或多个 Agent。共享 Server 连接不同团队成员的 Agent，供成员协作。两种部署的差别在权限和数据共享边界。共享 Server 权限模型尚未实现。当前运行证据限于本地回环合成链路。
 
@@ -40,7 +40,7 @@ flowchart LR
 | Go Server | 按来源和登记授权接纳任务。模拟 Router 保留原目标。Server 保存确认、派发资格、连续事件和回复记录。 | [启动入口](../../server/cmd/connie-server/main.go)、[HTTP 路由](../../server/http.go)、[任务逻辑](../../server/task.go) |
 | Node daemon | 主动轮询。持久接收整批消息。验证输入，领取启动资格，再调用适配器。保存出站事件并据水位补报。 | [CLI](../../local/cli.mjs)、[daemon](../../local/daemon.mjs) |
 | 执行适配器 | 当前 CLI 只启用 `fake`。受控宿主用私有 stdio 与 Codex app-server 通信，候选映射和准入范围见协议页。 | [fake](../../local/fake.mjs)、[受控宿主](../../local/controlled-host.mjs)、[协议](protocol.md) |
-| 观察界面 | 同源读取独立观察接口。启用需要可信宿主注入策略。观察只查询生产来源；当前可执行文件未注入策略。 | [观察页设计](../DESIGN.md)、[页面说明](../../web/README.md)、[观察服务](../../server/OBSERVER.md) |
+| 观察界面 | 同源读取独立观察接口。启用需要可信宿主注入策略。观察只查询生产来源；当前可执行文件未注入策略。 | [产品设计](../PRODUCT_DESIGN.md)、[页面说明](../../web/README.md)、[观察服务](../../server/OBSERVER.md) |
 
 **部署边界。** Connie 技术设计 v0.12 给出开发机协调、用户电脑执行的拓扑，替代 v0.11 的同机假设。v0.12 的主控 Agent 负责协调，执行 Agent 负责本地操作。当前模拟 Router 只是 Server 内透传。即使两端同机安装，协议也只交换信封和制品字节。双方不共享数据库或文件路径，也不做跨库事务。
 
@@ -129,9 +129,9 @@ sequenceDiagram
 
 ## 按实际改动进入对应设计
 
-1. 接入执行 Agent 时，从 [产品判断](../PRODUCT_SENSE.md)确认职责。从 [协议](protocol.md)检查执行端登记、目标模式、消息和适配器证据，从 [存储](storage.md)确认记录所有权。新真实适配器需验证隔离、原生标识和可查询证据，当前 CLI 无真实适配器开关。实现时先用合成配置登记执行端和 Agent，匹配目标、范围和输入，再核对有据的运行、终态和制品回报。接入真实适配器需另外确定受信能力证据、排他和断线核对方式。
+1. 接入执行 Agent 时，从 [产品设计](../PRODUCT_DESIGN.md)确认职责。从 [协议](protocol.md)检查执行端登记、目标模式、消息和适配器证据，从 [存储](storage.md)确认记录所有权。新真实适配器需验证隔离、原生标识和可查询证据，当前 CLI 无真实适配器开关。实现时先用合成配置登记执行端和 Agent，匹配目标、范围和输入，再核对有据的运行、终态和制品回报。接入真实适配器需另外确定受信能力证据、排他和断线核对方式。
 2. 改恢复时，先读[恢复](recovery.md)的提交边界和禁止重启规则，再查[存储](storage.md)的事务与[协议](protocol.md)的水位。[接口用例](../testing/interface-cases/cases.md)列出既有断言和源码位置。
-3. 查技术约束时读 [F1 模拟传输](transport.md)、[F1 契约备注](contract-notes.md)和[设计来源沿革](source-map.md)。观察相关改动读[观察页设计](../DESIGN.md)及[观察服务](../../server/OBSERVER.md)。评审使用[开发规则](../DEVELOPMENT.md)和[质量规范](../testing/README.md)。
+3. 查技术约束时读 [F1 模拟传输](transport.md)、[F1 契约备注](contract-notes.md)和[设计来源沿革](source-map.md)。观察相关改动读[产品设计](../PRODUCT_DESIGN.md)及[观察服务](../../server/OBSERVER.md)。评审使用[开发规则](../DEVELOPMENT.md)和[质量规范](../testing/README.md)。
 
 生产飞书、观察策略接入、两机传输、真实 app-server 协议和原生制品均有独立边界。原生制品按设计保持 `not_connected`。受控冒烟设计为启动一次真实 Codex 模型轮次，现有记录未在获准宿主机执行。架构或证据变化时更新本页及相关专题。
 

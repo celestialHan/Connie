@@ -1,6 +1,6 @@
 # 本机冷启动和发布
 
-发行包包含内嵌工作台与观察页的 Go Server、Node CLI 和 Daemon、锁定的生产依赖及协作 Skill。发布脚本接受 `linux/amd64`、`linux/arm64`、`darwin/amd64` 和 `darwin/arm64`。包根目录的启动器是 `./connie`，服务端二进制位于 `bin/connie-server`。安装器在解包前校验调用者提供的归档 SHA256，随后校验文件清单和目标平台。运行需要 Node 22.5 或更高版本，并须能使用 `node:sqlite`。推荐 Node 24。Linux 停机使用内核 pidfd 安全发信号。
+发行包包含内嵌工作台与观察页的 Go Server、Node CLI 和 Daemon、锁定的生产依赖及协作 Skill。发布目标为 Darwin、Linux 和 Windows 各自的 `amd64` 和 `arm64`。Darwin 和 Linux 包根目录的启动器是 `./connie`，服务端二进制位于 `bin/connie-server`。Windows ZIP 带有 `connie.cmd`，通过默认 WSL 2 发行版运行对应 Linux 包。远程安装器用 GitHub Release 的 `SHA256SUMS.txt` 校验归档，随后验证 Linux 或 Darwin 运行时的文件清单和目标平台。Shell 安装器也接受显式提供的本地归档及 SHA-256。推荐 Node.js 24。远程安装前检查 `node:sqlite` 和 `import.meta.main`。Linux 停机使用内核 pidfd 安全发信号。
 
 ## 命令行为
 
