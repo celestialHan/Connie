@@ -41,7 +41,7 @@
 | Node 单轮与合成结果 | `node local/cli.mjs daemon`、`--once` | 直接启动入口，使用 `fake` 和合成任务 | `import.meta.main` 保护直接入口。`--once` 在一轮结束后退出。可用 `CONNIE_FAKE_OUTCOME` 选合成结果。 | [cli.mjs:49–84](../../../local/cli.mjs#L49-L84)、[fake.mjs:6–10](../../../local/fake.mjs#L6-L10)、[传输契约](../../design-docs/transport.md) | [local.test.mjs:186–210](../../../local/local.test.mjs#L186-L210)检查默认成功和回写重放。[仓库说明](../../../README.md)记录单轮模拟进程证据。 |
 | 适配器协议证据 | 适配器 `interrupt`、协议帧 | 有精确的会话和轮次授权，收到空回执后再收到对应中断终态 | 错误或已使用的授权被拒绝。空回执只表示受理。匹配中断证据产生取消终态。 | [app-server-adapter.mjs:406–429](../../../local/app-server-adapter.mjs#L406-L429) | [app-server-adapter.test.mjs:327–348](../../../local/app-server-adapter.test.mjs#L327-L348)，协议替身。默认 Node 套件之外，未验证真实模型。 |
 
-[`core-smoke.mjs` 第 208–238 行](../../../local/core-smoke.mjs#L208-L238)是受控原生冒烟入口，设计为启动一个真实模型轮次。它需要单独授权，在默认安装和本轮接口验收范围之外。[`http-l1.mjs`](../../../tests/integration/http-l1.mjs)在显式回环许可下启动真实 Go Server 与 Node Daemon，执行宿主使用 mock。当前沙箱因监听返回 `EPERM` 未进入闭环。协作 L1 与 L2 状态见 [执行计划](../../exec-plans/router-local-mvp.md)。
+[`core-smoke.mjs` 第 208–238 行](../../../local/core-smoke.mjs#L208-L238)是受控原生冒烟入口，设计为启动一个真实模型轮次。它需要单独授权，在默认安装和本轮接口验收范围之外。[`http-l1.mjs`](../../../tests/integration/http-l1.mjs)在显式回环许可下启动真实 Go Server 与 Node Daemon，执行宿主使用 mock。当前沙箱因监听返回 `EPERM` 未进入闭环。协作 L1 需显式回环许可；真实 Codex 的 L2 验证仍待独立宿主验收。
 
 ## E. 合成数据与生产来源隔离
 
