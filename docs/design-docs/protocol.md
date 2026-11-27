@@ -49,11 +49,11 @@
 - [Codex 能力探测](../../local/codex-capabilities.mjs)独立解析 CLI SemVer、命令能力与隔离配置登录态。[受控原生冒烟](../../local/core-smoke.mjs)将实际 CLI 版本与审批绑定。协作宿主复用 [app-server 传输](../../local/app-server-transport.mjs)，启动前核对 schema、初始化身份、有效配置和线程策略。exec 兼容模式由用户显式选择，按已保存原生会话 ID 续接。真实模型、恢复与可见终端仍待 L2。
 - 两机 WSS 和 HTTPS 属于 Connie 技术设计 v0.12。当前跨端通信为 HTTP 轮询、回报和制品传输。生产飞书尚未接通。两机部署和实际 app-server 协议尚待验证。
 
-接口、状态语义或证据边界变化时，维护者同步本页、模式、[恢复](recovery.md)和[接口用例](../testing/interface-cases/cases.md)。
+接口、状态语义或证据边界变化时，维护者同步本页、模式、[恢复](recovery.md)及相关测试。
 
 ## Router 协作协议
 
-`/v1/collab` 提供空间、Worker、任务、认领、审批、回执和制品接口。Daemon 通过 HTTP 拉取，声明 `ws_wakeup=false` 和 `http_fallback=true`。用户、Worker 和 Router 各用对应的短时凭据或用户登记。协作越权返回 403，原 `/v1/poll` 的鉴权和传输保留。接口见 [协作契约](../../contracts/collab-v1/index.schema.json)。验收入口见[质量规范](../testing/README.md)。
+`/v1/collab` 提供空间、Worker、任务、认领、审批、回执和制品接口。Daemon 通过 HTTP 拉取，声明 `ws_wakeup=false` 和 `http_fallback=true`。用户、Worker 和 Router 各用对应的短时凭据或用户登记。协作越权返回 403，原 `/v1/poll` 的鉴权和传输保留。接口见 [协作契约](../../contracts/collab-v1/index.schema.json)。检查命令见[仓库开发指南](../../AGENTS.md)。
 
 浏览器的 `/v1/collab/workbench` 命名空间仅允许 `user` 角色。绑定回环地址的监听器对回环 Host、缺少 Authorization 头且匹配工作台路由的请求使用 `local-user`。显式 Authorization 和其他协作路由沿用 Bearer 鉴权。观察 cookie 一律拒绝。工作台 POST 要求 JSON 和与回环访问地址同源的 Origin，拒绝缺失 Origin 以及 `Sec-Fetch-Site: cross-site`。资源读取和写入按 owner 校验，列表按 owner 过滤。用户自由文本在响应投影时脱敏。
 

@@ -11,9 +11,7 @@
 - 现行。[决策约束](decisions.md)说明幂等、未知执行、取消和来源隔离。依据见 [F1 协议](contract-notes.md)与[服务端观察说明](../../server/OBSERVER.md)。运行行为待核。
 - 历史。[按段落使用 F1 材料](decisions.md#按段落使用-f1-材料)标出草稿启动和验证措辞。依据见 [F1 模拟传输](transport.md)与 [F1 协议](contract-notes.md)。契约与实现的逐项对齐待核。
 - 现行。[产品设计](../PRODUCT_DESIGN.md)说明产品定位、形态与设计原则。工作台与观察页细节见[工作台前端设计](web-ui.md)、[页面说明](../../web/README.md)与[服务端观察说明](../../server/OBSERVER.md)。
-- 现行。[仓库开发指南](../../AGENTS.md)说明阅读入口、评审规则与变更同步。脚本以 [package.json](../../package.json) 为据。
-
-- 现行。[质量规范](../testing/README.md)和[组件接口用例](../testing/interface-cases/cases.md)记录检查要求、接口断言和证据边界。依据见[仓库脚本](../../package.json)、[Go 模块](../../go.mod)、[仓库开发指南](../../AGENTS.md)及用例所引的测试。执行待核，本轮未执行。
+- 现行。[仓库开发指南](../../AGENTS.md)说明阅读入口、评审规则、变更同步与检查命令。脚本以 [package.json](../../package.json) 为据。跨组件集成测试与共享样例见 [tests/](../../tests/)；Go 与模块内单测就近放在对应源码目录。
 
 文档新增、移动、职责或状态变化时，维护者更新本页。
 

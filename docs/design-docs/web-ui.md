@@ -7,7 +7,7 @@
 - **已实施。** 同源 `/workbench/` 挂载 W1–W3 工作台，接入 `/v1/collab/workbench` 专用用户态 API。
   `/observe/` 继续提供独立的只读入口。原型用于核对交互，产品数据来自协作 Server。
 - **L1 离线验证。** Node 通过 mock fetch 验证路由、状态、请求隔离和审批逻辑。
-  Go 组件测试验证静态资源和 W-A 用户接口。见[质量规范](../testing/README.md)。
+  Go 组件测试验证静态资源和 W-A 用户接口，见 [server 测试](../../server/server_test.go) 与 [工作台单测](../../web/workbench.test.mjs)。
 - **L2 与浏览器真机未验证。** 真实 Codex 轮次、浏览器键盘和移动设备体验仍须验收。
 
 ## 业务对象与前端边界
@@ -199,6 +199,5 @@ UI 图标使用内联 SVG：`viewBox="0 0 24 24"`、`fill="none"`、`stroke="cur
 
 信息架构、视觉与状态原则变化时同步[产品设计](../PRODUCT_DESIGN.md)和[设计索引](index.md)。接口与权限决定须和[Router 与本地协同基线](router-local-collab.md)共同维护，禁止前后端各自发明协议。来源取舍见[来源矩阵](source-map.md)。
 
-本轮同步试用指南、入口说明、设计总纲、接口用例和测试。
 观察契约、Go 协作权限与本地宿主行为沿用 W-A。浏览器真实交互、设备可访问性、
 真实 Codex 及后续投递继续按验收证据更新。

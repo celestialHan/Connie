@@ -37,7 +37,7 @@ Connie 技术设计 v0.12 和首片实施任务书只画出 `LocalExecution`。�
 - 两端限制通过制品路径越出受管根。Node 显式拒绝符号链接根和文件。Go 对配置目录取绝对路径，通过 `os.OpenRoot` 限制读取，要求存储键是单文件名且文件为普通文件。当前 Go 入口未显式拒绝符号链接根。Server 在根内暂存并验证长度和 SHA-256，按任务串行约束发布和配额。执行端验证下载字节，仅从受管路径收集并暂存输出。当前限制为单制品 32 MiB、单任务累计 64 MiB。
 - 文件字节不存入业务表。上传失败或尚未发布的清单不能读取，引用它的结果尚不具备提交条件。重传复用原清单和字节。文件暂存和 SQLite 提交分别可能失败。残留的未引用文件无法证明结果持久化。Server 读回制品需要已提交的 `storage_key` 及验证通过的文件。daemon 补报本地结果需要已提交的 `LocalExecution` 记录引用对应清单和出站结果。见[本地暂存](../../local/artifacts.mjs#L129-L160)。数据库和制品目录分别保留，跨端只传元数据与所需字节。
 
-实现见 [Server 制品](../../server/artifacts.go)、[Server 根目录初始化](../../server/store.go)、[Node 制品](../../local/artifacts.mjs)及 [F1 模拟传输](transport.md)。配额与摘要是当前约束。磁盘耗尽、备份恢复和容量基线仍待验证。本次未启动数据库或运行用例。字段、迁移或发布边界变化时，更新本页及[接口用例](../testing/interface-cases/cases.md)。
+实现见 [Server 制品](../../server/artifacts.go)、[Server 根目录初始化](../../server/store.go)、[Node 制品](../../local/artifacts.mjs)及 [F1 模拟传输](transport.md)。配额与摘要是当前约束。磁盘耗尽、备份恢复和容量基线仍待验证。本次未启动数据库或运行用例。字段、迁移或发布边界变化时，同步更新本页及相关测试。
 
 
 ## Router 本地协作增量表

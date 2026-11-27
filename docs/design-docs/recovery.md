@@ -31,7 +31,7 @@ Server 用原来源、目标、摘要和允许取消的条件核对请求并锁�
 
 ## 评审从故障点找既有断言
 
-[组件接口用例](../testing/interface-cases/cases.md)列出确认绑定、取消与结果竞态、未知状态跨重开、ACK 提交失败以及中断 ACK 非终态。Server 检查见 [server_test.go](../../server/server_test.go)，Node 检查见 [local.test.mjs](../../local/local.test.mjs)。这些是已存在的断言和合成条件。此次恢复文档未执行它们。任意真实进程的无损恢复、生产渠道交付与多机故障演练未验证。资格、事务或证据规则变化时同步本页及相关用例。
+确认绑定、取消与结果竞态、未知状态跨重开、ACK 提交失败以及中断 ACK 非终态等既有断言，见 [server_test.go](../../server/server_test.go) 与 [local.test.mjs](../../local/local.test.mjs)。这些是已存在的断言和合成条件。任意真实进程的无损恢复、生产渠道交付与多机故障演练未验证。资格、事务或证据规则变化时同步本页及相关测试。
 
 ## Router 对账与显式续接
 
