@@ -72,7 +72,7 @@
 | 用户读取携带凭证的目标、指令、提问、结果摘要或审批理由 | Bearer 形态及已知凭证替换为 `[redacted]`，保留公开标识、摘要、审批和启动状态。 | **L1 离线验证**，`TestCollabL1UserProjectionRedactsCredentials` |
 | 回环工作台免头访问及 POST Origin | 实际绑定地址和回环 Host 满足条件时使用本机用户。显式错误凭证、通配监听免头、观察 cookie、缺失 Origin、跨站 Origin 和跨站 Fetch Metadata 返回 403。同源 JSON POST 继续校验审批绑定和幂等。 | `TestCollabL1LoopbackWorkbench` |
 | 用户明确批准或拒绝 | 保留原绑定与请求 ID。410 为过期，409 需核对，超时为结果未知。批准结果与启动证据分别显示，票据过期优先显示「已过期」。 | **L1 离线验证**，[workbench.test.mjs](../../../web/workbench.test.mjs) |
-| 后台回查历史启动审批，或与手动回查重叠 | 慢回查期间新消息照常显示，切视图取消后台回查。终态审批停止自动回查，仍可手动回查。同一申请只接受最新发起且未被审批提交取代的回查结果。 | **L1 离线验证**，[workbench.test.mjs](../../../web/workbench.test.mjs) |
+| 后台回查历史启动审批，或与手动回查重叠 | 慢回查期间新消息照常显示，切视图取消后台回查。拒绝或过期的申请停止自动回查。已批准且票据未过期的申请在无 `worker_id` 的 `started` 或 `unknown` 时继续回查，在 `failed`、`bound` 或带 `worker_id` 的 `started` 时停止。已批准的票据过期后也停止自动回查，仍可手动回查。同一申请只接受最新发起且未被审批提交取代的回查结果。 | **L1 离线验证**，[workbench.test.mjs](../../../web/workbench.test.mjs) |
 | 打开项目选择器 | 每个项目显示为链接，链接指向对应项目的默认会话流。 | **L1 离线验证**，[workbench.test.mjs](../../../web/workbench.test.mjs) |
 | GET 两个同源入口及允许资源 | 返回各自原文件、统一安全头。额外路径传递给后续处理器，观察资源兼容。 | **L1 离线验证**，[assets_test.go](../../../web/assets_test.go) |
 

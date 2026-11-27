@@ -538,7 +538,7 @@ test('members, tasks, events and approvals render names as text beside intact ba
     await t.test('historical approvals stop polling after confirmation and slow checks leave the stream responsive', async () => {
       const log = paths['/spaces/space-a/log?after=0'].items;
       const outcomes = {
-        'spawn-a': { state: 'approved', launch_state: 'started' },
+        'spawn-a': { state: 'approved', launch_state: 'started', worker_id: workerID },
         'spawn-failed': { state: 'approved', launch_state: 'failed' },
         'spawn-rejected': { state: 'rejected' },
         'spawn-denied': { state: 'denied' },
@@ -566,7 +566,7 @@ test('members, tasks, events and approvals render names as text beside intact ba
       await poll();
       assert.equal(count('spawn-slow'), 2);
       for (const id of Object.keys(outcomes).filter(id => id !== 'spawn-slow')) assert.equal(count(id), 1, id);
-      finishSlow(response({ ...paths[spawnPath('spawn-slow')], launch_state: 'started', reason: '回查完成' }));
+      finishSlow(response({ ...paths[spawnPath('spawn-slow')], launch_state: 'started', worker_id: workerID, reason: '回查完成' }));
       await settle();
       assert.match(get('main').textContent, /回查完成/);
       await poll();
@@ -594,6 +594,43 @@ test('members, tasks, events and approvals render names as text beside intact ba
       await show({ tab: 'router' });
       assert.equal(count(lateID), 2);
       assert.doesNotMatch(get('main').textContent, /切换视图后晚到的审批/);
+    });
+
+    await t.test('historical approvals keep polling after started without a worker', async () => {
+      const log = paths['/spaces/space-a/log?after=0'].items;
+      const outcomes = [
+        ['started', { worker_id: workerID }, '已启动', 2],
+        ['bound', { worker_id: workerID }, name, 2],
+        ['failed', {}, '启动失败', 2],
+        ['unknown', {}, '已批准，启动结果未知', 3],
+      ];
+      for (const [launchState] of outcomes) {
+        const id = 'spawn-transition-' + launchState;
+        log.push({ cursor: log.length + 1, kind: 'spawn', data: { spawn_id: id } });
+        paths['/spaces/space-a/spawns/' + id] = {
+          spawn_id: id, space_id: space.space_id, state: 'approved', launch_state: 'started',
+        };
+      }
+      const count = path => requests.filter(request => request.method === 'GET' && request.path === path).length;
+      await poll();
+      for (const [launchState, fields] of outcomes) {
+        const path = '/spaces/space-a/spawns/spawn-transition-' + launchState;
+        assert.equal(count(path), 1, launchState);
+        paths[path] = { ...paths[path], launch_state: launchState, ...fields };
+      }
+      await poll();
+      for (const [launchState, fields, label] of outcomes) {
+        const id = 'spawn-transition-' + launchState;
+        assert.equal(count('/spaces/space-a/spawns/' + id), 2, launchState);
+        const card = [...get('main').walk()].find(element => classIs(element, 'approval') &&
+          [...element.walk()].some(control => control.dataset.focus === 'approval:' + id + ':verify'));
+        assert.ok(card?.textContent.includes(label), launchState);
+        if (fields.worker_id) assert.ok(card.textContent.includes(name), launchState);
+      }
+      await poll();
+      for (const [launchState, , , expectedCount] of outcomes) {
+        assert.equal(count('/spaces/space-a/spawns/spawn-transition-' + launchState), expectedCount, launchState);
+      }
     });
 
     await t.test('polling synchronizes every view without interrupting editing or reading', async () => {

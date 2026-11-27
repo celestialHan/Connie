@@ -259,7 +259,9 @@ export function approvalMachine(api, id = () => globalThis.crypto.randomUUID()) 
     if (record?.state === 'submitting') return false;
     const known = record?.spawn;
     return !known || !(['rejected', 'denied', 'expired'].includes(known.state) ||
-      (known.state === 'approved' && (known.ticket_state === 'expired' || ['started', 'failed'].includes(known.launch_state))));
+      (known.state === 'approved' && (known.ticket_state === 'expired' ||
+        ['failed', 'bound'].includes(known.launch_state) ||
+        (known.launch_state === 'started' && Boolean(known.worker_id)))));
   };
   return { read, submit, verify, needsCheck, forSpace: id => [...records.values()].filter(r => r.spawn.space_id === id) };
 }
