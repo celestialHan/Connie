@@ -35,7 +35,7 @@ func Run(args []string) int {
 }
 
 func run(args []string, logger *slog.Logger) string {
-	flags := flag.NewFlagSet("connie-server", flag.ContinueOnError)
+	flags := flag.NewFlagSet("connie server", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	listen := flags.String("listen", "", "HTTP listen address")
 	db := flags.String("db", "", "SQLite database path")

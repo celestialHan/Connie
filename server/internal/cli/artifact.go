@@ -84,6 +84,16 @@ func checkArtifactPath(home, file string, selected os.FileInfo) error {
 	if userHome, err := os.UserHomeDir(); err == nil {
 		privateFiles = append(privateFiles, filepath.Join(userHome, ".codex", "auth.json"))
 	}
+	// Check only managed binding locations, including earlier flat layouts.
+	for _, pattern := range []string{"*/binding.json", "*/*/binding.json"} {
+		// Read the managed directory by name so literal glob characters in home
+		// cannot change which binding paths are enumerated.
+		bindings, err := filepath.Glob(filepath.Join(escapeGlob(home), "sessions", pattern))
+		if err != nil {
+			return err
+		}
+		privateFiles = append(privateFiles, bindings...)
+	}
 	for _, path := range privateFiles {
 		if info, err := os.Stat(path); err == nil && os.SameFile(info, selected) {
 			return blocked
@@ -117,4 +127,8 @@ func checkArtifactPath(home, file string, selected os.FileInfo) error {
 		}
 	}
 	return nil
+}
+
+func escapeGlob(path string) string {
+	return strings.NewReplacer(`\`, `\`, "*", `\*`, "?", `\?`, "[", `\[`).Replace(path)
 }

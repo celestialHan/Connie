@@ -93,10 +93,12 @@ type Runtime struct {
 	home, cwd, binary string
 	binaryInfo        os.FileInfo
 	mu                sync.Mutex
+	closed            bool
 	binding           map[string]*binding
 }
 
 type binding struct {
+	closed        bool
 	retired       bool
 	interrupting  bool
 	deadline      *time.Timer
@@ -351,7 +353,7 @@ func (r *Runtime) StartRouter(ctx context.Context, s Spec) (Evidence, error) {
 		s.CWD = r.cwd
 	}
 	r.mu.Lock()
-	if r.binding[s.Claim] != nil {
+	if r.closed || r.binding[s.Claim] != nil {
 		r.mu.Unlock()
 		return Evidence{}, ErrBinding
 	}
@@ -538,6 +540,7 @@ func (r *Runtime) Close() {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.closed = true
 	for _, b := range r.binding {
 		r.closeBindingLocked(b)
 	}

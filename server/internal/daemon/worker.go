@@ -224,6 +224,12 @@ func (d *Daemon) dispatch(ctx context.Context, w work) error {
 	}
 	claim, err := d.claim(ctx, w, "task:"+w.ID, object{"session_id": worker.Session, "input_busy": false, "exclusive_turn": true})
 	if err != nil {
+		var fault *HTTPError
+		if errors.As(err, &fault) && fault.Status == http.StatusConflict && fault.Code == "task_cancel_pending" {
+			// Controlled task claims use the original work ID as the claim ID.
+			r.Claim, r.Cancel = w.ID, true
+			return d.settleUnstartedTask(r)
+		}
 		return err
 	}
 	if claim.State != "claimed" || claim.Task != task.ID || claim.Session != worker.Session ||
@@ -287,6 +293,10 @@ func (d *Daemon) recoverUnstartedTask(ctx context.Context, r row, w work) error 
 	}
 	// A claiming row precedes the durable Start boundary. A lost Worker,
 	// cancellation, or stale grant can be settled without a native turn.
+	return d.settleUnstartedTask(r)
+}
+
+func (d *Daemon) settleUnstartedTask(r row) error {
 	evidence := r.turn()
 	evidence["not_started"] = true
 	r.State = "completed"

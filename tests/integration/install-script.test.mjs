@@ -3,13 +3,13 @@ import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { constants } from 'node:fs';
-import { access, chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 
 const exec = promisify(execFile);
 const repo = fileURLToPath(new URL('../../', import.meta.url));
@@ -18,53 +18,42 @@ const version = 'v0.1.0';
 const arch = { x64: 'amd64', arm64: 'arm64' }[process.arch];
 const asset = `connie-${version}-${process.platform}-${arch}.tar.gz`;
 
+const releaseDir = await mkdtemp(join(tmpdir(), 'connie-native-release-'));
+after(() => rm(releaseDir, { recursive: true, force: true }));
+let release;
 async function fixture(t) {
+  release ??= exec(join(repo, 'scripts/build-release.sh'), [process.platform + '/' + arch, version, releaseDir],
+    { cwd: repo });
+  await release;
   const root = await mkdtemp(join(await realpath(tmpdir()), 'connie-installer-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const stage = join(root, 'stage');
   const state = join(root, "user's Connie");
-  const env = {
-    ...process.env,
-    CONNIE_HOME: state,
-    CONNIE_VERSION: version,
-    TMPDIR: root,
-    PATH: dirname(process.execPath) + ':' + process.env.PATH,
-  };
-  await mkdir(stage);
-  for (const directory of ['local', 'contracts', 'skills/collab']) {
-    await cp(join(repo, directory), join(stage, directory), { recursive: true });
+  const tools = join(root, 'path');
+  await mkdir(tools);
+  for (const name of ['sh', 'uname', 'awk', 'curl', 'mktemp', 'tar', 'gzip', 'cmp', 'sed',
+    'chmod', 'mkdir', 'mv', 'rm', 'rmdir', 'cp', 'dirname']) {
+    const { stdout } = await exec('sh', ['-c', 'command -v "$1"', 'sh', name]);
+    await symlink(stdout.trim(), join(tools, name));
   }
-  for (const [source, target] of [
-    ['scripts/connie', 'connie'],
-    ['scripts/install.sh', 'install.sh'],
-    ['scripts/release-manifest.mjs', 'release-manifest.mjs'],
-    ['tests/integration/real-codex-l2.mjs', 'tests/integration/real-codex-l2.mjs'],
-    ['package.json', 'package.json'],
-    ['package-lock.json', 'package-lock.json'],
-  ]) {
-    await mkdir(dirname(join(stage, target)), { recursive: true });
-    await cp(join(repo, source), join(stage, target));
+  let checksumTool = 'sha256sum';
+  let checksumPath;
+  try {
+    checksumPath = (await exec('sh', ['-c', 'command -v sha256sum'])).stdout.trim();
+  } catch {
+    checksumTool = 'shasum';
+    checksumPath = (await exec('sh', ['-c', 'command -v shasum'])).stdout.trim();
   }
-  await chmod(join(stage, 'connie'), 0o755);
-  await mkdir(join(stage, 'bin'));
-  await writeFile(join(stage, 'bin/connie-server'), 'fixture', { mode: 0o755 });
-  await mkdir(join(stage, 'node_modules/pino'), { recursive: true });
-  await writeFile(join(stage, 'node_modules/pino/package.json'), '{}');
-  await writeFile(join(stage, 'release.json'), JSON.stringify({
-    schema_version: 1,
-    version,
-    target: process.platform + '/' + arch,
-  }));
-  await exec(process.execPath, [join(stage, 'release-manifest.mjs'), 'create', stage]);
-  const archive = join(root, asset);
-  await exec('tar', ['-czf', archive, '-C', stage, '.']);
+  await symlink(checksumPath, join(tools, checksumTool));
+  const env = { HOME: root, CONNIE_HOME: state, CONNIE_VERSION: version, TMPDIR: root, PATH: tools };
+  const archive = join(releaseDir, asset);
   const bytes = await readFile(archive);
   const hash = createHash('sha256').update(bytes).digest('hex');
+  assert.equal(await readFile(archive + '.sha256', 'utf8'), `${hash}  ${asset}\n`);
   return { root, state, env, archive, bytes, hash };
 }
 
 async function mockRelease(t, f, { tampered = false } = {}) {
-  const sums = `${'0'.repeat(64)}  connie-${version}-windows-amd64.zip\r\n${f.hash}  ${asset}\r\n`;
+  const sums = `${'0'.repeat(64)}  connie-${version}-other-target.tar.gz\r\n${f.hash}  ${asset}\r\n`;
   const bytes = tampered ? Buffer.concat([f.bytes, Buffer.from('tampered')]) : f.bytes;
   const paths = [];
   const server = createServer((req, res) => {
@@ -83,7 +72,7 @@ async function mockRelease(t, f, { tampered = false } = {}) {
   try {
     await ready;
   } catch (error) {
-    if (error.code !== 'EPERM' || process.env.CI) throw error;
+    if (!['EPERM', 'EACCES'].includes(error.code) || process.env.CI) throw error;
     t.diagnostic('Loopback listen denied by the sandbox. Using a fixture curl command for the two downloads.');
     const files = join(f.root, 'download');
     await mkdir(files);
@@ -137,8 +126,8 @@ test('sh via stdin installs the matching latest GitHub asset and prints a usable
   await access(entry, constants.X_OK);
   assert.match(result.stdout, /connie up/);
   const pathCommand = result.stdout.split('\n').find(line => line.startsWith('  export PATH='));
-  const { stdout } = await exec('sh', ['-c', pathCommand + '\ncommand -v connie'], { env: f.env });
-  assert.equal(stdout.trim(), entry);
+  const { stdout } = await exec('sh', ['-c', pathCommand + '\ncommand -v connie && connie version'], { env: f.env });
+  assert.equal(stdout, entry + '\n' + version + '\n');
   assert.equal((await readdir(f.root)).some(name => name.startsWith('connie-download-')), false);
 });
 
@@ -181,66 +170,33 @@ const rejectedBases = [
 test('shell installer rejects insecure release bases before downloading', async () => {
   for (const [allow, base] of rejectedBases) {
     const env = { ...process.env, CONNIE_VERSION: version, CONNIE_RELEASE_BASE_URL: base,
-      CONNIE_ALLOW_INSECURE_LOOPBACK: allow, PATH: dirname(process.execPath) + ':' + process.env.PATH };
+      CONNIE_ALLOW_INSECURE_LOOPBACK: allow };
     const result = await pipeInstaller(env);
     assert.equal(result.code, 2, base);
     assert.match(result.stderr, /CONNIE_RELEASE_BASE_URL must use HTTPS/, base);
   }
 });
 
-test('PowerShell installer rejects insecure release bases before invoking WSL', async t => {
-  const powershell = process.platform === 'win32' ? 'powershell.exe' : 'pwsh';
-  try {
-    await exec(powershell, ['-NoProfile', '-Command', 'exit 0']);
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    t.skip('PowerShell is unavailable');
-    return;
-  }
-  for (const [allow, base] of rejectedBases) {
-    const env = { ...process.env, CONNIE_VERSION: version, CONNIE_RELEASE_BASE_URL: base,
-      CONNIE_ALLOW_INSECURE_LOOPBACK: allow };
-    await assert.rejects(exec(powershell, ['-NoProfile', '-File', join(repo, 'scripts/install.ps1')], { env }),
-      error => error.code === 1 && /CONNIE_RELEASE_BASE_URL must use HTTPS/.test(error.stderr), base);
-  }
-});
-
-test('WSL retry reuses only a matching, verified installation', async t => {
+test('a duplicate installation preserves the installed binary', async t => {
   const f = await fixture(t);
   const args = [installer, f.archive, f.hash];
-  const env = { ...f.env, CONNIE_RESUME_WSL_INSTALL: '1' };
-  const { stdout } = await exec('sh', args, { env });
-  assert.equal((await exec('sh', args, { env })).stdout, stdout);
-  await assert.rejects(exec('sh', args, { env: { ...env, CONNIE_RESUME_WSL_INSTALL: '0' } }), { code: 4 });
-  await writeFile(stdout.trim(), 'changed');
-  await assert.rejects(exec('sh', args, { env }), { code: 4 });
-  assert.equal(await readFile(stdout.trim(), 'utf8'), 'changed');
+  const { stdout } = await exec('sh', args, { env: f.env });
+  const entry = stdout.trim();
+  assert.deepEqual((await readdir(dirname(entry))).sort(), ['SHA256SUMS', 'connie', 'release.json']);
+  assert.equal((await exec(entry, ['version'], { env: f.env })).stdout.trim(), version);
+  await assert.rejects(exec('sh', args, { env: f.env }), { code: 4 });
+  assert.equal((await exec(entry, ['version'], { env: f.env })).stdout.trim(), version);
 });
 
-test('workflow and installers agree on targets, asset names, checksums and GitHub routes', async () => {
-  const [workflow, builder, shell, powershell, cmd, manifest] = await Promise.all(
-    ['.github/workflows/release.yml', 'scripts/build-release.sh', 'scripts/install.sh', 'scripts/install.ps1',
-      'scripts/connie.cmd', 'scripts/release-manifest.mjs'].map(file => readFile(join(repo, file), 'utf8')),
+test('workflow, builder and WSL installer use the four native release targets', async () => {
+  const [workflow, builder, powershell] = await Promise.all(
+    ['.github/workflows/release.yml', 'scripts/build-release.sh', 'scripts/install.ps1']
+      .map(file => readFile(join(repo, file), 'utf8')),
   );
-  const targets = workflow.match(/for target in (.+); do/)[1].split(' ');
-  assert.deepEqual(targets, ['darwin/amd64', 'darwin/arm64', 'linux/amd64', 'linux/arm64', 'windows/amd64', 'windows/arm64']);
-  for (const target of targets) assert(builder.includes(target), target);
-  assert.match(builder, /connie-\$version-windows-\$\{target#\*\/\}\.zip/);
-  assert.match(builder, /python3 -m zipfile -c "\$name" connie\.cmd install\.sh connie-wsl\.tar\.gz connie-wsl\.tar\.gz\.sha256/);
-  assert.match(cmd, /wsl\.exe --exec \/bin\/sh -l "@CONNIE_LINUX_ENTRY@"/);
-  assert.match(powershell, /"connie-\$release\$suffix"/);
-  assert.match(powershell, /"-windows-\$arch\.zip"/);
-  assert.match(powershell, /Get-FileHash .* -Algorithm SHA256/);
-  assert.match(powershell, /\{64\}\) {2}\(connie-/);
-  assert.match(shell, /\{64\}\) {2}\(connie-/);
-  assert.match(manifest, /digest\(path\) \+ '  ' \+ path/);
-  assert.match(workflow, /cat \.\/\*\.sha256 > SHA256SUMS\.txt/);
-  assert.match(workflow, /GH_REPO: \$\{\{ github.repository \}\}/);
-  assert.match(workflow, /gh release create "\$TAG" \.\/\*\.tar\.gz \.\/\*\.zip \.\/\*\.sha256 SHA256SUMS\.txt/);
-  for (const script of [shell, powershell]) {
-    for (const value of ['https://github.com/$repo/releases/$route', 'latest/download', 'download/$release',
-      'SHA256SUMS.txt', 'CONNIE_VERSION', 'CONNIE_REPO', 'CONNIE_RELEASE_BASE_URL']) {
-      assert(script.includes(value), value);
-    }
-  }
+  const targets = /for target in (.*); do/.exec(workflow)[1].split(' ');
+  assert.deepEqual(targets, ['darwin/amd64', 'darwin/arm64', 'linux/amd64', 'linux/arm64']);
+  assert.match(builder, /CGO_ENABLED=0/);
+  assert.match(builder, /\.\/server\/cmd\/connie\)/);
+  assert.match(powershell, /wsl\.exe --exec/);
+  assert.match(powershell, /scripts\/install\.sh/);
 });

@@ -217,3 +217,45 @@ func TestWorkerLaunchUsesApprovedCWDAndCleansBindings(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+func TestCloseDuringWorkerTerminalLaunch(t *testing.T) {
+	workspace, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := &Runtime{binding: make(map[string]*binding)}
+	r := &Runtime{worker: worker, workspace: workspace, caps: Capabilities{Visible: true}}
+	launching, resume := make(chan struct{}), make(chan struct{})
+	termClosed, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	conn, peer := net.Pipe()
+	defer conn.Close()
+	defer peer.Close()
+	result := make(chan error, 1)
+	go func() {
+		_, err := r.launchWorker(t.Context(), Spec{Launch: "launch", Session: "session", CWD: workspace}, func() (*terminalSession, error) {
+			close(launching)
+			<-resume
+			return &terminalSession{conn: conn, ctx: termClosed, cancel: cancel}, nil
+		})
+		result <- err
+	}()
+	<-launching
+	worker.mu.Lock()
+	pending := worker.binding["session"]
+	worker.mu.Unlock()
+	r.Close()
+	close(resume)
+	if err := <-result; err != ErrUnavailable {
+		t.Fatalf("closed Worker launch: %v", err)
+	}
+	if termClosed.Err() != context.Canceled || len(worker.binding) != 0 || pending.terminal != nil || pending.rpc != nil {
+		t.Fatal("closed Worker binding was revived or its terminal was left running")
+	}
+	if _, err := r.launchWorker(t.Context(), Spec{Launch: "late", CWD: workspace}, func() (*terminalSession, error) {
+		t.Error("closed runtime launched a terminal")
+		return nil, ErrUnavailable
+	}); err == nil {
+		t.Fatal("closed runtime accepted a new launch")
+	}
+}

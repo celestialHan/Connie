@@ -35,6 +35,8 @@ func newRecoveryFixture(t *testing.T, runtime host.Host) recoveryFixture {
 			{"bearer_hash": digest([]byte("user-test")), "bearer_segments": 1, "role": "user", "subject": "owner"},
 			{"bearer_hash": digest([]byte("daemon-test")), "bearer_segments": 1, "role": "daemon",
 				"subject": "controller", "owner_id": "owner", "daemon_id": "daemon-a", "scope": scope},
+			{"bearer_hash": digest([]byte("other-daemon-grant")), "bearer_segments": 1, "role": "daemon",
+				"subject": "controller", "owner_id": "owner", "daemon_id": "daemon-a", "scope": scope},
 		},
 	})
 	if err != nil {
@@ -301,11 +303,13 @@ func TestControlledClaimFailureReleasesAndReplaysOriginal(t *testing.T) {
 		committed bool
 		fault     error
 		lostHost  bool
+		cancel    bool
 	}{
 		{name: "timeout before commit", fault: context.DeadlineExceeded},
 		{name: "lost response after commit", committed: true, fault: errors.New("connection reset")},
 		{name: "503 before commit"},
 		{name: "503 after commit", committed: true},
+		{name: "committed before cancellation", committed: true, fault: errors.New("connection reset"), cancel: true},
 		{name: "committed before host loss", committed: true, fault: errors.New("connection reset"), lostHost: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -357,9 +361,31 @@ func TestControlledClaimFailureReleasesAndReplaysOriginal(t *testing.T) {
 			if tc.lostHost {
 				h.binding = host.Evidence{}
 			}
+			if tc.cancel {
+				router, _, err := d.get(localstore.Router, space)
+				if err != nil {
+					t.Fatal(err)
+				}
+				token, err := d.role(t.Context(), object{"role": "router", "space_id": space, "claim_id": router.Claim})
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.post(token, Route("spaces", space, "tasks", task, "cancel"), "cancel-before-replay", object{"reason": "stop"})
+			}
+
 			if err := d.Cycle(t.Context()); err != nil {
 				t.Fatal(err)
 			}
+			if tc.cancel {
+				var serverTask struct{ Task object }
+				err := d.asRole(t.Context(), "user-test", http.MethodGet, Route("spaces", space, "tasks", task), "", nil, &serverTask)
+				if err != nil || serverTask.Task["state"] != "cancelled" ||
+					h.starts != 0 || h.reserved != "" || len(ids) != 2 || ids[0] != ids[1] {
+					t.Fatalf("cancelled claim replay: task=%v requests=%v starts=%d reserved=%s err=%v", serverTask.Task, ids, h.starts, h.reserved, err)
+				}
+				return
+			}
+
 			if tc.lostHost {
 				var serverTask object
 				if err := d.asRole(t.Context(), "user-test", http.MethodGet, Route("spaces", space, "tasks", task), "", nil, &serverTask); err != nil ||
@@ -387,5 +413,35 @@ func TestControlledClaimDoesNotRetryAnUnconfirmedHostStart(t *testing.T) {
 	r, found, err := f.d.get(localstore.Queue, task)
 	if err != nil || !found || r.State != "unknown" || h.starts != 1 {
 		t.Fatalf("unconfirmed start: row=%+v starts=%d err=%v", r, h.starts, err)
+	}
+}
+
+func TestRouterAbsenceUnderDifferentControllerGrant(t *testing.T) {
+	f := newRecoveryFixture(t, host.New(t.Context(), "", "", "app-server", true))
+	d := f.d
+	out, err := d.coop(t.Context(), sessionCommand{Op: "start_cooperative", Session: "cs_grant",
+		CWD: d.Workspace, Name: "Grant test", Goal: "check grant", Request: "create-space", Registration: strings.Repeat("a", 64)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Cycle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	space := out.(membership).Space
+	before, found, err := d.get(localstore.Router, space)
+	if err != nil || !found || before.State != "running" {
+		t.Fatalf("Router before grant change: %+v, %v", before, err)
+	}
+	d.Token = "other-daemon-grant"
+	if err := d.Cycle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	after, found, err := d.get(localstore.Router, space)
+	if err != nil || !found || after.State != before.State || after.Claim != before.Claim {
+		t.Fatalf("Router after grant change: %+v, %v", after, err)
+	}
+	proof, err := d.Host.Inspect(t.Context(), before.Claim)
+	if err != nil || !proof.Verified {
+		t.Fatalf("original Router was retired: %+v, %v", proof, err)
 	}
 }

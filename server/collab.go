@@ -374,6 +374,11 @@ func (c *collabCall) execute() (Object, error) {
 			}
 			return c.publicSpawn(sp), nil
 		}
+		if c.route.path == "claims" {
+			if err := c.checkTaskClaimStart(out); err != nil {
+				return nil, err
+			}
+		}
 		return out, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -1304,6 +1309,22 @@ func (c *collabCall) control() (Object, error) {
 	return nil, notFound
 }
 
+// Claim replay preserves the original binding, but cannot grant a first start
+// after the task has been cancelled.
+func (c *collabCall) checkTaskClaimStart(cl Object) error {
+	if str(cl, "kind") != "task" || str(cl, "state") != "claimed" {
+		return nil
+	}
+	task, err := collabGet(c.tx, tasks, str(cl, "task_id"))
+	if err != nil {
+		return err
+	}
+	if task["cancel_requested"] == true && str(task, "turn_id") == "" {
+		return taskCancelPending
+	}
+	return nil
+}
+
 func (c *collabCall) claim() (Object, error) {
 	b := c.body
 	daemon := str(c.auth, "daemon_id")
@@ -1333,6 +1354,9 @@ func (c *collabCall) claim() (Object, error) {
 	if err == nil {
 		if !c.controlsClaim(prior) {
 			return nil, conflict
+		}
+		if err := c.checkTaskClaimStart(prior); err != nil {
+			return nil, err
 		}
 		return publicClaim(prior), nil
 	}

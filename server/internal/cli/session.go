@@ -264,11 +264,15 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 		op["task_id"], op["request_id"] = b.PendingClaim, b.ClaimRequest
 		var result map[string]any
 		if err = call(op, &result); err != nil {
+			var dial *control.DialError
+			unsent := !pending && errors.As(err, &dial)
 			var fault *control.ResponseError
-			// A transient preflight failure only proves the current attempt
-			// was unsent. Keep an older uncertain claim unless the task is absent.
-			if errors.As(err, &fault) && (fault.ClaimOutcome == "rejected" ||
-				fault.ClaimOutcome == "not_sent" && (!pending || fault.Status == http.StatusNotFound)) {
+			// Preflight failures describe this attempt. Preserve an older
+			// uncertain claim unless the Server confirms the task is absent.
+			if errors.As(err, &fault) {
+				unsent = fault.ClaimOutcome == "not_sent" && (!pending || fault.Status == http.StatusNotFound)
+			}
+			if unsent || fault != nil && fault.ClaimOutcome == "rejected" {
 				b.PendingClaim, b.ClaimRequest = "", ""
 				err = errors.Join(err, save())
 			}

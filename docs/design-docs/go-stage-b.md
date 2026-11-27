@@ -1,12 +1,12 @@
-# Stage B Go 协作候选
+# Go 单二进制运行说明
 
-`connie up` 使用同一二进制启动 Go Server 和 Go Daemon。受管进程各自持有 SQLite 数据库，CLI 持有本机生命周期锁和私有配置。Server 通过 HMAC 挑战证明身份，Daemon 通过私有 Unix Socket 和 bearer 认证提供状态、会话、成员凭据与停机。目录和普通文件分别为 `0700`、`0600`。发布包和旧 F1 执行入口沿用现有实现。
+`connie up` 使用同一二进制启动 Go Server 和 Go Daemon。受管进程各自持有 SQLite 数据库，CLI 持有本机生命周期锁和私有配置。Server 通过 HMAC 挑战证明身份，Daemon 通过私有 Unix Socket 和 bearer 认证提供状态、会话、成员凭据与停机。目录和普通文件分别为 `0700`、`0600`。同一二进制用于本机开发、发行和容器。
 
 ## 本机流程
 
 ```sh
 CGO_ENABLED=0 go build -mod=readonly -trimpath -o /tmp/connie ./server/cmd/connie
-export CONNIE_HOME="$HOME/.connie-stage-b"
+export CONNIE_HOME="$HOME/.connie-test"
 /tmp/connie up --mock --no-open
 /tmp/connie login
 /tmp/connie collab start --session cs_review --cwd "$CONNIE_HOME/data/workspace" --goal "Review the project"
@@ -19,11 +19,11 @@ export CONNIE_HOME="$HOME/.connie-stage-b"
 ## 协作协议
 
 - `GET /v1/collab/daemons/:daemon/work` 沿用 `next_page_cursor`、`checkpoint_after` 和 `scan_complete`。超大条目按详情游标分块读取，必须匹配声明长度和 SHA-256。
-- `POST /v1/collab/spaces/:space/cooperative-registrations` 由认证 Daemon 登记逻辑会话。成员凭据经 `/tokens` 绑定 daemon、空间、成员、session 和 membership epoch，最长有效期 30 分钟。成员可拉取 `GET .../workers/:worker/inbox`，提交 `POST .../workers/:worker/claims` 并用 `POST .../workers/:worker/inbox/:item/ack` 确认回复，CLI 对应命令为 `inbox --session CS_ID --ack ITEM_ID`。认领和报告分别持久保存稳定请求 ID。Daemon 在认领前通过 `cooperative-prepare` 核对成员代次及目录范围。成员和任务各有受限凭据。Server 单端重启后，CLI 收到 401 或服务端明确标记凭据失效的 403 时通过私有 IPC 请求 Daemon 续签，并沿用原请求重试一次。认领请求由 Daemon 执行同样的重试。续签核对原登记与成员代次，直接向当前 Server 签发，无需等到下一次轮询。Go IPC 保留 Server 的错误状态和代码。CLI 清理确认未提交或被拒绝的认领标记，结果未知时沿用原请求。
+- `POST /v1/collab/spaces/:space/cooperative-registrations` 由认证 Daemon 登记逻辑会话。成员凭据经 `/tokens` 绑定 daemon、空间、成员、session 和 membership epoch，最长有效期 30 分钟。成员可拉取 `GET .../workers/:worker/inbox`，提交 `POST .../workers/:worker/claims` 并用 `POST .../workers/:worker/inbox/:item/ack` 确认回复，CLI 对应命令为 `inbox --session CS_ID --ack ITEM_ID`。认领和报告分别持久保存稳定请求 ID。Daemon 在认领前通过 `cooperative-prepare` 核对成员代次及目录范围。成员和任务各有受限凭据。Server 单端重启后，CLI 收到 401 或服务端明确标记凭据失效的 403 时通过私有 IPC 请求 Daemon 续签，并沿用原请求重试一次。认领请求由 Daemon 执行同样的重试。续签核对原登记与成员代次，直接向当前 Server 签发，无需等到下一次轮询。Go IPC 保留 Server 的错误状态和代码。CLI 清理确认未提交或被明确拒绝的认领标记。首次 Unix socket 拨号失败属于确认未提交。无码代理拒绝保留原请求，供后续核对。
 - Cooperative 结果使用 `completion_basis=self_report`。受控结果摘要与匹配的原生停止证据分别记录。无摘要时，由匹配停止事件的 ACK 完成结算，释放本机 Worker。Daemon 恢复时，只有已持久化的匹配终态或当前可核验的原生宿主能推进原 claim。无证据的运行保持 `unknown`。
-- Router 的 finish 成功、完整扫描确认认领已结算或取得匹配停止证据后，释放本机 Router 容量。受控认领遇到暂时失败时释放预留，并用原工作和请求身份继续核对。仅在已持久化的状态证明从未调用宿主启动时，允许在原会话继续启动或提交未启动结算。
+- Router 的 finish 成功、同一 controller grant 的完整扫描确认认领已结算或取得匹配停止证据后，释放本机 Router 容量。受控认领遇到暂时失败时释放预留，并用原工作和请求身份继续核对。Server 在重放时检查当前任务取消标记。已取消的未启动认领按 `not_started` 结算。仅在已持久化的状态证明从未调用宿主启动时，允许在原会话继续启动或提交未启动结算。
 - `artifact add` 拒绝发布默认 Codex 登录文件和 Connie 受管的私有凭据。
-- Go 使用与 Node 同名的本机协作表，并增加状态版本、会话和恢复等表。从旧版本迁移前应停止旧实例。两种运行时分别用独立的状态目录验收。
+- Daemon 保存本机协作表、会话和恢复记录。从旧版本升级前先停止旧实例，保留原状态目录。
 
 ## 验证边界
 

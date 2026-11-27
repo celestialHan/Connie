@@ -230,7 +230,7 @@ func (d *Daemon) cooperativeControl(ctx context.Context, command sessionCommand)
 		switch {
 		case errors.As(err, &unsent):
 			response["claim_outcome"] = "not_sent"
-		case fault != nil && (status == 400 || status == 401 || status == 403 || status == 404 || status == 409 || status == 410):
+		case fault != nil && fault.Code != "" && (status == 400 || status == 401 || status == 403 || status == 404 || status == 409 || status == 410):
 			response["claim_outcome"] = "rejected"
 		default:
 			response["claim_outcome"] = "unknown"

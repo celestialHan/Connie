@@ -36,6 +36,12 @@ func (e *ResponseError) Error() string {
 	return fmt.Sprintf("control request rejected: HTTP %d (%s)", e.Status, e.Code)
 }
 
+// DialError proves the one-shot local transport never established a connection.
+type DialError struct{ cause error }
+
+func (e *DialError) Error() string { return e.cause.Error() }
+func (e *DialError) Unwrap() error { return e.cause }
+
 type Handler func(context.Context, json.RawMessage) (any, int)
 
 func Listen(path, token string, handle Handler) (*http.Server, net.Listener, error) {
@@ -111,9 +117,13 @@ func Call(ctx context.Context, path, token string, operation any, out any) error
 	}
 	tr := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		if err := CheckSocket(path); err != nil {
-			return nil, err
+			return nil, &DialError{err}
 		}
-		return (&net.Dialer{}).DialContext(ctx, "unix", path)
+		conn, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
+		if err != nil {
+			return nil, &DialError{err}
+		}
+		return conn, nil
 	}}
 	defer tr.CloseIdleConnections()
 	client := http.Client{Transport: tr, Timeout: 18 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
