@@ -18,9 +18,12 @@ import (
 	"connie/server/internal/privatefs"
 )
 
+var logHash = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+
 var logTime = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$`)
 
 var logValues = map[string][]string{
+	"level":     strings.Fields("DEBUG INFO WARN ERROR debug info warn error"),
 	"event":     strings.Fields("http.listening process.failed http.runtime_error daemon.ready daemon.failed daemon.stopped"),
 	"operation": strings.Fields("poll recover report release claim consume start attach router worker"),
 	"stage":     strings.Fields("execute backoff grant"),
@@ -50,6 +53,16 @@ func safeLog(component string, line []byte) LogEntry {
 	if !bytes.Equal(raw["elapsed_ms"], []byte("null")) && json.Unmarshal(raw["elapsed_ms"], &elapsed) == nil &&
 		elapsed >= -(1<<53-1) && elapsed <= 1<<53-1 {
 		out["elapsed_ms"] = elapsed
+	}
+	for _, key := range []string{"task_id_hash", "message_id_hash"} {
+		var value string
+		if json.Unmarshal(raw[key], &value) == nil && logHash.MatchString(value) {
+			out[key] = value
+		}
+	}
+	var seq int64
+	if json.Unmarshal(raw["event_seq"], &seq) == nil && seq > 0 && seq <= 1<<53-1 {
+		out["event_seq"] = seq
 	}
 	return out
 }

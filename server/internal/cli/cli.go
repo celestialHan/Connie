@@ -99,15 +99,28 @@ func Run(args []string) int {
 	if err != nil {
 		return failure(command, rest, "node_unavailable", 3)
 	}
-	env := slices.DeleteFunc(os.Environ(), func(item string) bool {
-		name, _, _ := strings.Cut(item, "=")
-		return name == "NODE_OPTIONS" || name == "NODE_PATH"
-	})
+	env := transitionEnvironment(os.Environ(), command, forward)
 	argv := append([]string{node, "--disable-warning=ExperimentalWarning", entry, binary, command}, forward...)
 	if err := syscall.Exec(node, argv, env); err != nil {
 		return failure(command, rest, "node_unavailable", 3)
 	}
 	return 0
+}
+
+func transitionEnvironment(env []string, command string, args []string) []string {
+	startsDaemon := command == "up"
+	if command == "daemon" {
+		first := slices.IndexFunc(args, func(arg string) bool { return arg != "--json" })
+		if first >= 0 {
+			arg := args[first]
+			startsDaemon = arg == "start" || arg != "--" && strings.HasPrefix(arg, "--")
+		}
+	}
+	return slices.DeleteFunc(env, func(item string) bool {
+		name, _, _ := strings.Cut(item, "=")
+		return name == "NODE_OPTIONS" || name == "NODE_PATH" ||
+			(name == "CONNIE_SESSION_PROVIDER" && !startsDaemon)
+	})
 }
 
 func failure(command string, args []string, reason string, code int) int {

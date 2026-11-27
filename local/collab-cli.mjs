@@ -282,7 +282,7 @@ class CLI {
   }
 
   async workerCommand() {
-    if (!this.options.session && this.env.CONNIE_SESSION_PROVIDER) {
+    if (!this.options.transitionBinary && !this.options.session && this.env.CONNIE_SESSION_PROVIDER) {
       const provider = await this.hostModule(this.env.CONNIE_SESSION_PROVIDER);
       this.session = provider.session;
     }
@@ -361,6 +361,7 @@ class CLI {
 
 export async function run(argv, options = {}) {
   let cli;
+  const runtime = options.transitionBinary ? { runtime: 'node-transition' } : {};
   try {
     const command = parse(argv, Boolean(options.transitionBinary));
     cli = new CLI({ ...options, json: argv.includes('--json') }, command);
@@ -372,7 +373,7 @@ export async function run(argv, options = {}) {
     const status = error?.status ?? (error instanceof SyntaxError || error instanceof TypeError ? 400 : 503);
     const names = { 400: 'invalid_request', 401: 'unauthorized', 403: 'unauthorized', 404: 'not_found',
       409: 'not_ready', 410: 'expired', 503: 'unavailable' };
-    const result = { ...cli?.meta, error: names[status] ?? 'operation_failed', status, stage: cli?.stage ?? 'arguments' };
+    const result = { ...cli?.meta, ...runtime, error: names[status] ?? 'operation_failed', status, stage: cli?.stage ?? 'arguments' };
     if (cli) cli.emit(result);
     else (options.print ?? console.log)(JSON.stringify(result));
     return 1;

@@ -133,7 +133,6 @@ class Instance {
     this.home = resolve(env.CONNIE_HOME ?? join(env.HOME ?? homedir(), '.connie'));
     this.binary = transitionBinary ?? join(root, 'bin', 'connie-server');
     this.transition = Boolean(transitionBinary);
-    if (this.transition) result.runtime = 'node-transition';
     this.result = result;
     for (const name of ['config', 'data', 'logs', 'run', 'router-home']) this[name] = join(this.home, name);
     this.manifestFile = join(this.run, 'instance.json');
@@ -466,7 +465,9 @@ class Instance {
       closeSync(privateFile(path, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND, true));
       child = spawn(server ? this.binary : process.execPath, args, {
         detached: true, env: { ...this.childEnv,
-          ...(key ? { CONNIE_MANAGED_INSTANCE: key, CONNIE_MANAGED_LOG: path, CONNIE_HOST_MODE: this.mode } : {}) },
+          ...(key ? { CONNIE_MANAGED_INSTANCE: key, CONNIE_MANAGED_LOG: path, CONNIE_HOST_MODE: this.mode } : {}),
+          ...(!server && this.transition && this.env.CONNIE_SESSION_PROVIDER ?
+            { CONNIE_SESSION_PROVIDER: this.env.CONNIE_SESSION_PROVIDER } : {}) },
         stdio: ['pipe', 'ignore', 'ignore'],
       });
       child.stdin.on('error', () => {});
@@ -522,8 +523,7 @@ class Instance {
       await this.terminate('server');
       if (this.manifest) delete this.manifest.server;
     }
-    if (this.manifest?.server || this.manifest?.daemon) writeJSON(this.manifestFile, this.manifest);
-    else rmSync(this.manifestFile, { force: true });
+    saveManifest(this);
     this.result.state = 'stopped';
   }
 }
@@ -533,7 +533,12 @@ function execFileSyncSafe(file, args, env) {
   catch { return false; }
 }
 
-async function runUp(instance, values, result, signal, foreground) {
+function saveManifest({ manifest, manifestFile }) {
+  if (manifest?.server || manifest?.daemon) writeJSON(manifestFile, manifest);
+  else rmSync(manifestFile, { force: true });
+}
+
+export async function runUp(instance, values, result, signal, foreground) {
   let release = await instance.lock();
   try {
     instance.load();
@@ -601,8 +606,7 @@ async function runUp(instance, values, result, signal, foreground) {
         delete instance.manifest[name];
       }
       if (started.includes('daemon')) instance.clearChannel();
-      if (instance.manifest.server) writeJSON(instance.manifestFile, instance.manifest);
-      else rmSync(instance.manifestFile, { force: true });
+      saveManifest(instance);
       throw error;
     }
   } finally {
@@ -730,12 +734,19 @@ export async function manage(command, args, env, options = {}) {
   const result = { schema_version: 1, command, state: 'error', checks: [], warnings: [], errors: [] };
   const json = args.some(arg => arg === '--json' || arg.startsWith('--json='));
   const output = options.stdout ?? process.stdout;
-  const emit = item => output.write((json ? JSON.stringify(item) :
-    [item.command + ' ' + (item.state ?? item.event), item.url, item.component, item.host_mode && 'host_mode ' + item.host_mode,
-      item.host && JSON.stringify(item.host), item.codex && JSON.stringify(item.codex), item.worker_codex && JSON.stringify(item.worker_codex),
+  const emit = value => {
+    const item = options.transitionBinary ? { ...value, runtime: 'node-transition' } : value;
+    const text = () => [
+      item.command + ' ' + (item.state ?? item.event), item.runtime && 'runtime=' + item.runtime,
+      item.url, item.component, item.host_mode && 'host_mode ' + item.host_mode,
+      item.host && JSON.stringify(item.host), item.codex && JSON.stringify(item.codex),
+      item.worker_codex && JSON.stringify(item.worker_codex),
       ...(item.entries ?? []).map(entry => JSON.stringify(entry)),
       ...(item.checks ?? []).map(check => check.name + ' ' + check.state + (check.pid ? ' pid ' + check.pid : '')),
-      ...(item.warnings ?? []), ...(item.errors ?? [])].filter(Boolean).join('\n')) + '\n');
+      ...(item.warnings ?? []), ...(item.errors ?? []),
+    ].filter(Boolean).join('\n');
+    return output.write((json ? JSON.stringify(item) : text()) + '\n');
+  };
   let code = 0;
   let stream = false;
   let reported = false;

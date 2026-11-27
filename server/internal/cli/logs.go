@@ -69,8 +69,7 @@ func logs(args []string) int {
 			entry["command"] = "logs"
 			return encode(entry)
 		}
-		_, err := fmt.Fprintln(os.Stdout, "logs", entry["event"], entry["component"])
-		return err
+		return encode(entry)
 	})
 	if err != nil {
 		return failure("logs", args, "logs_unavailable", 3)

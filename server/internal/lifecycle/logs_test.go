@@ -50,3 +50,19 @@ func TestReadLogsUsesPrivateFilesAndRedacts(t *testing.T) {
 		t.Fatal("read a symlinked log")
 	}
 }
+
+func TestSafeLogPreservesHashedCorrelationFields(t *testing.T) {
+	task := "sha256:" + strings.Repeat("a", 64)
+	message := "sha256:" + strings.Repeat("b", 64)
+	entry := safeLog("server", []byte(`{"task_id_hash":"`+task+`","message_id_hash":"`+message+`","event_seq":7,"task_id":"private"}`))
+	if entry["task_id_hash"] != task || entry["message_id_hash"] != message || entry["event_seq"] != int64(7) {
+		t.Fatalf("missing correlation fields: %v", entry)
+	}
+	if _, ok := entry["task_id"]; ok {
+		t.Fatal("retained raw task ID")
+	}
+	entry = safeLog("server", []byte(`{"task_id_hash":"private","message_id_hash":"sha256:short","event_seq":"7"}`))
+	if len(entry) != 2 {
+		t.Fatalf("retained malformed correlation fields: %v", entry)
+	}
+}

@@ -30,3 +30,5 @@ Server 和 Daemon 使用独立数据库与日志。管理层在临时库验证�
 在独立的 `CONNIE_HOME` 测试其他本机命令时，传入 `--daemon-runtime=node --legacy-root /absolute/trusted/package`。该目录须包含同一候选源码中的 `local/`、`skills/` 和已安装的锁定 Node 依赖。过渡管理结果标记 `runtime=node-transition`。受管 Server 由当前 Go 二进制的 `server` 子命令启动，沿用已有的状态文件及 Daemon IPC。SQLite 健康检查通过 Go 驱动执行。Linux 候选的信号回退核对 PID、启动身份、命令摘要和代次。Darwin 候选只通过已鉴权通道停机。
 
 此入口仍处于开发验证。管理与受控协作依赖 Node 过渡路径，cooperative 协议尚待实施。现有发行入口继续使用原有启动方式。
+
+同配置通过 `stop --component server` 停止 Server 后，`up` 会复用通过 IPC 就绪检查的 Daemon。若替换 Server 启动或就绪检查失败，私有实例清单保留 Daemon 的 PID、启动身份和代次，供后续重试或停机使用。

@@ -80,6 +80,8 @@
 
 [管理命令测试](../../../local/manage.test.mjs)覆盖 JSON 结构、参数退出码、陈旧 PID、安全日志及 Skill。完整制品验收由[隔离安装套件](../../../tests/integration/cold-start.test.mjs)覆盖。Server 的挑战签名、日志轮转和跨两次重开的任务与审批独立在 Go 层检查。
 
+Stage A 回归覆盖 Server 启动和就绪失败后保留 Daemon 清单、过渡短命令剥离 provider、过渡输出标识，以及 Go 日志跟随与快照的诊断字段和哈希关联字段。离线管理测试使用进程与端口替身，完整回环使用候选二进制。
+
 ## 协作阶段 2A
 
 - Go `TestCollabCompletionChannels` 覆盖两种完成顺序、HTTP 并发、原样重放和终态分歧。Node Outbox 用例覆盖同空间和其他空间继续提交及暂时错误独立退避。
