@@ -213,6 +213,8 @@ export function approvalPhase(spawn) {
 
 export function approvalMachine(api, id = () => globalThis.crypto.randomUUID()) {
   const records = new Map();
+  const checks = new Map();
+  let sequence = 0;
   const key = spawn => JSON.stringify([spawn.space_id, spawn.spawn_id]);
   const read = spawn => records.get(key(spawn));
   async function submit(spawn, decision) {
@@ -234,20 +236,32 @@ export function approvalMachine(api, id = () => globalThis.crypto.randomUUID()) 
   async function verify(spawn, signal) {
     const prior = read(spawn);
     if (prior?.state === 'submitting') return prior;
-    const result = await api.spawn(spawn.space_id, spawn.spawn_id, signal);
-    if (read(spawn) !== prior || signal?.aborted) return read(spawn);
-    if (result.state === 'ready') {
+    const spawnKey = key(spawn);
+    const check = { sequence: ++sequence, signal };
+    checks.set(spawnKey, check);
+    try {
+      const result = await api.spawn(spawn.space_id, spawn.spawn_id, signal);
+      if (checks.get(spawnKey)?.sequence !== check.sequence || read(spawn) !== prior || signal?.aborted) return read(spawn);
       const value = result.value;
-      const state = value.state === 'pending' && prior ? prior.state : 'ready';
-      const next = { body: prior?.body, spawn: value, state };
-      records.set(key(spawn), next);
+      const next = result.state === 'ready'
+        ? { body: prior?.body, spawn: value, state: value.state === 'pending' && prior ? prior.state : 'ready' }
+        : { ...prior, spawn: prior?.spawn ?? spawn, state: prior?.state ?? result.state, check: result.state };
+      records.set(spawnKey, next);
       return next;
+    } finally {
+      if (checks.get(spawnKey) === check) checks.delete(spawnKey);
     }
-    const next = { ...prior, spawn: prior?.spawn ?? spawn, state: prior?.state ?? result.state, check: result.state };
-    records.set(key(spawn), next);
-    return next;
   }
-  return { read, submit, verify, forSpace: id => [...records.values()].filter(r => r.spawn.space_id === id) };
+  const needsCheck = spawn => {
+    const active = checks.get(key(spawn));
+    if (active && !active.signal?.aborted) return false;
+    const record = read(spawn);
+    if (record?.state === 'submitting') return false;
+    const known = record?.spawn;
+    return !known || !(['rejected', 'denied', 'expired'].includes(known.state) ||
+      (known.state === 'approved' && (known.ticket_state === 'expired' || ['started', 'failed'].includes(known.launch_state))));
+  };
+  return { read, submit, verify, needsCheck, forSpace: id => [...records.values()].filter(r => r.spawn.space_id === id) };
 }
 
 const iconPaths = {
@@ -268,6 +282,7 @@ const stateLabels = {
   accepted: '已受理', succeeded: '已完成', failed: '失败', cancelled: '已取消',
   attached: '已挂载', detaching: '正在解除挂载', detached: '已解除挂载',
   online: '在线', offline: '离线', unknown: '未知', pending: '待审批', approved: '已批准', rejected: '已拒绝', expired: '已过期',
+  denied: '已拒绝',
 };
 const eventNames = {
   delivery_receipt: '宿主投递回执', result_available: '任务结果已就绪', message: '用户消息', reply: '用户回复', question: 'Worker 提问', decision: 'Router 待确认项', task: '任务派发',
@@ -334,8 +349,9 @@ function startWorkbench() {
     }).catch(() => {});
   $('projects').append(icon('chevron'));
   for (const name of ['menu', 'help', 'close']) $(name).append(icon(name, 20));
-  const reads = requestGate();
+  const reads = requestGate(), approvalReads = requestGate();
   const api = createAPI(), approvals = approvalMachine(api);
+  let approvalScope;
   let projects, route, view, opener, timer, composing, paused;
   let renderedView, renderedLayer, staleView;
   const drafts = new Map(), positions = new Map(), expanded = new Map(), deliveries = new Map();
@@ -379,7 +395,7 @@ function startWorkbench() {
     const active = content.contains(document.activeElement) ? document.activeElement : null;
     if (mode === 'projects') {
       content.replaceChildren(make('h3', {}, '当前源站'), text(serverId, 'mono muted'),
-        projectList().map(project => routeLink(project.goal, { serverId, projectId: project.project_id },
+        ...projectList().map(project => routeLink(project.goal, { serverId, projectId: project.project_id },
           { class: 'action list-link', 'aria-current': project.project_id === route?.projectId ? 'page' : undefined })),
         ...(projectList().length ? [] : [failure(projects, '此用户暂无项目。')]));
     } else if (mode === 'nav') {
@@ -418,6 +434,7 @@ function startWorkbench() {
   async function navigate({ poll = false, focus = false } = {}) {
     if (paused || document.hidden) return;
     clearTimeout(timer);
+    if (!poll) stopApprovalReads();
     const request = reads.begin();
     try {
       await syncView(request, poll, focus);
@@ -439,6 +456,7 @@ function startWorkbench() {
     const sameView = next.state === 'ready' && route?.state === 'ready' && viewKey(next) === viewKey(route);
     route = next;
     if (!sameView) {
+      stopApprovalReads();
       view = undefined;
       staleView = false;
       composing = undefined;
@@ -457,6 +475,8 @@ function startWorkbench() {
       previousView[key]?.state === 'ready') : [];
     for (const key of failed) view[key] = previousView[key];
     staleView = failed.length > 0;
+    render();
+    if (!sameView && !poll) globalThis.scrollTo(0, positions.get(viewKey(scope)) ?? 0);
     if (scope.tab === 'router' && scope.view !== 'tasks' && loaded.overview.state !== 'forbidden') {
       const historical = list('log').filter(entry => entry.kind === 'spawn' && validID(entry.data.spawn_id));
       const pending = new Set(list('approvals').map(spawn => spawn.spawn_id));
@@ -465,12 +485,17 @@ function startWorkbench() {
         ...(sameView ? previousView?.approvals?.value ?? [] : []).map(spawn => [spawn.spawn_id, spawn]),
         ...approvals.forSpace(scope.projectId).map(({ spawn }) => [spawn.spawn_id, spawn]),
       ]);
-      await Promise.all([...known.values()].filter(spawn => !pending.has(spawn.spawn_id))
-        .map(spawn => approvals.verify(spawn, request.signal)));
-      if (!request.current()) return;
+      const check = approvalScope ??= approvalReads.begin();
+      for (const spawn of known.values()) {
+        if (pending.has(spawn.spawn_id) || !approvals.needsCheck(spawn)) continue;
+        const prior = approvals.read(spawn);
+        void approvals.verify(spawn, check.signal).then(outcome => {
+          if (check.current() && outcome !== prior) render();
+        });
+      }
+    } else {
+      stopApprovalReads();
     }
-    render();
-    if (!sameView && !poll) globalThis.scrollTo(0, positions.get(viewKey(scope)) ?? 0);
   }
 
   function details(title, key, ...children) {
@@ -790,9 +815,15 @@ function startWorkbench() {
     if (globalThis.scrollX !== x || globalThis.scrollY !== y) globalThis.scrollTo(x, y);
   }
 
+  function stopApprovalReads() {
+    approvalReads.cancel();
+    approvalScope = undefined;
+  }
+
   function stopPolling() {
     clearTimeout(timer);
     reads.cancel();
+    stopApprovalReads();
   }
 
   globalThis.addEventListener('hashchange', () => void navigate({ focus: true }));

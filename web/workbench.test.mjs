@@ -190,6 +190,56 @@ test('approval timeout preserves unknown and retries only the same request ID an
   assert.equal(ids, 1);
 });
 
+test('the latest approval check wins regardless of response order', async () => {
+  const spawn = { spawn_id: 'spawn-a', space_id: 'space-a', state: 'approved', launch_state: 'claimed' };
+  const started = { ...spawn, launch_state: 'started' };
+  const requests = [];
+  const machine = approvalMachine(createAPI(() => new Promise(resolve => requests.push(resolve))));
+  const background = machine.verify(spawn);
+  const manual = machine.verify(spawn);
+  requests[0](response(null, 503));
+  await background;
+  assert.equal(machine.read(spawn), undefined);
+  requests[1](response(started));
+  await manual;
+  assert.deepEqual(machine.read(spawn).spawn, started);
+
+  for (const late of [response(spawn), response(null, 503)]) {
+    const older = machine.verify(spawn);
+    const latest = machine.verify(spawn);
+    requests.at(-1)(response(started));
+    const confirmed = await latest;
+    requests.at(-2)(late);
+    await older;
+    assert.equal(machine.read(spawn), confirmed);
+  }
+});
+
+test('an approval check cannot overwrite an in-flight or completed decision', async () => {
+  const spawn = { spawn_id: 'spawn-a', space_id: 'space-a', state: 'pending', binding_hash: 'binding-a' };
+  for (const checkFirst of [true, false]) {
+    let finishCheck, finishDecision;
+    const machine = approvalMachine({
+      spawn: () => new Promise(resolve => { finishCheck = resolve; }),
+      decision: () => new Promise(resolve => { finishDecision = resolve; }),
+    }, () => 'request-a');
+    const check = machine.verify(spawn);
+    const decision = machine.submit(spawn, 'reject');
+    assert.equal((await machine.verify(spawn)).state, 'submitting');
+    const respondToCheck = () => finishCheck({ state: 'ready', value: spawn });
+    if (checkFirst) {
+      respondToCheck();
+      assert.equal((await check).state, 'submitting');
+    }
+    finishDecision({ state: 'ready', value: { ...spawn, state: 'rejected' } });
+    const decided = await decision;
+    if (!checkFirst) respondToCheck();
+    await check;
+    assert.equal(machine.read(spawn), decided);
+    assert.equal(decided.spawn.state, 'rejected');
+  }
+});
+
 test('credentials and approval tickets stay out of state, URLs and error messages', async () => {
   const token = 'synthetic-browser-key';
   let url;
@@ -295,10 +345,13 @@ test('members, tasks, events and approvals render names as text beside intact ba
       this.attributes[key] = value;
       if (key === 'data-focus') this.dataset.focus = value;
     }
-    append(...children) { this.children.push(...children); }
+    append(...children) {
+      this.children.push(...children.map(child => child instanceof Element ? child : String(child)));
+    }
     replaceChildren(...children) {
       if (this !== document.activeElement && this.contains(document.activeElement)) document.activeElement = null;
-      this.children = children;
+      this.children = [];
+      this.append(...children);
       if (this.tag === 'main') scrollX = scrollY = 0;
     }
     addEventListener(event, listener) { this.listeners[event] = listener; }
@@ -482,6 +535,67 @@ test('members, tasks, events and approvals render names as text beside intact ba
       assert.equal(control('approve'), undefined);
     });
 
+    await t.test('historical approvals stop polling after confirmation and slow checks leave the stream responsive', async () => {
+      const log = paths['/spaces/space-a/log?after=0'].items;
+      const outcomes = {
+        'spawn-a': { state: 'approved', launch_state: 'started' },
+        'spawn-failed': { state: 'approved', launch_state: 'failed' },
+        'spawn-rejected': { state: 'rejected' },
+        'spawn-denied': { state: 'denied' },
+        'spawn-expired': { state: 'expired' },
+        'spawn-ticket': { state: 'approved', launch_state: 'not_started', ticket_state: 'expired' },
+        'spawn-slow': { state: 'approved', launch_state: 'claimed' },
+      };
+      const spawnPath = id => '/spaces/space-a/spawns/' + id;
+      const count = id => requests.filter(request => request.path === spawnPath(id)).length;
+      for (const [id, outcome] of Object.entries(outcomes)) {
+        log.push({ cursor: log.length + 1, kind: 'spawn', data: { spawn_id: id } });
+        paths[spawnPath(id)] = { ...outcome, spawn_id: id, space_id: space.space_id };
+      }
+      paths['/approvals'].items = [];
+      await poll();
+      for (const id of Object.keys(outcomes)) assert.equal(count(id), 1, id);
+
+      let finishSlow;
+      intercept = path => path === spawnPath('spawn-slow') && new Promise(resolve => { finishSlow = resolve; });
+      log.push({ cursor: log.length + 1, kind: 'message', data: { text: '审批回查期间的新消息' } });
+      await poll();
+      assert.equal(typeof finishSlow, 'function');
+      assert.match(get('main').textContent, /审批回查期间的新消息/);
+      assert.match(get('main').textContent, /已认领，等待启动证据/);
+      await poll();
+      assert.equal(count('spawn-slow'), 2);
+      for (const id of Object.keys(outcomes).filter(id => id !== 'spawn-slow')) assert.equal(count(id), 1, id);
+      finishSlow(response({ ...paths[spawnPath('spawn-slow')], launch_state: 'started', reason: '回查完成' }));
+      await settle();
+      assert.match(get('main').textContent, /回查完成/);
+      await poll();
+      assert.equal(count('spawn-slow'), 2);
+      intercept = undefined;
+
+      const verify = [...get('main').walk()].find(element => element.dataset.focus === 'approval:spawn-a:verify');
+      await verify.listeners.click();
+      assert.equal(count('spawn-a'), 2);
+
+      const lateID = 'spawn-late';
+      log.push({ cursor: log.length + 1, kind: 'spawn', data: { spawn_id: lateID } });
+      let finishLate;
+      intercept = path => path === spawnPath(lateID) && new Promise(resolve => { finishLate = resolve; });
+      await poll();
+      const lateRequest = requests.findLast(request => request.path === spawnPath(lateID));
+      assert.equal(lateRequest.signal.aborted, false);
+      await show({ tab: 'members' });
+      assert.equal(lateRequest.signal.aborted, true);
+      finishLate(response({ spawn_id: lateID, space_id: space.space_id, state: 'approved', launch_state: 'started',
+        reason: '切换视图后晚到的审批' }));
+      await settle();
+      intercept = undefined;
+      paths[spawnPath(lateID)] = { spawn_id: lateID, space_id: space.space_id, state: 'expired' };
+      await show({ tab: 'router' });
+      assert.equal(count(lateID), 2);
+      assert.doesNotMatch(get('main').textContent, /切换视图后晚到的审批/);
+    });
+
     await t.test('polling synchronizes every view without interrupting editing or reading', async () => {
       await show({ tab: 'router' });
       const editor = () => [...get('main').walk()].find(element => element.tag === 'textarea');
@@ -570,9 +684,20 @@ test('members, tasks, events and approvals render names as text beside intact ba
       windowEvents.pageshow({ persisted: true });
       await settle();
       assert.ok(pendingPoll);
+    });
 
+    await t.test('the project switch opens a dialog with a link to each project', async () => {
+      paths['/spaces'].items.push({ space_id: 'space-b', project_id: 'space-b', goal: '另一个项目' });
+      await poll();
       get('projects').listeners.click();
-      noRefresh(get('layer-content'));
+      const content = get('layer-content');
+      assert.equal(get('layer').open, true);
+      noRefresh(content);
+      const links = [...content.walk()].filter(element => element.tag === 'a');
+      assert.deepEqual(links.map(link => [link.textContent, link.attributes.href]), [
+        ['project', routeHash(base)],
+        ['另一个项目', routeHash({ ...base, projectId: 'space-b' })],
+      ]);
     });
 
     delete worker.session_name;
