@@ -261,7 +261,7 @@ const iconPaths = {
   library: 'M4 4h5v16H4zm5 0h5v16H9zm5 2 4-1 3 14-4 1z',
   unknown: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM10 8.5a2 2 0 1 1 3 2c-.7.5-1 1-1 2M12 16h.01',
   offline: 'M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z',
-  refresh: 'M20 11a8 8 0 1 0-2 6m2-12v6h-6',
+  verify: 'M20 11a8 8 0 1 0-2 6m2-12v6h-6',
 };
 const stateLabels = {
   awaiting_attach: '等待挂载', ready: '就绪', running: '运行中', waiting_user: '等待用户', finished: '已结束',
@@ -278,7 +278,7 @@ const eventNames = {
 const notices = {
   loading: '正在读取…',
   forbidden: '工作台访问被拒绝。请确认 Server 监听本机回环地址，并使用该地址打开工作台。',
-  unconnected: '此服务尚未接通。', missing: '该条目不可用。', failed: '读取失败。请检查网络或 Server 后重试。',
+  unconnected: '此服务尚未接通。', missing: '该条目不可用。', failed: '读取失败。请检查网络或 Server，工作台会自动重试。',
   empty: '暂无记录。', conflict: '发生冲突，请核对服务端现态。', expired: '服务端确认请求已过期。',
   unknown: '提交结果未知。请核对最新记录，或重试相同提交。',
 };
@@ -319,10 +319,10 @@ function startWorkbench() {
     caption ?? stateLabels[state] ?? '未知');
   const date = value => Number.isFinite(value) ? new Date(value).toLocaleString('zh-CN') : '未知';
   const routeLink = (label, destination, attrs = {}) => make('a', { href: routeHash(destination), ...attrs,
+    'data-focus': attrs['data-focus'] ?? 'link:' + routeHash(destination),
     on: { click: () => { if ($('layer').open) $('layer').close(); } } }, label);
   const back = destination => routeLink([icon('arrow'), destination.item ? '返回原任务' :
     destination.tab === 'router' && !destination.view ? '返回会话流' : '返回列表'], destination, { class: 'action' });
-  const refresh = () => button([icon('refresh'), '刷新'], () => void navigate({ refreshProjects: true }), { class: 'quiet' });
   const main = $('main'), layer = $('layer');
   const serverId = location.origin;
   $('server-name').textContent = location.host;
@@ -336,7 +336,8 @@ function startWorkbench() {
   for (const name of ['menu', 'help', 'close']) $(name).append(icon(name, 20));
   const reads = requestGate();
   const api = createAPI(), approvals = approvalMachine(api);
-  let projects, route, view, opener;
+  let projects, route, view, opener, timer, composing, paused;
+  let renderedView, renderedLayer, staleView;
   const drafts = new Map(), positions = new Map(), expanded = new Map(), deliveries = new Map();
 
   const viewKey = current => routeHash(current);
@@ -371,12 +372,16 @@ function startWorkbench() {
 
   function fillLayer(mode) {
     const content = $('layer-content');
+    const snapshot = JSON.stringify([mode, route, mode !== 'nav' && projects]);
+    if (layer.open && renderedLayer === snapshot) return;
+    renderedLayer = snapshot;
+    const scroll = [layer.scrollLeft, layer.scrollTop];
+    const active = content.contains(document.activeElement) ? document.activeElement : null;
     if (mode === 'projects') {
       content.replaceChildren(make('h3', {}, '当前源站'), text(serverId, 'mono muted'),
         projectList().map(project => routeLink(project.goal, { serverId, projectId: project.project_id },
           { class: 'action list-link', 'aria-current': project.project_id === route?.projectId ? 'page' : undefined })),
-        ...(projectList().length ? [] : [failure(projects, '此用户暂无项目。')]),
-        refresh());
+        ...(projectList().length ? [] : [failure(projects, '此用户暂无项目。')]));
     } else if (mode === 'nav') {
       content.replaceChildren(make('nav', { 'aria-label': '工作台视图' }, navLinks()),
         ...(route?.state === 'ready' ? [] : [text('请选择可访问的项目。')]));
@@ -384,8 +389,10 @@ function startWorkbench() {
       content.replaceChildren(
         facts([['当前源站', serverId, true], ['项目读取', projects?.state === 'ready' ? '已连接' : notices[projects?.state ?? 'loading']]]),
         text('批准后可回查启动状态。消息和回复保存到会话流。资料库显示元数据，下载尚未接通。'),
-        text('观察页使用独立认证。'), make('a', { class: 'action', href: '/observe/' }, '打开观察页'));
+        text('观察页使用独立认证。'), make('a', { class: 'action', href: '/observe/', 'data-focus': 'observe' }, '打开观察页'));
     }
+    restoreFocus(content, active);
+    [layer.scrollLeft, layer.scrollTop] = scroll;
   }
 
   layer.addEventListener('close', () => {
@@ -402,42 +409,68 @@ function startWorkbench() {
     if (event.matches && layer.open && layer.dataset.mode === 'nav') layer.close();
   });
 
-  async function navigate({ refreshProjects = false, focus = false } = {}) {
+  const pollDelay = 2000;
+  function schedulePoll() {
+    if (paused || document.hidden) return;
+    timer = setTimeout(() => void navigate({ poll: true }), pollDelay);
+  }
+
+  async function navigate({ poll = false, focus = false } = {}) {
+    if (paused || document.hidden) return;
+    clearTimeout(timer);
     const request = reads.begin();
-    if (route?.state === 'ready' && view) positions.set(viewKey(route), globalThis.scrollY);
-    if (refreshProjects || !projects) {
+    try {
+      await syncView(request, poll, focus);
+    } finally {
+      if (request.current()) schedulePoll();
+    }
+  }
+
+  async function syncView(request, poll, focus) {
+    if (!poll && route?.state === 'ready' && view) positions.set(viewKey(route), globalThis.scrollY);
+    if (poll || !projects) {
       if (!projects) render();
       const found = await api.spaces(request.signal);
       if (!request.current()) return;
-      projects = found;
-      if (layer.open && layer.dataset.mode === 'projects') fillLayer('projects');
+      if (found.state !== 'failed' || projects?.state !== 'ready') projects = found;
     }
     const next = projects.state === 'ready' ? parseRoute(location.hash, serverId, projects.value) : { state: projects.state };
     if (next.state === 'ready' && (!location.hash || next.canonical)) history.replaceState(null, '', routeHash(next));
     const sameView = next.state === 'ready' && route?.state === 'ready' && viewKey(next) === viewKey(route);
     route = next;
-    if (!sameView) view = undefined;
-    render();
-    if (focus) main.focus({ preventScroll: true });
+    if (!sameView) {
+      view = undefined;
+      staleView = false;
+      composing = undefined;
+      render();
+    }
+    if (layer.open) fillLayer(layer.dataset.mode);
+    if (focus && !layer.open) main.focus({ preventScroll: true });
     if (route.state !== 'ready') return;
     const scope = route;
     const loaded = await loadView(api, scope, request.signal);
     if (!request.current()) return;
+    const previousView = view;
     view = loaded;
-    render();
-    globalThis.scrollTo(0, positions.get(viewKey(scope)) ?? 0);
-    const ids = new Set([
-      ...list('approvals').map(s => s.spawn_id), ...approvals.forSpace(scope.projectId).map(r => r.spawn.spawn_id),
-    ]);
-    if (scope.tab === 'router' && scope.view !== 'tasks') {
-      const historical = list('log').filter(entry => entry.kind === 'spawn' && validID(entry.data.spawn_id) && !ids.has(entry.data.spawn_id));
+    // Keep the current view usable during a transient read failure.
+    const failed = sameView && previousView ? Object.keys(loaded).filter(key => loaded[key].state === 'failed' &&
+      previousView[key]?.state === 'ready') : [];
+    for (const key of failed) view[key] = previousView[key];
+    staleView = failed.length > 0;
+    if (scope.tab === 'router' && scope.view !== 'tasks' && loaded.overview.state !== 'forbidden') {
+      const historical = list('log').filter(entry => entry.kind === 'spawn' && validID(entry.data.spawn_id));
       const pending = new Set(list('approvals').map(spawn => spawn.spawn_id));
-      const verify = [...historical.map(entry => ({ spawn_id: entry.data.spawn_id, space_id: scope.projectId })),
-        ...approvals.forSpace(scope.projectId).filter(r => !pending.has(r.spawn.spawn_id)).map(r => r.spawn)];
-      await Promise.all(verify.map(spawn => approvals.verify(spawn, request.signal)));
+      const known = new Map([
+        ...historical.map(entry => [entry.data.spawn_id, { spawn_id: entry.data.spawn_id, space_id: scope.projectId }]),
+        ...(sameView ? previousView?.approvals?.value ?? [] : []).map(spawn => [spawn.spawn_id, spawn]),
+        ...approvals.forSpace(scope.projectId).map(({ spawn }) => [spawn.spawn_id, spawn]),
+      ]);
+      await Promise.all([...known.values()].filter(spawn => !pending.has(spawn.spawn_id))
+        .map(spawn => approvals.verify(spawn, request.signal)));
       if (!request.current()) return;
     }
     render();
+    if (!sameView && !poll) globalThis.scrollTo(0, positions.get(viewKey(scope)) ?? 0);
   }
 
   function details(title, key, ...children) {
@@ -455,7 +488,7 @@ function startWorkbench() {
     const area = make('textarea', { rows: 2, required: true, 'aria-label': item ? '回复内容' : '消息内容',
       'data-focus': key, value: drafts.get(key) ?? '' });
     if (delivery?.state === 'submitting') area.readOnly = true;
-    const send = make('button', { class: 'primary', disabled: delivery?.state === 'submitting' },
+    const send = make('button', { class: 'primary', 'data-focus': key + ':send', disabled: delivery?.state === 'submitting' },
       delivery?.state === 'unknown' ? '重试相同提交' : item ? '发送回复' : '发送消息');
     const form = make('form', { class: 'card composer stack', on: { submit: async event => {
       event.preventDefault();
@@ -487,12 +520,22 @@ function startWorkbench() {
       text(notices[delivery.state] ?? notices.failed, 'muted')));
     if (delivery?.state === 'unknown') area.readOnly = true;
     area.addEventListener('input', () => drafts.set(key, area.value));
+    area.addEventListener('compositionstart', () => { composing = area; });
+    area.addEventListener('compositionend', () => {
+      if (composing !== area) return;
+      composing = undefined;
+      drafts.set(key, area.value);
+      // Let the browser dispatch the final input event before replacing the editor.
+      queueMicrotask(() => render());
+    });
     return form;
   }
 
   function approvalCard(spawn) {
     const record = approvals.read(spawn);
-    const current = spawn.ticket_state === 'expired' ? spawn : record?.spawn ?? spawn;
+    const recorded = record?.spawn;
+    const current = spawn.ticket_state === 'expired' || (!record?.body && recorded?.state === 'pending')
+      ? spawn : recorded ?? spawn;
     const phase = approvalPhase(current);
     const focusKey = 'approval:' + spawn.spawn_id;
     const update = async decision => {
@@ -520,14 +563,15 @@ function startWorkbench() {
       make('div', { class: 'row' },
         canDecide && (!retry || record.body?.decision === 'approve') && button(retry && record.body ? '重试批准' : '批准', () => update('approve'), { class: 'primary', 'data-focus': focusKey + ':approve' }),
         canDecide && (!retry || record.body?.decision === 'reject') && button(retry && record.body ? '重试拒绝' : '拒绝', () => update('reject'), { 'data-focus': focusKey + ':reject' }),
-        record?.state !== 'submitting' && button([icon('refresh'), '回查状态'], () => update(), { 'data-focus': focusKey + ':verify' })));
+        record?.state !== 'submitting' && button([icon('verify'), '回查状态'], () => update(), { 'data-focus': focusKey + ':verify' })));
   }
 
-  function artifactLink(artifactId, taskId) {
+  function artifactLink(artifactId, taskId, cursor) {
     // Storage keys artifacts per task. Preserve that binding in deep links.
     const item = taskId ? JSON.stringify([taskId, artifactId]) : artifactId;
     return routeLink(artifactId, { ...base(), tab: 'library', item,
-      from: route.view === 'tasks' ? 'router-tasks' : 'router', fromItem: route.view === 'tasks' ? route.item : undefined }, { class: 'action mono' });
+      from: route.view === 'tasks' ? 'router-tasks' : 'router', fromItem: route.view === 'tasks' ? route.item : undefined }, { class: 'action mono',
+      ...(cursor != null && { 'data-focus': JSON.stringify(['event-artifact', cursor, artifactId]) }) });
   }
 
   function eventCard(event, allowReply, replied, chatRole) {
@@ -535,7 +579,7 @@ function startWorkbench() {
     const body = data.text ?? data.question ?? data.summary ?? data.instruction ?? data.reason ?? data.task?.instruction;
     const label = chatRole === 'agent' && event.kind === 'reply' ? 'Router 回复' : eventNames[event.kind] ?? '协作事件';
     const timestamp = Number.isFinite(data.created_at) && make('time', { class: 'meta' }, date(data.created_at));
-    const references = data.artifact_ids?.filter(validID).map(id => artifactLink(id, data.task_id));
+    const references = data.artifact_ids?.filter(validID).map(id => artifactLink(id, data.task_id, event.cursor));
     const taskID = data.task_id ?? data.task?.task_id;
     const workerID = data.worker_id ?? data.task?.worker_id ??
       (taskID && activeTasks().find(task => task.task_id === taskID)?.worker_id);
@@ -550,7 +594,7 @@ function startWorkbench() {
       delivery && badge(data.delivery_state, delivery),
       reason && text(reason, 'muted'),
       references?.length ? make('div', { class: 'row' }, references) : null,
-      taskID && routeLink('查看任务', { ...base(), tab: 'router', view: 'tasks', item: taskID }, { class: 'action' }),
+      taskID && routeLink('查看任务', { ...base(), tab: 'router', view: 'tasks', item: taskID }, { class: 'action', 'data-focus': 'event-task:' + event.cursor }),
     ];
     if (chatRole === 'system') {
       return make('article', { class: 'entry chat-system' },
@@ -577,7 +621,7 @@ function startWorkbench() {
     // Also hold a confirmed reply while a refresh is unavailable.
     for (const delivery of deliveries.values()) if (delivery.state === 'ready' && delivery.response?.space_id === route.projectId && delivery.response.item_id) replied.add(delivery.response.item_id);
     const spawns = new Map(approvals.forSpace(route.projectId).map(r => [r.spawn.spawn_id, r.spawn]));
-    for (const spawn of list('approvals')) if (!spawns.has(spawn.spawn_id)) spawns.set(spawn.spawn_id, spawn);
+    for (const spawn of list('approvals')) spawns.set(spawn.spawn_id, spawn);
     const receipts = new Map(events.filter(e => e.kind === 'delivery_receipt').map(e => [e.data.delivery_id, e.data]));
     const timeline = events.filter(entry => entry.kind !== 'spawn' || !spawns.has(entry.data.spawn_id)).map(entry => {
       const receipt = entry.kind !== 'delivery_receipt' && receipts.get(entry.data.delivery_id);
@@ -680,19 +724,47 @@ function startWorkbench() {
     ]);
   }
 
+  function restoreFocus(container, active) {
+    const key = active?.dataset?.focus;
+    if (!key) return;
+    const candidates = [...container.querySelectorAll('[data-focus]')];
+    const next = candidates.find(node => node.dataset.focus === key && !node.disabled) ??
+      candidates.find(node => key.startsWith(node.dataset.focus + ':'));
+    next?.focus({ preventScroll: true });
+    if (typeof active.setSelectionRange === 'function') {
+      next?.setSelectionRange?.(active.selectionStart, active.selectionEnd, active.selectionDirection);
+      if (next) [next.scrollLeft, next.scrollTop] = [active.scrollLeft, active.scrollTop];
+    }
+  }
+
   function render() {
     const active = document.activeElement;
-    const focusKey = active?.dataset.focus;
-    const selection = focusKey && typeof active.setSelectionRange === 'function' ? [active.selectionStart, active.selectionEnd] : null;
-    $('project-name').textContent = activeProject()?.goal ?? '选择项目';
-    $('nav').replaceChildren(...navLinks());
+    const [x, y] = [globalThis.scrollX, globalThis.scrollY];
+    const goal = activeProject()?.goal ?? '选择项目';
+    if ($('project-name').textContent !== goal) $('project-name').textContent = goal;
+    const nav = $('nav');
+    const navigation = JSON.stringify([route?.projectId, route?.tab]);
+    if (nav.dataset.route !== navigation) {
+      const navActive = nav.contains(active) ? active : null;
+      nav.dataset.route = navigation;
+      nav.replaceChildren(...navLinks());
+      restoreFocus(nav, navActive);
+    }
+    if (composing && view?.overview.state !== 'forbidden') return;
+    composing = undefined;
+    const mainActive = main.contains(active) ? active : null;
+    const snapshot = JSON.stringify([route, view, staleView, approvals.forSpace(route?.projectId), [...deliveries]]);
+    if (renderedView === snapshot) return;
+    renderedView = snapshot;
     if (route?.state !== 'ready') {
       const state = route?.state ?? 'loading';
       const message = ({ empty: '此用户暂无项目。', unavailable: '该源站或项目不可用，请选择有权访问的项目。',
         invalid: '工作台地址无效，请重新选择项目。' })[state];
       main.replaceChildren(make('div', { class: 'page stack reading' }, make('h1', {}, '项目工作台'), notice(state, message),
         state !== 'forbidden' && state !== 'loading' && make('div', { class: 'row' },
-          button('选择项目', () => showLayer('projects', $('projects'))), refresh())));
+          button('选择项目', () => showLayer('projects', $('projects')), { 'data-focus': 'choose-project' }))));
+      restoreFocus(main, mainActive);
+      if (globalThis.scrollX !== x || globalThis.scrollY !== y) globalThis.scrollTo(x, y);
       return;
     }
     const conversationView = route.tab === 'router' && route.view !== 'tasks';
@@ -701,27 +773,41 @@ function startWorkbench() {
     const space = overview?.value?.space;
     const page = make('div', { class: 'page stack section' },
       make('header', { class: 'page-head stack' },
-        make('div', { class: 'row spread' }, make('h1', {}, title), refresh()),
+        make('h1', {}, title),
         space && make('div', { class: 'row' }, badge(space.state), space.summary && text(space.summary, 'muted')),
         route.tab === 'router' && make('nav', { class: 'subnav', 'aria-label': 'Router 子视图' },
           routeLink('会话流', base(), { class: 'nav-link', 'aria-current': conversationView ? 'page' : undefined }),
           routeLink('任务', { ...base(), view: 'tasks' }, { class: 'nav-link', 'aria-current': conversationView ? undefined : 'page' }))),
       route.warnings?.map(warning => notice('invalid', warning)),
+      staleView && notice('failed', '同步失败，仍显示上次读取的数据。将自动重试。'),
       overview && overview.state !== 'ready' && notice(overview.state),
       !visibleView() ? notice('loading') : overview.state === 'forbidden' ? null :
         conversationView ? conversation() : route.tab === 'router' ? tasksView() : route.tab === 'members' ? memberView() : libraryView());
     main.replaceChildren(page);
-    if (focusKey && !layer.open) {
-      const candidates = [...main.querySelectorAll('[data-focus]')];
-      const next = candidates.find(node => node.dataset.focus === focusKey) ??
-        candidates.find(node => focusKey.startsWith(node.dataset.focus + ':'));
-      next?.focus({ preventScroll: true });
-      if (selection) next?.setSelectionRange?.(...selection);
-    }
+    restoreFocus(main, mainActive);
+    if (globalThis.scrollX !== x || globalThis.scrollY !== y) globalThis.scrollTo(x, y);
   }
 
-  function syncRoute() { void navigate({ focus: true }); }
-  globalThis.addEventListener('hashchange', syncRoute);
+  function stopPolling() {
+    clearTimeout(timer);
+    reads.cancel();
+  }
+
+  globalThis.addEventListener('hashchange', () => void navigate({ focus: true }));
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) stopPolling();
+    else if (!paused) void navigate({ poll: true });
+  });
+  globalThis.addEventListener('pagehide', () => {
+    paused = true;
+    stopPolling();
+  });
+  globalThis.addEventListener('pageshow', event => {
+    if (event.persisted) {
+      paused = false;
+      if (!document.hidden) void navigate({ poll: true });
+    }
+  });
   void navigate();
 }
 

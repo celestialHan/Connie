@@ -46,7 +46,7 @@
 }
 
 * { box-sizing: border-box; }
-body { margin: 0; color: var(--ink-1); background: var(--bg-canvas); font: 400 14px/23px var(--font-sans); }
+body { margin: 0; overflow-anchor: none; color: var(--ink-1); background: var(--bg-canvas); font: 400 14px/23px var(--font-sans); }
 h1, h2, h3, p, dl, dd { margin: 0; }
 h1 { font: 600 18px/26px var(--font-sans); letter-spacing: -.015em; }
 h2, h3 { font: 600 16px/24px var(--font-sans); letter-spacing: -.01em; }
@@ -69,7 +69,7 @@ button:disabled, [aria-disabled="true"] { color: var(--ink-3); background: var(-
 :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .primary { background: var(--accent); color: var(--bg-surface-raised); border-color: var(--accent); }
 .primary:hover:not(:disabled) { background: var(--accent-hover); }
-.quiet, .icon-button { background: transparent; border-color: transparent; }
+.icon-button { background: transparent; border-color: transparent; }
 .icon-button { width: 44px; flex: 0 0 44px; padding: 0; }
 .icon { display: block; flex: 0 0 auto; }
 .topbar {
@@ -177,7 +177,7 @@ dialog::backdrop { background: var(--bg-overlay); }
   .mobile { display: inline-flex; }
   .brand, .rail, .split.with-detail > .list-pane { display: none; }
   .topbar { gap: 4px; padding-inline: 4px; }
-  .topbar .quiet, .project-switch { padding-inline: 8px; }
+  .project-switch { padding-inline: 8px; }
   .workspace, .split { display: block; }
   main { padding: 16px 12px 32px; }
   .chat-bubble { max-width: 88%; }

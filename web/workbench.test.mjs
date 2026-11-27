@@ -271,19 +271,44 @@ test('members, tasks, events and approvals render names as text beside intact ba
       binding_hash: 'cd'.repeat(32), cwd: '/fixture/project', tool: 'codex', reason: '检查结果', expires_at: 1000 }] },
   };
   const requests = [];
-  let completeDecision;
+  let completeDecision, intercept;
+  let scrollX = 0, scrollY = 0;
+  let pendingPoll, nextTimer = 0;
+  const windowEvents = {}, documentEvents = {};
+  const document = {
+    getElementById: id => get(id), createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag),
+    activeElement: null, hidden: false,
+    addEventListener: (event, listener) => { documentEvents[event] = listener; },
+  };
 
   // Exercise the browser entry point with text nodes kept distinct from elements.
   class Element {
     constructor(tag) { this.tag = tag; }
     children = [];
     attributes = {};
+    dataset = {};
     listeners = {};
-    setAttribute(key, value) { this.attributes[key] = value; }
+    setAttribute(key, value) {
+      this.attributes[key] = value;
+      if (key === 'data-focus') this.dataset.focus = value;
+    }
     append(...children) { this.children.push(...children); }
-    replaceChildren(...children) { this.children = children; }
+    replaceChildren(...children) {
+      if (this !== document.activeElement && this.contains(document.activeElement)) document.activeElement = null;
+      this.children = children;
+      if (this.tag === 'main') scrollX = scrollY = 0;
+    }
     addEventListener(event, listener) { this.listeners[event] = listener; }
-    focus() {}
+    showModal() { this.open = true; }
+    focus() { document.activeElement = this; }
+    contains(node) { return [...this.walk()].includes(node); }
+    querySelectorAll(selector) {
+      assert.equal(selector, '[data-focus]');
+      return [...this.walk()].filter(node => node.dataset.focus);
+    }
+    setSelectionRange(start, end, direction) {
+      Object.assign(this, { selectionStart: start, selectionEnd: end, selectionDirection: direction });
+    }
     set innerHTML(_) { assert.fail('HTML insertion is unsafe'); }
     get textContent() { return this.children.map(child => typeof child === 'string' ? child : child.textContent).join(''); }
     set textContent(value) { this.children = [value]; }
@@ -299,29 +324,52 @@ test('members, tasks, events and approvals render names as text beside intact ba
     return nodes.get(id);
   };
   const location = { origin: serverId, host: '127.0.0.1:8080' };
-  let navigate;
   const globals = {
-    document: { getElementById: get, createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag) },
+    document,
     location,
-    addEventListener: (_, listener) => { navigate = listener; },
+    addEventListener: (event, listener) => { windowEvents[event] = listener; },
     matchMedia: () => ({ addEventListener() {} }),
-    scrollTo() {},
+    scrollTo(x, y) { scrollX = x; scrollY = y; },
+    setTimeout(callback, delay) {
+      assert.equal(delay, 2000);
+      assert.equal(pendingPoll, undefined);
+      pendingPoll = { callback, id: ++nextTimer };
+      return nextTimer;
+    },
+    clearTimeout(id) { if (id === pendingPoll?.id) pendingPoll = undefined; },
     fetch: async (url, options) => {
       if (url === '/workbench/host.json') return response(null, 404);
       const path = url.replace('/v1/collab/workbench', '');
       requests.push({ path, ...options });
+      const intercepted = intercept?.(path);
+      if (intercepted) return intercepted;
       if (path === '/approvals/spawn-a') return new Promise(resolve => { completeDecision = resolve; });
       const data = paths[path];
       return data ? response(data) : response(null, 404);
     },
   };
-  const restore = Object.fromEntries(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  const restore = Object.fromEntries([...Object.keys(globals), 'scrollX', 'scrollY'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, value });
+  Object.defineProperties(globalThis, {
+    scrollX: { configurable: true, get: () => scrollX },
+    scrollY: { configurable: true, get: () => scrollY },
+  });
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const poll = async () => {
+    const { callback } = pendingPoll;
+    pendingPoll = undefined;
+    callback();
+    await settle();
+    assert.ok(pendingPoll);
+  };
+  const noRefresh = root => assert.ok([...root.walk()].every(element =>
+    element.tag !== 'button' || !/刷新|refresh/i.test(element.textContent)));
   const show = async route => {
     location.hash = routeHash({ ...base, ...route });
-    if (navigate) navigate();
+    if (windowEvents.hashchange) windowEvents.hashchange();
     else await import('./workbench.js?member-rendering');
-    await new Promise(resolve => setImmediate(resolve));
+    await settle();
+    noRefresh(get('main'));
     const elements = [...get('main').walk()];
     assert.ok(elements.every(element => element.tag !== 'img' && element.tag !== 'script'));
     return elements;
@@ -414,10 +462,104 @@ test('members, tasks, events and approvals render names as text beside intact ba
       assert.equal(control('approve'), undefined);
     });
 
+    await t.test('polling synchronizes every view without interrupting editing or reading', async () => {
+      await show({ tab: 'router' });
+      const editor = () => [...get('main').walk()].find(element => element.tag === 'textarea');
+      const draft = editor();
+      draft.focus();
+      draft.value = '正在写的草稿';
+      draft.setSelectionRange(1, 4, 'backward');
+      draft.scrollTop = 12;
+      draft.listeners.input();
+      scrollX = 7;
+      scrollY = 320;
+      draft.listeners.compositionstart();
+      paths['/spaces/space-a/log?after=0'].items.push({
+        cursor: 9, kind: 'message', data: { message_id: 'message-b', text: '后台收到的新消息' },
+      });
+      paths['/approvals'].items.push({ space_id: space.space_id, spawn_id: 'spawn-b', state: 'pending', reason: '后台收到的申请' });
+      await poll();
+      assert.equal(document.activeElement, draft);
+      draft.listeners.compositionend();
+      await settle();
+      assert.match(get('main').textContent, /后台收到的新消息/);
+      assert.match(get('main').textContent, /后台收到的申请/);
+      assert.equal(document.activeElement, editor());
+      assert.equal(editor().value, '正在写的草稿');
+      assert.deepEqual([editor().selectionStart, editor().selectionEnd, editor().selectionDirection], [1, 4, 'backward']);
+      assert.deepEqual([editor().scrollTop, scrollX, scrollY], [12, 7, 320]);
+      const unchanged = editor();
+      await poll();
+      assert.equal(editor(), unchanged);
+
+      for (const [route, change, expected] of [
+        [{ tab: 'router', view: 'tasks', item: task.task_id }, () => { task.instruction = '新任务说明'; }, '新任务说明'],
+        [{ tab: 'members', item: workerID }, () => { worker.session_name = '新成员名称'; }, '新成员名称'],
+        [{ tab: 'library' }, () => { paths['/spaces/space-a/artifacts'].artifacts.push({ task_id: task.task_id, artifact_id: 'new-artifact' }); }, 'new-artifact'],
+      ]) {
+        paths['/spaces/space-a/artifacts'] ??= { artifacts: [] };
+        const elements = await show(route);
+        const link = elements.find(element => element.tag === 'a');
+        link?.focus();
+        scrollY = 260;
+        change();
+        await poll();
+        assert.ok(get('main').textContent.includes(expected), expected + ' in ' + get('main').textContent);
+        assert.equal(scrollY, 260);
+        if (link) assert.equal(document.activeElement.dataset.focus, link.dataset.focus);
+        noRefresh(get('main'));
+      }
+
+      await show({ tab: 'router' });
+      const resumed = editor();
+      assert.equal(resumed.value, '正在写的草稿');
+      resumed.focus();
+      const log = paths['/spaces/space-a/log?after=0'];
+      intercept = path => path.endsWith('/log?after=0') && response(null, 503);
+      await poll();
+      assert.match(get('main').textContent, /同步失败/);
+      assert.equal(document.activeElement, editor());
+      assert.equal(editor().value, '正在写的草稿');
+      intercept = undefined;
+      await poll();
+      assert.doesNotMatch(get('main').textContent, /同步失败/);
+
+      let resolveLate;
+      intercept = path => path.endsWith('/log?after=0') && new Promise(resolve => { resolveLate = resolve; });
+      const { callback } = pendingPoll;
+      pendingPoll = undefined;
+      callback();
+      await settle();
+      const inFlight = requests.findLast(request => request.path.endsWith('/log?after=0'));
+      assert.equal(inFlight.signal.aborted, false);
+      document.hidden = true;
+      documentEvents.visibilitychange();
+      assert.equal(pendingPoll, undefined);
+      assert.equal(inFlight.signal.aborted, true);
+      intercept = undefined;
+      resolveLate(response({ items: [...log.items, { cursor: 10, kind: 'message', data: { text: '隐藏后晚到的数据' } }] }));
+      await settle();
+      assert.doesNotMatch(get('main').textContent, /隐藏后晚到的数据/);
+      assert.equal(pendingPoll, undefined);
+      document.hidden = false;
+      documentEvents.visibilitychange();
+      await settle();
+      assert.ok(pendingPoll);
+      windowEvents.pagehide();
+      assert.equal(pendingPoll, undefined);
+      windowEvents.pageshow({ persisted: true });
+      await settle();
+      assert.ok(pendingPoll);
+
+      get('projects').listeners.click();
+      noRefresh(get('layer-content'));
+    });
+
     delete worker.session_name;
     const legacy = await show({ tab: 'members' });
     assert.equal(legacy.find(element => classIs(element, 'member-name')).textContent, '成员 #ababab');
   } finally {
+    windowEvents.pagehide?.();
     for (const [key, descriptor] of Object.entries(restore)) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
       else delete globalThis[key];
