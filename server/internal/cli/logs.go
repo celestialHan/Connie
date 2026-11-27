@@ -17,16 +17,6 @@ import (
 )
 
 func logs(args []string) int {
-	if slices.ContainsFunc(args, func(arg string) bool {
-		return arg == "--daemon-runtime" || arg == "--legacy-root" ||
-			strings.HasPrefix(arg, "--daemon-runtime=") || strings.HasPrefix(arg, "--legacy-root=")
-	}) {
-		forward, _, reason := transitionArgs(args)
-		if reason != "" {
-			return failure("logs", args, reason, 2)
-		}
-		args = forward
-	}
 	flags := flag.NewFlagSet("logs", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	component := flags.String("component", "all", "component")

@@ -261,6 +261,10 @@ func (r *Runtime) closeBinding(b *binding) {
 }
 
 func (r *Runtime) closeBindingLocked(b *binding) {
+	if b.closed {
+		return
+	}
+	b.closed = true
 	for key, candidate := range r.binding {
 		if candidate == b {
 			delete(r.binding, key)
@@ -320,7 +324,7 @@ func (r *Runtime) launchWorker(ctx context.Context, s Spec, launchTerminal func(
 	}
 	b := &binding{proof: Evidence{Spec: s, State: "starting"}, attachProof: ID() + ID()}
 	wr.mu.Lock()
-	if wr.binding[s.Session] != nil || wr.binding[s.Claim] != nil || len(wr.binding) >= 48 {
+	if wr.closed || wr.binding[s.Session] != nil || wr.binding[s.Claim] != nil || len(wr.binding) >= 48 {
 		wr.mu.Unlock()
 		return Evidence{}, ErrBinding
 	}
@@ -332,6 +336,11 @@ func (r *Runtime) launchWorker(ctx context.Context, s Spec, launchTerminal func(
 		return Evidence{}, err
 	}
 	wr.mu.Lock()
+	if b.closed {
+		wr.mu.Unlock()
+		term.close()
+		return Evidence{}, ErrUnavailable
+	}
 	b.terminal = term
 	wr.mu.Unlock()
 	_, err = wr.openBinding(ctx, b, s.CWD, "worker")

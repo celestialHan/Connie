@@ -63,6 +63,15 @@ func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string)
 			rpc.Close()
 		}
 	}()
+	r.mu.Lock()
+	if b.closed {
+		r.mu.Unlock()
+		return Evidence{}, ErrUnavailable
+	}
+	// Close can now cancel this RPC even while thread/start is outstanding.
+	b.rpc = rpc
+	r.mu.Unlock()
+
 	params := map[string]any{"dynamicTools": specs(keys), "developerInstructions": instruction}
 	thread, err := newNativeThread(ctx, rpc, cwd, params)
 	if err != nil {
@@ -70,7 +79,10 @@ func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string)
 	}
 
 	r.mu.Lock()
-	b.rpc = rpc
+	if b.closed {
+		r.mu.Unlock()
+		return Evidence{}, ErrUnavailable
+	}
 	b.proof.Thread, b.proof.Source, b.proof.State = thread, "codex_rpc", "running"
 	b.proof.Verified, b.proof.Owned = true, true
 	proof := b.proof

@@ -115,6 +115,7 @@ type row struct {
 	Space             string `json:"space_id"`
 	State             string `json:"state"`
 	Seq               int64  `json:"seq"`
+	ControllerGrant   string `json:"controller_grant,omitempty"`
 	CredentialPending bool   `json:"credential_pending,omitempty"`
 }
 
@@ -402,6 +403,7 @@ func (d *Daemon) stage(table localstore.Table, r row, kind string, evidence obje
 }
 
 func (d *Daemon) recover(ctx context.Context, claims []localstore.Record) error {
+	grant := digest([]byte(d.Token))
 	// Task observations must precede Router observations for the same space.
 	slices.SortStableFunc(claims, func(a, b localstore.Record) int {
 		var first, second work
@@ -455,6 +457,12 @@ func (d *Daemon) recover(ctx context.Context, claims []localstore.Record) error 
 		}
 		if r.Work == w.ID && r.Claim == "" {
 			r.Claim = w.Claim
+		}
+		if table == localstore.Router && r.ControllerGrant != grant {
+			r.ControllerGrant = grant
+			if err := d.persist(table, r); err != nil {
+				return err
+			}
 		}
 		r.Seq = max(r.Seq, w.LastSeq)
 		r.Spec.Space = r.Space
@@ -541,9 +549,11 @@ func (d *Daemon) recover(ctx context.Context, claims []localstore.Record) error 
 				return err
 			}
 			if table == localstore.Router && r.Claim != "" && r.State != "completed" {
-				// A complete, authenticated work scan excludes settled Router claims.
-				if err = d.finishRouter(r.Space, r.Claim, r.Session); err != nil {
-					return err
+				// The work scan is filtered by the controller grant and its scope.
+				if r.ControllerGrant == grant {
+					if err = d.finishRouter(r.Space, r.Claim, r.Session); err != nil {
+						return err
+					}
 				}
 				continue
 			}
@@ -752,7 +762,7 @@ func (d *Daemon) wake(ctx context.Context, w work) error {
 		claim.State != "claimed" || claim.Session != w.Session {
 		return errors.New("unconfirmed Router claim")
 	}
-	r := row{ID: w.Space, Space: w.Space, State: "starting", Spec: host.Spec{Claim: claim.Claim, Session: claim.Session, Work: w.ID, Space: w.Space, Scope: claim.Scope}}
+	r := row{ID: w.Space, Space: w.Space, State: "starting", ControllerGrant: digest([]byte(d.Token)), Spec: host.Spec{Claim: claim.Claim, Session: claim.Session, Work: w.ID, Space: w.Space, Scope: claim.Scope}}
 	if err = d.persist(localstore.Router, r); err != nil {
 		return err
 	}

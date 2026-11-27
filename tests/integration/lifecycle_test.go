@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-func TestGoCandidateLifecycleWithoutNode(t *testing.T) {
+func TestLifecycleWithoutNode(t *testing.T) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
 		t.Skipf("TCP loopback is unavailable: %v", err)
@@ -24,11 +24,15 @@ func TestGoCandidateLifecycleWithoutNode(t *testing.T) {
 	}
 	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
 	ln.Close()
-	dir, err := os.MkdirTemp("/tmp", "connie-b-test-")
+	dir, err := os.MkdirTemp("/tmp", "connie-go-test-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(dir)
+	dir, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	binary := filepath.Join(dir, "connie")
 	build := exec.CommandContext(t.Context(), "go", "build", "-mod=readonly", "-trimpath", "-o", binary, "./server/cmd/connie")
 	build.Dir = "../.."
@@ -83,11 +87,18 @@ func TestGoCandidateLifecycleWithoutNode(t *testing.T) {
 	if after["server_pid"] == start["server_pid"] || after["daemon_pid"] != start["daemon_pid"] {
 		t.Fatal(after)
 	}
+	if inbox := run("inbox", "--session", "cs_test-session"); inbox["cursor"] == nil || inbox["items"] == nil {
+		t.Fatal(inbox)
+	}
 	if got := run("detach", "--session", "cs_test-session"); got["state"] != "detached" {
 		t.Fatal(got)
 	}
-	run("doctor")
-	run("logs", "--component", "all")
+	if got := run("doctor"); got["runtime"] != "go" {
+		t.Fatal(got)
+	}
+	if got := run("logs", "--component", "all"); got["entries"] == nil {
+		t.Fatal(got)
+	}
 	if got := run("stop"); got["state"] != "stopped" {
 		t.Fatal(got)
 	}

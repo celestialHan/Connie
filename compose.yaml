@@ -4,6 +4,7 @@ services:
       context: .
       dockerfile: Dockerfile
     command:
+      - server
       - --listen=0.0.0.0:8080
       - --db=/var/lib/connie/sqlite/server.sqlite
       - --artifacts=/var/lib/connie/artifacts

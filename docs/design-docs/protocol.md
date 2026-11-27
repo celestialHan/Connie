@@ -1,8 +1,10 @@
 # 任务协议确认连续已提交的事实
 
+前四节描述 F1 Server 契约。受管 Go Daemon 使用[协作协议](#router-协作协议)。
+
 ## 信封保留业务身份和执行目标
 
-现行版本为 `1`。[任务模式](../../contracts/v1.schema.json)定义 `dispatch`、`confirmation`、`cancel_request`、`status`、`result`、`artifact_manifest`、`sync` 七种信封。信封含 `version`、`type`、`message_id` 和 `payload`。业务载荷使用 `task_id`、`idempotency_key` 和 `content_hash`。Go 和 Node 拒绝不合规 JSON，按 [F1 契约备注](contract-notes.md)核对类型与规范化摘要。摘要绑定执行目标、指令、输入制品与执行约束。确认摘要另绑定任务与期限。
+现行版本为 `1`。[任务模式](../../contracts/v1.schema.json)定义 `dispatch`、`confirmation`、`cancel_request`、`status`、`result`、`artifact_manifest`、`sync` 七种信封。信封含 `version`、`type`、`message_id` 和 `payload`。业务载荷使用 `task_id`、`idempotency_key` 和 `content_hash`。Go Server 拒绝不合规 JSON，按 [F1 契约备注](contract-notes.md)核对类型与规范化摘要。摘要绑定执行目标、指令、输入制品与执行约束。确认摘要另绑定任务与期限。
 
 目标由 `executor_id`、`agent_id` 和模式标识。`bind_existing` 要求指定原生线程并核对能否安全接入。`create_managed` 表达显式新建，派发不预填线程。两者都保留原始目标快照。执行回报另带实际 `threadId` 和 `turnId`。取消引用原目标，由执行端查实际映射。
 
@@ -21,7 +23,7 @@
 | `GET /v1/artifacts/{task_id}/{artifact_id}` | 执行端读取已发布字节。200 返回已保存的媒体类型和长度。 |
 | `/observe/v1` 及其子路由 | 独立观察策略和会话。观察 cookie 不能用于业务或 fixture 路由。详见[观察说明](../../server/OBSERVER.md)。 |
 
-执行端 Bearer 不能调用 fixture 入口。关闭模拟时 fixture 返回 404，已保存的合成任务也不可经执行接口访问。JSON 信封上限 1 MiB，ID 或引用上限 1 KiB。轮询返回有序批次，daemon 整批接收后处理启动资格。细节见[传输说明](transport.md)。
+执行端 Bearer 不能调用 fixture 入口。关闭模拟时 fixture 返回 404，已保存的合成任务也不可经执行接口访问。JSON 信封上限 1 MiB，ID 或引用上限 1 KiB。轮询返回有序批次，F1 客户端整批接收后处理启动资格。细节见[传输说明](transport.md)。
 
 | 状态码 | 当前错误代码及含义 |
 | --- | --- |
@@ -38,15 +40,14 @@
 
 `accepted` 表示执行端已持久接收。`running` 需要实际轮次绑定和启动证据。`unknown` 表示当前证据不足。`succeeded`、`failed`、`cancelled` 需要有效终态证据。运行中的取消请求和中断回执不能写成终态。未启动且已撤销启动资格使用 `start_revoked`。确认状态另记为 `none`、`pending`、`approve`、`deny` 或 `expired`。回复状态另记为 `none`、`sent` 或 `unknown`。同一匹配终态的状态事件后可以接结果；不同终态、第二个不同结果或缺序事件返回冲突。见[事件处理](../../server/events.go)和[恢复](recovery.md)。
 
-连接内用认证身份和 `message_id` 检查同标识内容冲突。换连接后业务去重仍依赖当前任务下的类型和 `idempotency_key`，并校验原内容。状态和结果从序号 1 开始连续保存。Server 在提交后返回当前连续 ACK 水位。daemon 只清理该水位及之前的出站事件。发送结果不明时原样重传，不能为重传改序号或幂等键。
+连接内用认证身份和 `message_id` 检查同标识内容冲突。换连接后业务去重仍依赖当前任务下的类型和 `idempotency_key`，并校验原内容。状态和结果从序号 1 开始连续保存。Server 在提交后返回当前连续 ACK 水位。F1 客户端只清理该水位及之前的出站事件。发送结果不明时原样重传，不能为重传改序号或幂等键。
 
-`sync` 携带本地快照序号和已知的连续水位。它不消耗事件序号。若快照领先，Server 只按已有前缀给 ACK，不能用快照填补缺口或推进终态。daemon 补发原事件，并验证水位不越过已生成的序号。Server 在首个结果事务记模拟回执；重放抑制第二次回复。见 [HTTP 幂等与回执](../../server/http.go)、[任务记录](../../server/store.go)、[事件判断](../../server/events.go)和[本地发送](../../local/daemon.mjs)。
+`sync` 携带本地快照序号和已知的连续水位。它不消耗事件序号。若快照领先，Server 只按已有前缀给 ACK，不能用快照填补缺口或推进终态。F1 客户端补发原事件，并验证水位不越过已生成的序号。Server 在首个结果事务记模拟回执；重放抑制第二次回复。见 [HTTP 幂等与回执](../../server/http.go)、[任务记录](../../server/store.go)、[事件判断](../../server/events.go)。
 
-## 真实适配器需要额外验证
+## 受管 Go 宿主
 
-- 现行 CLI 只接受 `--adapter fake` 和持久化数据库路径。`--once` 完成一轮即退出，省略时持续轮询。`CONNIE_FAKE_OUTCOME` 选择 `succeeded`、`failed`、`unknown` 或 `hold`。fake 只生成合成执行事实。见 [CLI](../../local/cli.mjs)和 [fake](../../local/fake.mjs)。
-- [受控宿主](../../local/controlled-host.mjs)使用私有管道启动指定二进制的 app-server stdio 子进程。它核查连接版本、线程返回的隔离策略和工作目录。执行操作需要当前可信连接以及精确的任务、注册和适用的线程及轮次证据。接入真实执行时须校验执行能力和有效隔离，并在领取到释放期间维持排他。已有线程需核对旧执行者已退出或首次持有已获证实。见[候选准入](../../local/app-server-adapter.mjs#L42-L58)。只读策略无法证明工具彻底禁用。原生制品保持 `not_connected`。
-- [Codex 能力探测](../../local/codex-capabilities.mjs)独立解析 CLI SemVer、命令能力与隔离配置登录态。[受控原生冒烟](../../local/core-smoke.mjs)将实际 CLI 版本与审批绑定。协作宿主复用 [app-server 传输](../../local/app-server-transport.mjs)，启动前核对 schema、初始化身份、有效配置和线程策略。exec 兼容模式由用户显式选择，按已保存原生会话 ID 续接。真实模型、恢复与可见终端仍待 L2。
+- `connie up --mock` 显式启用模拟宿主。真实模式按 Codex CLI 和当前配置探测能力，Router 可显式选用 exec。见[运行说明](go-stage-b.md)。
+- 受控宿主使用私有 app-server stdio RPC，核对线程策略及批准的工作目录。实际执行使用匹配的任务、认领、会话和轮次证据。见[Go 宿主实现](../../server/internal/host/host.go)。
 - 两机 WSS 和 HTTPS 属于 Connie 技术设计 v0.12。当前跨端通信为 HTTP 轮询、回报和制品传输。生产飞书尚未接通。两机部署和实际 app-server 协议尚待验证。
 
 接口、状态语义或证据边界变化时，维护者同步本页、模式、[恢复](recovery.md)及相关测试。
@@ -81,8 +82,10 @@ Worker 创建、会话和任务短时凭据均绑定签发时的 `server_epoch`�
 
 cooperative steer 返回 409 `capability_unavailable`。活跃绑定冲突返回 409 `binding_conflict`，重用请求 ID 改写内容返回 409 `request_conflict`，显示名无效返回 400 `invalid_display_name`。详细字段见[协作模式](../../contracts/collab-v1/index.schema.json)。所有路径以 `/v1/collab` 为前缀。
 
-## Stage B Go CLI 与 Daemon
+## Go CLI 与 Daemon
 
-Go Daemon 沿用协作 `/work` 分页及 256 KiB 页预算。Go CLI 读取收件箱时返回 `items`、`cursor` 和 `has_more`，通过 `inbox --after CURSOR` 续页及 `inbox --ack ITEM_ID` 确认收件。Daemon 在认领前通过 `cooperative-prepare` 核对成员代次、任务范围和本机目录。详见 [Stage B 运行说明](go-stage-b.md)。
+Go Daemon 沿用协作 `/work` 分页及 256 KiB 页预算。Go CLI 读取收件箱时返回 `items`、`cursor` 和 `has_more`，通过 `inbox --after CURSOR` 续页及 `inbox --ack ITEM_ID` 确认收件。Daemon 在认领前通过 `cooperative-prepare` 核对成员代次、任务范围和本机目录。详见 [Go 运行说明](go-stage-b.md)。
 
 Go 受控任务可用 `kind=failed` 与 `evidence.not_started=true` 结算仍没有轮次的原 claim。证据须绑定原 task、claim 和 session，且本机持久状态须证明尚未调用宿主启动。若取消已锁存，Server 结算为 `cancelled`，否则为 `failed`。协作凭据因过期或 Server 代次失效时，Server 在原 403 响应附带 `X-Connie-Credential-Stale: true`。
+
+受控任务使用原工作 ID 重放认领。Server 发现尚无轮次且任务已请求取消时返回 `409 task_cancel_pending`，Daemon 用原认领提交 `not_started` 事件。

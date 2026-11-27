@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import {
   bindingHash, canonicalBytes, confirmationProjection, contentHash, taskProjection,
-} from '../../contracts/hash.mjs';
+} from './canonical-hash.mjs';
 
 const json = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
 const schema = json('../../contracts/v1.schema.json');

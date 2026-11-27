@@ -336,6 +336,27 @@ func TestCooperativeDaemonAgainstServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	claim := claimed.(work)
+	// The Server already committed the claim, but a proxy can replace the
+	// replay response with a generic denial.
+	d.HTTP = localTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == claimPath {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte("proxy access denied"))
+			return
+		}
+		app.ServeHTTP(w, r)
+	}))
+	replay := memberRequest
+	replay.Op, replay.Task, replay.Request = "claim_cooperative", task, "review-claim"
+	reply, status := d.cooperativeControl(t.Context(), replay)
+	if status != http.StatusForbidden || reply.(object)["claim_outcome"] != "unknown" {
+		t.Fatalf("proxy denial for committed claim: HTTP %d %v", status, reply)
+	}
+	d.HTTP = localTransport(app)
+	if reply, err := d.coop(t.Context(), replay); err != nil || reply.(work).Claim != claim.Claim {
+		t.Fatalf("recover original claim: %v, %v", reply, err)
+	}
+
 	taskRequest := memberRequest
 	taskRequest.Op, taskRequest.Task, taskRequest.Request = "task_credential", task, claim.Claim
 	oldTask := getCredential(taskRequest)

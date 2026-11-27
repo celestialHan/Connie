@@ -103,6 +103,8 @@ func TestCooperativeClaimRejectionAllowsNextClaimAndDetach(t *testing.T) {
 		}
 	}
 	var firstRequest string
+	var proxyDenied bool
+	var removedCWD bool
 	controlCall := func(_ context.Context, socket, token string, payload, out any) error {
 		if socket != i.Socket() || token != identity.User {
 			t.Fatal("incorrect control binding")
@@ -124,6 +126,11 @@ func TestCooperativeClaimRejectionAllowsNextClaimAndDetach(t *testing.T) {
 			reply = map[string]string{"token": "scoped-token", "server_epoch": "epoch"}
 		case "claim_cooperative":
 			switch req["task_id"] {
+			case "removed-cwd":
+				if !removedCWD {
+					return control.Call(t.Context(), socket, token, payload, out)
+				}
+				return &control.ResponseError{Status: http.StatusBadRequest, Code: "invalid_binding", ClaimOutcome: "not_sent"}
 			case "missing-task":
 				return &control.ResponseError{Status: http.StatusNotFound, Code: "not_found", ClaimOutcome: "not_sent"}
 			case "rejected-task":
@@ -137,6 +144,10 @@ func TestCooperativeClaimRejectionAllowsNextClaimAndDetach(t *testing.T) {
 				if firstRequest != id {
 					t.Fatalf("claim request changed: %s instead of %s", id, firstRequest)
 				}
+				if !proxyDenied {
+					proxyDenied = true
+					return &control.ResponseError{Status: http.StatusForbidden, Code: "server_rejected", ClaimOutcome: "unknown"}
+				}
 				reply = map[string]string{"task_id": "valid-task", "claim_id": "claim"}
 			}
 		}
@@ -149,19 +160,39 @@ func TestCooperativeClaimRejectionAllowsNextClaimAndDetach(t *testing.T) {
 		}
 		return json.Unmarshal(raw, out)
 	}
-	options := values{"session": "cs_test", "space": "space", "cwd": home}
+	cwd := filepath.Join(home, "work")
+	if err := os.Mkdir(cwd, 0700); err != nil {
+		t.Fatal(err)
+	}
+	options := values{"session": "cs_test", "space": "space", "cwd": cwd}
 	if _, err := localSession(t.Context(), i, "attach", options, nil, controlCall, serverCall); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(home, "sessions", identity.Daemon, options["session"], "binding.json")
+	_, err = localSession(t.Context(), i, "claim", options, []string{"removed-cwd"}, controlCall, serverCall)
+	var dial *control.DialError
+	if !errors.As(err, &dial) {
+		t.Fatalf("first IPC dial: %v", err)
+	}
+	var afterDial sessionBinding
+	if err := privatefs.ReadJSON(path, &afterDial); err != nil || afterDial.PendingClaim != "" || afterDial.ClaimRequest != "" {
+		t.Fatalf("first unsent claim retained pending state: %v", err)
+	}
+	if err := os.Remove(cwd); err != nil {
+		t.Fatal(err)
+	}
+	removedCWD = true
+
 	for _, tc := range []struct {
 		task, code string
 		status     int
 		pending    string
 	}{
+		{"removed-cwd", "invalid_binding", http.StatusBadRequest, ""},
 		{"missing-task", "not_found", http.StatusNotFound, ""},
 		{"rejected-task", "conflict", http.StatusConflict, ""},
 		{"valid-task", "claim_outcome_unknown", http.StatusServiceUnavailable, "valid-task"},
+		{"valid-task", "server_rejected", http.StatusForbidden, "valid-task"},
 	} {
 		_, err := localSession(t.Context(), i, "claim", options, []string{tc.task}, controlCall, serverCall)
 		var fault *control.ResponseError

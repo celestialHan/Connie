@@ -87,7 +87,9 @@ func (c *HTTP) Request(ctx context.Context, method, path, token string, payload 
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		var fault struct{ Code string }
-		_ = json.Unmarshal(raw, &fault)
+		if len(raw) > limit || json.Unmarshal(raw, &fault) != nil {
+			fault.Code = ""
+		}
 		retry := res.Header.Get("Retry-After")
 		seconds, _ := strconv.Atoi(retry)
 		wait := time.Duration(max(0, min(seconds, 24*60*60))) * time.Second
