@@ -1,0 +1,799 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:connie:collab:v1",
+  "title": "Connie collaboration v1",
+  "type": "object",
+  "properties": {
+    "space": {
+      "$ref": "urn:connie:collab:v1:space#/$defs/space"
+    },
+    "worker": {
+      "$ref": "urn:connie:collab:v1:space#/$defs/worker"
+    },
+    "task": {
+      "$ref": "urn:connie:collab:v1:task#/$defs/task"
+    },
+    "spawn": {
+      "$ref": "urn:connie:collab:v1:approval#/$defs/spawn"
+    },
+    "capabilities": {
+      "$ref": "urn:connie:collab:v1:common#/$defs/capabilities"
+    },
+    "wake": {
+      "$ref": "urn:connie:collab:v1:common#/$defs/wake_unavailable"
+    },
+    "forbidden": {
+      "$ref": "urn:connie:collab:v1:common#/$defs/forbidden"
+    },
+    "consume": {
+      "$ref": "urn:connie:collab:v1:approval#/$defs/consume"
+    },
+    "launch": {
+      "$ref": "urn:connie:collab:v1:approval#/$defs/launch_record"
+    },
+    "approved_spawn": {
+      "$ref": "urn:connie:collab:v1:approval#/$defs/spawn"
+    },
+    "cooperative_member": {
+      "$ref": "urn:connie:collab:v1:space#/$defs/cooperative_member"
+    },
+    "cooperative_report": {
+      "$ref": "urn:connie:collab:v1:task#/$defs/cooperative_report"
+    }
+  },
+  "required": [
+    "space",
+    "worker",
+    "task",
+    "spawn",
+    "capabilities",
+    "wake",
+    "forbidden",
+    "consume",
+    "launch",
+    "approved_spawn"
+  ],
+  "additionalProperties": false,
+  "x-http": [
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces",
+      "roles": [
+        "worker"
+      ],
+      "status": 201,
+      "request": {
+        "$ref": "urn:connie:collab:v1:space#/$defs/create_space"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:space#/$defs/space"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/spaces",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_spaces_view"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/spaces/{space_id}",
+      "roles": [
+        "worker",
+        "router",
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "urn:connie:collab:v1:space#/$defs/space_view"
+      },
+      "responseByRole": {
+        "user": {
+          "$ref": "urn:connie:collab:v1:workbench#/$defs/user_space_view"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/attachments",
+      "roles": [
+        "worker"
+      ],
+      "status": 201,
+      "request": {
+        "$ref": "urn:connie:collab:v1:space#/$defs/attach"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:space#/$defs/worker"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/workers/{worker_id}/detach",
+      "roles": [
+        "worker"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "urn:connie:collab:v1:common#/$defs/request_only"
+      },
+      "response": {
+        "oneOf": [
+          {
+            "$ref": "urn:connie:collab:v1:space#/$defs/worker"
+          },
+          {
+            "$ref": "urn:connie:collab:v1:space#/$defs/cooperative_detach"
+          }
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/wake",
+      "roles": [
+        "worker"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "urn:connie:collab:v1:common#/$defs/request_only"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:common#/$defs/notice"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/spaces/{space_id}/workers",
+      "roles": [
+        "router",
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "urn:connie:collab:v1:space#/$defs/workers_view"
+      },
+      "responseByRole": {
+        "user": {
+          "$ref": "urn:connie:collab:v1:workbench#/$defs/user_workers_view"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/spaces/{space_id}/log",
+      "roles": [
+        "router",
+        "user"
+      ],
+      "status": 200,
+      "responseByRole": {
+        "user": {
+          "$ref": "urn:connie:collab:v1:workbench#/$defs/user_log_view"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/spaces/{space_id}/artifacts",
+      "roles": [
+        "router",
+        "user"
+      ],
+      "status": 200,
+      "responseByRole": {
+        "user": {
+          "$ref": "urn:connie:collab:v1:workbench#/$defs/user_artifacts_view"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/spaces/{space_id}/tasks",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_tasks_view"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/spaces/{space_id}/tasks/{task_id}",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_task_view"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/messages",
+      "roles": [
+        "user"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_text"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_message"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/inbox/{item_id}/replies",
+      "roles": [
+        "user"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_text"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_reply"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/tasks",
+      "roles": [
+        "router"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "urn:connie:collab:v1:task#/$defs/dispatch"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:task#/$defs/accepted_task"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/tasks/{task_id}/steer",
+      "roles": [
+        "router"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "urn:connie:collab:v1:task#/$defs/steer"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:common#/$defs/notice"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/tasks/{task_id}/cancel",
+      "roles": [
+        "router"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "urn:connie:collab:v1:task#/$defs/cancel"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:common#/$defs/notice"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/tasks/{task_id}/reports",
+      "roles": [
+        "worker"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:task#/$defs/report"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:common#/$defs/watermark"
+      },
+      "requestByMode": {
+        "controlled": {
+          "$ref": "urn:connie:collab:v1:task#/$defs/report"
+        },
+        "cooperative": {
+          "$ref": "urn:connie:collab:v1:task#/$defs/cooperative_report"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/tasks/{task_id}/artifacts",
+      "roles": [
+        "worker"
+      ],
+      "status": 201,
+      "request": {
+        "$ref": "urn:connie:collab:v1:task#/$defs/artifact"
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/collab/spaces/{space_id}/tasks/{task_id}/artifacts/{artifact_id}",
+      "roles": [
+        "worker"
+      ],
+      "status": 204,
+      "contentType": "application/octet-stream"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/questions",
+      "roles": [
+        "worker"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "urn:connie:collab:v1:approval#/$defs/question"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:common#/$defs/notice"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/decisions",
+      "roles": [
+        "router"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "urn:connie:collab:v1:approval#/$defs/decision"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:common#/$defs/notice"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/finish",
+      "roles": [
+        "router"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:space#/$defs/finish"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:space#/$defs/space"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/spawns",
+      "roles": [
+        "router"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "urn:connie:collab:v1:approval#/$defs/request_spawn"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:approval#/$defs/pending_spawn"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/spaces/{space_id}/spawns/{spawn_id}",
+      "roles": [
+        "worker",
+        "router",
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "urn:connie:collab:v1:approval#/$defs/spawn"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/approvals",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "urn:connie:collab:v1:approval#/$defs/approvals_view"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/approvals/{spawn_id}",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:approval#/$defs/approval"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:approval#/$defs/spawn"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/daemons/{daemon_id}/capabilities",
+      "roles": [
+        "daemon"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:common#/$defs/declare_capabilities"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:common#/$defs/capabilities"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/daemons/{daemon_id}/work",
+      "roles": [
+        "daemon"
+      ],
+      "status": 200,
+      "response": {
+        "oneOf": [
+          {
+            "$ref": "urn:connie:collab:v1:task#/$defs/work"
+          },
+          {
+            "$ref": "urn:connie:collab:v1:workbench#/$defs/work_chunk"
+          }
+        ]
+      },
+      "query": {
+        "after": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/millis"
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/daemons/{daemon_id}/receipts",
+      "roles": [
+        "daemon"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/delivery_receipt"
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "work_id": {
+            "$ref": "urn:connie:collab:v1:common#/$defs/id"
+          }
+        },
+        "required": [
+          "work_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/messages/{item_id}/replies",
+      "roles": [
+        "router"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_text"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_reply"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/claims",
+      "roles": [
+        "daemon"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:task#/$defs/claim"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:task#/$defs/claim_record"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/claims/{claim_id}/events",
+      "roles": [
+        "daemon"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:task#/$defs/claim_event"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:common#/$defs/watermark"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spawns/{spawn_id}/consume",
+      "roles": [
+        "daemon"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:approval#/$defs/consume"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:approval#/$defs/launch_record"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/tokens",
+      "roles": [
+        "daemon"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:space#/$defs/issue_token"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:space#/$defs/issued_token"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/wake",
+      "roles": [
+        "worker",
+        "router",
+        "user",
+        "daemon"
+      ],
+      "status": 409,
+      "response": {
+        "$ref": "urn:connie:collab:v1:common#/$defs/wake_unavailable"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/workbench/spaces",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_spaces_view"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/workbench/spaces/{space_id}",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_space_view"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/workbench/spaces/{space_id}/workers",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_workers_view"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/workbench/spaces/{space_id}/log",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_log_view"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/workbench/spaces/{space_id}/artifacts",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_artifacts_view"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/workbench/spaces/{space_id}/tasks",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_tasks_view"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/workbench/spaces/{space_id}/tasks/{task_id}",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_task_view"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/workbench/spaces/{space_id}/messages",
+      "roles": [
+        "user"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_text"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_message"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/workbench/spaces/{space_id}/inbox/{item_id}/replies",
+      "roles": [
+        "user"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_text"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_reply"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/workbench/spaces/{space_id}/spawns/{spawn_id}",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "urn:connie:collab:v1:approval#/$defs/spawn"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/workbench/approvals",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "urn:connie:collab:v1:approval#/$defs/approvals_view"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/workbench/approvals/{spawn_id}",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:approval#/$defs/approval"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:approval#/$defs/spawn"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/cooperative-registrations",
+      "roles": [
+        "daemon"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:space#/$defs/cooperative_register"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:space#/$defs/cooperative_member"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/cooperative-membership",
+      "roles": [
+        "daemon"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:space#/$defs/cooperative_membership"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:space#/$defs/cooperative_member"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/tasks/{task_id}/cooperative-prepare",
+      "roles": [
+        "daemon"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:space#/$defs/cooperative_prepare"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:space#/$defs/cooperative_prepared"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/spaces/{space_id}/workers/{worker_id}/inbox",
+      "roles": [
+        "worker"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "urn:connie:collab:v1:task#/$defs/cooperative_inbox"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/workers/{worker_id}/inbox/{item_id}/ack",
+      "roles": [
+        "worker"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:common#/$defs/request_only"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:task#/$defs/cooperative_ack"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/workers/{worker_id}/claims",
+      "roles": [
+        "worker"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:task#/$defs/cooperative_claim"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:task#/$defs/cooperative_claimed"
+      }
+    }
+  ]
+}

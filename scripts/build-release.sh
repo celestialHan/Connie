@@ -19,9 +19,10 @@ output=$(CDPATH='' cd -- "$output" && pwd)
 stage=$(mktemp -d)
 scratch=
 trap 'rm -rf "$stage"; if [ -n "$scratch" ]; then rm -rf "$scratch"; fi' EXIT
-mkdir -p "$stage/bin" "$stage/local" "$stage/tests/integration" "$stage/contracts" "$stage/skills/collab"
+mkdir -p "$stage/bin" "$stage/local" "$stage/tests/integration" "$stage/contracts/collab-v1" "$stage/skills/collab"
 cp "$root/package.json" "$root/package-lock.json" "$stage/"
-cp "$root/contracts/collab-v1.schema.json" "$root/contracts/v1.schema.json" "$root/contracts/hash.mjs" "$stage/contracts/"
+cp "$root/contracts/collab-v1/"*.schema.json "$stage/contracts/collab-v1/"
+cp "$root/contracts/v1.schema.json" "$root/contracts/hash.mjs" "$stage/contracts/"
 cp "$root/skills/collab/SKILL.md" "$stage/skills/collab/"
 for file in "$root"/local/*.mjs; do
     case "$file" in *.test.mjs|*-smoke.mjs) ;; *) cp "$file" "$stage/local/";; esac

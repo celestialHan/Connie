@@ -300,7 +300,9 @@ const notices = {
   unknown: '提交结果未知。请核对最新记录，或重试相同提交。',
 };
 
-function startWorkbench() {
+export function startWorkbench({
+  now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, fetcher = globalThis.fetch,
+} = {}) {
   const $ = id => document.getElementById(id);
   const make = (tag, attrs = {}, ...children) => {
     const node = document.createElement(tag);
@@ -343,7 +345,7 @@ function startWorkbench() {
   const main = $('main'), layer = $('layer');
   const serverId = location.origin;
   $('server-name').textContent = location.host;
-  void fetch('/workbench/host.json', { credentials: 'omit', signal: AbortSignal.timeout(4000) })
+  void fetcher('/workbench/host.json', { credentials: 'omit', signal: AbortSignal.timeout(4000) })
     .then(response => response.ok ? response.json() : null)
     .then(host => {
       if (host?.host_mode === 'mock') $('server-name').textContent = location.host + ' · Mock 模拟';
@@ -352,7 +354,7 @@ function startWorkbench() {
   $('projects').append(icon('chevron'));
   for (const name of ['menu', 'help', 'close']) $(name).append(icon(name, 20));
   const reads = requestGate(), approvalReads = requestGate();
-  const api = createAPI(), approvals = approvalMachine(api);
+  const api = createAPI(fetcher), approvals = approvalMachine(api);
   let approvalScope;
   let projects, route, view, opener, timer, composing, paused;
   let renderedView, renderedLayer, staleView;
@@ -427,31 +429,77 @@ function startWorkbench() {
     if (event.matches && layer.open && layer.dataset.mode === 'nav') layer.close();
   });
 
-  const pollDelay = 2000;
-  function schedulePoll() {
-    if (paused || document.hidden) return;
-    timer = setTimeout(() => void navigate({ poll: true }), pollDelay);
+  const pollInterval = 2000;
+  const maxPollInterval = 15000;
+  let delay = pollInterval, retryAt = 0, writing = 0;
+  let viewRequest, pollRequest, resumePending = false;
+  const hidden = () => document.hidden || document.visibilityState === 'hidden';
+  function schedulePoll(wait = delay) {
+    clearTimer(timer);
+    if (paused || hidden() || writing || viewRequest?.current()) return;
+    timer = setTimer(() => void navigate({ poll: true }), wait);
+  }
+
+  function resumePolling() {
+    if (paused || hidden() || writing) return;
+    if (pollRequest) {
+      resumePending = true;
+      return;
+    }
+    const remaining = retryAt - now();
+    if (remaining > 0) schedulePoll(remaining);
+    else void navigate({ poll: true });
   }
 
   async function navigate({ poll = false, focus = false } = {}) {
-    if (paused || document.hidden) return;
-    clearTimeout(timer);
+    if (paused || hidden() || poll && writing) return;
+    if (poll && pollRequest) {
+      resumePending = true;
+      return;
+    }
+    clearTimer(timer);
+    resumePending = false;
     if (!poll) stopApprovalReads();
-    const request = reads.begin();
+    const request = viewRequest = reads.begin();
+    if (poll) pollRequest = request;
     try {
-      await syncView(request, poll, focus);
+      const failed = await syncView(request, poll, focus);
+      if (!request.current()) return;
+      delay = failed ? Math.min(delay * 2, maxPollInterval) : pollInterval;
+      retryAt = failed ? now() + delay : 0;
     } finally {
+      if (viewRequest === request) viewRequest = undefined;
+      if (pollRequest === request) pollRequest = undefined;
       if (request.current()) schedulePoll();
+      else if (poll && resumePending) resumePolling();
+    }
+  }
+
+  async function whileWriting(operation) {
+    writing++;
+    if (pollRequest?.current()) reads.cancel();
+    clearTimer(timer);
+    try {
+      return await operation();
+    } finally {
+      if (--writing === 0) schedulePoll(Math.max(delay, retryAt - now()));
     }
   }
 
   async function syncView(request, poll, focus) {
     if (!poll && route?.state === 'ready' && view) positions.set(viewKey(route), globalThis.scrollY);
-    if (poll || !projects) {
+    let projectFailed = false;
+    if (poll || projects?.state !== 'ready') {
       if (!projects) render();
       const found = await api.spaces(request.signal);
       if (!request.current()) return;
-      if (found.state !== 'failed' || projects?.state !== 'ready') projects = found;
+      projectFailed = found.state !== 'ready';
+      if (poll && found.state === 'failed' && projects?.state === 'ready') {
+        staleView = true;
+        render();
+        return true;
+      }
+      projects = found;
     }
     const next = projects.state === 'ready' ? parseRoute(location.hash, serverId, projects.value) : { state: projects.state };
     if (next.state === 'ready' && (!location.hash || next.canonical)) history.replaceState(null, '', routeHash(next));
@@ -466,17 +514,19 @@ function startWorkbench() {
     }
     if (layer.open) fillLayer(layer.dataset.mode);
     if (focus && !layer.open) main.focus({ preventScroll: true });
-    if (route.state !== 'ready') return;
+    if (route.state !== 'ready') return projectFailed;
     const scope = route;
     const loaded = await loadView(api, scope, request.signal);
     if (!request.current()) return;
+    const readFailed = Object.entries(loaded).some(([key, result]) =>
+      result.state !== 'ready' && !(key === 'task' && result.state === 'missing'));
     const previousView = view;
     view = loaded;
     // Keep the current view usable during a transient read failure.
     const failed = sameView && previousView ? Object.keys(loaded).filter(key => loaded[key].state === 'failed' &&
       previousView[key]?.state === 'ready') : [];
     for (const key of failed) view[key] = previousView[key];
-    staleView = failed.length > 0;
+    staleView = projectFailed || failed.length > 0;
     render();
     if (!sameView && !poll) globalThis.scrollTo(0, positions.get(viewKey(scope)) ?? 0);
     if (scope.tab === 'router' && scope.view !== 'tasks' && loaded.overview.state !== 'forbidden') {
@@ -498,6 +548,7 @@ function startWorkbench() {
     } else {
       stopApprovalReads();
     }
+    return projectFailed || readFailed;
   }
 
   function details(title, key, ...children) {
@@ -530,7 +581,7 @@ function startWorkbench() {
         ? prior.body : { request_id: crypto.randomUUID(), text: content };
       deliveries.set(key, { state: 'submitting', body });
       render();
-      const result = item ? await api.reply(id, item, body) : await api.message(id, body);
+      const result = await whileWriting(() => item ? api.reply(id, item, body) : api.message(id, body));
       if (result.state === 'ready') {
         if (drafts.get(key)?.trim() === content) drafts.delete(key);
         deliveries.set(key, { state: 'ready', body, response: result.value });
@@ -567,7 +618,7 @@ function startWorkbench() {
     const focusKey = 'approval:' + spawn.spawn_id;
     const update = async decision => {
       const machine = approvals, context = viewKey(route);
-      const pending = decision ? machine.submit(current, decision) : machine.verify(current);
+      const pending = decision ? whileWriting(() => machine.submit(current, decision)) : machine.verify(current);
       render();
       const outcome = await pending;
       if (route?.state !== 'ready' || viewKey(route) !== context) return;
@@ -823,15 +874,16 @@ function startWorkbench() {
   }
 
   function stopPolling() {
-    clearTimeout(timer);
+    clearTimer(timer);
+    resumePending = false;
     reads.cancel();
     stopApprovalReads();
   }
 
   globalThis.addEventListener('hashchange', () => void navigate({ focus: true }));
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) stopPolling();
-    else if (!paused) void navigate({ poll: true });
+    if (hidden()) stopPolling();
+    else resumePolling();
   });
   globalThis.addEventListener('pagehide', () => {
     paused = true;
@@ -840,7 +892,7 @@ function startWorkbench() {
   globalThis.addEventListener('pageshow', event => {
     if (event.persisted) {
       paused = false;
-      if (!document.hidden) void navigate({ poll: true });
+      resumePolling();
     }
   });
   void navigate();

@@ -1,6 +1,6 @@
 # 按组件质量要求验收
 
-评审者按变更范围选检查，记录执行结果和证据。在获准环境中从仓库根目录运行命令。本轮只完善规范和[接口用例](interface-cases/cases.md)。文档独立静态复核已通过，本轮未运行检查命令。开发流程见[开发规则](../DEVELOPMENT.md)。
+评审者按变更范围选检查，记录执行结果和证据。在获准环境中从仓库根目录运行命令。本轮只完善规范和[接口用例](interface-cases/cases.md)。文档独立静态复核已通过，本轮未运行检查命令。开发流程见[仓库开发指南](../../AGENTS.md)。
 
 ## 验收检查根目录与文档归档
 
@@ -8,7 +8,7 @@
 
 ## 组件通过构建或语法检查
 
-**规范要求通过。** Go 服务库通过包编译，服务入口通过可执行文件构建。以下命令沿用[源码打包说明](../DEVELOPMENT.md#从源码构建发行包)和[开发规则](../DEVELOPMENT.md)中的离线参数。执行前准备本地模块缓存和输出目录。
+**规范要求通过。** Go 服务库通过包编译，服务入口通过可执行文件构建。以下命令沿用[仓库开发指南](../../AGENTS.md#从源码构建与发布)中的离线参数。执行前准备本地模块缓存和输出目录。
 
 ```sh
 GOPROXY=off GOTOOLCHAIN=local GOCACHE="$PWD/.gocache" go build -mod=readonly ./server/...
@@ -34,7 +34,7 @@ GOPROXY=off GOTOOLCHAIN=local GOCACHE="$PWD/.gocache" go build -mod=readonly -bu
 
 **规范要求通过。** 鼓励为核心路径增加单元测试。纳入本次验收的现有或新增用例须通过。按风险覆盖状态变化、输入边界和失败恢复。仓库未设全覆盖指标。
 
-当前测试入口如下。结果见 [Router MVP 执行计划](../exec-plans/router-local-mvp.md)。
+当前测试入口如下。
 
 | 入口 | 实际脚本 |
 | --- | --- |
@@ -49,7 +49,7 @@ GOPROXY=off GOTOOLCHAIN=local GOCACHE="$PWD/.gocache" go build -mod=readonly -bu
 
 **本轮未执行/既有证据。** 未运行构建、测试或 vet。默认 vet 子集来自 Go 工具链。已新增 GitHub Release 工作流。仓库无 ESLint、golangci-lint、Staticcheck 配置或仓库内检查脚本。当前 `git diff --check` 和人工评审用于文档过程自查。
 
-下列候选均**尚未实施**。维护者在单独的静态检查任务中按风险和可复现性复核。候选进入规则前，需要确定工具、例外和检查范围。欠项见[技术债](../exec-plans/tech-debt-tracker.md)。
+下列候选均**尚未实施**。维护者在单独的静态检查任务中按风险和可复现性复核。候选进入规则前，需要确定工具、例外和检查范围。
 
 - 查找 `server/`（含 `server/cmd/`）中未处理的 `Close`、`Commit`、`Rollback` 或 `Rename` 错误。评审要区分故意忽略的清理错误。仓库没有 errcheck。
 - 查找 `server/` 中用 `fmt.Sprintf` 或字符串拼接构造并传入数据库接口的 SQL。复核时区分固定内部片段和含动态值的拼接。
@@ -86,7 +86,7 @@ GOPROXY=off GOTOOLCHAIN=local GOCACHE=/tmp/connie-web-mvp-gocache go test -race 
 
 运行 `node --test tests/integration/install-script.test.mjs` 验证归档选择、SHA-256 拒绝、两种本地安装参数、WSL 续装校验及发布资产契约。GitHub CI 用显式测试开关访问本地 HTTP 服务。非 CI 沙箱拒绝回环监听时用 curl 替身提供合成下载。Shell 和可用的 PowerShell 分别验证远程地址拒绝规则，Windows/WSL 冷启动和启动器需在对应宿主验收。
 
-运行 `node --test --test-isolation=none local/manage.test.mjs` 验证参数、脱敏、权限、PID 和 Skill。运行 `CONNIE_RELEASE_DIR=/absolute/version-directory node --test --test-isolation=none tests/integration/cold-start.test.mjs` 验证完整安装版本。制品测试需要回环 TCP 与 Unix socket，在独立家目录运行，命令的 `PATH` 仅含 Node 及注入的测试替身。见[当前验证记录](../exec-plans/connie-cold-start-20261126.md)。
+运行 `node --test --test-isolation=none local/manage.test.mjs` 验证参数、脱敏、权限、PID 和 Skill。运行 `CONNIE_RELEASE_DIR=/absolute/version-directory node --test --test-isolation=none tests/integration/cold-start.test.mjs` 验证完整安装版本。制品测试需要回环 TCP 与 Unix socket，在独立家目录运行，命令的 `PATH` 仅含 Node 及注入的测试替身。
 
 阶段 2A 的失败注入包含单端重启、Outbox 隔离、宿主投递及超大工作扫描。进程内 Go HTTP 与 Node 宿主替身套件可分别验证协议和本地处理，跨进程组合由 `CONNIE_TEST_LOOPBACK=1 npm run test:l1:http` 验收。测试名与断言见[协作阶段 2A](interface-cases/cases.md#协作阶段-2a)。
 
