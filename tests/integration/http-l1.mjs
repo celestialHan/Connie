@@ -12,6 +12,10 @@ import { runCLI } from '../../local/cli.mjs';
 import { bounded, daemonRPC, exited, interruptDaemon, stop, stopProcess } from './http-l1-daemon.mjs';
 import { callUserControl, hash, route } from '../../local/daemon-control.mjs';
 
+if (process.env.CONNIE_BIN !== undefined && !process.env.CONNIE_BIN.trim()) {
+  throw new Error('CONNIE_BIN was explicitly set but is empty');
+}
+
 const execute = promisify(execFile);
 
 async function loopbackPort() {

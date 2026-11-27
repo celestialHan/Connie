@@ -1,0 +1,108 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type HTTP struct {
+	origin string
+	client *http.Client
+}
+
+func NewHTTP(origin string) (*HTTP, error) {
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil ||
+		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return nil, errors.New("invalid server origin")
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = nil
+	tr.DisableCompression = true
+	return &HTTP{strings.TrimSuffix(origin, "/"), &http.Client{
+		Transport: tr, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}, nil
+}
+
+type HTTPError struct {
+	Status     int
+	Code       string
+	RetryAfter time.Duration
+}
+
+func (e *HTTPError) Error() string { return fmt.Sprintf("server returned HTTP %d", e.Status) }
+
+func (c *HTTP) Request(ctx context.Context, method, path, token string, payload any, limit int) (json.RawMessage, error) {
+	var body io.Reader
+	contentType := "application/json"
+	if raw, ok := payload.([]byte); ok {
+		body = bytes.NewReader(raw)
+		contentType = "application/octet-stream"
+	} else if payload != nil {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		body = bytes.NewReader(data)
+	}
+	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
+		return nil, errors.New("invalid request path")
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.origin+path, body)
+	if err != nil {
+		return nil, err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", contentType)
+	}
+	res, err := c.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if enc := res.Header.Get("Content-Encoding"); enc != "" && enc != "identity" {
+		return nil, errors.New("unexpected content encoding")
+	}
+	raw, err := io.ReadAll(io.LimitReader(res.Body, int64(limit)+1))
+	if err != nil {
+		return nil, err
+	}
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		var fault struct{ Code string }
+		_ = json.Unmarshal(raw, &fault)
+		retry := res.Header.Get("Retry-After")
+		seconds, _ := strconv.Atoi(retry)
+		wait := time.Duration(max(0, min(seconds, 24*60*60))) * time.Second
+		if date, e := http.ParseTime(retry); e == nil {
+			wait = max(0, min(time.Until(date), 24*time.Hour))
+		}
+		return nil, &HTTPError{res.StatusCode, fault.Code, wait}
+	}
+	if res.StatusCode == http.StatusNoContent && len(raw) == 0 {
+		return json.RawMessage("null"), nil
+	}
+	if len(raw) > limit || !json.Valid(raw) {
+		return nil, errors.New("invalid server response")
+	}
+	return raw, nil
+}
+
+func Route(parts ...string) string {
+	escaped := make([]string, len(parts))
+	for n, part := range parts {
+		escaped[n] = url.PathEscape(part)
+	}
+	return "/v1/collab/" + strings.Join(escaped, "/")
+}

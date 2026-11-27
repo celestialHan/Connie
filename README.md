@@ -12,6 +12,10 @@ Connie coordinates local Codex sessions for developers and operators. The Router
 
 Connie requires Node.js with `node:sqlite` support. Node.js 24 is recommended. Real Workers also require Codex CLI `0.165.0` or later with the required capabilities. Building from source also requires Go `1.26.0` or a compatible newer version.
 
+上面的 Node.js 要求适用于现有发行包。Stage B 源码候选可用 `CGO_ENABLED=0 go build -mod=readonly -trimpath -o /tmp/connie ./server/cmd/connie` 构建。该候选的 `connie up` 用同一 Go 二进制启动两个进程，真实宿主依赖独立登录的 Codex 配置。详情和验收边界见 [Stage B 运行说明](docs/design-docs/go-stage-b.md)。
+
+The Node.js requirement above applies to the existing release package. Build the Stage B candidate with `CGO_ENABLED=0 go build -mod=readonly -trimpath -o /tmp/connie ./server/cmd/connie`. Its `connie up` starts two processes from the same Go executable. Real hosting requires independently authenticated Codex profiles. See the [Stage B runtime notes](docs/design-docs/go-stage-b.md).
+
 ### 构建安装包 / Build a package
 
 在仓库根目录执行以下命令，以 Apple Silicon Mac 为例。其他打包目标为 `darwin/amd64`、`linux/arm64` 和 `linux/amd64`。前两条命令准备离线构建所需的依赖缓存。

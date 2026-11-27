@@ -45,3 +45,5 @@ Connie 管理任务授权、派发、执行证据和结果写回。Codex、Claud
 产品定位、生产接入或验证证据变化时，维护者更新本页。
 
 **本机冷启动候选。** 管理 CLI 的目标是用一次启动提供工作台和基础协作控制，并显示 Agent 缺失或登录状态。当前 box 的完整发行包与回环验收受阻，真实 Agent 仍待独立验证。见[本机冷启动和发布](design-docs/cold-start.md)。
+
+- **Go 协作候选。** Stage B 源码候选使用同一 Go 二进制承载 Server、Daemon 与 CLI。现有发行包仍沿用原入口。合成闭环与真实 L2 的证据分别记录在 [Stage B 运行说明](design-docs/go-stage-b.md)。

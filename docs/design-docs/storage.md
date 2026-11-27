@@ -61,3 +61,7 @@ Server 在已有 SQLite 内维护 `collab_space`、`collab_worker`、`collab_tas
 协作库打开时为恢复候选、待重签、Worker 队列和待发回执幂等建立索引。工作分页按本页的认领查询回执，轮询前只读取待恢复的状态。待发回执按有序小批读取，同一认领或投递的退避仍阻塞后续回执。已有行直接参与索引，无需重写记录。
 
 Server 的 `collab_credentials` 可提供 `bearer_segments`，值为原凭证中斜线数加一。受管安装创建的十六进制凭证填写 `1`。用户响应在业务事务提交后按登记段数筛选自由文本，并批量查验候选的 Server 签发凭证摘要。只有摘要的旧登记仍支持任意段数，在事务外进行内存匹配。
+
+## Stage B 本机协作状态
+
+Go Daemon 复用现有 `Collab*` 严格表、JSON 字段和独占 session 索引，以单连接启用 WAL、FULL 和 5 秒 busy timeout。`CollabOutbox/cursor` 同时保存完整 checkpoint 和已落盘页的续页游标。新增本机 session、claim 恢复、ACK 与诊断记录，详见 [Stage B 运行说明](go-stage-b.md)。

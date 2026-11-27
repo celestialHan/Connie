@@ -146,3 +146,7 @@ sequenceDiagram
 真实宿主把 Worker 原生停止证据与待补报摘要写入本地 SQLite，协调器负责恢复报告所需的任务凭据。回环工作台写入要求同源 Origin 与 JSON，并拒绝跨站 Fetch Metadata 和观察 cookie。
 
 Stage A 的 Go CLI 为本机管理和协作显式选择过渡 Node 运行时。过渡短命令不从环境加载会话 provider，受控会话仍受 Daemon 认证 IPC 和 proof 约束。详见[本机冷启动和发布](cold-start.md)。
+
+## Stage B Go 协作候选
+
+`connie up` 默认启动独立 Go Server 和 Go Daemon 进程。短生命周期 CLI 通过私有 Unix Socket 请求本地认证操作，通过角色凭据调用协作 HTTP API。真实宿主经 Go stdio RPC 或显式选用的 Codex exec 进入独立配置。见 [Stage B 运行说明](go-stage-b.md)。

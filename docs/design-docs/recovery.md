@@ -50,3 +50,7 @@ Outbox 按 claim 保持序号顺序。暂时错误分开退避，确定冲突与
 真实 Worker 原生终态和待补报摘要先落盘到 `CollabHost`。Daemon 重启从 SQLite 恢复待补报记录，核对本地 task、claim、session 与 turn，重签任务报告凭据，以原请求 ID 补报。收到 ACK 后才推进为 `accepted`。
 
 阶段 2B 的逐页对账按认领标识检查待发回执，并只读取待重签的运行记录。仍在退避的回执保持同一认领或投递的顺序。真实 L2 单端重启检查要求原 Worker 认领存在新 Server 代次签发的 `spaces/:space/tasks/:task/reports` 凭证。
+
+## Stage B 协作恢复
+
+Go Daemon 从最后完整 checkpoint 重扫时保留已落盘的 Inbox 记录。完成重扫和原 claim 核验后再处理新工作。Server 代次变化使缓存凭据失效。可信存活宿主可恢复原 claim，缺少证据的本机运行保留 `unknown`。协作成员的逻辑任务靠成员及任务凭据继续自报，状态与 native turn 停止证据独立。见 [Stage B 运行说明](go-stage-b.md)。

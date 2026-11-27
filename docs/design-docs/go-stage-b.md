@@ -1,0 +1,28 @@
+# Stage B Go 协作候选
+
+`connie up` 使用同一二进制启动 Go Server 和 Go Daemon。受管进程各自持有 SQLite 数据库，CLI 持有本机生命周期锁和私有配置。Server 通过 HMAC 挑战证明身份，Daemon 通过私有 Unix Socket 和 bearer 认证提供状态、会话、成员凭据与停机。目录和普通文件分别为 `0700`、`0600`。发布包和旧 F1 执行入口沿用现有实现。
+
+## 本机流程
+
+```sh
+CGO_ENABLED=0 go build -mod=readonly -trimpath -o /tmp/connie ./server/cmd/connie
+export CONNIE_HOME="$HOME/.connie-stage-b"
+/tmp/connie up --mock --no-open
+/tmp/connie login
+/tmp/connie collab start --session review --cwd "$CONNIE_HOME/data/workspace" --goal "Review the project"
+/tmp/connie inbox --session review
+/tmp/connie stop
+```
+
+真实模式使用默认的 `app-server`，也可显式使用 `--router-backend exec`。Router 和 Worker 的独立 Codex 配置分别位于 `router-home` 和 `worker-home`。Worker 通过 `session open --tool codex --cwd PATH` 或经用户批准的 spawn 启动。终端建立连接后可用 `delegate`、`takeover` 和 `start GOAL`。执行证据来自匹配的原生线程与回合。中断返回代表请求受理，匹配的原生终态才可提交停止证据。
+
+## 协作协议
+
+- `GET /v1/collab/daemons/:daemon/work` 沿用 `next_page_cursor`、`checkpoint_after` 和 `scan_complete`。超大条目按详情游标分块读取，必须匹配声明长度和 SHA-256。
+- `POST /v1/collab/spaces/:space/cooperative-registrations` 由认证 Daemon 登记逻辑会话。成员凭据经 `/tokens` 绑定 daemon、空间、成员、session 和 membership epoch，最长有效期 30 分钟。成员可拉取 `GET .../workers/:worker/inbox`，提交 `POST .../workers/:worker/claims` 并用 `POST .../workers/:worker/inbox/:item/ack` 确认回复。认领和报告分别持久保存稳定请求 ID。成员和任务各有受限凭据。
+- Cooperative 结果使用 `completion_basis=self_report`。受控结果摘要与匹配的原生停止证据分别记录。Daemon 恢复时，只有已持久化的匹配终态或当前可核验的原生宿主能推进原 claim。无证据的运行保持 `unknown`。
+- Go 使用与 Node 同名的本机协作表，并增加状态版本、会话和恢复等表。从旧版本迁移前应停止旧实例。两种运行时分别用独立的状态目录验收。
+
+## 验证边界
+
+Go 测试覆盖合成 RPC、Unix Socket 认证、SQLite 状态、cooperative 自报和 Server 与 Daemon 离线对账。黑盒生命周期需要 TCP 回环，真实 L2 另需具备授权的 Codex 登录和可见终端。受限环境中的跳过不能作为发布放行证据。

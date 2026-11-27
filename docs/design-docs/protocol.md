@@ -68,3 +68,7 @@
 受管 Daemon 声明 `host_mode`。Server 在认领与任务执行事实中保存该值，旧记录的公开投影为 `unknown`。
 
 Worker 创建、会话和任务短时凭据均绑定签发时的 `server_epoch`。恢复持久摘要时，原控制端可凭同一任务和 claim 的历史签发记录取得仅限该任务报告路由的新凭据。
+
+## Stage B 协作端点
+
+协作 `/work` 保留原分页字段和 256 KiB 页预算。Daemon 通过 `cooperative-registrations` 登记逻辑成员。成员有独立的 `inbox`、`claims` 和收件确认端点。成员与任务 token 的 scope 分开，`self_report` 只表示成员自报。完整路径及证据边界见 [Stage B 运行说明](go-stage-b.md)。

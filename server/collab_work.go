@@ -43,6 +43,15 @@ func (c *collabCall) eligibleWork(item Object) (bool, error) {
 	if !narrower(obj(space, "scope"), obj(c.auth, "scope")) {
 		return false, nil
 	}
+	if str(item, "target_role") == "worker" && str(item, "worker_id") != "" {
+		w, err := collabGet(c.tx, workers, str(item, "worker_id"))
+		if err != nil && err != notFound {
+			return false, err
+		}
+		if str(w, "attach_mode") == "cooperative" {
+			return false, nil
+		}
+	}
 	if str(item, "kind") == "spawn" {
 		sp, err := collabGet(c.tx, spawns, str(item, "spawn_id"))
 		if err != nil {
@@ -85,7 +94,7 @@ func (c *collabCall) work() (Object, error) {
 	if !pos.Claims {
 		rows, err := collabRows(c.tx, `WITH candidates AS (
 			SELECT cursor, space_id, data FROM collab_event
-			WHERE cursor>max(?,?) AND cursor<=? AND kind!='spawn'
+			WHERE cursor>max(?,?) AND cursor<=? AND kind NOT IN ('spawn','cooperative_task','cooperative_cancel')
 			UNION ALL
 			SELECT e.cursor, e.space_id, e.data FROM collab_event e
 			WHERE e.cursor>? AND e.cursor<=min(?,?) AND e.kind IN ('task','wake')
@@ -139,6 +148,7 @@ func (c *collabCall) work() (Object, error) {
 		rows, err := collabRows(c.tx, `SELECT cl.data FROM collab_claim cl
     JOIN collab_space s ON s.id=json_extract(cl.data,'$.space_id')
     WHERE cl.id>? AND json_extract(cl.data,'$.daemon_id')=? AND json_extract(s.data,'$.owner_id')=?
+    AND COALESCE(json_extract(cl.data,'$.attach_mode'),'')!='cooperative'
     AND json_extract(cl.data,'$.state') NOT IN ('completed','failed') ORDER BY cl.id LIMIT ?`,
 			pos.Claim, c.auth["daemon_id"], c.auth["owner_id"], limit+1)
 		if err != nil {

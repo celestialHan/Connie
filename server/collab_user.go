@@ -55,7 +55,7 @@ func publicSpace(space Object) Object {
 }
 
 func publicTask(task Object) Object {
-	out := publicFields(task, "host_mode", "task_id", "space_id", "worker_id", "instruction", "state", "queued", "cancel_requested", "result_received", "execution_stopped", "result_conflict")
+	out := publicFields(task, "host_mode", "task_id", "space_id", "worker_id", "instruction", "state", "queued", "cancel_requested", "result_received", "execution_stopped", "result_conflict", "attach_mode", "completion_basis")
 	if str(out, "host_mode") == "" {
 		out["host_mode"] = "unknown"
 	}
@@ -131,7 +131,7 @@ func (c *collabCall) userWorkers(space string) (Object, error) {
 		return nil, err
 	}
 	for i, worker := range workers {
-		out := publicFields(worker, "worker_id", "space_id", "tool", "state")
+		out := publicFields(worker, "worker_id", "space_id", "tool", "state", "attach_mode", "identity_source", "display_name", "membership_epoch")
 		out["session_name"] = workerSessionName(worker, candidates[i])
 		out["display_name"] = out["session_name"]
 		if !enum("attached", "detaching", "detached")(out["state"]) {

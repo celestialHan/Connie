@@ -50,3 +50,7 @@
 真实 Worker 的报告可随原生证据恢复，守住同一任务、claim 和控制身份。Worker 凭据跨 Server 代次失效。分页回执按工作身份去重，完整水位只在尾页完成后推进。
 
 Go 开发候选在转发过渡短命令时剥离 `CONNIE_SESSION_PROVIDER`。Daemon 进程及会启动 Daemon 的管理命令可接收该变量。过渡协作 CLI 不从环境动态加载 provider。受控挂载继续要求有效 proof。
+
+## Stage B 协作决策
+
+Go 候选默认使用 Go Daemon。显式开发过渡仍支持旧 Node 路径。真实模式由探测结果公开能力与降级原因，模拟运行须显式选择。Controlled 与 cooperative 分别使用原生证据和成员自报，详见 [Stage B 运行说明](go-stage-b.md)。

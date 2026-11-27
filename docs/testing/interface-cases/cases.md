@@ -108,3 +108,11 @@ Stage A 回归覆盖 Server 启动和就绪失败后保留 Daemon 清单、过�
 - `TestCollabWorkWatermarkSkipsConsumedSpawnAndKeepsLateApproval` 覆盖跨过旧水位仍可重试的审批和已消费 spawn 的过滤。`TestCollabWorkbenchRedactsRegisteredLongSubpath` 覆盖 11 段凭证。
 - 能力探测覆盖 `0.165.0` 下限和较新预发布版。停止态 doctor 用例覆盖仅 Router 登录时报告 Worker 降级。
 - 真实 L2 的 `server-only-restart` 分支核对代次、宿主和启动次数，实机结果待独立验收。
+
+## Stage B Go 协作候选
+
+- `TestScanDurablePrefixAndVerifiedDetail` 在第二页失效后重扫，检查首批入库、完整 checkpoint 和大条目 SHA-256。
+- `TestOutboxPermanentConflictAndIndependentRetry` 覆盖同 claim 顺序、独立重试和冲突隔离。
+- `TestMockRouterAcrossServerAndDaemonRestart` 使用真实 Go Server 处理器和 SQLite，分别检查 Server 重开时的同 claim 对账与 Daemon 重建后保留 `unknown`。
+- `TestCooperativeClaimReportAndDetach` 核对逻辑认领、自报结果、活跃任务期间的解除绑定及旧 membership epoch 拒绝。
+- `TestGoCandidateLifecycleWithoutNode` 需要 TCP 回环，运行 Go 二进制管理流程与 Server 单端重启。

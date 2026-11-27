@@ -26,6 +26,10 @@ var collabRoutes = []collabRoute{
 	{"GET", "spaces", "user", 200},
 	{"GET", "spaces/:space", "worker router user", 200},
 	{"POST", "spaces/:space/attachments", "worker", 201},
+	{"POST", "spaces/:space/cooperative-registrations", "daemon", 201},
+	{"GET", "spaces/:space/workers/:worker/inbox", "worker", 200},
+	{"POST", "spaces/:space/workers/:worker/claims", "worker", 202},
+	{"POST", "spaces/:space/workers/:worker/inbox/:item/ack", "worker", 200},
 	{"POST", "spaces/:space/workers/:worker/detach", "worker", 202},
 	{"POST", "spaces/:space/wake", "worker", 202},
 	{"GET", "spaces/:space/workers", "router user", 200},
@@ -277,7 +281,7 @@ func (c *collabCall) decodeRequest(r *http.Request) error {
 		}
 		if len(query) != 0 {
 			if len(query) != 1 || len(query["after"]) != 1 ||
-				!strings.HasSuffix(c.route.path, "/log") && !strings.HasSuffix(c.route.path, "/work") {
+				!strings.HasSuffix(c.route.path, "/log") && !strings.HasSuffix(c.route.path, "/work") && !strings.HasSuffix(c.route.path, "/inbox") {
 				return invalid
 			}
 			c.after, err = strconv.ParseInt(query.Get("after"), 10, 64)

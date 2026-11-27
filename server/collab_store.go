@@ -36,12 +36,12 @@ CREATE TABLE IF NOT EXISTS collab_artifact(
 UPDATE collab_claim SET data=CASE WHEN json_extract(data,'$.kind')='wake' THEN
  json_set(data,'$.state','unknown','$.router_epoch',COALESCE(json_extract(data,'$.router_epoch'),0)+1)
  ELSE json_set(data,'$.state','unknown') END
- WHERE json_extract(data,'$.state') IN ('claimed','started')
+ WHERE COALESCE(json_extract(data,'$.attach_mode'),'')!='cooperative' AND json_extract(data,'$.state') IN ('claimed','started')
  AND (json_extract(data,'$.kind') IN ('task','wake') OR EXISTS(
  SELECT 1 FROM collab_spawn s WHERE s.id=json_extract(collab_claim.data,'$.spawn_id')
  AND json_extract(s.data,'$.launch_state')='claimed'));
 UPDATE collab_task SET data=json_set(data,'$.state','unknown')
- WHERE json_extract(data,'$.state') IN ('accepted','running') AND json_extract(data,'$.claim_id') != '';
+ WHERE COALESCE(json_extract(data,'$.attach_mode'),'')!='cooperative' AND json_extract(data,'$.state') IN ('accepted','running') AND json_extract(data,'$.claim_id') != '';
 UPDATE collab_task SET data=json_set(data,'$.result_received',json('true'))
  WHERE NOT COALESCE(json_extract(data,'$.result_received'),0) AND EXISTS(
  SELECT 1 FROM collab_event WHERE stream='task:'||collab_task.id AND kind='result');
