@@ -1,0 +1,52 @@
+package lifecycle
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestReadLogsUsesPrivateFilesAndRedacts(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(home, "logs")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"server.log.1": "{\"event\":\"http.listening\",\"time\":\"2026-11-01T09:00:00Z\",\"token\":\"SYNTHETIC-SECRET\"}\n",
+		"server.log":   "SYNTHETIC-SECRET\n",
+		"daemon.log":   "{\"event\":\"daemon.ready\",\"time\":\"2026-11-01T10:00:00Z\",\"reason\":\"SYNTHETIC-SECRET\"}\n",
+	}
+	for name, contents := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := ReadLogs(context.Background(), home, "all", 2, false, nil)
+	if err != nil || len(entries) != 2 || entries[0]["event"] != "http.listening" || entries[1]["event"] != "daemon.ready" {
+		t.Fatalf("unexpected entries: %v (%v)", entries, err)
+	}
+	serialized, err := json.Marshal(entries)
+	if err != nil || strings.Contains(string(serialized), "SYNTHETIC-SECRET") {
+		t.Fatalf("unsafe serialized entries: %s (%v)", serialized, err)
+	}
+	path := filepath.Join(dir, "daemon.log")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("server.log", path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadLogs(context.Background(), home, "daemon", 1, false, nil); err == nil {
+		t.Fatal("read a symlinked log")
+	}
+}

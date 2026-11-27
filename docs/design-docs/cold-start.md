@@ -21,3 +21,12 @@ Server 和 Daemon 使用独立数据库与日志。管理层在临时库验证�
 ## Skill 停用和移除
 
 已有 Codex、Cursor、Claude 家目录才参与同步。受管目录为对应的 `skills/connie-collab/`。元数据记录模板版本、包版本及文件摘要。用户修改或缺少元数据时默认保留原文件。`--force-skill` 先备份自定义受管文件。`--no-skill-sync` 停用当次同步，已安装文件保留。停机或删除发行版本目录也保留宿主 Skill。需要清除时，先用元数据与当前摘要核对归属，再移除对应受管文件。保留修改文件和备份。
+
+
+## Go 开发候选
+
+`CGO_ENABLED=0 go build -mod=readonly -o /tmp/connie ./server/cmd/connie` 构建 Go 开发入口。候选提供 `version`、`server [run]` 和读取现有受管文件的 Go `logs`。两个 Server 入口共用启动、管理挑战、日志及网页嵌入路径。
+
+在独立的 `CONNIE_HOME` 测试其他本机命令时，传入 `--daemon-runtime=node --legacy-root /absolute/trusted/package`。该目录须包含同一候选源码中的 `local/`、`skills/` 和已安装的锁定 Node 依赖。过渡管理结果标记 `runtime=node-transition`。受管 Server 由当前 Go 二进制的 `server` 子命令启动，沿用已有的状态文件及 Daemon IPC。SQLite 健康检查通过 Go 驱动执行。Linux 候选的信号回退核对 PID、启动身份、命令摘要和代次。Darwin 候选只通过已鉴权通道停机。
+
+此入口仍处于开发验证。管理与受控协作依赖 Node 过渡路径，cooperative 协议尚待实施。现有发行入口继续使用原有启动方式。

@@ -37,7 +37,7 @@
 
 | 用例 | 接口 | 前置条件 | 预期可观察结果 | 实现来源 | 现有测试与边界 |
 | --- | --- | --- | --- | --- | --- |
-| Go 进程入口 | `connie-server` | 提供 `-listen`、`-db`、`-artifacts`、`-config` 和可用地址 | 缺参数在监听前失败。成功调用 `net.Listen` 后记录 `http.listening`。 | [main.go:29–68](../../../server/cmd/connie-server/main.go#L29-L68) | [仓库说明](../../../README.md)记录同树真实进程。未定位到缺参数的直接进程测试。 |
+| Go 进程入口 | `connie-server` | 提供 `-listen`、`-db`、`-artifacts`、`-config` 和可用地址 | 缺参数在监听前失败。成功调用 `net.Listen` 后记录 `http.listening`。 | [main.go:29–68](../../../server/internal/app/server.go#L37) | [仓库说明](../../../README.md)记录同树真实进程。未定位到缺参数的直接进程测试。 |
 | Node 单轮与合成结果 | `node local/cli.mjs daemon`、`--once` | 直接启动入口，使用 `fake` 和合成任务 | `import.meta.main` 保护直接入口。`--once` 在一轮结束后退出。可用 `CONNIE_FAKE_OUTCOME` 选合成结果。 | [cli.mjs:49–84](../../../local/cli.mjs#L49-L84)、[fake.mjs:6–10](../../../local/fake.mjs#L6-L10)、[传输契约](../../design-docs/transport.md) | [local.test.mjs:186–210](../../../local/local.test.mjs#L186-L210)检查默认成功和回写重放。[仓库说明](../../../README.md)记录单轮模拟进程证据。 |
 | 适配器协议证据 | 适配器 `interrupt`、协议帧 | 有精确的会话和轮次授权，收到空回执后再收到对应中断终态 | 错误或已使用的授权被拒绝。空回执只表示受理。匹配中断证据产生取消终态。 | [app-server-adapter.mjs:406–429](../../../local/app-server-adapter.mjs#L406-L429) | [app-server-adapter.test.mjs:327–348](../../../local/app-server-adapter.test.mjs#L327-L348)，协议替身。默认 Node 套件之外，未验证真实模型。 |
 
@@ -57,7 +57,7 @@
 | --- | --- | --- | --- | --- | --- |
 | 确认依据随任务视图返回 | `GET /fixture/tasks/{id}`、合成确认 | 已登记需确认的合成任务 | 视图带 `confirmation.expires_at` 和 `confirmation.binding_hash`。确认使用已保存的值。 | [task.go:60–75](../../../server/task.go#L60-L75)、[传输契约](../../design-docs/transport.md) | [server_test.go:149–174](../../../server/server_test.go#L149-L174)检查期限、错误绑定和过期。 |
 | 旧来源迁移保留状态 | SQLite 重开、观察来源标签 | 旧任务缺少来源列，再次初始化并重开 | 旧任务标为 `unknown`，状态原样保留，来源索引存在。新合成任务使用 `fixture`。 | [初始化入口](../../../server/store.go#L144-L184)、[观察说明](../../../server/OBSERVER.md) | [observer_test.go:78–115](../../../server/observer_test.go#L78-L115)，合成旧数据和实际存储。生产来源需由受信集成接入。 |
-| 观察与业务认证分开 | `/observe/v1`、`/fixture/`、`/v1/` | 自定义宿主注入观察策略。携带观察 cookie 请求业务路径。 | 观察路由单独处理。业务路由带观察 cookie 时拒绝。当前可执行文件不注入观察策略。 | [http.go:147–157](../../../server/http.go#L147-L157)、[main.go:47–68](../../../server/cmd/connie-server/main.go#L47-L68)、[观察说明](../../../server/OBSERVER.md) | [observer_test.go:218–235](../../../server/observer_test.go#L218-L235)检查会话和业务拒绝。测试注入策略，生产观察来源未接通。 |
+| 观察与业务认证分开 | `/observe/v1`、`/fixture/`、`/v1/` | 自定义宿主注入观察策略。携带观察 cookie 请求业务路径。 | 观察路由单独处理。业务路由带观察 cookie 时拒绝。当前可执行文件不注入观察策略。 | [http.go:147–157](../../../server/http.go#L147-L157)、[main.go:47–68](../../../server/internal/app/server.go#L78)、[观察说明](../../../server/OBSERVER.md) | [observer_test.go:218–235](../../../server/observer_test.go#L218-L235)检查会话和业务拒绝。测试注入策略，生产观察来源未接通。 |
 
 接口契约、来源标签或断言变化时，变更作者更新对应行和验证边界。独立评审者检查引用及执行证据。
 

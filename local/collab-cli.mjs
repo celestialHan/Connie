@@ -31,16 +31,21 @@ const key = value => {
   return value;
 };
 
-function parse(argv) {
+function parse(argv, transition = false) {
   const args = argv.filter(value => value !== '--json');
   const name = Object.hasOwn(defs, args[0] + ' ' + args[1]) ? args.splice(0, 2).join(' ') : args.shift();
   if (!Object.hasOwn(defs, name)) throw fail();
   const [role, ...fields] = defs[name];
+  if (transition && name === 'attach') fields.push('mode');
   const options = Object.fromEntries(fields.filter(field => !field.startsWith('@')).map(field =>
     [field.replace(/\?$/, ''), { type: field.endsWith('?') ? 'boolean' : 'string' }]));
   const { tokens, values, positionals } = parseArgs({ args, options, tokens: true, allowPositionals: true });
   const names = tokens.filter(token => token.kind === 'option').map(token => token.name);
   if (new Set(names).size !== names.length || positionals.length !== fields.filter(field => field.startsWith('@')).length) throw fail();
+  if (name === 'attach' && values.mode !== undefined && values.mode !== 'controlled') {
+    if (values.mode === 'cooperative') throw unavailable();
+    throw fail();
+  }
   return { name, role, values, arg: positionals[0] };
 }
 
@@ -357,7 +362,7 @@ class CLI {
 export async function run(argv, options = {}) {
   let cli;
   try {
-    const command = parse(argv);
+    const command = parse(argv, Boolean(options.transitionBinary));
     cli = new CLI({ ...options, json: argv.includes('--json') }, command);
     await cli.setup();
     const result = await cli[command.role + 'Command']();

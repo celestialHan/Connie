@@ -30,7 +30,7 @@ INFO 用于里程碑，WARN 用于拒绝、可恢复失败或未决状态，ERRO
 
 ## Go 和 Node 的输出失败处理不同
 
-**Go 现行。** 默认 `log/slog` JSON Handler 向 stderr 写单行 JSON。`Options.Logger` 可注入 logger，业务调用带 `component=server`，事件名也作为 `msg`。当前未实现定制 EPIPE 处理、背压、健康计数或日志退出排空。默认 slog 调用不向业务返回 Handler 写错误，当前也没有据此报告日志健康的路径。见 [默认 logger](../../server/logging.go#L13-L16)、[注入入口](../../server/store.go#L40-L66)和[进程接线](../../server/cmd/connie-server/main.go#L21-L27)。
+**Go 现行。** 默认 `log/slog` JSON Handler 向 stderr 写单行 JSON。`Options.Logger` 可注入 logger，业务调用带 `component=server`，事件名也作为 `msg`。当前未实现定制 EPIPE 处理、背压、健康计数或日志退出排空。默认 slog 调用不向业务返回 Handler 写错误，当前也没有据此报告日志健康的路径。见 [默认 logger](../../server/logging.go#L13-L16)、[注入入口](../../server/store.go#L40-L66)和[进程接线](../../server/internal/app/server.go#L22)。
 
 **Node 现行。** [包清单](../../package.json#L6-L8)声明 Pino 10.4.0，[锁文件](../../package-lock.json#L109-L114)锁定 SonicBoom 4.2.1。默认目标在 fd 2 异步写，`maxLength` 为 32 KiB，`minLength` 为 0，不使用传输 worker，也没有额外队列。原始目标返回 `write(false)` 后丢弃 INFO，直到收到 `drain`。WARN 和 ERROR 可用剩余缓冲。注入的 Writable 在背压时暂停全部级别。超缓冲的记录由 `drop` 计数。流错误包括 EPIPE，首次发生即禁用输出，无需向坏管道再写诊断。
 
