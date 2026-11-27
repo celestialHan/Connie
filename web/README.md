@@ -28,6 +28,8 @@ JavaScript 以原生 ESM 加载。静态请求沿用 CSP、`no-store`、`nosniff
 使用服务端原有鉴权。工作台拒绝观察 cookie，POST 要求 JSON 并校验随请求发送的 Origin。
 
 工作台接入真实项目与概览、会话流、任务、成员、资料库元数据及启动审批。
+成员列表和详情以会话名为标题。会话流、任务和审批通过成员 ID 查找会话名。
+完整 Worker ID 可在成员详情的事实表查看。
 消息和回复写入会话事件。用户响应的自由文本由服务端遮蔽 Bearer 形态和已知协作凭证，保留公开 ID 和摘要哈希。宿主投递已接线，真实模型回执和成员实时在线证明待验，产物字节下载待接通。
 见[试用指南](../README.md#本地安装与-macos-工作台试用--local-install-and-macos-workbench-trial)。
 

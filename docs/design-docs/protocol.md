@@ -55,7 +55,9 @@
 
 `/v1/collab` 提供空间、Worker、任务、认领、审批、回执和制品接口。Daemon 通过 HTTP 拉取，声明 `ws_wakeup=false` 和 `http_fallback=true`。用户、Worker 和 Router 各用对应的短时凭据或用户登记。协作越权返回 403，原 `/v1/poll` 的鉴权和传输保留。接口见 [协作契约](../../contracts/collab-v1.schema.json)，验收状态见 [执行计划](../exec-plans/router-local-mvp.md)。
 
-浏览器的 `/v1/collab/workbench` 命名空间仅允许 `user` 角色。绑定回环地址的监听器对回环 Host、缺少 Authorization 头且匹配工作台路由的请求使用 `local-user`。显式 Authorization 和其他协作路由沿用 Bearer 鉴权。观察 cookie 一律拒绝。工作台 POST 要求 JSON 和与回环访问地址同源的 Origin，拒绝缺失 Origin 以及 `Sec-Fetch-Site: cross-site`。资源读取和写入按 owner 校验，列表按 owner 过滤。用户自由文本在响应投影时脱敏。语义和验证范围见[工作台前端设计](web-ui.md#用户态接口映射)。
+浏览器的 `/v1/collab/workbench` 命名空间仅允许 `user` 角色。绑定回环地址的监听器对回环 Host、缺少 Authorization 头且匹配工作台路由的请求使用 `local-user`。显式 Authorization 和其他协作路由沿用 Bearer 鉴权。观察 cookie 一律拒绝。工作台 POST 要求 JSON 和与回环访问地址同源的 Origin，拒绝缺失 Origin 以及 `Sec-Fetch-Site: cross-site`。资源读取和写入按 owner 校验，列表按 owner 过滤。用户自由文本在响应投影时脱敏。
+
+用户态 `GET /spaces/{space_id}/workers`（含工作台路径）保留 `worker_id`，同时返回有效会话名 `session_name` 和界面默认标签 `display_name`，当前两者同值。Worker 附着或签发附着凭证时可传入 `session_name`，任务派发可传入 `title`。名称依次采用安全的显式会话名、已绑定角色、未终态任务标题、工具名与安全目录尾段、成员 ID 短后缀。凭据按已有规则筛查，工作目录先脱敏再取尾段，成员投影省略完整目录与原生会话 ID。语义和验证范围见[工作台前端设计](web-ui.md#用户态接口映射)。
 
 协作任务分开记录 Worker 的结果摘要与 Daemon 的执行停止证据。摘要可以在执行仍在进行时保存，也可以在停止或空间结案后按任务补报。执行终态以匹配 claim、session 和 turn 的停止证据为准。结果与停止证据的终态有差异时，两份事实均保留并标记冲突。
 
