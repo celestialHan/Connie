@@ -10,18 +10,19 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"connie/server/internal/daemon"
 	"golang.org/x/sys/unix"
 )
 
-func publishArtifact(ctx context.Context, client *daemon.HTTP, path, token, id, file string) (map[string]any, error) {
-	return publishArtifactWithCredential(ctx, client, path, id, file, func(send func(string) (map[string]any, error)) (map[string]any, error) {
+func publishArtifact(ctx context.Context, client *daemon.HTTP, path, token, id, home, file string) (map[string]any, error) {
+	return publishArtifactWithCredential(ctx, client, path, id, home, file, func(send func(string) (map[string]any, error)) (map[string]any, error) {
 		return send(token)
 	})
 }
 
-func publishArtifactWithCredential(ctx context.Context, client *daemon.HTTP, path, id, file string,
+func publishArtifactWithCredential(ctx context.Context, client *daemon.HTTP, path, id, home, file string,
 	withCredential func(func(string) (map[string]any, error)) (map[string]any, error),
 ) (map[string]any, error) {
 	selected, err := os.Lstat(file)
@@ -29,12 +30,8 @@ func publishArtifactWithCredential(ctx context.Context, client *daemon.HTTP, pat
 	if err != nil || !selected.Mode().IsRegular() || selected.Size() > maxArtifact {
 		return nil, flag.ErrHelp
 	}
-	// Resolve aliases by metadata before opening the selected input.
-	if home, e := os.UserHomeDir(); e == nil {
-		protected, e := os.Stat(filepath.Join(home, ".codex", "auth.json"))
-		if e == nil && os.SameFile(protected, selected) {
-			return nil, errors.New("credential file cannot be published")
-		}
+	if err := checkArtifactPath(home, file, selected); err != nil {
+		return nil, err
 	}
 	fd, err := unix.Open(file, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -64,4 +61,60 @@ func publishArtifactWithCredential(ctx context.Context, client *daemon.HTTP, pat
 		}
 		return map[string]any{"state": "published", "artifact_id": artifact}, nil
 	})
+}
+
+func checkArtifactPath(home, file string, selected os.FileInfo) error {
+	abs, err := filepath.Abs(file)
+	if err != nil {
+		return err
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return err
+	}
+	blocked := errors.New("credential file cannot be published")
+	privateFiles := []string{
+		filepath.Join(home, "user.json"), filepath.Join(home, "daemon.json"), filepath.Join(home, "config", "identity.json"),
+		filepath.Join(home, "config", "server.json"), filepath.Join(home, "run", "instance.json"),
+		filepath.Join(home, "router-home", "auth.json"), filepath.Join(home, "worker-home", "auth.json"),
+		filepath.Join(home, "router-home", "config.toml"), filepath.Join(home, "worker-home", "config.toml"),
+		filepath.Join(home, "daemon-token"), filepath.Join(home, "run", "daemon-token"),
+		filepath.Join(home, "runtime", "daemon-token"),
+	}
+	if userHome, err := os.UserHomeDir(); err == nil {
+		privateFiles = append(privateFiles, filepath.Join(userHome, ".codex", "auth.json"))
+	}
+	for _, path := range privateFiles {
+		if info, err := os.Stat(path); err == nil && os.SameFile(info, selected) {
+			return blocked
+		}
+	}
+	resolvedHome, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		resolvedHome = home
+	}
+	for _, path := range []string{abs, resolved} {
+		for _, root := range []string{home, resolvedHome} {
+			relative, err := filepath.Rel(root, path)
+			if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+				continue
+			}
+			parts := strings.Split(relative, string(filepath.Separator))
+			switch strings.ToLower(parts[0]) {
+			case "config", "sessions", "router-home", "worker-home":
+				return blocked
+			case "run", "runtime":
+			default:
+				parts = parts[:1]
+			}
+			for _, part := range parts {
+				switch strings.ToLower(part) {
+				case "auth", "auth.json", "credential", "credentials", "credential.json", "credentials.json",
+					"daemon-token", "daemon-token.json", "connection.json", "daemon.json", "user.json":
+					return blocked
+				}
+			}
+		}
+	}
+	return nil
 }

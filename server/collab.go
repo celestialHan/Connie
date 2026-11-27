@@ -91,6 +91,9 @@ func (c *collabCall) authenticate() error {
 	}
 	if has(c.auth, "expires_at") && num(c.auth, "expires_at") <= c.now ||
 		str(c.auth, "role") == "worker" && str(c.auth, "server_epoch") != c.s.serverEpoch {
+		if c.auth["attach_mode"] == cooperative {
+			return staleCooperativeCredential
+		}
 		return forbidden
 	}
 	if c.auth["attach_mode"] == cooperative {
@@ -1551,6 +1554,17 @@ func (c *collabCall) taskClaimEvent(cl Object, kind string, e Object) error {
 		return forbidden
 	}
 	switch kind {
+	case "failed":
+		if e["not_started"] != true || has(e, "turn_id") || str(t, "turn_id") != "" ||
+			!enum("claimed", "unknown")(cl["state"]) || !enum("accepted", "unknown")(t["state"]) {
+			return conflict
+		}
+		state := "failed"
+		if t["cancel_requested"] == true {
+			state = "cancelled"
+			t["revoked_before_start"] = true
+		}
+		t["state"], cl["state"] = state, "completed"
 	case "started":
 		if str(t, "state") == "unknown" && str(cl, "state") == "unknown" && str(t, "turn_id") == "" && id(e["turn_id"]) {
 			// An initial start acknowledgement can arrive after a restart.

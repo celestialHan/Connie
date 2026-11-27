@@ -28,3 +28,6 @@ var (
 	invalidHash        = &responseError{422, "invalid_hash", "digest or byte length differs"}
 	unavailable        = &responseError{503, "unavailable", "storage is unavailable"}
 )
+
+// Keep the public 403 response while distinguishing a renewable cooperative credential.
+var staleCooperativeCredential = classifiedFailure{error: forbidden, reason: "credential_stale"}

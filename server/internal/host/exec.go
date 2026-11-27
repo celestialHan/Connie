@@ -47,7 +47,7 @@ func (r *Runtime) execTurn(ctx context.Context, b *binding, text string) (Eviden
 		r.mu.Unlock()
 		return Evidence{}, ErrBusy
 	}
-	if b.proof.State == "unknown" {
+	if b.retired || b.proof.State == "unknown" {
 		r.mu.Unlock()
 		return Evidence{}, ErrUnavailable
 	}
@@ -163,6 +163,9 @@ func (r *Runtime) execTurn(ctx context.Context, b *binding, text string) (Eviden
 		}
 		r.mu.Lock()
 		b.active, b.startingTurn = false, false
+		if b.retired {
+			r.closeBindingLocked(b)
+		}
 		r.mu.Unlock()
 		exited <- nil
 	}()

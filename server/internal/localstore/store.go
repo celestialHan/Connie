@@ -233,6 +233,7 @@ func (s *Store) SavePage(scan Scan, items, claims []Record) error {
 type Completion struct {
 	Result         json.RawMessage `json:"result,omitempty"`
 	Stopped        json.RawMessage `json:"stopped,omitempty"`
+	WithoutResult  bool            `json:"without_result,omitempty"`
 	ReleasePending bool            `json:"release_pending"`
 	Released       bool            `json:"released"`
 }
@@ -240,6 +241,15 @@ type Completion struct {
 // ObserveCompletion records separately verified facts. The durable pending
 // release can be retried with the claim ID as the host's idempotency key.
 func (s *Store) ObserveCompletion(claim, kind string, proof json.RawMessage) error {
+	return s.observeCompletion(claim, kind, proof, false)
+}
+
+// ObserveStoppedWithoutResult records terminal evidence for a turn with no summary.
+func (s *Store) ObserveStoppedWithoutResult(claim string, proof json.RawMessage) error {
+	return s.observeCompletion(claim, "stopped", proof, true)
+}
+
+func (s *Store) observeCompletion(claim, kind string, proof json.RawMessage, withoutResult bool) error {
 	if !json.Valid(proof) || string(proof) == "null" {
 		return errors.New("invalid completion evidence")
 	}
@@ -264,10 +274,13 @@ func (s *Store) ObserveCompletion(claim, kind string, proof json.RawMessage) err
 			if string(old) != string(next) {
 				return errors.New("conflicting completion evidence")
 			}
-			return nil
+			if !withoutResult || c.WithoutResult {
+				return nil
+			}
 		}
 		*slot = proof
-		c.ReleasePending = !c.Released && len(c.Result) > 0 && len(c.Stopped) > 0
+		c.WithoutResult = c.WithoutResult || withoutResult
+		c.ReleasePending = !c.Released && (c.WithoutResult || len(c.Result) > 0) && len(c.Stopped) > 0
 		return t.Save(Host, key, c)
 	})
 }

@@ -34,14 +34,15 @@ func NewHTTP(origin string) (*HTTP, error) {
 }
 
 type HTTPError struct {
-	Status     int
-	Code       string
-	RetryAfter time.Duration
+	Status          int
+	Code            string
+	RetryAfter      time.Duration
+	CredentialStale bool
 }
 
 func IsAuthRejection(err error) bool {
 	var fault *HTTPError
-	return errors.As(err, &fault) && (fault.Status == http.StatusUnauthorized || fault.Status == http.StatusForbidden)
+	return errors.As(err, &fault) && (fault.Status == http.StatusUnauthorized || fault.Status == http.StatusForbidden && fault.CredentialStale)
 }
 
 func (e *HTTPError) Error() string { return fmt.Sprintf("server returned HTTP %d", e.Status) }
@@ -93,7 +94,8 @@ func (c *HTTP) Request(ctx context.Context, method, path, token string, payload 
 		if date, e := http.ParseTime(retry); e == nil {
 			wait = max(0, min(time.Until(date), 24*time.Hour))
 		}
-		return nil, &HTTPError{res.StatusCode, fault.Code, wait}
+		return nil, &HTTPError{Status: res.StatusCode, Code: fault.Code, RetryAfter: wait,
+			CredentialStale: res.Header.Get("X-Connie-Credential-Stale") == "true"}
 	}
 	if res.StatusCode == http.StatusNoContent && len(raw) == 0 {
 		return json.RawMessage("null"), nil

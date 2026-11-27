@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -21,6 +22,19 @@ import (
 )
 
 const Limit = 16 * 1024
+
+type ResponseError struct {
+	Status       int    `json:"-"`
+	Code         string `json:"code"`
+	ClaimOutcome string `json:"claim_outcome"`
+}
+
+func (e *ResponseError) Error() string {
+	if e.Code == "" {
+		return fmt.Sprintf("control request rejected: HTTP %d", e.Status)
+	}
+	return fmt.Sprintf("control request rejected: HTTP %d (%s)", e.Status, e.Code)
+}
 
 type Handler func(context.Context, json.RawMessage) (any, int)
 
@@ -114,15 +128,19 @@ func Call(ctx context.Context, path, token string, operation any, out any) error
 		return err
 	}
 	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		return errors.New("control request rejected: " + res.Status)
-	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, Limit+1))
 	if err != nil {
 		return err
 	}
 	if len(raw) > Limit {
 		return errors.New("control response too large")
+	}
+	if res.StatusCode != http.StatusOK {
+		fault := &ResponseError{Status: res.StatusCode}
+		if json.Unmarshal(raw, fault) != nil {
+			return &ResponseError{Status: res.StatusCode}
+		}
+		return fault
 	}
 	return json.Unmarshal(raw, out)
 }

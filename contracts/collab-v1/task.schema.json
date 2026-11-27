@@ -270,7 +270,7 @@
           ]
         },
         "evidence": {
-          "description": "A Router stopped event requires verified=true and the original claim_id and session_id. A verified reconcile of an unknown Router closes its old claim only after unknown tasks have been resolved.",
+          "description": "A Router stopped event requires verified=true and the original claim_id and session_id. A verified reconcile of an unknown Router closes its old claim only after unknown tasks have been resolved. A controlled task failed event with not_started=true and the original task_id, claim_id and session_id settles a claim only when the daemon durably knows Start was never called and the Server has no turn.",
           "type": "object"
         }
       },

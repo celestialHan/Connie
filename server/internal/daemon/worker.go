@@ -187,7 +187,7 @@ func (d *Daemon) dispatch(ctx context.Context, w work) error {
 		prior.State = "cancelled"
 		return d.persist(localstore.Queue, prior)
 	}
-	if found && prior.State != "queued" {
+	if found && (prior.State != "queued" && prior.State != "claiming" || prior.Work != "" && prior.Work != w.ID) {
 		return nil
 	}
 	worker, found, err := d.worker(task.Worker)
@@ -204,30 +204,33 @@ func (d *Daemon) dispatch(ctx context.Context, w work) error {
 	}
 	r := row{ID: task.ID, Space: w.Space, Worker: worker.ID, Kind: "task", State: "claiming",
 		Spec: host.Spec{Work: w.ID, Task: task.ID, Session: worker.Session, CWD: worker.CWD}}
+	if prior.State == "claiming" {
+		if prior.Session != worker.Session || prior.CWD != worker.CWD {
+			return host.ErrBinding
+		}
+		r = prior
+	}
 	if err = d.Host.Reserve(ctx, r.Spec); err != nil {
 		return err
 	}
+	startCalled := false
+	defer func() {
+		if !startCalled {
+			_ = wh.Release(r.Spec)
+		}
+	}()
 	if err = d.persist(localstore.Queue, r); err != nil {
-		_ = wh.Release(r.Spec)
 		return err
 	}
 	claim, err := d.claim(ctx, w, "task:"+w.ID, object{"session_id": worker.Session, "input_busy": false, "exclusive_turn": true})
 	if err != nil {
-		var fault *HTTPError
-		if errors.As(err, &fault) && (fault.Status == 403 || fault.Status == 409 || fault.Status == 410) {
-			_ = wh.Release(r.Spec)
-			r.State = "queued"
-			return d.persist(localstore.Queue, r)
-		}
 		return err
 	}
-	if claim.State != "claimed" || claim.Task != task.ID || claim.Session != worker.Session || !scopeAllows(worker.CWD, claim.Scope) {
+	if claim.State != "claimed" || claim.Task != task.ID || claim.Session != worker.Session ||
+		r.Claim != "" && r.Claim != claim.Claim || !scopeAllows(worker.CWD, claim.Scope) {
 		return host.ErrBinding
 	}
-	r.Claim, r.State = claim.Claim, "starting"
-	if err = d.persist(localstore.Queue, r); err != nil {
-		return err
-	}
+	r.Claim = claim.Claim
 	token, err := d.role(ctx, object{"role": "worker", "space_id": r.Space, "session_id": r.Session, "cwd": r.CWD,
 		"task_id": r.Task, "claim_id": r.Claim, "attach_proof_hash": digest([]byte(secret))})
 	if err != nil {
@@ -235,6 +238,13 @@ func (d *Daemon) dispatch(ctx context.Context, w work) error {
 	}
 	spec := r.Spec
 	spec.Space, spec.Scope, spec.Text, spec.Credential = r.Space, claim.Scope, task.Text, token
+	// A claiming row guarantees Start has never been called. Once starting
+	// is durable, losing the acknowledgement requires host reconciliation.
+	r.State = "starting"
+	if err = d.persist(localstore.Queue, r); err != nil {
+		return err
+	}
+	startCalled = true
 	turn, err := d.Host.Start(ctx, spec)
 	if err != nil || !turn.Verified || !turn.Owned || turn.Turn == "" || turn.Claim != r.Claim || turn.Task != r.Task || turn.Session != r.Session {
 		r.State = "unknown"
@@ -242,6 +252,45 @@ func (d *Daemon) dispatch(ctx context.Context, w work) error {
 	}
 	r.Turn, r.State = turn.Turn, "running"
 	return d.stage(localstore.Queue, r, "started", r.turn())
+}
+
+// Earlier Go daemons could mark an unacknowledged claim unknown before
+// assigning a claim ID. Start always required a durable claim ID.
+func (r *row) restoreUnconfirmedClaim() {
+	if r.Kind == "task" && r.State == "unknown" && r.Claim == "" && r.Work != "" && r.Turn == "" {
+		r.State = "claiming"
+	}
+}
+
+func (d *Daemon) releaseUnstartedTask(spec host.Spec) error {
+	if h, ok := d.Host.(workerHost); ok {
+		if err := h.Release(spec); err != nil && !errors.Is(err, host.ErrBusy) && !errors.Is(err, host.ErrUnavailable) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *Daemon) recoverUnstartedTask(ctx context.Context, r row, w work) error {
+	if err := d.releaseUnstartedTask(r.Spec); err != nil {
+		return err
+	}
+	member, found, err := d.worker(r.Worker)
+	if err != nil {
+		return err
+	}
+	binding, err := d.Host.Inspect(ctx, r.Session)
+	if w.State == "claimed" && !r.Cancel && found && member.State == "attached" &&
+		member.Session == r.Session && member.Space == r.Space && member.CWD == r.CWD && scopeAllows(r.CWD, w.Scope) &&
+		err == nil && binding.Verified && binding.Owned && binding.Session == r.Session && binding.CWD == r.CWD {
+		return d.persist(localstore.Queue, r)
+	}
+	// A claiming row precedes the durable Start boundary. A lost Worker,
+	// cancellation, or stale grant can be settled without a native turn.
+	evidence := r.turn()
+	evidence["not_started"] = true
+	r.State = "completed"
+	return d.stage(localstore.Queue, r, "failed", evidence)
 }
 
 func (r row) turn() object {

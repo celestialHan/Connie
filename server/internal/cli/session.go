@@ -42,7 +42,10 @@ type sessionBinding struct {
 	ClaimRequest string          `json:"claim_request,omitempty"`
 }
 
-func localSession(ctx context.Context, i lifecycle.Instance, name string, v values, pos []string) (map[string]any, error) {
+func localSession(ctx context.Context, i lifecycle.Instance, name string, v values, pos []string,
+	controlCall func(context.Context, string, string, any, any) error,
+	serverCall func(context.Context, *daemon.HTTP, string, string, string, any) (map[string]any, error),
+) (map[string]any, error) {
 	session := first(v["session"], os.Getenv("CONNIE_SESSION_ID"))
 	attaching := name == "attach" || name == "collab start"
 	mode := v["mode"]
@@ -61,7 +64,7 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 	}
 	sock := i.Socket()
 	call := func(payload any, out any) error {
-		return control.Call(ctx, sock, identity.User, payload, out)
+		return controlCall(ctx, sock, identity.User, payload, out)
 	}
 	dir := filepath.Join(i.Home, "sessions")
 	for _, path := range []string{dir, filepath.Join(dir, identity.Daemon), filepath.Join(dir, identity.Daemon, session)} {
@@ -229,7 +232,7 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 	}
 	send := func(task bool, method, path string, payload any) (map[string]any, error) {
 		return withCredential(task, func(token string) (map[string]any, error) {
-			return collabRequest(ctx, client, method, path, token, payload)
+			return serverCall(ctx, client, method, path, token, payload)
 		})
 	}
 	base := daemon.Route("spaces", b.Space)
@@ -240,14 +243,15 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 			return nil, errors.New("no task claimed")
 		}
 		path, id := daemon.Route("spaces", b.Space, "tasks", b.Task, "artifacts"), first(v["request-id"], host.ID())
-		return publishArtifactWithCredential(ctx, client, path, id, pos[0], func(send func(string) (map[string]any, error)) (map[string]any, error) {
+		return publishArtifactWithCredential(ctx, client, path, id, i.Home, pos[0], func(send func(string) (map[string]any, error)) (map[string]any, error) {
 			return withCredential(true, send)
 		})
 	case "claim":
 		if b.State != "attached" || b.Task != "" || !localSessionID.MatchString(pos[0]) {
 			return nil, errors.New("session unavailable for claim")
 		}
-		if b.PendingClaim == "" {
+		pending := b.PendingClaim != ""
+		if !pending {
 			b.PendingClaim, b.ClaimRequest = pos[0], first(v["request-id"], host.ID())
 			if err = save(); err != nil {
 				return nil, err
@@ -260,6 +264,14 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 		op["task_id"], op["request_id"] = b.PendingClaim, b.ClaimRequest
 		var result map[string]any
 		if err = call(op, &result); err != nil {
+			var fault *control.ResponseError
+			// A transient preflight failure only proves the current attempt
+			// was unsent. Keep an older uncertain claim unless the task is absent.
+			if errors.As(err, &fault) && (fault.ClaimOutcome == "rejected" ||
+				fault.ClaimOutcome == "not_sent" && (!pending || fault.Status == http.StatusNotFound)) {
+				b.PendingClaim, b.ClaimRequest = "", ""
+				err = errors.Join(err, save())
+			}
 			return nil, err
 		}
 		task, _ := result["task_id"].(string)
@@ -268,9 +280,6 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 			return nil, errors.New("claim binding mismatch")
 		}
 		b.Task, b.Claim, b.Seq = task, claim, 0
-		if _, err = creds(true, false); err != nil {
-			return nil, err
-		}
 		b.PendingClaim, b.ClaimRequest = "", ""
 		if err = save(); err != nil {
 			return nil, err

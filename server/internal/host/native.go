@@ -76,6 +76,10 @@ func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string)
 	proof := b.proof
 	r.mu.Unlock()
 	success = true
+	go func() {
+		<-rpc.Done()
+		r.closeBinding(b)
+	}()
 	return proof, nil
 }
 
@@ -153,7 +157,7 @@ func toolResult(text string) any {
 
 func (r *Runtime) startTurn(ctx context.Context, b *binding, text string) (Evidence, error) {
 	r.mu.Lock()
-	if b.rpc == nil || b.active || b.startingTurn {
+	if b.rpc == nil || !b.proof.Verified || b.retired || b.active || b.startingTurn {
 		r.mu.Unlock()
 		return Evidence{}, ErrBusy
 	}
@@ -167,7 +171,7 @@ func (r *Runtime) startTurn(ctx context.Context, b *binding, text string) (Evide
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	b.startingTurn = false
-	if err != nil || !nativeID.MatchString(response.Turn.ID) || b.proof.Turn != "" && b.proof.Turn != response.Turn.ID {
+	if err != nil || !b.proof.Verified || !nativeID.MatchString(response.Turn.ID) || b.proof.Turn != "" && b.proof.Turn != response.Turn.ID {
 		if !errors.Is(err, codexrpc.ErrRejected) && !errors.Is(err, codexrpc.ErrBeforeSend) {
 			rpc.Close()
 		}
@@ -235,6 +239,10 @@ func (r *Runtime) notification(b *binding, method string, raw json.RawMessage) {
 // acknowledged thread and turn, and is durable before it becomes observable.
 func (r *Runtime) complete(b *binding, state string) {
 	b.active = false
+	if b.retired {
+		r.closeBindingLocked(b)
+		return
+	}
 	if b.deadline != nil {
 		b.deadline.Stop()
 		b.deadline = nil

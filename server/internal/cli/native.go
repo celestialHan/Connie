@@ -277,10 +277,17 @@ func native(command string, args []string) int {
 			code = 3
 		}
 		var fault *daemon.HTTPError
-		if errors.As(err, &fault) {
-			if slices.Contains([]string{"unauthorized", "not_ready", "invalid_request", "conflict", "expired", "not_found"}, fault.Code) {
-				reason = fault.Code
-			}
+		var ipcFault *control.ResponseError
+		var faultCode string
+		switch {
+		case errors.As(err, &fault):
+			faultCode = fault.Code
+		case errors.As(err, &ipcFault):
+			faultCode = ipcFault.Code
+		}
+		if slices.Contains([]string{"unauthorized", "not_ready", "invalid_request", "invalid_binding",
+			"conflict", "request_conflict", "expired", "not_found", "claim_outcome_unknown"}, faultCode) {
+			reason = faultCode
 		}
 		return failure(command, args, reason, code)
 	}

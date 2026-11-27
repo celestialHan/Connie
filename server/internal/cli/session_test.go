@@ -1,31 +1,40 @@
 package cli
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
+	"connie/server/internal/control"
 	"connie/server/internal/daemon"
+	"connie/server/internal/lifecycle"
+	"connie/server/internal/privatefs"
 )
 
 func TestCooperativeRequestRefresh(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		status    int
+		stale     bool
 		renewal   error
 		rejection bool
 	}{
-		{"unauthorized", http.StatusUnauthorized, nil, false},
-		{"forbidden", http.StatusForbidden, nil, false},
-		{"still forbidden", http.StatusForbidden, nil, true},
-		{"refresh denied", http.StatusForbidden, errors.New("membership mismatch"), false},
-		{"server error", http.StatusServiceUnavailable, nil, false},
+		{"unauthorized", http.StatusUnauthorized, false, nil, false},
+		{"forbidden", http.StatusForbidden, false, nil, false},
+		{"stale epoch", http.StatusForbidden, true, nil, false},
+		{"still forbidden", http.StatusForbidden, true, nil, true},
+		{"refresh denied", http.StatusForbidden, true, errors.New("membership mismatch"), false},
+		{"server error", http.StatusServiceUnavailable, false, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var refreshes []bool
 			var tokens []string
-			rejected := &daemon.HTTPError{Status: tc.status}
+			rejected := &daemon.HTTPError{Status: tc.status, CredentialStale: tc.stale}
 			out, err := cooperativeRequest(func(refresh bool) (string, error) {
 				refreshes = append(refreshes, refresh)
 				if refresh {
@@ -42,7 +51,7 @@ func TestCooperativeRequestRefresh(t *testing.T) {
 			wantTokens, wantRefreshes := []string{"old"}, []bool{false, true}
 			wantErr := tc.renewal
 			switch {
-			case tc.status == http.StatusServiceUnavailable:
+			case tc.status != http.StatusUnauthorized && !tc.stale:
 				wantRefreshes, wantErr = []bool{false}, rejected
 			case tc.renewal == nil:
 				wantTokens = append(wantTokens, "current")
@@ -55,5 +64,123 @@ func TestCooperativeRequestRefresh(t *testing.T) {
 				t.Fatalf("result = %v, error = %v, refresh calls = %v, sent with %v", out, err, refreshes, tokens)
 			}
 		})
+	}
+}
+
+func TestCooperativeClaimRejectionAllowsNextClaimAndDetach(t *testing.T) {
+	home, err := os.MkdirTemp("/tmp", "connie-claim-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(home)
+	home, err = filepath.EvalSymlinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, subdir := range []string{"config", "run"} {
+		if err := os.Mkdir(filepath.Join(home, subdir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	identity := daemon.Identity{Version: 1, User: "ipc-token", Control: "control-token", Daemon: "daemon"}
+	if err := privatefs.WriteJSON(filepath.Join(home, "config", "identity.json"), identity); err != nil {
+		t.Fatal(err)
+	}
+	i := lifecycle.Instance{Home: home, Port: 8080,
+		Daemon: &lifecycle.Component{Generation: "0123456789abcdef"}}
+	serverCall := func(_ context.Context, _ *daemon.HTTP, method, path, token string, _ any) (map[string]any, error) {
+		if token != "scoped-token" || method != http.MethodPost {
+			t.Fatalf("unexpected HTTP request: %s %s", method, path)
+		}
+		switch path {
+		case daemon.Route("spaces", "space", "tasks", "valid-task", "reports"):
+			return map[string]any{"last_seq": json.Number("1")}, nil
+		case daemon.Route("spaces", "space", "workers", "worker", "detach"):
+			return map[string]any{"state": "detached"}, nil
+		default:
+			t.Fatalf("unexpected route: %s", path)
+			return nil, nil
+		}
+	}
+	var firstRequest string
+	controlCall := func(_ context.Context, socket, token string, payload, out any) error {
+		if socket != i.Socket() || token != identity.User {
+			t.Fatal("incorrect control binding")
+		}
+		var req map[string]any
+		request, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(request, &req); err != nil {
+			return err
+		}
+		var reply any
+		switch req["op"] {
+		case "attach_cooperative":
+			reply = map[string]any{"session_id": "cs_test", "space_id": "space", "worker_id": "worker",
+				"attach_mode": "cooperative", "membership_epoch": 1}
+		case "member_credential", "task_credential":
+			reply = map[string]string{"token": "scoped-token", "server_epoch": "epoch"}
+		case "claim_cooperative":
+			switch req["task_id"] {
+			case "missing-task":
+				return &control.ResponseError{Status: http.StatusNotFound, Code: "not_found", ClaimOutcome: "not_sent"}
+			case "rejected-task":
+				return &control.ResponseError{Status: http.StatusConflict, Code: "conflict", ClaimOutcome: "rejected"}
+			case "valid-task":
+				id, _ := req["request_id"].(string)
+				if firstRequest == "" {
+					firstRequest = id
+					return &control.ResponseError{Status: http.StatusServiceUnavailable, Code: "claim_outcome_unknown", ClaimOutcome: "unknown"}
+				}
+				if firstRequest != id {
+					t.Fatalf("claim request changed: %s instead of %s", id, firstRequest)
+				}
+				reply = map[string]string{"task_id": "valid-task", "claim_id": "claim"}
+			}
+		}
+		if reply == nil {
+			t.Fatalf("unexpected IPC operation %v", req["op"])
+		}
+		raw, err := json.Marshal(reply)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(raw, out)
+	}
+	options := values{"session": "cs_test", "space": "space", "cwd": home}
+	if _, err := localSession(t.Context(), i, "attach", options, nil, controlCall, serverCall); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, "sessions", identity.Daemon, options["session"], "binding.json")
+	for _, tc := range []struct {
+		task, code string
+		status     int
+		pending    string
+	}{
+		{"missing-task", "not_found", http.StatusNotFound, ""},
+		{"rejected-task", "conflict", http.StatusConflict, ""},
+		{"valid-task", "claim_outcome_unknown", http.StatusServiceUnavailable, "valid-task"},
+	} {
+		_, err := localSession(t.Context(), i, "claim", options, []string{tc.task}, controlCall, serverCall)
+		var fault *control.ResponseError
+		if !errors.As(err, &fault) || fault.Status != tc.status || fault.Code != tc.code {
+			t.Fatalf("claim %s: %v", tc.task, err)
+		}
+		var saved sessionBinding
+		if err := privatefs.ReadJSON(path, &saved); err != nil || saved.PendingClaim != tc.pending ||
+			(saved.ClaimRequest == "") != (tc.pending == "") {
+			t.Fatalf("claim markers: pending=%s request=%s err=%v", saved.PendingClaim, saved.ClaimRequest, err)
+		}
+	}
+	if _, err := localSession(t.Context(), i, "claim", options, []string{"valid-task"}, controlCall, serverCall); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := localSession(t.Context(), i, "report", options, []string{"result"}, controlCall, serverCall); err != nil {
+		t.Fatal(err)
+	}
+	if reply, err := localSession(t.Context(), i, "detach", options, nil, controlCall, serverCall); err != nil || reply["state"] != "detached" {
+		t.Fatalf("detach: %v, %v", reply, err)
 	}
 }

@@ -41,7 +41,20 @@ var sessionID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,100}$`)
 var cooperativeSessionID = regexp.MustCompile(`^cs_[A-Za-z0-9_-]{1,80}$`)
 var registrationID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
-func (d *Daemon) coop(ctx context.Context, c sessionCommand) (any, error) {
+type claimNotSent struct{ cause error }
+
+func (e *claimNotSent) Error() string { return e.cause.Error() }
+func (e *claimNotSent) Unwrap() error { return e.cause }
+
+func (d *Daemon) coop(ctx context.Context, c sessionCommand) (value any, resultErr error) {
+	sent := false
+	if c.Op == "claim_cooperative" {
+		defer func() {
+			if resultErr != nil && !sent {
+				resultErr = &claimNotSent{cause: resultErr}
+			}
+		}()
+	}
 	if !cooperativeSessionID.MatchString(c.Session) || !registrationID.MatchString(c.Registration) {
 		return nil, host.ErrBinding
 	}
@@ -164,8 +177,10 @@ func (d *Daemon) coop(ctx context.Context, c sessionCommand) (any, error) {
 			if err != nil {
 				return nil, err
 			}
+			sent = true
 			err = d.asRole(ctx, credential.Token, http.MethodPost, base+"/claims", c.Request, object{"task_id": c.Task}, &claim)
 			if !refresh && IsAuthRejection(err) {
+				sent = false
 				continue
 			}
 			if err != nil {

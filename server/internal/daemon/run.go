@@ -109,11 +109,7 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 			}
 			return value, 200
 		case "attach_cooperative", "start_cooperative", "member_credential", "claim_cooperative", "task_credential":
-			value, err := d.coop(ctx, command)
-			if err != nil {
-				return object{"code": "not_ready"}, 409
-			}
-			return value, 200
+			return d.cooperativeControl(ctx, command)
 		case "open_session":
 			value, err := d.openSession(ctx, command.CWD)
 			if err != nil {
@@ -207,4 +203,41 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 		case <-tick.C:
 		}
 	}
+}
+
+func (d *Daemon) cooperativeControl(ctx context.Context, command sessionCommand) (any, int) {
+	value, err := d.coop(ctx, command)
+	if err == nil {
+		return value, http.StatusOK
+	}
+	status, code := http.StatusServiceUnavailable, "unavailable"
+	var fault *HTTPError
+	switch {
+	case errors.As(err, &fault):
+		status, code = fault.Status, fault.Code
+		if status < 400 || status > 599 {
+			status = http.StatusBadGateway
+		}
+		if code == "" {
+			code = "server_rejected"
+		}
+	case errors.Is(err, host.ErrBinding):
+		status, code = http.StatusBadRequest, "invalid_binding"
+	}
+	response := object{"code": code}
+	if command.Op == "claim_cooperative" {
+		var unsent *claimNotSent
+		switch {
+		case errors.As(err, &unsent):
+			response["claim_outcome"] = "not_sent"
+		case fault != nil && (status == 400 || status == 401 || status == 403 || status == 404 || status == 409 || status == 410):
+			response["claim_outcome"] = "rejected"
+		default:
+			response["claim_outcome"] = "unknown"
+			if fault == nil {
+				status, response["code"] = http.StatusServiceUnavailable, "claim_outcome_unknown"
+			}
+		}
+	}
+	return response, status
 }

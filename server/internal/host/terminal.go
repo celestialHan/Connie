@@ -66,9 +66,14 @@ func findTerminal(ctx context.Context) terminalLauncher {
 type terminalSession struct {
 	conn   net.Conn
 	output chan string
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
-func (t *terminalSession) close() { t.conn.Close() }
+func (t *terminalSession) close() {
+	t.cancel()
+	t.conn.Close()
+}
 func (t *terminalSession) send(text string) {
 	if len(text) > 4000 {
 		text = text[:4000]
@@ -149,12 +154,13 @@ func (t terminalLauncher) launch(ctx, lifetime context.Context, dir string) (*te
 		return nil, ErrBinding
 	}
 	conn.SetReadDeadline(time.Time{})
-	session := &terminalSession{conn: conn, output: make(chan string, 32)}
+	sessionCtx, cancel := context.WithCancel(lifetime)
+	session := &terminalSession{conn: conn, output: make(chan string, 32), ctx: sessionCtx, cancel: cancel}
 	go func() {
-		defer conn.Close()
+		defer session.close()
 		for {
 			select {
-			case <-lifetime.Done():
+			case <-session.ctx.Done():
 				return
 			case text := <-session.output:
 				if conn.SetWriteDeadline(time.Now().Add(2*time.Second)) != nil {
@@ -194,8 +200,7 @@ func RunTerminal(path string) error {
 }
 
 func (r *Runtime) terminalInput(b *binding, t *terminalSession) {
-	defer t.close()
-	defer closeBinding(r, b)
+	defer r.closeBinding(b)
 	input := bufio.NewScanner(t.conn)
 	input.Buffer(make([]byte, 4096), 16*1024)
 	for input.Scan() {
@@ -249,13 +254,28 @@ func (r *Runtime) terminalInput(b *binding, t *terminalSession) {
 	}
 }
 
-func closeBinding(r *Runtime, b *binding) {
+func (r *Runtime) closeBinding(b *binding) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.closeBindingLocked(b)
+}
+
+func (r *Runtime) closeBindingLocked(b *binding) {
+	for key, candidate := range r.binding {
+		if candidate == b {
+			delete(r.binding, key)
+		}
+	}
+	if b.deadline != nil {
+		b.deadline.Stop()
+	}
+	if b.terminal != nil {
+		b.terminal.close()
+	}
 	if b.rpc != nil {
 		b.rpc.Close()
 	}
-	b.proof.Verified = false
+	b.active, b.startingTurn, b.proof.Verified = false, false, false
 }
 
 func (r *Runtime) EnableWorker(home, run, workspace string) {
@@ -282,6 +302,12 @@ func (r *Runtime) EnableWorker(home, run, workspace string) {
 }
 
 func (r *Runtime) Launch(ctx context.Context, s Spec) (Evidence, error) {
+	return r.launchWorker(ctx, s, func() (*terminalSession, error) {
+		return r.terminal.launch(ctx, r.ctx, r.runDir)
+	})
+}
+
+func (r *Runtime) launchWorker(ctx context.Context, s Spec, launchTerminal func() (*terminalSession, error)) (Evidence, error) {
 	if !r.caps.Visible || !nativeID.MatchString(s.Launch) || !r.WithinWorkspace(s.CWD) {
 		return Evidence{}, ErrUnavailable
 	}
@@ -300,21 +326,26 @@ func (r *Runtime) Launch(ctx context.Context, s Spec) (Evidence, error) {
 	}
 	wr.binding[s.Session], wr.binding[s.Claim] = b, b
 	wr.mu.Unlock()
-	term, err := r.terminal.launch(ctx, r.ctx, r.runDir)
+	term, err := launchTerminal()
 	if err != nil {
+		wr.closeBinding(b)
 		return Evidence{}, err
 	}
 	wr.mu.Lock()
 	b.terminal = term
 	wr.mu.Unlock()
-	proof, err := wr.openBinding(ctx, b, wr.cwd, "worker")
+	_, err = wr.openBinding(ctx, b, s.CWD, "worker")
 	if err != nil {
-		term.close()
+		wr.closeBinding(b)
 		return Evidence{}, err
 	}
 	wr.mu.Lock()
+	if !b.proof.Verified {
+		wr.mu.Unlock()
+		return Evidence{}, ErrUnavailable
+	}
 	b.proof.Visible, b.proof.Intervenable = true, true
-	proof = b.proof
+	proof := b.proof
 	wr.mu.Unlock()
 	go wr.terminalInput(b, term)
 	term.send("Connie Codex Worker. Type /delegate to accept tasks or /takeover for human input.\n")
@@ -383,12 +414,15 @@ func (r *Runtime) Release(s Spec) error {
 	if b == nil {
 		return nil
 	}
-	if b.active || b.startingTurn || b.reserved != "" && b.reserved != s.Task {
+	if b.reserved != s.Task || s.Task == "" {
+		return nil
+	}
+	if b.active || b.startingTurn {
 		return ErrBusy
 	}
 	b.reserved, b.proof.Task, b.proof.Turn = "", "", ""
 	b.proof.State = "running"
-	if s.Claim != "" {
+	if s.Claim != "" && wr.binding[s.Claim] == b {
 		delete(wr.binding, s.Claim)
 	}
 	return nil

@@ -12,9 +12,9 @@ Connie coordinates local Codex sessions for developers and operators. The Router
 
 Connie requires Node.js with `node:sqlite` and `import.meta.main`. The remote installers check both before downloading. Node.js 24 is recommended. Real Workers also require Codex CLI `0.165.0` or later with the required capabilities.
 
-上面的 Node.js 要求适用于现有发行包。Stage B 源码候选可用 `CGO_ENABLED=0 go build -mod=readonly -trimpath -o /tmp/connie ./server/cmd/connie` 构建。该候选的 `connie up` 用同一 Go 二进制启动两个进程，真实宿主依赖独立登录的 Codex 配置。仅重启 Server 时，Go CLI 和 Daemon 会自动续签自主协作凭据并重试鉴权被拒的请求。详情和验收边界见 [Stage B 运行说明](docs/design-docs/go-stage-b.md)。
+上面的 Node.js 要求适用于现有发行包。Stage B 源码候选可用 `CGO_ENABLED=0 go build -mod=readonly -trimpath -o /tmp/connie ./server/cmd/connie` 构建。该候选的 `connie up` 用同一 Go 二进制启动两个进程，真实宿主依赖独立登录的 Codex 配置。仅重启 Server 时，Go CLI 和 Daemon 会自动续签自主协作凭据并重试因凭据失效被拒的请求。受控 Worker 在经过核对的批准目录启动。详情和验收边界见 [Stage B 运行说明](docs/design-docs/go-stage-b.md)。
 
-The Node.js requirement above applies to the existing release package. Build the Stage B candidate with `CGO_ENABLED=0 go build -mod=readonly -trimpath -o /tmp/connie ./server/cmd/connie`. Its `connie up` starts two processes from the same Go executable. Real hosting requires independently authenticated Codex profiles. After a server-only restart, the Go CLI and daemon renew cooperative credentials and retry requests rejected during authentication. See the [Stage B runtime notes](docs/design-docs/go-stage-b.md).
+The Node.js requirement above applies to the existing release package. Build the Stage B candidate with `CGO_ENABLED=0 go build -mod=readonly -trimpath -o /tmp/connie ./server/cmd/connie`. Its `connie up` starts two processes from the same Go executable. Real hosting requires independently authenticated Codex profiles. After a server-only restart, the Go CLI and daemon renew cooperative credentials and retry requests rejected because the credential is stale. Controlled Workers start in their verified, approved working directory. See the [Stage B runtime notes](docs/design-docs/go-stage-b.md).
 
 ### macOS / Linux
 

@@ -84,3 +84,5 @@ cooperative steer 返回 409 `capability_unavailable`。活跃绑定冲突返回
 ## Stage B Go CLI 与 Daemon
 
 Go Daemon 沿用协作 `/work` 分页及 256 KiB 页预算。Go CLI 读取收件箱时返回 `items`、`cursor` 和 `has_more`，通过 `inbox --after CURSOR` 续页及 `inbox --ack ITEM_ID` 确认收件。Daemon 在认领前通过 `cooperative-prepare` 核对成员代次、任务范围和本机目录。详见 [Stage B 运行说明](go-stage-b.md)。
+
+Go 受控任务可用 `kind=failed` 与 `evidence.not_started=true` 结算仍没有轮次的原 claim。证据须绑定原 task、claim 和 session，且本机持久状态须证明尚未调用宿主启动。若取消已锁存，Server 结算为 `cancelled`，否则为 `failed`。协作凭据因过期或 Server 代次失效时，Server 在原 403 响应附带 `X-Connie-Credential-Stale: true`。

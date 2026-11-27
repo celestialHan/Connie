@@ -97,6 +97,7 @@ type Runtime struct {
 }
 
 type binding struct {
+	retired       bool
 	interrupting  bool
 	deadline      *time.Timer
 	attachProof   string
@@ -371,7 +372,11 @@ func (r *Runtime) StartRouter(ctx context.Context, s Spec) (Evidence, error) {
 		r.mu.Unlock()
 		return r.execTurn(ctx, b, "Read the Connie space goal and coordinate the requested work.")
 	}
-	return r.openBinding(ctx, b, s.CWD, "router")
+	proof, err := r.openBinding(ctx, b, s.CWD, "router")
+	if err != nil {
+		r.closeBinding(b)
+	}
+	return proof, err
 }
 
 func (r *Runtime) Inspect(ctx context.Context, claim string) (Evidence, error) {
@@ -533,18 +538,22 @@ func (r *Runtime) Close() {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for id, b := range r.binding {
-		b.active, b.startingTurn, b.proof.Verified = false, false, false
-		if b.deadline != nil {
-			b.deadline.Stop()
-		}
-		if b.rpc != nil {
-			b.rpc.Close()
-		}
-		if b.terminal != nil {
-			b.terminal.close()
-		}
-		delete(r.binding, id)
+	for _, b := range r.binding {
+		r.closeBindingLocked(b)
+	}
+}
+
+// RetireRouter closes a finished Router after its current turn can receive the finish reply.
+func (r *Runtime) RetireRouter(s Spec) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	b := r.binding[s.Claim]
+	if b == nil || b.proof.Session != s.Session || b.proof.Space != s.Space {
+		return
+	}
+	b.retired = true
+	if !b.active && !b.startingTurn {
+		r.closeBindingLocked(b)
 	}
 }
 

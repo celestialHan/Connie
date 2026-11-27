@@ -296,6 +296,14 @@ func TestCooperativeDaemonAgainstServer(t *testing.T) {
 	task := post(router, base+"/tasks", "review-task", object{"worker_id": member.ID, "instruction": "Review", "scope": scope})["task_id"].(string)
 	memberRequest := sessionCommand{Op: "member_credential", Space: space, Session: member.Session,
 		Epoch: strconv.FormatInt(member.Epoch, 10), Registration: strings.Repeat("a", 64)}
+	missing := memberRequest
+	missing.Op, missing.Task, missing.Request = "claim_cooperative", "missing-task", "missing-request"
+	rejected, status := d.cooperativeControl(t.Context(), missing)
+	fault := rejected.(map[string]any)
+	if status != http.StatusNotFound || fault["code"] != "not_found" || fault["claim_outcome"] != "not_sent" {
+		t.Fatalf("missing task IPC reply: HTTP %d %v", status, rejected)
+	}
+
 	getCredential := func(request sessionCommand) credential {
 		t.Helper()
 		value, err := d.coop(t.Context(), request)

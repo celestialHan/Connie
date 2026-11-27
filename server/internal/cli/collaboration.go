@@ -79,7 +79,7 @@ func collaboration(ctx context.Context, home, name string, args []string) (map[s
 		if loadErr != nil || instance.Daemon == nil || origin != instance.Origin() {
 			return nil, errors.New("local daemon required")
 		}
-		return localSession(ctx, instance, name, v, pos)
+		return localSession(ctx, instance, name, v, pos, control.Call, collabRequest)
 	}
 	if spec.role == "user" {
 		var saved userSession
@@ -251,7 +251,7 @@ func collaboration(ctx context.Context, home, name string, args []string) (map[s
 		if task == "" {
 			return nil, flag.ErrHelp
 		}
-		return publishArtifact(ctx, client, taskPath+"/artifacts", token, first(v["request-id"], host.ID()), pos[0])
+		return publishArtifact(ctx, client, taskPath+"/artifacts", token, first(v["request-id"], host.ID()), home, pos[0])
 	default:
 		return nil, &daemon.HTTPError{Status: 409, Code: "not_ready"}
 	}

@@ -14,13 +14,15 @@ export CONNIE_HOME="$HOME/.connie-stage-b"
 /tmp/connie stop
 ```
 
-真实模式使用默认的 `app-server`，也可显式使用 `--router-backend exec`。Router 和 Worker 的独立 Codex 配置分别位于 `router-home` 和 `worker-home`。Worker 通过 `session open --tool codex --cwd PATH` 或经用户批准的 spawn 启动。终端建立连接后可用 `delegate`、`takeover` 和 `start GOAL`。执行证据来自匹配的原生线程与回合。中断返回代表请求受理，匹配的原生终态才可提交停止证据。
+真实模式使用默认的 `app-server`，也可显式使用 `--router-backend exec`。Router 和 Worker 的独立 Codex 配置分别位于 `router-home` 和 `worker-home`。Worker 通过 `session open --tool codex --cwd PATH` 或经用户批准的 spawn 启动。进程与原生线程使用同一批准目录，线程返回不同目录时启动失败。终端建立连接后可用 `delegate`、`takeover` 和 `start GOAL`。执行证据来自匹配的原生线程与回合。中断返回代表请求受理，匹配的原生终态才可提交停止证据。
 
 ## 协作协议
 
 - `GET /v1/collab/daemons/:daemon/work` 沿用 `next_page_cursor`、`checkpoint_after` 和 `scan_complete`。超大条目按详情游标分块读取，必须匹配声明长度和 SHA-256。
-- `POST /v1/collab/spaces/:space/cooperative-registrations` 由认证 Daemon 登记逻辑会话。成员凭据经 `/tokens` 绑定 daemon、空间、成员、session 和 membership epoch，最长有效期 30 分钟。成员可拉取 `GET .../workers/:worker/inbox`，提交 `POST .../workers/:worker/claims` 并用 `POST .../workers/:worker/inbox/:item/ack` 确认回复，CLI 对应命令为 `inbox --session CS_ID --ack ITEM_ID`。认领和报告分别持久保存稳定请求 ID。Daemon 在认领前通过 `cooperative-prepare` 核对成员代次及目录范围。成员和任务各有受限凭据。Server 单端重启后，CLI 收到 401 或 403 时通过私有 IPC 请求 Daemon 续签，并沿用原请求重试一次。认领请求由 Daemon 执行同样的重试。续签核对原登记与成员代次，直接向当前 Server 签发，无需等到下一次轮询。
-- Cooperative 结果使用 `completion_basis=self_report`。受控结果摘要与匹配的原生停止证据分别记录。Daemon 恢复时，只有已持久化的匹配终态或当前可核验的原生宿主能推进原 claim。无证据的运行保持 `unknown`。
+- `POST /v1/collab/spaces/:space/cooperative-registrations` 由认证 Daemon 登记逻辑会话。成员凭据经 `/tokens` 绑定 daemon、空间、成员、session 和 membership epoch，最长有效期 30 分钟。成员可拉取 `GET .../workers/:worker/inbox`，提交 `POST .../workers/:worker/claims` 并用 `POST .../workers/:worker/inbox/:item/ack` 确认回复，CLI 对应命令为 `inbox --session CS_ID --ack ITEM_ID`。认领和报告分别持久保存稳定请求 ID。Daemon 在认领前通过 `cooperative-prepare` 核对成员代次及目录范围。成员和任务各有受限凭据。Server 单端重启后，CLI 收到 401 或服务端明确标记凭据失效的 403 时通过私有 IPC 请求 Daemon 续签，并沿用原请求重试一次。认领请求由 Daemon 执行同样的重试。续签核对原登记与成员代次，直接向当前 Server 签发，无需等到下一次轮询。Go IPC 保留 Server 的错误状态和代码。CLI 清理确认未提交或被拒绝的认领标记，结果未知时沿用原请求。
+- Cooperative 结果使用 `completion_basis=self_report`。受控结果摘要与匹配的原生停止证据分别记录。无摘要时，由匹配停止事件的 ACK 完成结算，释放本机 Worker。Daemon 恢复时，只有已持久化的匹配终态或当前可核验的原生宿主能推进原 claim。无证据的运行保持 `unknown`。
+- Router 的 finish 成功、完整扫描确认认领已结算或取得匹配停止证据后，释放本机 Router 容量。受控认领遇到暂时失败时释放预留，并用原工作和请求身份继续核对。仅在已持久化的状态证明从未调用宿主启动时，允许在原会话继续启动或提交未启动结算。
+- `artifact add` 拒绝发布默认 Codex 登录文件和 Connie 受管的私有凭据。
 - Go 使用与 Node 同名的本机协作表，并增加状态版本、会话和恢复等表。从旧版本迁移前应停止旧实例。两种运行时分别用独立的状态目录验收。
 
 ## 验证边界

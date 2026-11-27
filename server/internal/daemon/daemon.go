@@ -363,7 +363,16 @@ func (d *Daemon) flush(ctx context.Context) error {
 }
 
 func (d *Daemon) persist(table localstore.Table, r row) error {
-	return d.Store.Transaction(func(t *localstore.Tx) error { return t.Save(table, r.ID, r) })
+	return d.Store.Transaction(func(t *localstore.Tx) error {
+		if table == localstore.Router && r.State != "completed" {
+			var current row
+			_, err := t.Get(table, r.ID, &current)
+			if err != nil || current.Claim == r.Claim && current.State == "completed" {
+				return err
+			}
+		}
+		return t.Save(table, r.ID, r)
+	})
 }
 func (d *Daemon) get(table localstore.Table, id string) (r row, found bool, err error) {
 	err = d.Store.Transaction(func(t *localstore.Tx) error { var e error; found, e = t.Get(table, id, &r); return e })
@@ -377,6 +386,9 @@ func (d *Daemon) stage(table localstore.Table, r row, kind string, evidence obje
 			return err
 		}
 		if exists && current.Claim == r.Claim {
+			if table == localstore.Router && current.State == "completed" {
+				return nil
+			}
 			r.Seq = max(r.Seq, current.Seq)
 		}
 		r.Seq++
@@ -438,12 +450,32 @@ func (d *Daemon) recover(ctx context.Context, claims []localstore.Record) error 
 		if !found {
 			r = row{ID: id, Space: w.Space, Spec: host.Spec{Claim: w.Claim, Work: w.ID, Session: w.Session, Task: w.Task, Launch: w.Launch}}
 		}
+		if table == localstore.Queue {
+			r.restoreUnconfirmedClaim()
+		}
 		if r.Work == w.ID && r.Claim == "" {
 			r.Claim = w.Claim
 		}
 		r.Seq = max(r.Seq, w.LastSeq)
 		r.Spec.Space = r.Space
+		if w.Kind == "task" && r.State == "claiming" {
+			if r.Work != w.ID || r.Claim != w.Claim || r.Session != w.Session {
+				return host.ErrBinding
+			}
+			if err := d.recoverUnstartedTask(ctx, r, w); err != nil {
+				return err
+			}
+			continue
+		}
 		proof, err := d.Host.Reconcile(ctx, r.Spec)
+		if err == nil && w.Kind == "wake" && proof.Verified && proof.Owned && proof.State == "stopped" &&
+			proof.Claim == r.Claim && r.Session != "" && proof.Session == r.Session {
+			r.State, r.CredentialPending = "completed", false
+			if err = d.stage(table, r, "stopped", object{"claim_id": r.Claim, "session_id": r.Session, "verified": true}); err != nil {
+				return err
+			}
+			continue
+		}
 		if err == nil && w.Kind == "task" && slices.Contains([]string{"succeeded", "failed", "cancelled"}, proof.State) {
 			continue
 		}
@@ -507,6 +539,28 @@ func (d *Daemon) recover(ctx context.Context, claims []localstore.Record) error 
 			var r row
 			if err := json.Unmarshal(record.JSON, &r); err != nil {
 				return err
+			}
+			if table == localstore.Router && r.Claim != "" && r.State != "completed" {
+				// A complete, authenticated work scan excludes settled Router claims.
+				if err = d.finishRouter(r.Space, r.Claim, r.Session); err != nil {
+					return err
+				}
+				continue
+			}
+			if table == localstore.Queue {
+				r.restoreUnconfirmedClaim()
+			}
+			if table == localstore.Queue && r.State == "claiming" {
+				if err := d.releaseUnstartedTask(r.Spec); err != nil {
+					return err
+				}
+				if r.Claim != "" {
+					r.State = "completed"
+				}
+				if err := d.persist(table, r); err != nil {
+					return err
+				}
+				continue
 			}
 			if !slices.Contains([]string{"claiming", "consuming", "starting", "running"}, r.State) {
 				continue

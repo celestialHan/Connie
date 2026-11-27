@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 
 	"connie/server/internal/host"
 	"connie/server/internal/localstore"
@@ -82,6 +83,13 @@ func (d *Daemon) completeTasks(ctx context.Context) error {
 			continue
 		}
 		r.Turn = proof.Turn
+		if r.State == "starting" {
+			r.State = "running"
+			if err = d.stage(localstore.Queue, r, "started", r.turn()); err != nil {
+				return err
+			}
+			r.Seq++
+		}
 		if r.CWD == "" && r.Worker != "" {
 			member, found, err := d.worker(r.Worker)
 			if err != nil {
@@ -97,7 +105,12 @@ func (d *Daemon) completeTasks(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if err = d.Store.ObserveCompletion(r.Claim, "stopped", raw); err != nil {
+		if proof.Summary == "" {
+			err = d.Store.ObserveStoppedWithoutResult(r.Claim, raw)
+		} else {
+			err = d.Store.ObserveCompletion(r.Claim, "stopped", raw)
+		}
+		if err != nil {
 			return err
 		}
 		if r.State != "stopped" {
@@ -129,18 +142,30 @@ func (d *Daemon) completeTasks(ctx context.Context) error {
 			if err = d.Store.ObserveCompletion(r.Claim, "result", summary); err != nil {
 				return err
 			}
-			if h, ok := d.Host.(workerHost); ok {
-				if err = h.Release(r.Spec); err != nil && !errors.Is(err, host.ErrUnavailable) {
-					continue
-				}
+		}
+		var ack object
+		var settled bool
+		if err = d.Store.Transaction(func(t *localstore.Tx) error {
+			var err error
+			settled, err = t.Get(localstore.Events, r.Claim+":"+strconv.FormatInt(r.Seq, 10), &ack)
+			return err
+		}); err != nil {
+			return err
+		}
+		if !settled {
+			continue
+		}
+		if h, ok := d.Host.(workerHost); ok {
+			if err = h.Release(r.Spec); err != nil && !errors.Is(err, host.ErrUnavailable) {
+				continue
 			}
-			if err = d.Store.ConfirmRelease(r.Claim); err != nil {
-				return err
-			}
-			r.State = "completed"
-			if err = d.persist(localstore.Queue, r); err != nil {
-				return err
-			}
+		}
+		if err = d.Store.ConfirmRelease(r.Claim); err != nil {
+			return err
+		}
+		r.State = "completed"
+		if err = d.persist(localstore.Queue, r); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -213,6 +238,18 @@ func (d *Daemon) hostTool(ctx context.Context, proof host.Evidence, token, callI
 	if err := d.asRole(ctx, token, method, path, digest(rawKey), body, &result); err != nil {
 		return nil, err
 	}
+	if name == "finish" {
+		var finished struct {
+			Space string `json:"space_id"`
+			State string `json:"state"`
+		}
+		if json.Unmarshal(result, &finished) != nil || finished.Space != space || finished.State != "finished" {
+			return nil, host.ErrBinding
+		}
+		if err := d.finishRouter(space, proof.Claim, proof.Session); err != nil {
+			return nil, err
+		}
+	}
 	if len(result) > 24000 {
 		return nil, host.ErrUnavailable
 	}
@@ -231,4 +268,27 @@ func (d *Daemon) openSession(ctx context.Context, cwd string) (any, error) {
 		"launch_id": proof.Launch, "visible": proof.Visible, "intervenable": proof.Intervenable, "cwd": proof.CWD}
 	err = d.Store.Transaction(func(t *localstore.Tx) error { return t.Save(localstore.Sessions, proof.Session, value) })
 	return value, err
+}
+
+// finishRouter checks the identity again inside the transaction because native
+// tool calls can finish while the daemon is polling.
+func (d *Daemon) finishRouter(space, claim, session string) error {
+	var finished row
+	err := d.Store.Transaction(func(t *localstore.Tx) error {
+		var r row
+		found, err := t.Get(localstore.Router, space, &r)
+		if err != nil || !found || r.Claim != claim || r.Session != session {
+			return err
+		}
+		finished = r
+		r.State, r.CredentialPending = "completed", false
+		return t.Save(localstore.Router, space, r)
+	})
+	if err == nil && finished.Claim != "" {
+		if runtime, ok := d.Host.(interface{ RetireRouter(host.Spec) }); ok {
+			finished.Spec.Space = space
+			runtime.RetireRouter(finished.Spec)
+		}
+	}
+	return err
 }

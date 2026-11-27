@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,7 +41,14 @@ func TestSyntheticCodexProcess(t *testing.T) {
 			result = map[string]any{"config": map[string]any{"approval_policy": "never", "sandbox_mode": "read-only",
 				"web_search": "disabled", "features": map[string]bool{"shell_tool": false, "unified_exec": false, "hooks": false, "apps": false}}}
 		case "thread/start":
-			result = map[string]any{"thread": map[string]string{"id": "native-thread"}, "cwd": frame.Params["cwd"],
+			cwd, err := os.Getwd()
+			if err != nil || frame.Params["cwd"] != cwd {
+				os.Exit(5)
+			}
+			if filepath.Base(cwd) == "mismatched-thread" {
+				cwd = filepath.Dir(cwd)
+			}
+			result = map[string]any{"thread": map[string]string{"id": "native-thread"}, "cwd": cwd,
 				"approvalPolicy": "never", "sandbox": map[string]any{"type": "readOnly", "networkAccess": false}}
 		case "turn/start":
 			result = map[string]any{"turn": map[string]string{"id": "native-turn"}}
@@ -54,17 +62,8 @@ func TestSyntheticCodexProcess(t *testing.T) {
 	os.Exit(0)
 }
 
-func TestRealHostVerifiesPolicyAndNativeIdentity(t *testing.T) {
-	base := t.TempDir()
-	if err := os.Chmod(base, 0700); err != nil {
-		t.Fatal(err)
-	}
-	isolated, cwd := filepath.Join(base, "profile"), filepath.Join(base, "cwd")
-	for _, dir := range []string{isolated, cwd} {
-		if err := os.Mkdir(dir, 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
+func installSyntheticCodex(t *testing.T, base string) {
+	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -85,6 +84,23 @@ esac
 	}
 	t.Setenv("CONNIE_CODEX_BIN", fake)
 	t.Setenv("CONNIE_USER_TOKEN", "sentinel-never-forwarded")
+}
+
+func TestRealHostVerifiesPolicyAndNativeIdentity(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	isolated, cwd := filepath.Join(base, "profile"), filepath.Join(base, "cwd")
+	for _, dir := range []string{isolated, cwd} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installSyntheticCodex(t, base)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	runtime := New(ctx, isolated, cwd, "app-server", false)
@@ -133,5 +149,71 @@ func TestUnsafeCodexHomeAndExplicitMock(t *testing.T) {
 	defer mock.Close()
 	if proof, err := mock.StartRouter(t.Context(), Spec{Claim: "claim", Session: "session"}); err != nil || proof.Source != "explicit_mock" {
 		t.Fatalf("%+v, %v", proof, err)
+	}
+}
+
+func TestWorkerLaunchUsesApprovedCWDAndCleansBindings(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	routerWork := filepath.Join(base, "router-work")
+	approved := filepath.Join(base, "approved")
+	mismatched := filepath.Join(base, "mismatched-thread")
+	profile := filepath.Join(base, "worker-home")
+	for _, path := range []string{routerWork, approved, mismatched, profile} {
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installSyntheticCodex(t, base)
+	worker := New(t.Context(), profile, routerWork, "app-server", false)
+	r := &Runtime{worker: worker, workspace: base, caps: Capabilities{Visible: true}}
+	defer r.Close()
+	if !worker.Probe().Resume {
+		t.Fatalf("fixture host unavailable: %+v", worker.Probe())
+	}
+	rejectTerminal := func() (*terminalSession, error) { return nil, ErrUnavailable }
+	for range 49 {
+		if _, err := r.launchWorker(t.Context(), Spec{Launch: ID(), CWD: approved}, rejectTerminal); err != ErrUnavailable {
+			t.Fatalf("failed terminal leaked a binding: %v", err)
+		}
+	}
+
+	var peer net.Conn
+	makeTerminal := func() (*terminalSession, error) {
+		conn, other := net.Pipe()
+		peer = other
+		ctx, cancel := context.WithCancel(t.Context())
+		return &terminalSession{conn: conn, output: make(chan string, 32), ctx: ctx, cancel: cancel}, nil
+	}
+	spec := Spec{Launch: "launch", Session: "session", Claim: "claim", CWD: mismatched}
+	if _, err := r.launchWorker(t.Context(), spec, makeTerminal); err != ErrBinding {
+		t.Fatalf("mismatched native directory accepted: %v", err)
+	}
+	peer.Close()
+	spec.CWD = approved
+	proof, err := r.launchWorker(t.Context(), spec, makeTerminal)
+	if err != nil || !proof.Verified || proof.CWD != approved {
+		t.Fatalf("Worker launch: %+v, %v", proof, err)
+	}
+	defer peer.Close()
+
+	worker.mu.Lock()
+	rpc := worker.binding[spec.Session].rpc
+	worker.mu.Unlock()
+	rpc.Close()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		worker.mu.Lock()
+		count := len(worker.binding)
+		worker.mu.Unlock()
+		if count == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("RPC exit left %d aliases", count)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
