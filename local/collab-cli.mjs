@@ -402,7 +402,7 @@ export async function run(argv, options = {}) {
   } catch (error) {
     const status = error?.status ?? (error instanceof SyntaxError || error instanceof TypeError ? 400 : 503);
     const names = { 400: 'invalid_request', 401: 'unauthorized', 403: 'unauthorized', 404: 'not_found',
-      409: 'not_ready', 410: 'expired', 503: 'unavailable' };
+      409: 'not_ready', 410: 'expired', 413: 'too_large', 503: 'unavailable' };
     const publicErrors = ['session_required', 'invalid_session', 'invalid_display_name', 'instance_unavailable',
       'cooperative_unavailable', 'binding_conflict', 'request_conflict', 'pending_operation', 'capability_unavailable'];
     const result = { ...cli?.meta, error: publicErrors.includes(error?.code) ? error.code : names[status] ?? 'operation_failed', status, stage: cli?.stage ?? 'arguments' };

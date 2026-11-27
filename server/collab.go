@@ -97,8 +97,44 @@ func (c *collabCall) authenticate() error {
 		return c.checkCooperativeToken(c.auth, c.route.path == "spaces/:space/workers/:worker/detach" ||
 			(c.route.path == "spaces/:space/tasks/:task/reports" && str(c.auth, "task_id") != ""))
 	}
+	if c.auth["attach_mode"] == "controlled" {
+		return c.checkControlledToken(c.auth, c.route.path == "spaces/:space/attachments")
+	}
 	if str(c.auth, "role") == "router" {
 		return c.verifyRouter(c.auth)
+	}
+	return nil
+}
+
+// Legacy member and task records without an epoch belong to the first binding.
+func controlledEpoch(record Object) int64 {
+	if !has(record, "membership_epoch") {
+		return 1
+	}
+	return num(record, "membership_epoch")
+}
+
+func (c *collabCall) checkControlledToken(auth Object, allowAttach bool) error {
+	w, err := collabGet(c.tx, workers, str(auth, "subject"))
+	epoch := num(auth, "membership_epoch")
+	if err == notFound && epoch == 1 {
+		return nil
+	}
+	if err != nil {
+		if err == notFound {
+			return forbidden
+		}
+		return err
+	}
+	if w["attach_mode"] == cooperative {
+		return forbidden
+	}
+	current := controlledEpoch(w)
+	if w["state"] == "detached" && allowAttach && str(auth, "task_id") == "" {
+		current++
+	}
+	if current != epoch {
+		return forbidden
 	}
 	return nil
 }
@@ -231,6 +267,14 @@ func (c *collabCall) execute() (Object, error) {
 	if c.body == nil {
 		return c.apply()
 	}
+	nameRequest := has(c.body, "display_name") && (c.route.path == "spaces/:space/cooperative-registrations" || c.route.path == "spaces/:space/attachments")
+	if nameRequest {
+		name, ok := normalizedDisplayName(c.body["display_name"])
+		if !ok {
+			return nil, invalidDisplayName
+		}
+		c.body["display_name"] = name
+	}
 	req := str(c.body, "request_id")
 	if c.route.path == "spawns/:spawn/consume" {
 		sp, err := collabGet(c.tx, spawns, c.p["spawn"])
@@ -251,6 +295,9 @@ func (c *collabCall) execute() (Object, error) {
 			subject = append(subject, str(c.auth, "task_id"), str(c.auth, "claim_id"))
 		}
 	}
+	if c.auth["attach_mode"] == "controlled" && num(c.auth, "membership_epoch") > 1 {
+		subject = append(subject, fmt.Sprint(c.auth["membership_epoch"]))
+	}
 	if str(c.auth, "role") == "daemon" {
 		subject = append(subject, collabDigest([]byte(c.secret)))
 	}
@@ -263,14 +310,27 @@ func (c *collabCall) execute() (Object, error) {
 	var old, raw string
 	err := c.tx.QueryRow("SELECT hash,response FROM collab_request WHERE subject=? AND operation=? AND request_id=?", key, op, req).Scan(&old, &raw)
 	if err == nil {
+		out, err := collabObject([]byte(raw))
+		if err != nil {
+			return nil, err
+		}
+		if old != sum && nameRequest {
+			// Match requests stored before the name was normalized for hashing.
+			legacyName := str(out, "display_name")
+			if legacyName != "" && normalizeNFC(legacyName) == c.body["display_name"] {
+				normalized := c.body["display_name"]
+				c.body["display_name"] = legacyName
+				sum = collabDigest(jsonBytes(c.body))
+				c.body["display_name"] = normalized
+			}
+		}
 		if old != sum {
 			if c.auth["attach_mode"] == cooperative || c.route.path == "spaces/:space/cooperative-registrations" {
 				return nil, requestConflict
 			}
 			return nil, conflict
 		}
-		out, err := collabObject([]byte(raw))
-		if err == nil && c.route.path == "spaces/:space/cooperative-registrations" {
+		if c.route.path == "spaces/:space/cooperative-registrations" {
 			w, err := collabGet(c.tx, workers, str(out, "worker_id"))
 			if err != nil {
 				return nil, err
@@ -280,24 +340,24 @@ func (c *collabCall) execute() (Object, error) {
 			}
 			return c.registrationView(w)
 		}
-		if err == nil && c.route.path == "spaces/:space/workers/:worker/detach" && c.auth["attach_mode"] == cooperative {
+		if c.route.path == "spaces/:space/workers/:worker/detach" && c.auth["attach_mode"] == cooperative {
 			w, err := c.worker()
 			if err != nil {
 				return nil, err
 			}
 			return publicFields(w, "worker_id", "state", "membership_epoch"), nil
 		}
-		if err == nil && c.route.path == "tokens" {
+		if c.route.path == "tokens" {
 			return c.deliverToken(out)
 		}
-		if err == nil && c.route.path == "spawns/:spawn/consume" {
+		if c.route.path == "spawns/:spawn/consume" {
 			sp, err := collabGet(c.tx, spawns, c.p["spawn"])
 			if err != nil {
 				return nil, err
 			}
 			return spawnGrant(sp, false), nil
 		}
-		if err == nil && c.route.path == "approvals/:spawn" {
+		if c.route.path == "approvals/:spawn" {
 			sp, err := collabGet(c.tx, spawns, c.p["spawn"])
 			if err != nil {
 				return nil, err
@@ -311,7 +371,7 @@ func (c *collabCall) execute() (Object, error) {
 			}
 			return c.publicSpawn(sp), nil
 		}
-		return out, err
+		return out, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
@@ -340,6 +400,11 @@ func (c *collabCall) deliverToken(out Object) (Object, error) {
 	}
 	if record["attach_mode"] == cooperative {
 		if err := c.checkCooperativeToken(record, str(record, "task_id") != ""); err != nil {
+			return nil, err
+		}
+	}
+	if record["attach_mode"] == "controlled" {
+		if err := c.checkControlledToken(record, true); err != nil {
 			return nil, err
 		}
 	}
@@ -406,15 +471,21 @@ func (c *collabCall) issue() (Object, error) {
 				return nil, forbidden
 			}
 			auth["subject"] = collabWorkerSubject(daemon, owner, session, space)
-			if strings.HasPrefix(session, "cs_") {
-				w, err := collabGet(c.tx, workers, str(auth, "subject"))
-				if err != nil && err != notFound {
-					return nil, err
-				}
-				if w["attach_mode"] == cooperative {
-					return nil, forbidden
-				}
+			w, err := collabGet(c.tx, workers, str(auth, "subject"))
+			if err != nil && err != notFound {
+				return nil, err
 			}
+			if w["attach_mode"] == cooperative {
+				return nil, forbidden
+			}
+			epoch := controlledEpoch(w)
+			if w["state"] == "detached" && str(b, "task_id") == "" {
+				epoch++
+			}
+			if has(b, "membership_epoch") && num(b, "membership_epoch") != epoch {
+				return nil, forbidden
+			}
+			auth["attach_mode"], auth["membership_epoch"] = "controlled", epoch
 			auth["session_id"], auth["cwd"], auth["attach_proof_hash"] = session, filepath.Clean(str(b, "cwd")), b["attach_proof_hash"]
 			name, err := c.safeCollabName(str(b, "session_name"))
 			if err != nil {
@@ -428,7 +499,7 @@ func (c *collabCall) issue() (Object, error) {
 				if err != nil {
 					return nil, err
 				}
-				if str(task, "space_id") != space || str(task, "worker_id") != str(auth, "subject") || str(task, "session_id") != session || str(task, "claim_id") == "" || str(task, "claim_id") != str(b, "claim_id") {
+				if controlledEpoch(task) != epoch || str(task, "space_id") != space || str(task, "worker_id") != str(auth, "subject") || str(task, "session_id") != session || str(task, "claim_id") == "" || str(task, "claim_id") != str(b, "claim_id") {
 					return nil, forbidden
 				}
 				claim, err := collabGet(c.tx, claims, str(b, "claim_id"))
@@ -784,9 +855,6 @@ func (c *collabCall) attach() (Object, error) {
 	if existing["attach_mode"] == cooperative {
 		return nil, forbidden
 	}
-	if has(b, "display_name") && !validDisplayName(b["display_name"]) {
-		return nil, invalidDisplayName
-	}
 	if err == nil && str(existing, "state") != "detached" {
 		previousCaps := obj(existing, "capabilities")
 		if previousCaps == nil {
@@ -829,10 +897,7 @@ func (c *collabCall) attach() (Object, error) {
 	if name != "" {
 		w["session_name"] = name
 	}
-	var epoch int64 = 1
-	if has(existing, "membership_epoch") {
-		epoch = num(existing, "membership_epoch") + 1
-	}
+	epoch := num(c.auth, "membership_epoch")
 	w["attach_mode"], w["identity_source"], w["membership_epoch"] = "controlled", "host_verified", epoch
 	if has(b, "display_name") {
 		w["display_name"] = b["display_name"]
@@ -963,6 +1028,10 @@ func (c *collabCall) latestRouterClaim(spaceID string) (Object, error) {
 	return items[0], nil
 }
 
+func dispatchableSpace(state any) bool {
+	return enum("ready", "running", "waiting_user")(state)
+}
+
 func (c *collabCall) dispatch() (Object, error) {
 	b := c.body
 	if !id(b["worker_id"]) || !text(b["instruction"]) || !collabScope(b["scope"]) {
@@ -978,7 +1047,7 @@ func (c *collabCall) dispatch() (Object, error) {
 	if str(w, "space_id") != c.p["space"] {
 		return nil, forbidden
 	}
-	if str(w, "state") != "attached" || !enum("ready", "running", "waiting_user")(c.space["state"]) {
+	if str(w, "state") != "attached" || !dispatchableSpace(c.space["state"]) {
 		return nil, notReady
 	}
 	key := randomCollabID()
@@ -1351,7 +1420,7 @@ func (c *collabCall) claim() (Object, error) {
 			return nil, conflict
 		}
 		t["claim_id"], t["queued"], t["session_id"] = key, false, w["session_id"]
-		t["host_mode"] = hostMode
+		t["host_mode"], t["membership_epoch"] = hostMode, controlledEpoch(w)
 		cl["task_id"], cl["scope"], cl["session_id"] = t["task_id"], t["scope"], w["session_id"]
 		if err := c.saveSpace("running"); err != nil {
 			return nil, err

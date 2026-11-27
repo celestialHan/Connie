@@ -194,8 +194,8 @@ func (c *collabCall) spaceArtifacts(task string) ([]Object, error) {
 }
 
 func (c *collabCall) userLog() (Object, error) {
-	items, err := collabRows(c.tx, `SELECT json_object('cursor',cursor,'kind',kind,'seq',seq,'data',json(data),'stream',stream)
-		FROM collab_event WHERE space_id=? AND cursor>? ORDER BY cursor`, c.p["space"], c.after)
+	items, err := collabRows(c.tx, `SELECT json_object('cursor',cursor,'kind',kind,'seq',seq,'data',json(`+cooperativeDeliveryData+`),'stream',stream)
+		FROM collab_event AS e WHERE space_id=? AND cursor>? ORDER BY cursor`, c.p["space"], c.after)
 	for _, item := range items {
 		data := obj(item, "data")
 		// Claim and report evidence can contain arbitrary host fields.

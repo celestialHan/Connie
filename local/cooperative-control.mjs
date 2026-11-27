@@ -7,7 +7,7 @@ export const sessionIdPattern = /^cs_[A-Za-z0-9_-]{1,80}$(?![\s\S])/;
 export const loopbackOrigin = value => typeof value === 'string' &&
   /^https?:\/\/(?:127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?$(?![\s\S])/.test(value);
 export const safeName = value => {
-  const name = value.normalize('NFC').replace(/^ +| +$/g, '');
+  const name = typeof value === 'string' ? value.normalize('NFC').replace(/^ +| +$/g, '') : '';
   if (!/^[\p{L}\p{N}\p{M} _\.·()-]{1,64}$/u.test(name) || Buffer.byteLength(name) > 256 || /[\r\n]/.test(name)) {
     throw new HttpError(400, 'invalid_display_name');
   }

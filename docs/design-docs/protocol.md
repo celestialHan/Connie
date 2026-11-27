@@ -67,15 +67,15 @@
 
 受管 Daemon 声明 `host_mode`。Server 在认领与任务执行事实中保存该值，旧记录的公开投影为 `unknown`。
 
-Worker 创建、会话和任务短时凭据均绑定签发时的 `server_epoch`。恢复持久摘要时，原控制端可凭同一任务和 claim 的历史签发记录取得仅限该任务报告路由的新凭据。
+Worker 创建、会话和任务短时凭据均绑定签发时的 `server_epoch`。受控会话和任务凭据还绑定 `membership_epoch`。完全退出后，Daemon 为下一代次签发挂载凭据。重新挂载使旧代次凭据失效。受控宿主续期时提交原绑定的 `membership_epoch`。恢复持久摘要时，原控制端可凭同一代次、任务和 claim 的历史签发记录取得仅限该任务报告路由的新凭据。
 
 ## 已有会话自主协作
 
-`POST /spaces/{space_id}/cooperative-registrations` 仅接受绑定同一空间所有者和授权范围的 Daemon 凭据。Server 固定自主能力，声明 `self_pull=true`、`self_report=true`、`bind_existing=false`、`input_busy=false`、`exclusive_turn=false`、`steer_supported=false`。这里的 `input_busy` 是能力字段，实时占用未知。Daemon 通过私有 IPC 的版本发现确认 Server 支持 `cooperative_attach_v1`。CLI 与 Daemon 对显示名做 NFC、长度和字符检查，Server 独立校验允许字符与长度。
+`POST /spaces/{space_id}/cooperative-registrations` 仅接受绑定同一空间所有者和授权范围的 Daemon 凭据。Server 固定自主能力，声明 `self_pull=true`、`self_report=true`、`bind_existing=false`、`input_busy=false`、`exclusive_turn=false`、`steer_supported=false`。这里的 `input_busy` 是能力字段，实时占用未知。Daemon 通过私有 IPC 的版本发现确认 Server 支持 `cooperative_attach_v1`。CLI、Daemon 与 Server 都先对显示名做 NFC 规范化、去除首尾 ASCII 空格，再校验字符和长度。Server 按规范化后的名称比较登记与幂等请求。
 
 `POST /tokens` 只允许 Daemon 签发最长 30 分钟的自主 Worker 凭据。签发及调用均核对 `server_epoch`、成员模式、空间、会话和 `membership_epoch`。任务凭据另绑定任务与 claim。退出后的同代次任务报告仅可读取既有 ACK。重新加入作废旧代次的所有凭据和回执访问权限。
 
-成员用 `GET /spaces/{space_id}/workers/{worker_id}/inbox?after=N` 读取本人同代次的任务、回复和取消信息，响应包含游标 `cursor` 和 `has_more`。每页最多 50 项、256 KiB。ACK 使用 `POST …/inbox/{item_id}/ack`，认领使用 `POST …/claims`。认领前 Daemon 核对实际目录并保存短时任务核准。每名成员同时只持有一项未结任务。自主派单返回 `delivery_state=waiting_for_claim`。
+成员用 `GET /spaces/{space_id}/workers/{worker_id}/inbox?after=N` 读取本人同代次的任务、回复和取消信息，响应包含游标 `cursor` 和 `has_more`。每页最多 50 项、256 KiB。ACK 使用 `POST …/inbox/{item_id}/ack`，认领使用 `POST …/claims`。认领前 Daemon 核对实际目录并保存短时任务核准。每名成员同时只持有一项未结任务。自主派单返回 `delivery_state=waiting_for_claim`。空间为 `ready`、`running` 或 `waiting_user` 时均可派单及认领，认领保留原空间状态。对用户回复的 ACK 使自主收件箱和用户日志将该回复投影为 `delivery_state=read`。
 
 自主结果要求 `source=self_report`、任务、claim、逻辑会话、成员代次、终态与 `work_finished=true`。首个结果关闭该执行责任并通知 Router。工作台投影 `completion_basis=self_report` 和 `self_reported_finished=true`。受控任务保留原来的摘要与停止证据通道。
 

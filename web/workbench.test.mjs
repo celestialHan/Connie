@@ -257,7 +257,10 @@ test('members, tasks, events and approvals render names as text beside intact ba
     '/spaces/space-a/workers': { workers: [worker] },
     '/spaces/space-a/tasks': { items: [task] },
     '/spaces/space-a/tasks/task-a': { task, artifacts: [] },
-    '/spaces/space-a/log?after=0': { items: [{ cursor: 1, seq: 1, kind: 'progress', data: { task_id: task.task_id } }] },
+    '/spaces/space-a/log?after=0': { items: [
+      { cursor: 1, seq: 1, kind: 'progress', data: { task_id: task.task_id } },
+      { cursor: 2, seq: 1, kind: 'reply', data: { reply_id: 'reply-a', text: '用户回复', delivery_state: 'queued' } },
+    ] },
     '/approvals': { items: [{ spawn_id: 'spawn-a', space_id: space.space_id, worker_id: workerID, state: 'pending' }] },
   };
 
@@ -336,6 +339,12 @@ test('members, tasks, events and approvals render names as text beside intact ba
       assert.ok([...card.walk()].some(element => element.tag === 'dd' && element.textContent === name));
     }
     assert.ok(!get('main').textContent.includes(workerID));
+
+    const replyBadge = elements => elements.find(element => classIs(element, 'entry') &&
+      element.textContent.includes('用户回复')).children.find(element => classIs(element, 'badge'));
+    assert.equal(replyBadge(timeline).textContent, '等待成员确认');
+    paths['/spaces/space-a/log?after=0'].items[1].data.delivery_state = 'read';
+    assert.equal(replyBadge(await show({ tab: 'router' })).textContent, '成员已确认接收');
 
     delete worker.session_name;
     const legacy = await show({ tab: 'members' });

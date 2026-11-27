@@ -13,6 +13,8 @@ import { RealHost } from './real-codex-host.mjs';
 import { steerNative } from './codex-native.mjs';
 import { AppServerTransport } from './app-server-transport.mjs';
 import { HttpError, Transport } from './http.mjs';
+import { safeName } from './cooperative-control.mjs';
+import { attachWorker } from './worker-session.mjs';
 
 async function fixture(t, checkpoint, overrides = {}) {
   const root = await mkdtemp(join(tmpdir(), 'connie-collab-l1-'));
@@ -577,6 +579,36 @@ test('L1 authenticated attach_worker registers binding before wake and injects o
   assert.ok(!JSON.stringify(attached).includes('TOKEN'));
 });
 
+test('controlled reattach requests a fresh credential and pins native renewal to its epoch', async t => {
+  const { cwd, scope } = await fixture(t);
+  const calls = [];
+  let attachedCredential;
+  let refresh;
+  const control = {
+    daemonId: 'daemon',
+    async role(role, fields, options) {
+      calls.push({ role, fields, options });
+      return { token: options?.refresh ? 'fresh' : 'renewed' };
+    },
+    async asRole(credential) {
+      attachedCredential = credential;
+      return { worker_id: 'worker', daemon_id: 'daemon', space_id: 'space', session_id: 'terminal', cwd, membership_epoch: 2 };
+    },
+  };
+  const bridge = {
+    async inspect() {
+      return { identity_verified: true, authorized: true, session_id: 'terminal', cwd, visible: true,
+        intervenable: true, exclusive: true, input_busy: false, user_turn: false, lease: 'lease', attach_proof: 'proof' };
+    },
+    async installCredential(_session, _lease, credential) { refresh = credential.refresh; },
+  };
+  await attachWorker(control, bridge, { space_id: 'space', session_id: 'terminal', tool: 'codex', cwd, membership_epoch: 1 }, scope, 'attach');
+  assert.equal(attachedCredential.token, 'fresh');
+  assert.equal(calls[0].fields.membership_epoch, undefined);
+  assert.deepEqual(await refresh(), { token: 'renewed' });
+  assert.equal(calls[1].fields.membership_epoch, 2);
+});
+
 test('L1 silent release backs off per Worker while healthy work and input drain continue', async t => {
   const records = [];
   let now = 1_780_000_000_000;
@@ -889,10 +921,19 @@ test('App-server steer rejection persists a failed receipt and reports host_reje
     [work_id, delivery_state, delivery_reason]), [['steer-rejected', 'failed', 'host_rejected']]);
 });
 
+test('cooperative display names normalize canonical equivalents before validation', () => {
+  assert.equal(safeName('  Cafe\u0301 각  '), safeName('Café 각'));
+  assert.equal(safeName('a\u0315\u0300'), 'à\u0315');
+  assert.equal(safeName('e\u0301'.repeat(64)), 'é'.repeat(64));
+  assert.equal(safeName('a' + '\u0301'.repeat(40)), 'á' + '\u0301'.repeat(39));
+  assert.throws(() => safeName('Name\t'), { code: 'invalid_display_name' });
+});
+
 test('cooperative CLI isolates private bindings and replays durable requests across process failures', async t => {
   const server = 'http://127.0.0.1:8765';
   const instance = 'local-' + 'a'.repeat(24);
   const members = new Map();
+  let transientRequest;
   const wireCalls = [], daemonCalls = [];
   let epoch = 'epoch-1', lostAttach = true, lostClaim = true, lostFinal = true;
   const tokenFor = (session, task) => 'worker-secret-' + session + '-' + (task ?? 'member') + '-' + epoch;
@@ -979,9 +1020,12 @@ test('cooperative CLI isolates private bindings and replays durable requests acr
           throw Object.assign(new HttpError(403, 'unauthorized'), { server_epoch: epoch });
         }
         if (path.includes('/inbox?')) {
-          const own = token === tokenFor('cs_first');
-          return { items: own ? [{ cursor: 1, kind: 'task', data: { task_id: 'task-a' } }] : [], cursor: own ? 1 : 0, has_more: false };
+          const after = Number(new URL(path, server).searchParams.get('after'));
+          const items = token === tokenFor('cs_first') && after < 2 ?
+            [{ cursor: after + 1, kind: 'task', data: { work_id: ['item-a', 'item-b'][after], task_id: 'task-a' } }] : [];
+          return { items, cursor: items[0]?.cursor ?? after, has_more: false };
         }
+        if (kind === 'ack') return { state: 'read', item_id: path.split('/').at(-2) };
         if (kind === 'claims') {
           assert.equal(token, tokenFor('cs_first'));
           if (lostClaim) {
@@ -994,6 +1038,14 @@ test('cooperative CLI isolates private bindings and replays durable requests acr
         }
         if (kind === 'questions') {
           assert.equal(token, tokenFor('cs_first'));
+          if (body.text === 'oversize') throw new HttpError(413, 'too_large');
+          if (body.text === 'reject-once') {
+            if (!transientRequest) {
+              transientRequest = body;
+              throw new HttpError(429, 'too_many_requests');
+            }
+            assert.deepEqual(body, transientRequest);
+          }
           return { work_id: 'question-a', text: body.text };
         }
         if (kind === 'reports') {
@@ -1046,9 +1098,14 @@ test('cooperative CLI isolates private bindings and replays durable requests acr
   assert.equal(first.worker_id, repeated.worker_id);
   assert.notEqual(first.worker_id, second.worker_id);
   assert.equal(first.display_name, '协作 Café');
+  assert.equal((await cli(attach('cs_first').map(arg => arg.normalize('NFC')))).worker_id, first.worker_id);
   assert.equal(first.router_state, 'unavailable');
   assert.notEqual((await readBinding('cs_first')).credential.token, (await readBinding('cs_second')).credential.token);
-  assert.equal((await cli(cmd('inbox'))).items[0].data.task_id, 'task-a');
+  const inboxIDs = async () => (await cli(cmd('inbox'))).items.map(item => item.data.work_id);
+  assert.deepEqual(await inboxIDs(), ['item-a']);
+  assert.deepEqual(await inboxIDs(), ['item-a', 'item-b']);
+  assert.deepEqual(await inboxIDs(), ['item-a', 'item-b']);
+  assert.equal((await readBinding('cs_first')).inbox_cursor, 0);
   assert.deepEqual((await cli(['inbox'], 0, { CONNIE_COLLAB_BINDING: bindingPath('cs_second') })).items, []);
   assert.equal((await cli(attach('cs_first').map(item => item === '协作 Cafe\u0301' ? 'invalid\nname' : item), 1)).error, 'invalid_display_name');
   await chmod(bindingPath('cs_second'), 0o644);
@@ -1064,7 +1121,18 @@ test('cooperative CLI isolates private bindings and replays durable requests acr
   assert.equal((await readBinding('cs_first')).pending.operation, 'claim');
   const claim = await cli(cmd('claim', 'task-a'));
   assert.equal(claim.claim_id, 'claim-a');
+  assert.equal((await cli(cmd('ask-router', 'oversize'), 1)).error, 'too_large');
+  assert.equal((await readBinding('cs_first')).pending, undefined);
+  await cli(cmd('inbox', '--ack', 'item-b'));
+  assert.deepEqual(await inboxIDs(), ['item-a']);
+  assert.equal((await readBinding('cs_first')).inbox_cursor, 0);
+  await cli(cmd('inbox', '--ack', 'item-a'));
+  assert.equal((await readBinding('cs_first')).inbox_cursor, 2);
+  assert.deepEqual(await inboxIDs(), []);
   assert.equal((await cli(cmd('ask-router', '需要确认'))).work_id, 'question-a');
+  assert.equal((await cli(cmd('ask-router', 'reject-once'), 1)).status, 429);
+  assert.equal((await cli(cmd('ask-router', 'different'), 1)).error, 'pending_operation');
+  assert.equal((await cli(cmd('ask-router', 'reject-once'))).work_id, 'question-a');
   assert.equal((await cli(cmd('report', 'progress', '--task', 'task-a', '--summary', 'working'))).last_seq, 1);
   epoch = 'epoch-2';
   const final = cmd('report', 'result', '--task', 'task-a', '--outcome', 'succeeded', '--summary', 'done');

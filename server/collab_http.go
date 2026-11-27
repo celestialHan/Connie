@@ -306,8 +306,11 @@ func (c *collabCall) decodeRequest(r *http.Request) error {
 			return invalid
 		}
 		raw, err := io.ReadAll(io.LimitReader(r.Body, maxEnvelope+1))
-		if err != nil || len(raw) > maxEnvelope {
+		if err != nil {
 			return invalid
+		}
+		if len(raw) > maxEnvelope {
+			return tooLarge
 		}
 		c.body, err = collabObject(raw)
 		if err != nil || !id(c.body["request_id"]) {

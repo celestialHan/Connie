@@ -19,17 +19,21 @@ var (
 	capabilityUnavailable = &responseError{409, "capability_unavailable", "member does not support this operation"}
 )
 
-func validDisplayName(v any) bool {
+func normalizedDisplayName(v any) (string, bool) {
 	s, ok := v.(string)
-	if !ok || !utf8.ValidString(s) || len(s) > 256 || utf8.RuneCountInString(s) > 64 || strings.Trim(s, " ") != s || s == "" {
-		return false
+	if !ok || !utf8.ValidString(s) {
+		return "", false
+	}
+	s = strings.Trim(normalizeNFC(s), " ")
+	if len(s) > 256 || utf8.RuneCountInString(s) > 64 || s == "" {
+		return "", false
 	}
 	for _, r := range s {
 		if !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r) && !strings.ContainsRune(" -_.·()", r) {
-			return false
+			return "", false
 		}
 	}
-	return true
+	return s, true
 }
 
 func (c *collabCall) checkCooperativeToken(auth Object, allowDetached bool) error {
@@ -54,9 +58,6 @@ func (c *collabCall) cooperativeRegistration() (Object, error) {
 		!logicalSession.MatchString(str(b, "session_id")) {
 		return nil, invalid
 	}
-	if !validDisplayName(b["display_name"]) {
-		return nil, invalidDisplayName
-	}
 	if !enum("awaiting_attach", "ready", "running", "waiting_user", "unknown")(c.space["state"]) {
 		return nil, notReady
 	}
@@ -71,7 +72,7 @@ func (c *collabCall) cooperativeRegistration() (Object, error) {
 	}
 	grant := collabDigest([]byte(c.secret))
 	if str(old, "state") == "attached" {
-		if old["cwd"] != b["cwd"] || old["display_name"] != b["display_name"] ||
+		if old["cwd"] != b["cwd"] || normalizeNFC(str(old, "display_name")) != b["display_name"] ||
 			old["registration_hash"] != b["registration_hash"] || old["registration_grant"] != grant {
 			return nil, bindingConflict
 		}
@@ -142,6 +143,7 @@ func (c *collabCall) cooperativeRegistration() (Object, error) {
 
 func (c *collabCall) registrationView(w Object) (Object, error) {
 	out := publicFields(w, "worker_id", "space_id", "session_id", "cwd", "display_name", "attach_mode", "membership_epoch", "state", "execution_eligible", "identity_source", "capabilities")
+	out["display_name"] = normalizeNFC(str(w, "display_name"))
 	out["router_state"] = "unavailable"
 	cl, err := c.latestRouterClaim(c.p["space"])
 	if err != nil {
@@ -228,6 +230,14 @@ func (c *collabCall) cooperativePrepare() (Object, error) {
 	return Object{"state": "verified"}, collabSave(c.tx, tasks, c.p["task"], t)
 }
 
+// Both the member inbox and user log project the durable ACK onto the original delivery.
+const cooperativeDeliveryData = `CASE WHEN e.kind='reply'
+ AND json_extract(e.data,'$.cooperative_worker_id') IS NOT NULL
+ AND EXISTS (SELECT 1 FROM collab_event ack WHERE ack.stream='cooperative-ack:'||e.stream
+     AND ack.seq=1 AND ack.kind='read' AND ack.space_id=e.space_id
+     AND json_extract(ack.data,'$.item_id')=json_extract(e.data,'$.work_id'))
+ THEN json_set(e.data,'$.delivery_state','read') ELSE e.data END`
+
 func (c *collabCall) cooperativeMemberOperation() (Object, error) {
 	if c.auth["attach_mode"] != cooperative {
 		return nil, forbidden
@@ -238,8 +248,8 @@ func (c *collabCall) cooperativeMemberOperation() (Object, error) {
 	}
 	switch c.route.path {
 	case "spaces/:space/workers/:worker/inbox":
-		items, err := collabRows(c.tx, `SELECT json_object('cursor',cursor,'kind',kind,'data',json(data))
-   FROM collab_event WHERE space_id=? AND cursor>? AND
+		items, err := collabRows(c.tx, `SELECT json_object('cursor',cursor,'kind',kind,'data',json(`+cooperativeDeliveryData+`))
+   FROM collab_event AS e WHERE space_id=? AND cursor>? AND
    json_extract(data,'$.cooperative_worker_id')=? AND json_extract(data,'$.membership_epoch')=?
    ORDER BY cursor LIMIT 51`, c.p["space"], c.after, w["worker_id"], num(w, "membership_epoch"))
 		if err != nil {
@@ -297,7 +307,7 @@ func (c *collabCall) cooperativeClaim(w Object) (Object, error) {
 		return publicFields(t, "task_id", "claim_id", "session_id", "state", "execution_mode", "membership_epoch", "instruction", "scope", "cancel_requested"), nil
 	}
 	if t["state"] != "accepted" || t["cancel_requested"] == true || !has(t, "execution_checked_until") || num(t, "execution_checked_until") <= c.now ||
-		!enum("ready", "running")(c.space["state"]) {
+		!dispatchableSpace(c.space["state"]) {
 		return nil, notReady
 	}
 	n, err := c.inFlight(str(w, "worker_id"))

@@ -938,6 +938,7 @@
               "$ref": "#/$defs/path"
             },
             "session_name": { "$ref": "#/$defs/member_label" },
+            "membership_epoch": { "$ref": "#/$defs/membership_epoch" },
             "attach_proof_hash": {
               "$ref": "#/$defs/hash"
             },
@@ -1882,6 +1883,7 @@
     "delivery_state": {
       "enum": [
         "queued",
+        "read",
         "delivered",
         "unsupported",
         "failed",
@@ -1944,7 +1946,7 @@
       "minLength": 1,
       "maxLength": 64,
       "pattern": "^[\\p{L}\\p{N}\\p{M}_.·()-](?:[\\p{L}\\p{N}\\p{M}_.·() -]*[\\p{L}\\p{N}\\p{M}_.·()-])?$(?![\\s\\S])",
-      "description": "NFC with trimmed ASCII spaces. Maximum 256 UTF-8 bytes."
+      "description": "Canonical display name. Implementations normalize to NFC and trim ASCII spaces before validating the normalized value (at most 64 code points and 256 UTF-8 bytes)."
     },
     "membership_epoch": {
       "type": "integer",

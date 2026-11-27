@@ -54,6 +54,10 @@ func TestCooperativeMembershipLifecycle(t *testing.T) {
 	dispatch := func(request string) Object {
 		return l.write(l.space+"/tasks", l.router, request, Object{"worker_id": a["worker_id"], "instruction": "work", "scope": l.scope}, 202)
 	}
+	l.write(l.space+"/decisions", l.router, "waiting-user", Object{"question": "Review this decision?"}, 202)
+	if l.state() != "waiting_user" {
+		t.Fatal(l.state())
+	}
 	task := dispatch("self-task")
 	tid := str(task, "task_id")
 	taskPath := l.space + "/tasks/" + tid
@@ -84,6 +88,9 @@ func TestCooperativeMembershipLifecycle(t *testing.T) {
 	if !same(claim, l.write(worker+"/claims", token, "self-claim", Object{"task_id": tid}, 200)) || has(claim, "turn_id") {
 		t.Fatal(claim)
 	}
+	if l.state() != "waiting_user" {
+		t.Fatal(l.state())
+	}
 	taskToken := issue("cs_a", "secret-a", "task-token", a["membership_epoch"], tid, str(claim, "claim_id"), 200)
 	l.call("GET", worker+"/inbox", taskToken, nil, 403)
 	l.write(taskPath+"/reports", token, "no-member-report", Object{"seq": 1, "kind": "progress"}, 403)
@@ -99,6 +106,34 @@ func TestCooperativeMembershipLifecycle(t *testing.T) {
 	if len(list(other, "items")) != 0 {
 		t.Fatal(other)
 	}
+	tooBig := l.write(l.space+"/questions", token, "oversize", Object{"text": strings.Repeat("x", maxCooperativeInboxItem)}, 413)
+	if tooBig["code"] != "too_large" {
+		t.Fatal(tooBig)
+	}
+	// A rejected request rolls back the event and leaves the request ID reusable.
+	question = l.write(l.space+"/questions", token, "oversize", Object{"text": "Ask the user"}, 202)
+	reply := l.write("/workbench"+l.space+"/inbox/"+str(question, "work_id")+"/replies", "user-a", "user-reply", Object{"text": "Approved"}, 202)
+	replyID := str(reply, "reply_id")
+	checkDelivery := func(path, bearer, want string) {
+		t.Helper()
+		response := l.call("GET", path, bearer, nil, 200)
+		for _, entry := range list(response, "items") {
+			data := obj(entry.(Object), "data")
+			if data["reply_id"] == replyID && data["delivery_state"] == want {
+				return
+			}
+		}
+		t.Fatalf("%s: expected reply %s with state %s, got %v", path, replyID, want, response)
+	}
+	log := "/workbench" + l.space + "/log"
+	checkDelivery(worker+"/inbox", token, "queued")
+	checkDelivery(log, "user-a", "queued")
+	l.write(worker+"/inbox/"+replyID+"/ack", tokenB, "foreign-ack", Object{}, 403)
+	checkDelivery(log, "user-a", "queued")
+	l.write(worker+"/inbox/"+replyID+"/ack", token, "user-reply-ack", Object{}, 200)
+	l.write(worker+"/inbox/"+replyID+"/ack", token, "user-reply-ack-repeated", Object{}, 200)
+	checkDelivery(worker+"/inbox", token, "read")
+	checkDelivery(log, "user-a", "read")
 	queued := dispatch("later-task")
 	detach := l.write(worker+"/detach", token, "detach", Object{}, 202)
 	if detach["state"] != "detaching" {
@@ -136,4 +171,48 @@ func TestCooperativeMembershipLifecycle(t *testing.T) {
 	l.write(taskPath+"/reports", taskToken, "result", result, 403)
 	issue("cs_a", "secret-a", "stale-secret", again["membership_epoch"], "", "", 403)
 	issue("cs_a", "new-secret", "stale-task", again["membership_epoch"], tid, str(claim, "claim_id"), 403)
+}
+
+func TestCooperativeRegistrationNormalizesDisplayName(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	path := l.space + "/cooperative-registrations"
+	body := Object{"session_id": "cs_nfc", "cwd": "/workspace/project", "display_name": "  Cafe\u0301 각  ", "registration_hash": collabDigest([]byte("nfc"))}
+	member := l.write(path, "daemon-a", "nfc", body, 200)
+	if member["display_name"] != "Café 각" {
+		t.Fatal(member)
+	}
+	body["display_name"] = "Café 각"
+	if !same(member, l.write(path, "daemon-a", "nfc", body, 200)) ||
+		!same(member, l.write(path, "daemon-a", "nfc-retry", body, 200)) {
+		t.Fatal("canonically equivalent names changed the binding")
+	}
+	// Simulate a pre-normalization database that already accepted this request.
+	body["request_id"], body["display_name"] = "nfc", "Cafe\u0301 각"
+	legacy := make(Object, len(member))
+	for key, val := range member {
+		legacy[key] = val
+	}
+	legacy["display_name"] = body["display_name"]
+	if _, err := l.app.db.Exec("UPDATE collab_request SET hash=?,response=? WHERE request_id=?", collabDigest(jsonBytes(body)), jsonBytes(legacy), "nfc"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.app.db.Exec("UPDATE collab_worker SET data=json_set(data,'$.display_name',?) WHERE id=?", body["display_name"], member["worker_id"]); err != nil {
+		t.Fatal(err)
+	}
+	body["display_name"] = "Café 각"
+	if !same(member, l.write(path, "daemon-a", "nfc", body, 200)) ||
+		!same(member, l.write(path, "daemon-a", "nfc-legacy-retry", body, 200)) {
+		t.Fatal("legacy normalized name did not replay")
+	}
+	for input, expected := range map[string]string{
+		"a\u0315\u0300":                    "à\u0315",
+		strings.Repeat("e\u0301", 64):      strings.Repeat("é", 64),
+		"a" + strings.Repeat("\u0301", 40): "á" + strings.Repeat("\u0301", 39),
+		"\u0344":                           "\u0308\u0301",
+	} {
+		if actual, valid := normalizedDisplayName(input); !valid || actual != expected {
+			t.Errorf("%q: got %q (%v), want %q", input, actual, valid, expected)
+		}
+	}
 }

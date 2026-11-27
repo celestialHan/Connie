@@ -140,7 +140,7 @@ export async function cooperativeCommand(cli) {
     const worker = base + '/workers/' + encodeURIComponent(b.worker_id);
     const taskPath = task => base + '/tasks/' + encodeURIComponent(task);
 
-    async function request(method, path, payload, httpStatus, claim) {
+    async function request(method, path, payload, httpStatus, claim, rejected) {
       const holder = claim ?? b;
       async function refresh() {
         const response = await command('renew_cooperative', claim && { task_id: claim.task_id, claim_id: claim.claim_id });
@@ -150,11 +150,20 @@ export async function cooperativeCommand(cli) {
       }
       if (!(holder.credential?.expires_at > Date.now() + 60_000)) await refresh();
       const send = () => cli.transport(holder.credential.token).json(method, path, payload, { status: httpStatus });
-      try { return await send(); }
-      catch (error) {
-        if (error?.status !== 403 || !error.server_epoch || error.server_epoch === holder.credential.server_epoch) throw error;
-        await refresh();
-        return send();
+      try {
+        return await send();
+      } catch (error) {
+        if (error?.status !== 403 || !error.server_epoch || error.server_epoch === holder.credential.server_epoch) {
+          rejected?.(error);
+          throw error;
+        }
+      }
+      await refresh();
+      try {
+        return await send();
+      } catch (error) {
+        rejected?.(error);
+        throw error;
       }
     }
 
@@ -164,15 +173,13 @@ export async function cooperativeCommand(cli) {
           JSON.stringify(previous.body) !== JSON.stringify(body))) fail(409, 'pending_operation');
       b.pending ??= { operation, path, body, request_id: cli.id() };
       save(b);
-      try {
-        return await request('POST', path, { ...body, request_id: b.pending.request_id }, statusCode, claim);
-      } catch (error) {
-        if ([400, 409, 410].includes(error?.status) && error.code !== 'request_conflict') {
+      return request('POST', path, { ...body, request_id: b.pending.request_id }, statusCode, claim, error => {
+        if (error instanceof HttpError && error.status >= 400 && error.status < 500 &&
+            ![408, 429].includes(error.status) && error.code !== 'request_conflict') {
           delete b.pending;
           save(b);
         }
-        throw error;
-      }
+      });
     }
     function committed(result) {
       delete b.pending;
@@ -185,19 +192,21 @@ export async function cooperativeCommand(cli) {
         const ack = await write('ack', path, {}, 200);
         if (b.inbox_page) {
           b.inbox_page.items = b.inbox_page.items.filter(item => item.data.work_id !== values.ack);
-          if (!b.inbox_page.items.length) delete b.inbox_page;
+          if (!b.inbox_page.items.length) {
+            b.inbox_cursor = b.inbox_page.cursor;
+            delete b.inbox_page;
+          }
         }
         return committed(ack);
       }
-      const page = await request('GET', worker + '/inbox?after=' + b.inbox_cursor, undefined, 200);
-      if (page.items?.length) {
-        // Persist the delivery before advancing its cursor. A crash can replay the page.
-        b.inbox_page = page;
-        save(b);
-        b.inbox_cursor = page.cursor;
-        save(b);
-      }
-      return page.items?.length ? page : b.inbox_page ? { ...b.inbox_page, replayed: true } : page;
+      const cached = b.inbox_page;
+      const after = Math.max(b.inbox_cursor, cached?.cursor ?? 0);
+      const page = await request('GET', worker + '/inbox?after=' + after, undefined, 200);
+      if (!page.items?.length) return cached ? { ...cached, has_more: page.has_more, replayed: true } : page;
+      b.inbox_page = { ...page, items: [...(cached?.items ?? []), ...page.items] };
+      // Keep the recovery cursor until all cached deliveries have been acknowledged.
+      save(b);
+      return b.inbox_page;
     }
     if (name === 'inbox') return inbox();
     if (name === 'context') return { ...await request('GET', base, undefined, 200), inbox: await inbox() };
