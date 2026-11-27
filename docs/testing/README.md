@@ -110,3 +110,5 @@ CONNIE_HOME=/absolute/private-l2-state CONNIE_L2_SMOKE=1 npm run test:l2:real --
 ```
 
 脚本使用专用状态目录及本次创建的临时工作区。按输出在首个 Worker 窗口输入 `start`，在工作台核对并批准指定申请，在新窗口输入 `delegate`。脚本核查真实认领、终态与结果摘要、消息回执及 Router 关联回复，然后停止实例。缺少显式许可、登录、终端或回环监听时标记跳过，退出码 77。单端重启场景在真实 Worker 回合运行时重启本次启动的 Server，核对新代次、Daemon PID、Router 与 Worker 原生宿主身份、认领对账、Worker 重签和启动次数，再等待原任务的双完成。它仍需宿主实机验收。Router 的 exec 兼容模式、人工接管并发和四目标平台冷启动仍按原独立验收门禁复核。
+
+Stage A 可用 `CONNIE_BIN=/absolute/connie` 指定候选。将它与 `CONNIE_TEST_LOOPBACK=1` 一并传给 HTTP L1 或冷启动测试入口。HTTP L1 未指定二进制时离线构建 `./server/cmd/connie`。冷启动候选使用过渡 Node Daemon，默认从测试所在源码树加载 Node 文件和锁定依赖，也可用 `CONNIE_RELEASE_DIR` 指定含同版本过渡入口的安装目录。

@@ -232,3 +232,64 @@ esac
   assert.equal(result.state, 'degraded');
   assert.ok(result.warnings.some(warning => warning.includes('Codex Worker: isolated_home_not_logged_in')));
 });
+
+test('Server startup and readiness failures preserve the daemon-only manifest', async t => {
+  const { runUp } = await import('./manage.mjs');
+  for (const phase of ['startup', 'readiness']) {
+    await t.test(phase, async t => {
+      const { root } = fixture(t);
+      const generation = 'a'.repeat(64);
+      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 500)', generation], { stdio: 'ignore' });
+      await once(child, 'spawn');
+      t.after(async () => {
+        const exit = once(child, 'exit');
+        child.kill();
+        await exit;
+      });
+      const manifestFile = join(root, 'instance.json');
+      const daemon = { pid: child.pid, generation, start: 'start-marker', command: 'b'.repeat(64) };
+      const original = { schema_version: 1, version: 'dev', port: 8787, host_mode: 'mock', backend: 'app-server', daemon };
+      writeJSON(manifestFile, original);
+      t.mock.method(Server.prototype, 'listen', function (_port, _host, ready) { ready(); return this; });
+      t.mock.method(Server.prototype, 'close', function (closed) { closed(); return this; });
+      const terminated = [];
+      const instance = {
+        version: 'dev',
+        manifestFile,
+        async lock() { return () => {}; },
+        load() { this.manifest = JSON.parse(readFileSync(manifestFile, 'utf8')); },
+        sqlite() {},
+        configIdentity() {},
+        optional() {},
+        health() { return false; },
+        daemonReady() { return this.manifest.daemon?.pid === child.pid; },
+        async start(name) {
+          assert.equal(name, 'server');
+          if (phase === 'startup') throw new Error('Server could not start');
+          this.manifest.server = { ...daemon, generation: 'c'.repeat(64) };
+          writeJSON(manifestFile, this.manifest);
+        },
+        terminate(name) { terminated.push(name); },
+        clearChannel() { assert.fail('the surviving Daemon must keep its control channel'); },
+      };
+      await assert.rejects(runUp(instance, { mock: true }, { checks: [] }, new AbortController().signal),
+        phase === 'startup' ? /could not start/ : /authenticated health checks/);
+      assert.deepEqual(terminated, ['server']);
+      assert.deepEqual(JSON.parse(readFileSync(manifestFile, 'utf8')), original);
+      assert.equal(statSync(manifestFile).mode & 0o777, 0o600);
+      process.kill(child.pid, 0);
+    });
+  }
+});
+
+test('transition management output identifies its runtime in text and JSON', async t => {
+  const { env } = fixture(t);
+  for (const args of [['status'], ['status', '--json'], ['status', '--invalid', '--json']]) {
+    let stdout = '';
+    await runCLI(args, env, undefined, undefined, {
+      transitionBinary: '/unused/connie', stdout: { write: value => { stdout += value; } },
+    });
+    if (args.includes('--json')) assert.equal(JSON.parse(stdout).runtime, 'node-transition');
+    else assert.match(stdout, /^runtime=node-transition$/m);
+  }
+});

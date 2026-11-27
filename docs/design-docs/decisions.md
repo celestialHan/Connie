@@ -48,3 +48,5 @@
 真实宿主只开放受管终端会话。用户交出输入权后 Daemon 才可派单，取得关联停止证据后才归还人工输入。缺少终端时禁用显性 Worker。Router 的 exec 兼容模式经显式选择，实时 steer 仅在 app-server 能力存在时使用。
 
 真实 Worker 的报告可随原生证据恢复，守住同一任务、claim 和控制身份。Worker 凭据跨 Server 代次失效。分页回执按工作身份去重，完整水位只在尾页完成后推进。
+
+Go 开发候选在转发过渡短命令时剥离 `CONNIE_SESSION_PROVIDER`。Daemon 进程及会启动 Daemon 的管理命令可接收该变量。过渡协作 CLI 不从环境动态加载 provider。受控挂载继续要求有效 proof。

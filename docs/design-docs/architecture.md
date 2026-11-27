@@ -144,3 +144,5 @@ sequenceDiagram
 真实协作宿主由 `connie up` 装配。Router 在隔离配置和受管工作目录中启动。Worker 的 Codex 进程由私有终端桥控制，模型通过窄职责工具调用协作 API。Worker 工作区访问经桥检查授权，原生进程使用受管目录。角色凭据在调用时从 Daemon 获取并保存在 CLI 调用上下文。显式 mock 使用单独的状态目录。
 
 真实宿主把 Worker 原生停止证据与待补报摘要写入本地 SQLite，协调器负责恢复报告所需的任务凭据。回环工作台写入要求同源 Origin 与 JSON，并拒绝跨站 Fetch Metadata 和观察 cookie。
+
+Stage A 的 Go CLI 为本机管理和协作显式选择过渡 Node 运行时。过渡短命令不从环境加载会话 provider，受控会话仍受 Daemon 认证 IPC 和 proof 约束。详见[本机冷启动和发布](cold-start.md)。

@@ -31,16 +31,21 @@ const key = value => {
   return value;
 };
 
-function parse(argv) {
+function parse(argv, transition = false) {
   const args = argv.filter(value => value !== '--json');
   const name = Object.hasOwn(defs, args[0] + ' ' + args[1]) ? args.splice(0, 2).join(' ') : args.shift();
   if (!Object.hasOwn(defs, name)) throw fail();
   const [role, ...fields] = defs[name];
+  if (transition && name === 'attach') fields.push('mode');
   const options = Object.fromEntries(fields.filter(field => !field.startsWith('@')).map(field =>
     [field.replace(/\?$/, ''), { type: field.endsWith('?') ? 'boolean' : 'string' }]));
   const { tokens, values, positionals } = parseArgs({ args, options, tokens: true, allowPositionals: true });
   const names = tokens.filter(token => token.kind === 'option').map(token => token.name);
   if (new Set(names).size !== names.length || positionals.length !== fields.filter(field => field.startsWith('@')).length) throw fail();
+  if (name === 'attach' && values.mode !== undefined && values.mode !== 'controlled') {
+    if (values.mode === 'cooperative') throw unavailable();
+    throw fail();
+  }
   return { name, role, values, arg: positionals[0] };
 }
 
@@ -277,7 +282,7 @@ class CLI {
   }
 
   async workerCommand() {
-    if (!this.options.session && this.env.CONNIE_SESSION_PROVIDER) {
+    if (!this.options.transitionBinary && !this.options.session && this.env.CONNIE_SESSION_PROVIDER) {
       const provider = await this.hostModule(this.env.CONNIE_SESSION_PROVIDER);
       this.session = provider.session;
     }
@@ -356,8 +361,9 @@ class CLI {
 
 export async function run(argv, options = {}) {
   let cli;
+  const runtime = options.transitionBinary ? { runtime: 'node-transition' } : {};
   try {
-    const command = parse(argv);
+    const command = parse(argv, Boolean(options.transitionBinary));
     cli = new CLI({ ...options, json: argv.includes('--json') }, command);
     await cli.setup();
     const result = await cli[command.role + 'Command']();
@@ -367,7 +373,7 @@ export async function run(argv, options = {}) {
     const status = error?.status ?? (error instanceof SyntaxError || error instanceof TypeError ? 400 : 503);
     const names = { 400: 'invalid_request', 401: 'unauthorized', 403: 'unauthorized', 404: 'not_found',
       409: 'not_ready', 410: 'expired', 503: 'unavailable' };
-    const result = { ...cli?.meta, error: names[status] ?? 'operation_failed', status, stage: cli?.stage ?? 'arguments' };
+    const result = { ...cli?.meta, ...runtime, error: names[status] ?? 'operation_failed', status, stage: cli?.stage ?? 'arguments' };
     if (cli) cli.emit(result);
     else (options.print ?? console.log)(JSON.stringify(result));
     return 1;

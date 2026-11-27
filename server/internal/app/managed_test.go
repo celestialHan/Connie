@@ -1,6 +1,7 @@
-package main
+package app
 
 import (
+	"connie/server/internal/diag"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -45,8 +46,8 @@ func TestManagedHealthProof(t *testing.T) {
 
 func TestManagedLogRotationAndPermissions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "server.log")
-	logger := &managedLog{path: path}
-	before := strings.Repeat("a", maxLogBytes)
+	logger := &diag.ManagedLog{Path: path}
+	before := strings.Repeat("a", diag.MaxLogBytes)
 	if _, err := logger.Write([]byte(before)); err != nil {
 		t.Fatal(err)
 	}
