@@ -67,3 +67,9 @@ Server 的 `collab_credentials` 可提供 `bearer_segments`，值为原凭证中
 Server 在 `collab_worker` 保存模式、显示名、逻辑会话、成员代次和本地登记摘要。已知来自原有受控注册的记录幂等补齐元数据。保留原活跃会话唯一索引和旧任务证据。`collab_retained_registration` 保留旧登记摘要，阻止同一会话使用旧密钥再次加入。任务查询和收件箱使用成员索引。认领、报告、取消及退出与对应请求记录在 SQLite 事务内提交。
 
 Daemon 的 `CollabRegistration` 持久化登记摘要、空间、逻辑会话和成员代次。自主记录独立于受控宿主队列。CLI 每个会话在 `$CONNIE_HOME/sessions/<instance>/<session>/` 下保存一个 `0600` 绑定文件。绑定文件保存成员凭据、独立任务凭据、未确认收件项、拉取位置、确认游标及待确认的原始请求。目录权限为 `0700`。SQLite 事务提供会话级跨进程文件锁，文件用独占暂存、文件同步和原子替换提交，再同步父目录。退出完成后绑定只保留七日回执，过期回执在使用时清理。
+
+## Stage B 本机协作状态
+
+Go Daemon 复用现有 `Collab*` 严格表、JSON 字段和独占 session 索引，以单连接启用 WAL、FULL 和 5 秒 busy timeout。`CollabOutbox/cursor` 同时保存完整 checkpoint 和已落盘页的续页游标。新增本机 session、claim 恢复、ACK 与诊断记录，详见 [Stage B 运行说明](go-stage-b.md)。
+
+受控 Worker 的认领请求与宿主启动在 `CollabQueue` 使用不同持久状态。Go 在 `CollabHost` 保存允许无摘要的停止事实，核对出站 ACK 后确认释放同一 claim 的 Worker 预留。

@@ -231,6 +231,9 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 		return nil
 	})
 	if err != nil {
+		if err == staleCooperativeCredential {
+			w.Header().Set("X-Connie-Credential-Stale", "true")
+		}
 		return err
 	}
 	if rejection != nil {

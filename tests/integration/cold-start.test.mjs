@@ -11,6 +11,10 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
 
+if (process.env.CONNIE_BIN !== undefined && !process.env.CONNIE_BIN.trim()) {
+  throw new Error('CONNIE_BIN was explicitly set but is empty');
+}
+
 const exec = promisify(execFile);
 const release = process.env.CONNIE_RELEASE_DIR;
 const candidate = process.env.CONNIE_BIN ? resolve(process.env.CONNIE_BIN) : undefined;

@@ -1,0 +1,391 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"connie/server"
+	"connie/server/internal/host"
+	"connie/server/internal/localstore"
+)
+
+type recoveryFixture struct {
+	d     *Daemon
+	api   *server.Server
+	scope object
+	post  func(string, string, string, object) object
+}
+
+func newRecoveryFixture(t *testing.T, runtime host.Host) recoveryFixture {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := object{"directories": []string{root}, "actions": []string{"edit"}}
+	cfgJSON, err := json.Marshal(object{"mock": false, "fixture_bearer": "disabled", "executors": []any{}, "mock_sources": []any{}, "artifact_media_types": []string{"text/plain"},
+		"collab_credentials": []object{
+			{"bearer_hash": digest([]byte("user-test")), "bearer_segments": 1, "role": "user", "subject": "owner"},
+			{"bearer_hash": digest([]byte("daemon-test")), "bearer_segments": 1, "role": "daemon",
+				"subject": "controller", "owner_id": "owner", "daemon_id": "daemon-a", "scope": scope},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := server.ParseConfig(cfgJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api, err := server.Open(cfg, filepath.Join(root, "server.db"), filepath.Join(root, "artifacts"), server.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { api.Close(); runtime.Close() })
+	d := &Daemon{Store: setupStore(t), Host: runtime, HTTP: localTransport(api), ID: "daemon-a", Token: "daemon-test", Mode: "mock", Workspace: root}
+	if err := d.Cycle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	post := func(token, route, request string, body object) object {
+		t.Helper()
+		var out object
+		if err := d.asRole(t.Context(), token, http.MethodPost, route, request, body, &out); err != nil {
+			t.Fatalf("%s: %v", route, err)
+		}
+		return out
+	}
+	return recoveryFixture{d: d, api: api, scope: scope, post: post}
+}
+
+func TestRouterCapacityAfterFinish(t *testing.T) {
+	runtime := host.New(t.Context(), "", "", "app-server", true)
+	f := newRecoveryFixture(t, runtime)
+	d := f.d
+	for n := 1; n <= 4; n++ {
+		session := "cs_router_" + strconv.Itoa(n)
+		out, err := d.coop(t.Context(), sessionCommand{
+			Op: "start_cooperative", Session: session, CWD: d.Workspace, Registration: strings.Repeat("a", 64),
+			Name: "Router test", Request: session + ":start", Goal: "finish sequential spaces",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		space := out.(membership).Space
+		if err = d.Cycle(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		r, found, err := d.get(localstore.Router, space)
+		if err != nil || !found || r.State != "running" {
+			t.Fatalf("wake %d: found=%v row=%+v err=%v", n, found, r, err)
+		}
+		if n == 4 {
+			break
+		}
+		proof, err := runtime.Inspect(t.Context(), r.Claim)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, err := d.role(t.Context(), object{"role": "router", "space_id": space, "claim_id": r.Claim})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n == 2 {
+			// Simulate a committed finish whose reply never reached the daemon.
+			f.post(token, Route("spaces", space, "finish"), session+":finish", object{"summary": "done"})
+			if err := d.Cycle(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		} else if _, err = d.hostTool(t.Context(), proof, token, session, "finish", map[string]string{"summary": "done"}); err != nil {
+			t.Fatal(err)
+		}
+		r, _, err = d.get(localstore.Router, space)
+		if err != nil || r.State != "completed" {
+			t.Fatalf("finish %d: %+v, %v", n, r, err)
+		}
+		if _, err = runtime.Inspect(t.Context(), r.Claim); !errors.Is(err, host.ErrUnavailable) {
+			t.Fatalf("finished Router still live: %v", err)
+		}
+	}
+}
+
+type recoveryWorker struct {
+	host.Host
+	binding  host.Evidence
+	proof    host.Evidence
+	reserved string
+	starts   int
+	startErr error
+}
+
+func (h *recoveryWorker) Probe() host.Capabilities {
+	c := h.Host.Probe()
+	c.Visible, c.Exclusive = true, true
+	return c
+}
+
+func (h *recoveryWorker) WithinWorkspace(string) bool { return true }
+
+func (h *recoveryWorker) Takeover(context.Context, string) error { return nil }
+
+func (h *recoveryWorker) Attachment(session string) (host.Evidence, string, error) {
+	if h.binding.Session != session || h.reserved != "" {
+		return host.Evidence{}, "", host.ErrUnavailable
+	}
+	return h.binding, "attachment-proof", nil
+}
+
+func (h *recoveryWorker) Inspect(ctx context.Context, id string) (host.Evidence, error) {
+	if id == h.binding.Session {
+		return h.binding, nil
+	}
+	return h.Host.Inspect(ctx, id)
+}
+
+func (h *recoveryWorker) Reserve(_ context.Context, s host.Spec) error {
+	if h.reserved != "" || s.Session != h.binding.Session {
+		return host.ErrBusy
+	}
+	h.reserved = s.Task
+	return nil
+}
+
+func (h *recoveryWorker) Start(_ context.Context, s host.Spec) (host.Evidence, error) {
+	if h.reserved != s.Task {
+		return host.Evidence{}, host.ErrBinding
+	}
+	h.starts++
+	if h.startErr != nil {
+		return host.Evidence{}, h.startErr
+	}
+	h.proof = host.Evidence{Spec: s, Turn: "turn-" + strconv.Itoa(h.starts), State: "running", Verified: true, Owned: true}
+	return h.proof, nil
+}
+
+func (h *recoveryWorker) Reconcile(ctx context.Context, s host.Spec) (host.Evidence, error) {
+	if s.Claim != "" && s.Claim == h.proof.Claim {
+		return h.proof, nil
+	}
+	return h.Host.Reconcile(ctx, s)
+}
+
+func (h *recoveryWorker) Release(s host.Spec) error {
+	if h.reserved == s.Task {
+		h.reserved = ""
+	}
+	return nil
+}
+
+func newWorkerFixture(t *testing.T) (recoveryFixture, *recoveryWorker, func(string) string, string) {
+	t.Helper()
+	h := &recoveryWorker{Host: host.New(t.Context(), "", "", "app-server", true)}
+	f := newRecoveryFixture(t, h)
+	d := f.d
+	session := "worker-session"
+	h.binding = host.Evidence{Spec: host.Spec{Session: session, CWD: d.Workspace},
+		Verified: true, Owned: true, Visible: true, Intervenable: true}
+	token, err := d.role(t.Context(), object{"role": "worker", "session_id": session, "create_request": "create", "cwd": d.Workspace, "scope": f.scope})
+	if err != nil {
+		t.Fatal(err)
+	}
+	space := f.post(token, Route("spaces"), "create", object{"goal": "test Worker", "scope": f.scope})["space_id"].(string)
+	token, err = d.role(t.Context(), object{"role": "worker", "space_id": space, "session_id": session, "cwd": d.Workspace,
+		"attach_proof_hash": digest([]byte("attachment-proof"))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	member := f.post(token, Route("spaces", space, "attachments"), "attach", object{
+		"tool": "codex", "session_id": session, "cwd": d.Workspace, "attach_proof": "attachment-proof",
+		"capabilities": object{"bind_existing": true, "input_busy": true, "exclusive_turn": true},
+	})
+	workerID := member["worker_id"].(string)
+	saved := worker{ID: workerID, Space: space, Session: session, CWD: d.Workspace, State: "attached"}
+	if err := d.Store.Transaction(func(tx *localstore.Tx) error { return tx.Save(localstore.Worker, workerID, saved) }); err != nil {
+		t.Fatal(err)
+	}
+	f.post(token, Route("spaces", space, "wake"), "wake", object{})
+	if err := d.Cycle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	router, _, err := d.get(localstore.Router, space)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routerToken, err := d.role(t.Context(), object{"role": "router", "space_id": space, "claim_id": router.Claim})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, h, func(request string) string {
+		t.Helper()
+		return f.post(routerToken, Route("spaces", space, "tasks"), request, object{
+			"worker_id": workerID, "instruction": "run controlled task", "scope": f.scope,
+		})["task_id"].(string)
+	}, space
+}
+
+func TestWorkerWithoutSummaryReleasesAfterServerSettlement(t *testing.T) {
+	f, h, dispatch, space := newWorkerFixture(t)
+	d := f.d
+	for _, state := range []string{"succeeded", "failed", "cancelled"} {
+		task := dispatch("task-" + state)
+		if err := d.Cycle(t.Context()); err != nil || h.reserved != task {
+			t.Fatalf("start %s: reserved=%s err=%v", state, h.reserved, err)
+		}
+		h.proof.State = state
+		blockStop := true
+		d.HTTP = localTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var event struct{ Kind string }
+			if blockStop && r.URL.Path == Route("claims", h.proof.Claim, "events") {
+				if err := json.NewDecoder(r.Body).Decode(&event); err != nil || event.Kind != "stopped" {
+					t.Errorf("unexpected event while stop blocked: %+v, %v", event, err)
+				}
+				blockStop = false
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			f.api.ServeHTTP(w, r)
+		}))
+		if err := d.Cycle(t.Context()); err != nil || h.reserved != task {
+			t.Fatalf("release before stop ACK: reserved=%s err=%v", h.reserved, err)
+		}
+		d.HTTP = localTransport(f.api)
+		r, _, err := d.get(localstore.Queue, task)
+		if err != nil || r.State != "stopped" {
+			t.Fatalf("pending stop: %+v %v", r, err)
+		}
+		eventKey := r.Claim + ":" + strconv.FormatInt(r.Seq, 10)
+		if err := d.Store.Transaction(func(tx *localstore.Tx) error {
+			var event outgoing
+			if _, err := tx.Get(localstore.Outbox, eventKey, &event); err != nil {
+				return err
+			}
+			event.Next = 0
+			return tx.Save(localstore.Outbox, eventKey, event)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Cycle(t.Context()); err != nil || h.reserved != "" {
+			t.Fatalf("release %s: reserved=%s err=%v", state, h.reserved, err)
+		}
+		r, _, err = d.get(localstore.Queue, task)
+		if err != nil || r.State != "completed" {
+			t.Fatalf("completed state: %+v %v", r, err)
+		}
+		var completion localstore.Completion
+		if err := d.Store.Transaction(func(tx *localstore.Tx) error {
+			_, err := tx.Get(localstore.Host, "completion:"+r.Claim, &completion)
+			return err
+		}); err != nil || !completion.Released || len(completion.Result) != 0 {
+			t.Fatalf("completion: %+v, %v", completion, err)
+		}
+		var serverTask object
+		if err := d.asRole(t.Context(), "user-test", http.MethodGet, Route("spaces", space, "tasks", task), "", nil, &serverTask); err != nil || serverTask["task"].(map[string]any)["state"] != state {
+			t.Fatalf("server settlement: %v, %v", serverTask, err)
+		}
+	}
+	next := dispatch("task-after-terminal")
+	if err := d.Cycle(t.Context()); err != nil || h.reserved != next || h.starts != 4 {
+		t.Fatalf("next task: reserved=%s starts=%d err=%v", h.reserved, h.starts, err)
+	}
+}
+
+func TestControlledClaimFailureReleasesAndReplaysOriginal(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		committed bool
+		fault     error
+		lostHost  bool
+	}{
+		{name: "timeout before commit", fault: context.DeadlineExceeded},
+		{name: "lost response after commit", committed: true, fault: errors.New("connection reset")},
+		{name: "503 before commit"},
+		{name: "503 after commit", committed: true},
+		{name: "committed before host loss", committed: true, fault: errors.New("connection reset"), lostHost: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, h, dispatch, space := newWorkerFixture(t)
+			d := f.d
+			task := dispatch("task-retry")
+			var ids []string
+			d.HTTP = &HTTP{origin: d.HTTP.origin, client: &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+				rec := httptest.NewRecorder()
+				if r.URL.Path == Route("claims") {
+					body, err := r.GetBody()
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer body.Close()
+					var payload object
+					if err := json.NewDecoder(body).Decode(&payload); err != nil {
+						t.Fatal(err)
+					}
+					ids = append(ids, payload["request_id"].(string))
+					if len(ids) == 1 {
+						if tc.committed {
+							f.api.ServeHTTP(rec, r)
+							if rec.Code != http.StatusOK {
+								t.Fatalf("initial claim did not commit: %d %s", rec.Code, rec.Body)
+							}
+						}
+						if tc.fault != nil {
+							return nil, tc.fault
+						}
+						rec = httptest.NewRecorder()
+						rec.WriteHeader(http.StatusServiceUnavailable)
+						return rec.Result(), nil
+					}
+				}
+				f.api.ServeHTTP(rec, r)
+				return rec.Result(), nil
+			})}}
+			if err := d.Cycle(t.Context()); tc.fault != nil && !errors.Is(err, tc.fault) || tc.fault == nil && err != nil {
+				t.Fatalf("fault was not injected: %v", err)
+			}
+			r, found, err := d.get(localstore.Queue, task)
+			if err != nil || !found || r.State != "claiming" || h.reserved != "" || h.starts != 0 {
+				t.Fatalf("after failed claim: row=%+v reserved=%s starts=%d err=%v", r, h.reserved, h.starts, err)
+			}
+			// Emulate a daemon recovering an older claiming row whose host
+			// still holds the reservation.
+			h.reserved = task
+			if tc.lostHost {
+				h.binding = host.Evidence{}
+			}
+			if err := d.Cycle(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if tc.lostHost {
+				var serverTask object
+				if err := d.asRole(t.Context(), "user-test", http.MethodGet, Route("spaces", space, "tasks", task), "", nil, &serverTask); err != nil ||
+					serverTask["task"].(map[string]any)["state"] != "failed" || h.starts != 0 || h.reserved != "" {
+					t.Fatalf("lost Worker settlement: task=%v starts=%d reserved=%s err=%v", serverTask, h.starts, h.reserved, err)
+				}
+				return
+			}
+			if err := d.Cycle(t.Context()); err != nil || h.starts != 1 || h.reserved != task || len(ids) != 2 || ids[0] != ids[1] {
+				t.Fatalf("claim replay: ids=%v starts=%d reserved=%s err=%v", ids, h.starts, h.reserved, err)
+			}
+		})
+	}
+}
+
+func TestControlledClaimDoesNotRetryAnUnconfirmedHostStart(t *testing.T) {
+	f, h, dispatch, _ := newWorkerFixture(t)
+	h.startErr = context.DeadlineExceeded
+	task := dispatch("task-start-unconfirmed")
+	for range 2 {
+		if err := f.d.Cycle(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, found, err := f.d.get(localstore.Queue, task)
+	if err != nil || !found || r.State != "unknown" || h.starts != 1 {
+		t.Fatalf("unconfirmed start: row=%+v starts=%d err=%v", r, h.starts, err)
+	}
+}

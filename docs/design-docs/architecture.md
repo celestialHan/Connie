@@ -141,7 +141,7 @@ sequenceDiagram
 
 阶段 2A 的协作宿主由本地 Daemon 注入。分页工作先持久接收，宿主回执、结果摘要及停止证据各有独立提交路径。Server 重启后的运行资格依赖仍在跑的宿主证据。宿主与协调器的回调边界见 [Router 本地协作设计](router-local-collab.md#阶段-2b-宿主接入点)。
 
-真实协作宿主由 `connie up` 装配。Router 在隔离配置和受管工作目录中启动。Worker 的 Codex 进程由私有终端桥控制，模型通过窄职责工具调用协作 API。Worker 工作区访问经桥检查授权，原生进程使用受管目录。角色凭据在调用时从 Daemon 获取并保存在 CLI 调用上下文。显式 mock 使用单独的状态目录。
+真实协作宿主由 `connie up` 装配。Router 在隔离配置和受管工作目录中启动。Worker 的 Codex 进程由私有终端桥控制，模型通过窄职责工具调用协作 API。Worker 工作区访问经桥检查授权，进程和线程使用经核对的批准目录。角色凭据在调用时从 Daemon 获取并保存在 CLI 调用上下文。显式 mock 使用单独的状态目录。
 
 真实宿主把 Worker 原生停止证据与待补报摘要写入本地 SQLite，协调器负责恢复报告所需的任务凭据。回环工作台写入要求同源 Origin 与 JSON，并拒绝跨站 Fetch Metadata 和观察 cookie。
 
@@ -150,3 +150,7 @@ Stage A 的 Go CLI 为本机管理和协作显式选择过渡 Node 运行时。�
 ## 已有会话的自主协作
 
 已有会话经本机私有 Unix socket 请求 Daemon 登记，随后使用限定于成员或任务的 Worker 凭据访问 Server。Server 区分 `controlled` 与 `cooperative`，并用成员代次限制两种模式下的成员和任务凭据。前者的受控宿主链路核验 proof、占用、排他、lease 和原生停止证据。后者使用逻辑会话 ID、自主收件箱、任务认领和自报结果。Server 从受控 Daemon 工作页排除自主任务和认领，工作台按证据来源投影。见[自主协作协议](protocol.md#已有会话自主协作)。
+
+## Stage B Go 协作候选
+
+`connie up` 默认启动独立 Go Server 和 Go Daemon 进程。短生命周期 CLI 通过私有 Unix Socket 请求本地认证操作，通过角色凭据调用协作 HTTP API。真实宿主经 Go stdio RPC 或显式选用的 Codex exec 进入独立配置。见 [Stage B 运行说明](go-stage-b.md)。

@@ -54,3 +54,7 @@ Go 开发候选在转发过渡短命令时剥离 `CONNIE_SESSION_PROVIDER`。Dae
 ## 自主登记使用显式会话身份
 
 显式 `--session` 优先，其次按稳定环境绑定选择成员。一次无标识的 attach 生成新的逻辑会话。后续无标识命令返回 `session_required`。工作目录、TTY 和进程号只属于各自的元数据范围。新登记沿用空间与 Daemon 的目录授权。用户主动处理当前会话的任务，其文件访问仍由当前宿主权限控制。新增 Worker 的人工审批继续由原批准与消费流程处理。
+
+## Stage B 协作决策
+
+Go 候选默认使用 Go Daemon。显式开发过渡仍支持旧 Node 路径。真实模式由探测结果公开能力与降级原因，模拟运行须显式选择。Controlled 与 cooperative 分别使用原生证据和成员自报，详见 [Stage B 运行说明](go-stage-b.md)。

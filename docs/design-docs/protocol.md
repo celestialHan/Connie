@@ -80,3 +80,9 @@ Worker 创建、会话和任务短时凭据均绑定签发时的 `server_epoch`�
 自主结果要求 `source=self_report`、任务、claim、逻辑会话、成员代次、终态与 `work_finished=true`。首个结果关闭该执行责任并通知 Router。工作台投影 `completion_basis=self_report` 和 `self_reported_finished=true`。受控任务保留原来的摘要与停止证据通道。
 
 cooperative steer 返回 409 `capability_unavailable`。活跃绑定冲突返回 409 `binding_conflict`，重用请求 ID 改写内容返回 409 `request_conflict`，显示名无效返回 400 `invalid_display_name`。详细字段见[协作模式](../../contracts/collab-v1/index.schema.json)。所有路径以 `/v1/collab` 为前缀。
+
+## Stage B Go CLI 与 Daemon
+
+Go Daemon 沿用协作 `/work` 分页及 256 KiB 页预算。Go CLI 读取收件箱时返回 `items`、`cursor` 和 `has_more`，通过 `inbox --after CURSOR` 续页及 `inbox --ack ITEM_ID` 确认收件。Daemon 在认领前通过 `cooperative-prepare` 核对成员代次、任务范围和本机目录。详见 [Stage B 运行说明](go-stage-b.md)。
+
+Go 受控任务可用 `kind=failed` 与 `evidence.not_started=true` 结算仍没有轮次的原 claim。证据须绑定原 task、claim 和 session，且本机持久状态须证明尚未调用宿主启动。若取消已锁存，Server 结算为 `cancelled`，否则为 `failed`。协作凭据因过期或 Server 代次失效时，Server 在原 403 响应附带 `X-Connie-Credential-Stale: true`。

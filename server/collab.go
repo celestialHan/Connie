@@ -91,6 +91,9 @@ func (c *collabCall) authenticate() error {
 	}
 	if has(c.auth, "expires_at") && num(c.auth, "expires_at") <= c.now ||
 		str(c.auth, "role") == "worker" && str(c.auth, "server_epoch") != c.s.serverEpoch {
+		if c.auth["attach_mode"] == cooperative {
+			return staleCooperativeCredential
+		}
 		return forbidden
 	}
 	if c.auth["attach_mode"] == cooperative {
@@ -1551,6 +1554,17 @@ func (c *collabCall) taskClaimEvent(cl Object, kind string, e Object) error {
 		return forbidden
 	}
 	switch kind {
+	case "failed":
+		if e["not_started"] != true || has(e, "turn_id") || str(t, "turn_id") != "" ||
+			!enum("claimed", "unknown")(cl["state"]) || !enum("accepted", "unknown")(t["state"]) {
+			return conflict
+		}
+		state := "failed"
+		if t["cancel_requested"] == true {
+			state = "cancelled"
+			t["revoked_before_start"] = true
+		}
+		t["state"], cl["state"] = state, "completed"
 	case "started":
 		if str(t, "state") == "unknown" && str(cl, "state") == "unknown" && str(t, "turn_id") == "" && id(e["turn_id"]) {
 			// An initial start acknowledgement can arrive after a restart.
@@ -1837,6 +1851,11 @@ func (c *collabCall) publicSpawn(sp Object) Object {
 	return out
 }
 
+// CollabSpawnBinding implements the approval binding used by Server and Daemon.
+func CollabSpawnBinding(spawn, space, daemon, role, cwd, tool, reason string, expires int64) string {
+	return collabDigest(jsonBytes([]any{spawn, space, daemon, role, cwd, tool, reason, expires}))
+}
+
 func (c *collabCall) requestSpawn() (Object, error) {
 	b := c.body
 	if str(b, "tool") == "claude_code" {
@@ -1856,7 +1875,7 @@ func (c *collabCall) requestSpawn() (Object, error) {
 	deadline := c.now + collabTTL.Milliseconds()
 	sp := Object{"spawn_id": key, "space_id": c.space["space_id"], "daemon_id": c.space["daemon_id"], "role": b["role"],
 		"cwd": cwd, "tool": b["tool"], "reason": b["reason"], "state": "pending", "expires_at": deadline, "launch_state": "not_started"}
-	sp["binding_hash"] = collabDigest(jsonBytes([]any{key, sp["space_id"], sp["daemon_id"], b["role"], cwd, b["tool"], b["reason"], deadline}))
+	sp["binding_hash"] = CollabSpawnBinding(key, str(sp, "space_id"), str(sp, "daemon_id"), str(b, "role"), cwd, str(b, "tool"), str(b, "reason"), deadline)
 	if err := collabSave(c.tx, spawns, key, sp); err != nil {
 		return nil, err
 	}

@@ -1,0 +1,487 @@
+package host
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"time"
+	"unicode"
+
+	"connie/server/internal/control"
+	"connie/server/internal/privatefs"
+	"golang.org/x/sys/unix"
+)
+
+type terminalLauncher struct {
+	path   string
+	prefix []string
+	shell  bool
+}
+
+var tmuxTarget = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+
+func findTerminal(ctx context.Context) terminalLauncher {
+	if runtime.GOOS == "darwin" {
+		script := "on run argv\ntell application \"Terminal\"\ndo script (item 1 of argv)\nactivate\nend tell\nend run"
+		if info, err := os.Lstat("/Applications/iTerm.app"); err == nil && info.IsDir() {
+			script = "on run argv\ntell application \"iTerm2\"\ncreate window with default profile command (item 1 of argv)\nactivate\nend tell\nend run"
+		}
+		return terminalLauncher{path: "/usr/bin/osascript", prefix: []string{"-e", script, "--"}, shell: true}
+	}
+	if os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != "" {
+		for _, candidate := range []terminalLauncher{{path: "gnome-terminal", prefix: []string{"--"}}, {path: "konsole", prefix: []string{"-e"}}, {path: "xterm", prefix: []string{"-e"}}} {
+			if path, err := exec.LookPath(candidate.path); err == nil && filepath.IsAbs(path) {
+				candidate.path = path
+				return candidate
+			}
+		}
+	}
+	tmux, err := exec.LookPath("tmux")
+	if err != nil || !filepath.IsAbs(tmux) {
+		return terminalLauncher{}
+	}
+	deadline, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(deadline, tmux, "list-clients", "-F", "#{client_session}")
+	var out cappedOutput
+	cmd.Stdout, cmd.Stderr = &out, io.Discard
+	if cmd.Run() != nil {
+		return terminalLauncher{}
+	}
+	session, _, _ := strings.Cut(strings.TrimSpace(out.String()), "\n")
+	if !tmuxTarget.MatchString(session) {
+		return terminalLauncher{}
+	}
+	return terminalLauncher{path: tmux, prefix: []string{"new-window", "-t", session + ":", "-n", "Connie Codex"}}
+}
+
+type terminalSession struct {
+	conn   net.Conn
+	output chan string
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+func (t *terminalSession) close() {
+	t.cancel()
+	t.conn.Close()
+}
+func (t *terminalSession) send(text string) {
+	if len(text) > 4000 {
+		text = text[:4000]
+	}
+	text = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || !unicode.IsControl(r) {
+			return r
+		}
+		return -1
+	}, text)
+	select {
+	case t.output <- text:
+	default:
+	}
+}
+
+func (t terminalLauncher) launch(ctx, lifetime context.Context, dir string) (*terminalSession, error) {
+	if t.path == "" {
+		return nil, ErrUnavailable
+	}
+	if err := privatefs.CheckDirectory(dir); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, "t-"+ID()[:12]+".sock")
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		return nil, err
+	}
+	defer l.Close()
+	if err = os.Chmod(path, 0600); err != nil {
+		return nil, err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	exe, err = filepath.EvalSymlinks(exe)
+	if err != nil {
+		return nil, err
+	}
+	argv := []string{exe, "worker-terminal", path}
+	if t.shell {
+		for j, arg := range argv {
+			argv[j] = "'" + strings.ReplaceAll(arg, "'", "'\\''") + "'"
+		}
+		argv = []string{strings.Join(argv, " ")}
+	}
+	args := append(append([]string{}, t.prefix...), argv...)
+	cmd := exec.Command(t.path, args...)
+	cmd.Env = []string{}
+	for _, key := range []string{"PATH", "HOME", "LANG", "LC_ALL", "TERM", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "TMUX"} {
+		if value, ok := os.LookupEnv(key); ok {
+			cmd.Env = append(cmd.Env, key+"="+value)
+		}
+	}
+	if err = cmd.Start(); err != nil {
+		return nil, err
+	}
+	go func() { _ = cmd.Wait() }()
+	deadline := time.Now().Add(7500 * time.Millisecond)
+	if limit, ok := ctx.Deadline(); ok && limit.Before(deadline) {
+		deadline = limit
+	}
+	l.SetDeadline(deadline)
+	stop := context.AfterFunc(ctx, func() { l.SetDeadline(time.Now()) })
+	defer stop()
+	conn, err := l.AcceptUnix()
+	if err != nil {
+		return nil, err
+	}
+	if err := conn.SetReadDeadline(deadline); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	var handshake [1]byte
+	if _, err = io.ReadFull(conn, handshake[:]); err != nil || handshake[0] != 1 {
+		conn.Close()
+		return nil, ErrBinding
+	}
+	conn.SetReadDeadline(time.Time{})
+	sessionCtx, cancel := context.WithCancel(lifetime)
+	session := &terminalSession{conn: conn, output: make(chan string, 32), ctx: sessionCtx, cancel: cancel}
+	go func() {
+		defer session.close()
+		for {
+			select {
+			case <-session.ctx.Done():
+				return
+			case text := <-session.output:
+				if conn.SetWriteDeadline(time.Now().Add(2*time.Second)) != nil {
+					return
+				}
+				if _, err := io.WriteString(conn, text); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	return session, nil
+}
+
+// RunTerminal is the narrow entry point executed by the terminal launcher.
+func RunTerminal(path string) error {
+	if _, err := unix.IoctlGetWinsize(int(os.Stdin.Fd()), unix.TIOCGWINSZ); err != nil {
+		return errors.New("visible terminal required")
+	}
+	if _, err := unix.IoctlGetWinsize(int(os.Stdout.Fd()), unix.TIOCGWINSZ); err != nil {
+		return errors.New("visible terminal required")
+	}
+	if err := control.CheckSocket(path); err != nil {
+		return err
+	}
+	conn, err := net.DialTimeout("unix", path, 2*time.Second)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err = conn.Write([]byte{1}); err != nil {
+		return err
+	}
+	go func() { _, _ = io.Copy(conn, os.Stdin); conn.Close() }()
+	_, err = io.Copy(os.Stdout, conn)
+	return err
+}
+
+func (r *Runtime) terminalInput(b *binding, t *terminalSession) {
+	defer r.closeBinding(b)
+	input := bufio.NewScanner(t.conn)
+	input.Buffer(make([]byte, 4096), 16*1024)
+	for input.Scan() {
+		text := strings.TrimSpace(input.Text())
+		r.mu.Lock()
+		switch text {
+		case "quit":
+			r.mu.Unlock()
+			return
+		case "/delegate", "delegate":
+			if !b.active && !b.startingTurn && b.reserved == "" {
+				b.delegate = true
+				t.send("Delegated input enabled.\n")
+			}
+			r.mu.Unlock()
+		case "/takeover", "takeover":
+			b.delegate = false
+			b.interrupting = b.active || b.startingTurn
+			proof, rpc, active := b.proof, b.rpc, b.active
+			r.mu.Unlock()
+			if active {
+				ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
+				_ = rpc.Call(ctx, "turn/interrupt", map[string]string{"threadId": proof.Thread, "turnId": proof.Turn}, nil)
+				cancel()
+			}
+			t.send("Human input enabled after the active turn stops.\n")
+		default:
+			canInput := text != "" && !b.delegate && b.reserved == ""
+			session := b.proof.Session
+			r.mu.Unlock()
+			if goal, ok := strings.CutPrefix(text, "start "); ok && r.bootstrap != nil {
+				ctx, cancel := context.WithTimeout(r.ctx, 15*time.Second)
+				err := r.bootstrap(ctx, session, goal)
+				cancel()
+				if err != nil {
+					t.send("Collaboration start was not confirmed.\n")
+				} else {
+					t.send("Collaboration wake accepted. Type delegate to accept tasks.\n")
+				}
+				continue
+			}
+			if canInput {
+				if prompt, ok := strings.CutPrefix(text, "say "); ok {
+					text = prompt
+				}
+				if _, err := r.startTurn(r.ctx, b, text); err != nil {
+					t.send("Input was not confirmed.\n")
+				}
+			}
+		}
+	}
+}
+
+func (r *Runtime) closeBinding(b *binding) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.closeBindingLocked(b)
+}
+
+func (r *Runtime) closeBindingLocked(b *binding) {
+	for key, candidate := range r.binding {
+		if candidate == b {
+			delete(r.binding, key)
+		}
+	}
+	if b.deadline != nil {
+		b.deadline.Stop()
+	}
+	if b.terminal != nil {
+		b.terminal.close()
+	}
+	if b.rpc != nil {
+		b.rpc.Close()
+	}
+	b.active, b.startingTurn, b.proof.Verified = false, false, false
+}
+
+func (r *Runtime) EnableWorker(home, run, workspace string) {
+	if r.mode == "mock" {
+		return
+	}
+	worker := New(r.ctx, home, r.cwd, "app-server", false)
+	worker.tools, worker.store, worker.bootstrap = r.tools, r.store, r.bootstrap
+	r.worker = worker
+	r.runDir, r.workspace = run, workspace
+	r.terminal = findTerminal(r.ctx)
+	if worker.caps.Resume && r.terminal.path != "" {
+		r.caps.Visible, r.caps.Exclusive, r.caps.Steer = true, true, true
+		if r.caps.Resume {
+			r.caps.State, r.caps.Reason = "ready", ""
+		}
+	} else if r.caps.Resume {
+		r.caps.State = "degraded"
+		r.caps.Reason = worker.caps.Reason
+		if r.caps.Reason == "" {
+			r.caps.Reason = "terminal_unavailable"
+		}
+	}
+}
+
+func (r *Runtime) Launch(ctx context.Context, s Spec) (Evidence, error) {
+	return r.launchWorker(ctx, s, func() (*terminalSession, error) {
+		return r.terminal.launch(ctx, r.ctx, r.runDir)
+	})
+}
+
+func (r *Runtime) launchWorker(ctx context.Context, s Spec, launchTerminal func() (*terminalSession, error)) (Evidence, error) {
+	if !r.caps.Visible || !nativeID.MatchString(s.Launch) || !r.WithinWorkspace(s.CWD) {
+		return Evidence{}, ErrUnavailable
+	}
+	wr := r.worker
+	if s.Session == "" {
+		s.Session = ID()
+	}
+	if s.Claim == "" {
+		s.Claim = s.Launch
+	}
+	b := &binding{proof: Evidence{Spec: s, State: "starting"}, attachProof: ID() + ID()}
+	wr.mu.Lock()
+	if wr.binding[s.Session] != nil || wr.binding[s.Claim] != nil || len(wr.binding) >= 48 {
+		wr.mu.Unlock()
+		return Evidence{}, ErrBinding
+	}
+	wr.binding[s.Session], wr.binding[s.Claim] = b, b
+	wr.mu.Unlock()
+	term, err := launchTerminal()
+	if err != nil {
+		wr.closeBinding(b)
+		return Evidence{}, err
+	}
+	wr.mu.Lock()
+	b.terminal = term
+	wr.mu.Unlock()
+	_, err = wr.openBinding(ctx, b, s.CWD, "worker")
+	if err != nil {
+		wr.closeBinding(b)
+		return Evidence{}, err
+	}
+	wr.mu.Lock()
+	if !b.proof.Verified {
+		wr.mu.Unlock()
+		return Evidence{}, ErrUnavailable
+	}
+	b.proof.Visible, b.proof.Intervenable = true, true
+	proof := b.proof
+	wr.mu.Unlock()
+	go wr.terminalInput(b, term)
+	term.send("Connie Codex Worker. Type /delegate to accept tasks or /takeover for human input.\n")
+	return proof, nil
+}
+
+func (r *Runtime) WithinWorkspace(path string) bool {
+	if !filepath.IsAbs(path) {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil || path != resolved {
+		return false
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	rel, err := filepath.Rel(r.workspace, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
+}
+
+func (r *Runtime) Reserve(_ context.Context, s Spec) error {
+	if r.worker == nil || s.Task == "" {
+		return ErrUnavailable
+	}
+	wr := r.worker
+	wr.mu.Lock()
+	defer wr.mu.Unlock()
+	b := wr.binding[s.Session]
+	if b == nil || !b.proof.Verified || !b.delegate || b.active || b.startingTurn || b.reserved != "" {
+		return ErrBusy
+	}
+	b.reserved = s.Task
+	return nil
+}
+
+func (r *Runtime) Start(ctx context.Context, s Spec) (Evidence, error) {
+	if r.worker == nil || s.Claim == "" {
+		return Evidence{}, ErrUnavailable
+	}
+	wr := r.worker
+	wr.mu.Lock()
+	b := wr.binding[s.Session]
+	if b == nil || b.reserved != s.Task || !b.delegate || !b.proof.Verified || wr.binding[s.Claim] != nil {
+		wr.mu.Unlock()
+		return Evidence{}, ErrBinding
+	}
+	thread := b.proof.Thread
+	b.token = s.Credential
+	s.Credential = ""
+	b.proof = Evidence{Spec: s, Thread: thread, Source: "codex_rpc", State: "starting", Verified: true, Owned: true, Visible: true, Intervenable: true}
+	wr.binding[s.Claim] = b
+	wr.mu.Unlock()
+	return wr.startTurn(ctx, b, s.Text)
+}
+
+func (r *Runtime) Release(s Spec) error {
+	if r.worker == nil {
+		return ErrUnavailable
+	}
+	wr := r.worker
+	wr.mu.Lock()
+	defer wr.mu.Unlock()
+	b := wr.binding[s.Session]
+	if b == nil {
+		return nil
+	}
+	if b.reserved != s.Task || s.Task == "" {
+		return nil
+	}
+	if b.active || b.startingTurn {
+		return ErrBusy
+	}
+	b.reserved, b.proof.Task, b.proof.Turn = "", "", ""
+	b.proof.State = "running"
+	if s.Claim != "" && wr.binding[s.Claim] == b {
+		delete(wr.binding, s.Claim)
+	}
+	return nil
+}
+
+func (r *Runtime) Attachment(session string) (Evidence, string, error) {
+	if r.worker == nil {
+		return Evidence{}, "", ErrUnavailable
+	}
+	wr := r.worker
+	wr.mu.Lock()
+	defer wr.mu.Unlock()
+	b := wr.binding[session]
+	if b == nil || !b.proof.Verified || b.active || b.startingTurn || b.reserved != "" || !b.proof.Visible {
+		return Evidence{}, "", ErrUnavailable
+	}
+	return b.proof, b.attachProof, nil
+}
+
+func (r *Runtime) Takeover(ctx context.Context, session string) error {
+	if r.worker == nil {
+		return ErrUnavailable
+	}
+	wr := r.worker
+	wr.mu.Lock()
+	b := wr.binding[session]
+	if b == nil || !b.proof.Verified {
+		wr.mu.Unlock()
+		return ErrUnavailable
+	}
+	b.delegate = false
+	b.interrupting = b.active || b.startingTurn
+	rpc, proof, active := b.rpc, b.proof, b.active
+	wr.mu.Unlock()
+	if active {
+		return rpc.Call(ctx, "turn/interrupt", map[string]string{"threadId": proof.Thread, "turnId": proof.Turn}, nil)
+	}
+	return nil
+}
+
+func (r *Runtime) ConfigureBootstrap(fn func(context.Context, string, string) error) {
+	r.bootstrap = fn
+}
+
+func (r *Runtime) WorkerGrant(session string) (Evidence, string, error) {
+	if r.worker == nil {
+		return Evidence{}, "", ErrUnavailable
+	}
+	wr := r.worker
+	wr.mu.Lock()
+	defer wr.mu.Unlock()
+	b := wr.binding[session]
+	if b == nil || !b.proof.Verified || !b.proof.Owned || !b.proof.Visible || b.rpc == nil {
+		return Evidence{}, "", ErrBinding
+	}
+	select {
+	case <-b.rpc.Done():
+		return Evidence{}, "", ErrUnavailable
+	default:
+		return b.proof, b.attachProof, nil
+	}
+}

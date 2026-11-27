@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"connie/server/internal/app"
+	"connie/server/internal/host"
 )
 
 // The Node transition is available on development builds only.
@@ -26,8 +27,8 @@ const help = `Usage: connie <command> [options]
   space view, workers list, worker spawn, dispatch, steer, cancel, reply
   decision request, artifact add, artifacts list
 
-Local commands use the development transition runtime.
-Pass --daemon-runtime=node --legacy-root /absolute/trusted/package.
+Local commands use the Go runtime by default.
+Development builds can pass --daemon-runtime=node --legacy-root /absolute/trusted/package.
 `
 
 var localCommands = strings.Fields("up stop status logs doctor login session skill approvals daemon collab attach detach context report ask-router inbox claim space workers worker dispatch steer cancel reply decision artifact artifacts")
@@ -45,6 +46,11 @@ func Run(args []string) int {
 	}
 	command, rest := args[0], args[1:]
 	switch command {
+	case "worker-terminal":
+		if len(rest) != 1 || host.RunTerminal(rest[0]) != nil {
+			return 3
+		}
+		return 0
 	case "server":
 		if len(rest) > 0 && rest[0] == "run" {
 			rest = rest[1:]
@@ -69,6 +75,11 @@ func Run(args []string) int {
 		return failure(command, rest, "unknown_command", 2)
 	}
 
+	if !slices.ContainsFunc(rest, func(arg string) bool {
+		return arg == "--daemon-runtime" || strings.HasPrefix(arg, "--daemon-runtime=") || arg == "--legacy-root" || strings.HasPrefix(arg, "--legacy-root=")
+	}) {
+		return native(command, rest)
+	}
 	if version != "dev" {
 		return failure(command, rest, "transition_disabled", 3)
 	}
