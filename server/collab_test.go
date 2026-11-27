@@ -2,10 +2,14 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -107,6 +111,14 @@ func (l *collabL1) setup() {
 	l.router = str(l.write("/tokens", "daemon-a", "issue-router", Object{"role": "router", "space_id": space["space_id"], "claim_id": l.wakeClaim}, 200), "token")
 }
 
+func (l *collabL1) resignWorker(request string) string {
+	l.t.Helper()
+	return str(l.write("/tokens", "daemon-a", request, Object{
+		"role": "worker", "space_id": strings.TrimPrefix(l.space, "/spaces/"), "session_id": "terminal",
+		"cwd": "/workspace/project", "attach_proof_hash": collabDigest([]byte("proof")),
+	}, 200), "token")
+}
+
 func (l *collabL1) rewake(request string) string {
 	l.t.Helper()
 	wake := l.write(l.space+"/wake", l.worker, request, Object{}, 202)
@@ -116,7 +128,7 @@ func (l *collabL1) rewake(request string) string {
 
 func (l *collabL1) state() string {
 	l.t.Helper()
-	return str(obj(l.call("GET", l.space, l.worker, nil, 200), "space"), "state")
+	return str(obj(l.call("GET", l.space, "user-a", nil, 200), "space"), "state")
 }
 
 func (l *collabL1) task() (Object, Object) {
@@ -189,8 +201,9 @@ func TestCollabL1HTTP(t *testing.T) {
 	l.write("/claims", "daemon-b", "foreign-after", Object{"daemon_id": "daemon-b", "work_id": work}, 403)
 	evidence := Object{"task_id": taskID, "session_id": "terminal", "claim_id": first, "turn_id": "turn"}
 	l.write("/claims/"+first+"/events", "daemon-a", "start", Object{"seq": 1, "kind": "started", "evidence": evidence}, 200)
-	token := str(l.write("/tokens", "daemon-a", "issue-task", Object{"role": "worker", "space_id": l.space[len("/spaces/"):], "session_id": "terminal", "cwd": "/workspace/project",
-		"attach_proof_hash": collabDigest([]byte("proof")), "task_id": taskID, "claim_id": first}, 200), "token")
+	binding := Object{"role": "worker", "space_id": l.space[len("/spaces/"):], "session_id": "terminal", "cwd": "/workspace/project",
+		"attach_proof_hash": collabDigest([]byte("proof")), "task_id": taskID, "claim_id": first}
+	token := str(l.write("/tokens", "daemon-a", "issue-task", binding, 200), "token")
 	l.write(l.space+"/tasks/other/reports", token, "cross-task", Object{"seq": 1, "kind": "progress"}, 403)
 	l.write(path+"/reports", l.worker, "unscoped", Object{"seq": 1, "kind": "progress"}, 403)
 	l.write(path+"/reports", token, "gap", Object{"seq": 2, "kind": "progress"}, 409)
@@ -210,13 +223,17 @@ func TestCollabL1HTTP(t *testing.T) {
 	l.expect(l.request("PUT", collabURL+path+"/artifacts/file", token, "application/octet-stream", blob), 204)
 	l.call("GET", l.space+"/artifacts", l.router, nil, 200)
 	l.reopen()
+	l.worker = l.resignWorker("resign-worker-" + l.app.serverEpoch)
 	if l.state() != "unknown" {
 		t.Fatal(l.state())
 	}
 	evidence["state"] = "cancelled"
 	result := Object{"seq": 2, "kind": "result", "evidence": evidence, "artifact_ids": []string{"file"}}
+	l.write(path+"/reports", token, "old-epoch-result", result, 403)
+	token = str(l.write("/tokens", "daemon-a", "issue-task-after-restart", binding, 200), "token")
 	l.write(path+"/reports", token, "result", result, 200)
 	l.write(path+"/reports", token, "replayed-result", result, 200)
+	l.write("/claims/"+first+"/events", "daemon-a", "stop", Object{"seq": 3, "kind": "stopped", "evidence": evidence}, 200)
 	l.write("/claims/"+l.wakeClaim+"/events", "daemon-a", "reconcile", Object{"seq": 4, "kind": "reconcile", "evidence": Object{"session_id": "router-session", "verified": true}}, 200)
 	if l.state() != "ready" {
 		t.Fatal(l.state())
@@ -243,6 +260,7 @@ func TestCollabL1Spawn(t *testing.T) {
 	}
 	key, sp := create("spawn")
 	l.reopen()
+	l.worker = l.resignWorker("resign-worker-" + l.app.serverEpoch)
 	if got := l.call("GET", l.space+"/spawns/"+key, l.worker, nil, 200); str(got, "state") != "pending" || has(got, "approval_ticket") {
 		t.Fatal(got)
 	}
@@ -273,6 +291,7 @@ func TestCollabL1Spawn(t *testing.T) {
 		t.Fatal(launch)
 	}
 	l.reopen()
+	l.worker = l.resignWorker("resign-worker-" + l.app.serverEpoch)
 	if got := l.call("GET", l.space+"/spawns/"+key, l.worker, nil, 200); str(got, "launch_state") != "unknown" {
 		t.Fatal(got)
 	}
@@ -438,6 +457,7 @@ func TestCollabL1RouterStopAndExplicitRewake(t *testing.T) {
 	obj(stop, "evidence")["verified"] = true
 	l.write(eventPath, "daemon-a", "stop", stop, 200)
 	l.reopen()
+	l.worker = l.resignWorker("resign-worker-" + l.app.serverEpoch)
 	if l.state() != "ready" {
 		t.Fatal(l.state())
 	}
@@ -635,6 +655,7 @@ func TestCollabL1ApprovedTicketExpiresBeforeConsumption(t *testing.T) {
 	assertState("expired")
 	l.write("/spawns/"+key+"/consume", "daemon-a", "expired-ticket", body, 403)
 	l.reopen()
+	l.worker = l.resignWorker("resign-expired-viewer")
 	assertState("expired")
 }
 
@@ -937,6 +958,93 @@ func TestCollabL1WorkbenchUserRoutes(t *testing.T) {
 	}
 }
 
+func TestCollabL1LoopbackWorkbench(t *testing.T) {
+	l := newCollabL1(t)
+	for _, principal := range l.config.collab {
+		if principal["owner_id"] == "owner" {
+			principal["owner_id"] = "local-user"
+		}
+		if principal["subject"] == "owner" {
+			principal["subject"] = "local-user"
+		}
+	}
+	l.setup()
+	spawn := l.write(l.space+"/spawns", l.router, "local-spawn", Object{
+		"role": "reviewer", "cwd": "/workspace/project", "tool": "codex", "reason": "Bearer user-a",
+	}, 202)
+	approvalPath := "/workbench/approvals/" + str(spawn, "spawn_id")
+	request := func(method, path, host, boundIP string, header http.Header, body Object, status int) Object {
+		t.Helper()
+		req := httptest.NewRequest(method, "http://"+host+collabURL+path, bytes.NewReader(jsonBytes(body)))
+		req.Header = header
+		if body != nil && req.Header.Get("Content-Type") == "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		ctx := WorkbenchListenerContext(req.Context(), &net.TCPAddr{IP: net.ParseIP(boundIP), Port: 8787})
+		// On a wildcard listener net/http still exposes a loopback connection address.
+		ctx = context.WithValue(ctx, http.LocalAddrContextKey, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8787})
+		w := httptest.NewRecorder()
+		l.app.ServeHTTP(w, req.WithContext(ctx))
+		l.expect(w, status)
+		out, err := collabObject(w.Body.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	const host, loopback = "127.0.0.1:8787", "127.0.0.1"
+	for _, pair := range [][2]string{{host, loopback}, {"localhost:8787", loopback}, {"[::1]:8787", "::1"}} {
+		items := list(request("GET", "/workbench/spaces", pair[0], pair[1], http.Header{}, nil, 200), "items")
+		if len(items) != 1 {
+			t.Fatal(items)
+		}
+	}
+	for _, authorization := range []string{"Bearer " + l.router, "Bearer " + l.worker, "Bearer daemon-a", "Bearer invalid", ""} {
+		request("GET", "/workbench/approvals", host, loopback, http.Header{"Authorization": {authorization}}, nil, 403)
+	}
+	request("GET", "/spaces", host, loopback, http.Header{}, nil, 403)
+	request("GET", "/workbench/spaces", host, "0.0.0.0", http.Header{}, nil, 403)
+	request("GET", "/workbench/spaces", "external.example:8787", loopback, http.Header{}, nil, 403)
+	request("GET", "/workbench/spaces", host, "0.0.0.0", http.Header{"Authorization": {"Bearer user-a"}}, nil, 200)
+	request("GET", "/workbench/spaces", host, loopback, http.Header{"Cookie": {observerCookie + "=sample"}}, nil, 403)
+	items := list(request("GET", "/workbench/approvals", host, loopback, http.Header{}, nil, 200), "items")
+	if len(items) != 1 || strings.Contains(str(items[0].(Object), "reason"), "user-a") {
+		t.Fatal(items)
+	}
+	binding := items[0].(Object)["binding_hash"]
+	decision := Object{"request_id": "local-approval", "decision": "approve", "binding_hash": binding}
+	sameOrigin := http.Header{"Origin": {"http://" + host}}
+	for _, tc := range []struct {
+		name   string
+		header http.Header
+		status int
+	}{
+		{"missing_origin", http.Header{}, 403},
+		{"cross_origin", http.Header{"Origin": {"https://external.example"}}, 403},
+		{"different_loopback_host", http.Header{"Origin": {"http://localhost:8787"}}, 403},
+		{"different_port", http.Header{"Origin": {"http://127.0.0.1:9999"}}, 403},
+		{"empty_origin", http.Header{"Origin": {""}}, 403},
+		{"cross_site_fetch", http.Header{"Origin": {"http://" + host}, "Sec-Fetch-Site": {"cross-site"}}, 403},
+		{"non_json", http.Header{"Origin": {"http://" + host}, "Content-Type": {"text/plain"}}, 400},
+		{"observer_cookie", http.Header{"Origin": {"http://" + host}, "Cookie": {observerCookie + "=sample"}}, 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request("POST", approvalPath, host, loopback, tc.header, decision, tc.status)
+		})
+	}
+	request("POST", approvalPath, host, loopback, sameOrigin, nil, 400)
+	decision["binding_hash"] = "incorrect"
+	request("POST", approvalPath, host, loopback, sameOrigin, decision, 403)
+	decision["binding_hash"] = binding
+	approved := request("POST", approvalPath, host, loopback, sameOrigin, decision, 200)
+	replayed := request("POST", approvalPath, host, loopback, sameOrigin, decision, 200)
+	if str(approved, "state") != "approved" || !same(approved, replayed) {
+		t.Fatal(approved, replayed)
+	}
+	decision["decision"] = "reject"
+	request("POST", approvalPath, host, loopback, sameOrigin, decision, 409)
+}
+
 func TestCollabL1WorkbenchRoleIsolation(t *testing.T) {
 	l := newCollabL1(t)
 	l.setup()
@@ -1069,9 +1177,435 @@ func TestCollabL1UserProjectionRedactsCredentials(t *testing.T) {
 	approval := Object{"decision": "approve", "binding_hash": binding}
 	assertClean("approval", l.write(wb+"/approvals/"+spawnID, "user-a", "redact-approve", approval, 200), binding, spawnID)
 	assertClean("approval replay", l.write("/approvals/"+spawnID, "user-a", "redact-approve", approval, 200), binding, spawnID)
+	l.write("/claims/"+claimID+"/events", "daemon-a", "redact-stop", Object{"seq": 2, "kind": "stopped", "evidence": evidence}, 200)
 	l.write(l.space+"/finish", l.router, "redact-finish", Object{"summary": "finish " + payload}, 200)
 	assertClean("space list", l.call("GET", wb+"/spaces", "user-a", nil, 200), spaceID, "goal ", "finish ", "/tmp/[redacted]/log", "/tmp/[redacted];", "https://host/[redacted];", "/tmp/normal/path")
 	assertClean("space detail", l.call("GET", wb+l.space, "user-a", nil, 200), spaceID, taskID, "instruction ", "finish ")
 	assertClean("task details", l.call("GET", wb+taskPath, "user-a", nil, 200), taskID, "result ", "instruction ")
 	assertClean("event log", l.call("GET", wb+l.space+"/log?after=0", "user-a", nil, 200), taskID, "question ", "result ", "reason ", "instruction ")
+}
+
+func TestCollabColdStartPreservesTaskAndApprovals(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	task, _ := l.task()
+	create := func(request string) (string, Object) {
+		t.Helper()
+		spawn := l.write(l.space+"/spawns", l.router, request, Object{
+			"role": "reviewer", "cwd": "/workspace/project", "tool": "codex", "reason": "review",
+		}, 202)
+		id := str(spawn, "spawn_id")
+		path := "/workbench" + l.space + "/spawns/" + id
+		return id, l.call("GET", path, "user-a", nil, 200)
+	}
+	approvedID, draft := create("cold-approved")
+	pendingID, pending := create("cold-pending")
+	approved := l.write("/workbench/approvals/"+approvedID, "user-a", "cold-decision",
+		Object{"decision": "approve", "binding_hash": draft["binding_hash"]}, 200)
+	taskPath := "/workbench" + l.space + "/tasks/" + str(task, "task_id")
+	before := l.call("GET", taskPath, "user-a", nil, 200)
+	for range 2 {
+		l.reopen()
+		for id, want := range map[string]Object{pendingID: pending, approvedID: approved} {
+			live := l.call("GET", "/workbench"+l.space+"/spawns/"+id, "user-a", nil, 200)
+			if !same(live, want) {
+				t.Fatal("approval identity, binding or decision changed during restart")
+			}
+		}
+		if !same(l.call("GET", taskPath, "user-a", nil, 200), before) {
+			t.Fatal("task changed during restart")
+		}
+		l.call("GET", taskPath, l.router, nil, 403)
+		l.call("GET", taskPath, l.worker, nil, 403)
+	}
+	*l.now = l.now.Add(collabTTL + time.Second)
+	l.reopen()
+	l.call("GET", l.space, l.worker, nil, 403)
+	l.call("GET", l.space, l.router, nil, 403)
+	l.call("GET", taskPath, "user-a", nil, 200)
+	l.write("/workbench/approvals/"+pendingID, "user-a", "cold-expired",
+		Object{"decision": "approve", "binding_hash": pending["binding_hash"]}, 410)
+}
+
+func TestCollabCompletionChannels(t *testing.T) {
+	for _, order := range []string{"result-first", "stopped-first", "concurrent", "disputed"} {
+		t.Run(order, func(t *testing.T) {
+			l := newCollabL1(t)
+			l.setup()
+			dispatched, work := l.task()
+			taskID := str(dispatched, "task_id")
+			taskPath := l.space + "/tasks/" + taskID
+			cl := l.write("/claims", "daemon-a", "claim-channels", Object{"daemon_id": "daemon-a", "work_id": work["work_id"],
+				"session_id": "terminal", "input_busy": false, "exclusive_turn": true}, 200)
+			claimID := str(cl, "claim_id")
+			events := "/claims/" + claimID + "/events"
+			binding := Object{"role": "worker", "space_id": strings.TrimPrefix(l.space, "/spaces/"), "session_id": "terminal",
+				"cwd": "/workspace/project", "attach_proof_hash": collabDigest([]byte("proof")), "task_id": taskID, "claim_id": claimID}
+			worker := str(l.write("/tokens", "daemon-a", "channels-worker", binding, 200), "token")
+			evidence := Object{"task_id": taskID, "session_id": "terminal", "claim_id": claimID, "turn_id": "turn"}
+			l.write(events, "daemon-a", "channels-start", Object{"seq": 1, "kind": "started", "evidence": evidence}, 200)
+			stopped := Object{"task_id": taskID, "session_id": "terminal", "claim_id": claimID, "turn_id": "turn", "state": "succeeded"}
+			resultEvidence := stopped
+			if order == "disputed" {
+				resultEvidence = Object{"task_id": taskID, "session_id": "terminal", "claim_id": claimID, "turn_id": "turn", "state": "failed"}
+			}
+			report := Object{"seq": 1, "kind": "result", "summary": "the summary", "evidence": resultEvidence, "request_id": "channels-result"}
+			stop := Object{"seq": 2, "kind": "stopped", "evidence": stopped, "request_id": "channels-stop"}
+			sendReport := func() *httptest.ResponseRecorder {
+				return l.request("POST", collabURL+taskPath+"/reports", worker, "application/json", jsonBytes(report))
+			}
+			sendStop := func() *httptest.ResponseRecorder {
+				return l.request("POST", collabURL+events, "daemon-a", "application/json", jsonBytes(stop))
+			}
+			task := func() Object { return obj(l.call("GET", taskPath, "user-a", nil, 200), "task") }
+			switch order {
+			case "result-first", "disputed":
+				l.expect(sendReport(), 200)
+				if view := task(); view["state"] != "running" || view["result_received"] != true || view["execution_stopped"] == true {
+					t.Fatalf("summary changed execution state: %v", view)
+				}
+				l.write(l.space+"/finish", l.router, "channels-too-early", Object{"summary": "done"}, 409)
+				l.expect(sendStop(), 200)
+			case "stopped-first":
+				l.expect(sendStop(), 200)
+				if view := task(); view["state"] != "succeeded" || view["result_received"] == true {
+					t.Fatalf("missing summary was not represented: %v", view)
+				}
+				l.write(l.space+"/finish", l.router, "channels-finish", Object{"summary": "done"}, 200)
+				worker = str(l.write("/tokens", "daemon-a", "channels-late-worker", binding, 200), "token")
+				l.expect(sendReport(), 200)
+			case "concurrent":
+				replies := make(chan *httptest.ResponseRecorder, 2)
+				go func() { replies <- sendReport() }()
+				go func() { replies <- sendStop() }()
+				l.expect(<-replies, 200)
+				l.expect(<-replies, 200)
+			}
+			l.expect(sendReport(), 200)
+			l.expect(sendStop(), 200)
+			stop["request_id"], stop["seq"] = "new-stop-request", 3
+			l.expect(sendStop(), 200)
+			report["request_id"], report["seq"] = "new-result-request", 2
+			l.expect(sendReport(), 200)
+			report["request_id"], report["summary"] = "conflict-result", "contradicts original"
+			l.expect(sendReport(), 409)
+			view := l.call("GET", taskPath, "user-a", nil, 200)
+			if obj(view, "task")["state"] != "succeeded" || obj(view, "task")["execution_stopped"] != true ||
+				obj(view, "result")["summary"] != "the summary" || (obj(view, "task")["result_conflict"] == true) != (order == "disputed") {
+				t.Fatal(view)
+			}
+		})
+	}
+}
+
+func TestCollabWorkPagesBoundedAndScoped(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	path := "/daemons/daemon-a/work"
+	ids := map[string]bool{}
+	for i := range 13 {
+		size := 100_000
+		if i == 3 {
+			size = 550_000
+		}
+		item := l.write(l.space+"/messages", "user-a", fmt.Sprint("large-message-", i),
+			Object{"text": strings.Repeat("x", size)}, 202)
+		ids[str(item, "delivery_id")] = true
+	}
+	read := func(path string) Object {
+		t.Helper()
+		w := l.request("GET", collabURL+path, "daemon-a", "application/json", nil)
+		l.expect(w, 200)
+		if w.Body.Len() > 256*1024 {
+			t.Fatalf("page was %d bytes", w.Body.Len())
+		}
+		out, err := collabObject(w.Body.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	page := read(path + "?after=0&limit=5")
+	epoch := str(page, "server_epoch")
+	var pages, large int
+	for {
+		pages++
+		if pages > 30 || str(page, "server_epoch") != epoch {
+			t.Fatal("invalid scan progression")
+		}
+		for _, row := range list(page, "items") {
+			item := row.(Object)
+			if cursor := str(item, "detail_cursor"); cursor != "" {
+				var raw []byte
+				var chunk Object
+				for cursor != "" {
+					chunk = read(path + "?cursor=" + cursor)
+					body, err := base64.StdEncoding.DecodeString(str(chunk, "chunk"))
+					if err != nil || len(body) == 0 || len(raw)+len(body) > 1<<20 {
+						t.Fatal("invalid detail chunk", err)
+					}
+					raw = append(raw, body...)
+					cursor = str(chunk, "next_page_cursor")
+				}
+				var err error
+				item, err = collabObject(raw)
+				if err != nil || collabDigest(raw) != str(chunk, "digest") || len(str(item, "text")) != 550_000 {
+					t.Fatal("invalid reconstructed item", err)
+				}
+				large++
+			}
+			if item["kind"] == "message" {
+				key := str(item, "work_id")
+				if !ids[key] {
+					t.Fatal("duplicate or unexpected item", key)
+				}
+				delete(ids, key)
+			}
+		}
+		cursor := str(page, "next_page_cursor")
+		if cursor == "" {
+			break
+		}
+		if pages == 1 {
+			l.call("GET", path+"?cursor="+cursor, "daemon-peer", nil, 409)
+			l.call("GET", path+"?after=0&cursor="+cursor, "daemon-a", nil, 400)
+		}
+		page = read(path + "?cursor=" + cursor + "&limit=5")
+	}
+	if pages < 2 || large != 1 || len(ids) != 0 || page["scan_complete"] != true {
+		t.Fatal(pages, large, len(ids))
+	}
+}
+
+func TestCollabRestartRecoversRunningClaimsWithNewEpoch(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	task, work := l.task()
+	taskID := str(task, "task_id")
+	taskPath := l.space + "/tasks/" + taskID
+	cl := l.write("/claims", "daemon-a", "restart-claim", Object{"daemon_id": "daemon-a", "work_id": work["work_id"],
+		"session_id": "terminal", "input_busy": false, "exclusive_turn": true}, 200)
+	claimID := str(cl, "claim_id")
+	events := "/claims/" + claimID + "/events"
+	evidence := Object{"task_id": taskID, "session_id": "terminal", "claim_id": claimID, "turn_id": "running-turn"}
+	l.write(events, "daemon-a", "restart-start", Object{"seq": 1, "kind": "started", "evidence": evidence}, 200)
+	poll := "/daemons/daemon-a/work"
+	oldEpoch := str(l.call("GET", poll, "daemon-a", nil, 200), "server_epoch")
+	l.reopen()
+	page := l.call("GET", poll, "daemon-a", nil, 200)
+	epoch := str(page, "server_epoch")
+	if epoch == "" || epoch == oldEpoch || l.state() != "unknown" {
+		t.Fatal("boot did not invalidate active state", page)
+	}
+	route := "/claims/" + l.wakeClaim + "/events"
+	routerProof := Object{"claim_id": l.wakeClaim, "session_id": "router-session", "state": "running", "verified": true, "server_epoch": epoch}
+	l.write(route, "daemon-a", "premature-router-reconcile", Object{"seq": 2, "kind": "reconcile", "evidence": routerProof}, 409)
+	evidence["state"], evidence["verified"], evidence["server_epoch"] = "running", true, oldEpoch
+	l.write(events, "daemon-a", "stale-worker-reconcile", Object{"seq": 2, "kind": "reconcile", "evidence": evidence}, 200)
+	if got := obj(l.call("GET", taskPath, "user-a", nil, 200), "task"); got["state"] != "unknown" {
+		t.Fatal("stale proof changed execution state", got)
+	}
+	evidence["server_epoch"] = epoch
+	l.write(events, "daemon-a", "current-worker-reconcile", Object{"seq": 3, "kind": "reconcile", "evidence": evidence}, 200)
+	l.write(route, "daemon-a", "current-router-reconcile", Object{"seq": 2, "kind": "reconcile", "evidence": routerProof}, 200)
+	l.call("GET", l.space+"/workers", l.router, nil, 403)
+	fresh := str(l.write("/tokens", "daemon-a", "restart-router", Object{"role": "router",
+		"space_id": strings.TrimPrefix(l.space, "/spaces/"), "claim_id": l.wakeClaim}, 200), "token")
+	if fresh == l.router || l.state() != "running" {
+		t.Fatal("Router was not recovered")
+	}
+	l.call("GET", l.space+"/workers", fresh, nil, 200)
+	l.call("GET", l.space, l.worker, nil, 403)
+	l.write("/tokens", "daemon-a", "issue-worker", Object{
+		"role": "worker", "space_id": strings.TrimPrefix(l.space, "/spaces/"), "session_id": "terminal",
+		"cwd": "/workspace/project", "attach_proof_hash": collabDigest([]byte("proof")),
+	}, 403)
+	worker := l.resignWorker("restart-worker")
+	if worker == l.worker {
+		t.Fatal("worker credential was reused")
+	}
+	l.call("GET", l.space, worker, nil, 200)
+	for _, entry := range list(l.call("GET", poll, "daemon-a", nil, 200), "claims") {
+		if entry.(Object)["state"] != "started" {
+			t.Fatal("claim was not recovered", entry)
+		}
+	}
+}
+
+func TestCollabWorkbenchDeliveryReceiptsRetainMessageAndReplyBindings(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	wb := "/workbench" + l.space
+	msg := l.write(wb+"/messages", "user-a", "message-delivery", Object{"text": "message"}, 202)
+	question := l.write(l.space+"/questions", l.worker, "worker-question-delivery", Object{"text": "please answer"}, 202)
+	reply := l.write(wb+"/inbox/"+str(question, "work_id")+"/replies", "user-a", "reply-delivery", Object{"text": "answer"}, 202)
+	work := l.call("GET", "/daemons/daemon-a/work", "daemon-a", nil, 200)
+	targets := map[string]Object{}
+	for _, row := range list(work, "items") {
+		item := row.(Object)
+		targets[str(item, "work_id")] = item
+	}
+	if targets[str(msg, "message_id")]["target_role"] != "router" ||
+		targets[str(reply, "reply_id")]["target_role"] != "worker" || targets[str(reply, "reply_id")]["worker_id"] != l.workerID {
+		t.Fatal("incorrect work routing")
+	}
+	url := "/daemons/daemon-a/receipts"
+	for _, record := range []Object{msg, reply} {
+		key := str(record, "delivery_id")
+		body := Object{"work_id": key, "delivery_state": "delivered", "receipt_id": "receipt-" + key, "session_id": "terminal"}
+		if record["message_id"] != nil {
+			body["session_id"], body["claim_id"] = "router-session", l.wakeClaim
+		}
+		l.write(url, "user-a", "user-cannot-issue", body, 403)
+		l.write(url, "daemon-a", "record-"+key, body, 200)
+		l.write(url, "daemon-a", "record-"+key, body, 200)
+	}
+	answer := l.write(l.space+"/messages/"+str(msg, "message_id")+"/replies", l.router, "router-answer", Object{"text": "done"}, 202)
+	if answer["item_id"] != msg["message_id"] {
+		t.Fatal(answer)
+	}
+	found := map[string]Object{}
+	for _, row := range list(l.call("GET", wb+"/log", "user-a", nil, 200), "items") {
+		event := row.(Object)
+		if event["kind"] == "delivery_receipt" {
+			data := obj(event, "data")
+			key := str(data, "delivery_id")
+			if found[key] != nil {
+				t.Fatal("duplicate receipt", key)
+			}
+			found[key] = data
+		}
+	}
+	if len(found) != 2 || found[str(msg, "delivery_id")]["message_id"] != msg["message_id"] ||
+		found[str(reply, "delivery_id")]["item_id"] != question["work_id"] {
+		t.Fatal("missing associated receipt", found)
+	}
+}
+
+func TestCollabWorkWatermarkSkipsConsumedSpawnAndKeepsLateApproval(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	poll := "/daemons/daemon-a/work"
+	request := func(tag string) Object {
+		sp := l.write(l.space+"/spawns", l.router, tag, Object{
+			"role": "reviewer", "cwd": "/workspace/project", "tool": "codex", "reason": tag,
+		}, 202)
+		return l.call("GET", l.space+"/spawns/"+str(sp, "spawn_id"), "user-a", nil, 200)
+	}
+	approve := func(sp Object) {
+		key := str(sp, "spawn_id")
+		l.write("/approvals/"+key, "user-a", key, Object{"decision": "approve", "binding_hash": sp["binding_hash"]}, 200)
+	}
+	old, late := request("old-spawn"), request("late-spawn")
+	approve(old)
+	snapshot := l.call("GET", poll, "daemon-a", nil, 200)
+	var item Object
+	for _, entry := range list(snapshot, "items") {
+		if entry.(Object)["spawn_id"] == old["spawn_id"] {
+			item = entry.(Object)
+		}
+	}
+	if item == nil {
+		t.Fatal(snapshot)
+	}
+	cl := l.write("/claims", "daemon-a", "old-spawn-claim", Object{"work_id": item["work_id"], "daemon_id": "daemon-a"}, 200)
+	l.write("/spawns/"+str(old, "spawn_id")+"/consume", "daemon-a", "old-spawn-consume", Object{
+		"daemon_instance_id": "instance", "claim_id": cl["claim_id"],
+		"approval_ticket": item["approval_ticket"], "binding_hash": old["binding_hash"],
+	}, 200)
+	approve(late)
+	path := fmt.Sprintf("%s?after=%d&limit=1", poll, num(snapshot, "checkpoint_after"))
+	page := l.call("GET", path, "daemon-a", nil, 200)
+	items := list(page, "items")
+	if len(items) != 1 || items[0].(Object)["spawn_id"] != late["spawn_id"] {
+		t.Fatal("consumed historical spawn displaced a new approval", page)
+	}
+	// An approved but unconsumed spawn still retries after the high watermark.
+	page = l.call("GET", poll+"?after=9999&limit=1", "daemon-a", nil, 200)
+	items = list(page, "items")
+	if len(items) != 1 || items[0].(Object)["spawn_id"] != late["spawn_id"] {
+		t.Fatal("watermark lost unconsumed approval", page)
+	}
+}
+
+func TestCollabWorkbenchRedactsRegisteredLongSubpath(t *testing.T) {
+	l := newCollabL1(t)
+	const secret = "one/two/three/four/five/six/seven/eight/nine/ten/eleven"
+	l.config.collab[collabDigest([]byte(secret))] = Object{"role": "user", "subject": "other"}
+	l.setup()
+	l.write(l.space+"/messages", "user-a", "long-subpath", Object{"text": "Open /tmp/" + secret + "/report.txt"}, 202)
+	raw := string(jsonBytes(l.call("GET", "/workbench"+l.space+"/log", "user-a", nil, 200)))
+	if strings.Contains(raw, secret) || !strings.Contains(raw, "/tmp/[redacted]/report.txt") {
+		t.Fatal("long bearer subpath was not fully redacted")
+	}
+}
+
+func TestCollabWorkbenchRedactsCredentialPunctuationAndLongUnmatchedText(t *testing.T) {
+	l := newCollabL1(t)
+	for _, registration := range l.config.collab {
+		registration["bearer_segments"] = json.Number("1")
+	}
+	for _, secret := range []string{"aa/bb/cc", "aa/bb/cc/dd"} {
+		l.config.collab[collabDigest([]byte(secret))] = Object{
+			"role": "user", "subject": "other",
+			"bearer_segments": json.Number(fmt.Sprint(1 + strings.Count(secret, "/"))),
+		}
+	}
+	l.setup()
+	path := strings.Repeat("nonmatch/", 80) + "leaf.txt"
+	text := path + ` 凭证 aa/bb/cc. (aa/bb/cc/dd,) ["aa/bb/cc!"] 'aa/bb/cc?'; aa/bb/cc:`
+	want := path + ` 凭证 [redacted]. ([redacted],) ["[redacted]!"] '[redacted]?'; [redacted]:`
+	l.write(l.space+"/messages", "user-a", "punctuated-path", Object{"text": text}, 202)
+	raw := string(jsonBytes(l.call("GET", "/workbench"+l.space+"/log", "user-a", nil, 200)))
+	if !strings.Contains(raw, strings.Trim(string(jsonBytes(want)), `"`)) {
+		t.Fatal("projection lost punctuation, modified the unrelated path, or exposed a credential")
+	}
+}
+
+func BenchmarkCollabRedactLongUnmatchedPath(b *testing.B) {
+	registry := map[string]Object{collabDigest([]byte("aa/bb/cc")): {"role": "user"}}
+	for _, count := range []int{64, 256, 1024} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			path := strings.Repeat("nonmatch/", count) + "leaf"
+			b.ReportAllocs()
+			for b.Loop() {
+				if redactBootstrapBearer(path, registry, []int{3}, false) != path {
+					b.Fatal("unrelated path modified")
+				}
+			}
+		})
+	}
+}
+
+func TestCollabRecoveredResultReissuesReportOnlyCredentialAfterRestart(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	task, work := l.task()
+	taskID := str(task, "task_id")
+	path := l.space + "/tasks/" + taskID
+	cl := l.write("/claims", "daemon-a", "recover-result-claim", Object{"daemon_id": "daemon-a", "work_id": work["work_id"],
+		"session_id": "terminal", "input_busy": false, "exclusive_turn": true}, 200)
+	claimID := str(cl, "claim_id")
+	events := "/claims/" + claimID + "/events"
+	evidence := Object{"task_id": taskID, "session_id": "terminal", "claim_id": claimID, "turn_id": "running-turn"}
+	binding := Object{"role": "worker", "space_id": strings.TrimPrefix(l.space, "/spaces/"), "session_id": "terminal",
+		"cwd": "/workspace/project", "task_id": taskID, "claim_id": claimID}
+	l.write("/tokens", "daemon-a", "no-proof-no-prior-issuance", binding, 403)
+	binding["attach_proof_hash"] = collabDigest([]byte("proof"))
+	l.write("/tokens", "daemon-a", "issue-before-start", binding, 200)
+	delete(binding, "attach_proof_hash")
+	l.write(events, "daemon-a", "recover-result-start", Object{"seq": 1, "kind": "started", "evidence": evidence}, 200)
+	l.reopen()
+	evidence["state"], evidence["verified"] = "succeeded", true
+	l.write(events, "daemon-a", "recover-result-stop", Object{"seq": 2, "kind": "reconcile", "evidence": evidence}, 200)
+	credential := str(l.write("/tokens", "daemon-a", "recover-result-token", binding, 200), "token")
+	l.call("GET", path, credential, nil, 403)
+	report := Object{"seq": 1, "kind": "result", "evidence": evidence, "summary": "Recovered summary"}
+	l.write(path+"/reports", credential, "stable-recovered-result", report, 200)
+	l.write(path+"/reports", credential, "stable-recovered-result", report, 200)
+	got := l.call("GET", path, "user-a", nil, 200)
+	if obj(got, "task")["result_received"] != true || obj(got, "task")["execution_stopped"] != true ||
+		obj(got, "result")["summary"] != report["summary"] {
+		t.Fatal(got)
+	}
 }

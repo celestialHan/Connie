@@ -134,3 +134,13 @@ sequenceDiagram
 3. 查技术约束时读 [F1 模拟传输](../../TRANSPORT.md)、[F1 契约备注](../../CONTRACT-NOTES.md)和[设计来源沿革](source-map.md)。观察相关改动读[观察页设计](../DESIGN.md)及[观察服务](../../server/OBSERVER.md)。评审使用[开发规则](../DEVELOPMENT.md)和[质量规范](../testing/README.md)。
 
 生产飞书、观察策略接入、两机传输、真实 app-server 协议和原生制品均有独立边界。原生制品按设计保持 `not_connected`。受控冒烟设计为启动一次真实 Codex 模型轮次，现有记录未在获准宿主机执行。架构或证据变化时更新本页及相关专题。
+
+## 受管本机部署
+
+受管 CLI 从统一包启动同一 Go Server 和协作 Daemon，分别使用独立 SQLite 文件。鉴权健康挑战负责实例归属检查，已有用户控制 IPC 负责 Daemon 就绪验证。外部 Agent 的宿主桥继续按独立能力检测。见[本机冷启动和发布](cold-start.md)。
+
+阶段 2A 的协作宿主由本地 Daemon 注入。分页工作先持久接收，宿主回执、结果摘要及停止证据各有独立提交路径。Server 重启后的运行资格依赖仍在跑的宿主证据。宿主与协调器的回调边界见 [Router 本地协作设计](router-local-collab.md#阶段-2b-宿主接入点)。
+
+真实协作宿主由 `connie up` 装配。Router 在隔离配置和受管工作目录中启动。Worker 的 Codex 进程由私有终端桥控制，模型通过窄职责工具调用协作 API。Worker 工作区访问经桥检查授权，原生进程使用受管目录。角色凭据在调用时从 Daemon 获取并保存在 CLI 调用上下文。显式 mock 使用单独的状态目录。
+
+真实宿主把 Worker 原生停止证据与待补报摘要写入本地 SQLite，协调器负责恢复报告所需的任务凭据。回环工作台写入要求同源 Origin 与 JSON，并拒绝跨站 Fetch Metadata 和观察 cookie。

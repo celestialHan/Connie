@@ -9,16 +9,17 @@ import { callUserControl, hash, route } from './daemon-control.mjs';
 import { HttpError, serverOrigin, Transport } from './http.mjs';
 
 const defs = {
-  login: ['user'], status: ['user', 'worker', 'watch?', 'intervene?'],
+  'session open': ['user', 'cwd', 'tool'], login: ['user'], status: ['user', 'worker', 'watch?', 'intervene?'],
   'daemon start': ['user'], 'daemon stop': ['user'], 'daemon status': ['user'], 'skill install': ['user'],
   'approvals list': ['user'], 'approvals approve': ['user', 'binding-hash', '@spawn'],
   'approvals reject': ['user', 'binding-hash', '@spawn'],
   'collab start': ['worker', 'goal'], attach: ['worker', 'space'], detach: ['worker'],
   report: ['worker', 'seq', 'summary', 'evidence', '@kind'], 'artifact add': ['worker', '@file'],
   'ask-router': ['worker', '@text'], context: ['worker', 'watch?'],
-  'workers list': ['router'], 'collab log': ['router'], 'artifacts list': ['router'],
+  'space view': ['router'], 'workers list': ['router'], 'collab log': ['router'], 'artifacts list': ['router'],
   dispatch: ['router', 'worker', 'instruction'], steer: ['router', 'task', 'instruction'],
   cancel: ['router', 'task', 'reason'], 'decision request': ['router', 'question'],
+  reply: ['router', 'message', 'text'],
   'collab finish': ['router', 'summary'], 'worker spawn': ['router', 'role', 'cwd', 'tool', 'reason'],
 };
 const fail = (status = 400, code = 'invalid_request') => new HttpError(status, code);
@@ -218,6 +219,10 @@ class CLI {
       await this.state.write('user.json', { server: this.server, token: this.token });
       return { state: 'authenticated', next: 'status' };
     }
+    if (name === 'session open') {
+      if (values.tool !== 'codex' || !isAbsolute(values.cwd ?? '')) throw fail();
+      return this.control({ op: 'open_session', cwd: values.cwd });
+    }
     if (name === 'approvals list') return { state: 'listed', ...await approvals() };
     if (name.startsWith('approvals ')) {
       const binding = values['binding-hash'];
@@ -322,6 +327,7 @@ class CLI {
     const text = field => requireValue(values[field]);
     const task = () => base + '/tasks/' + encodeURIComponent(key(values.task));
     switch (name) {
+      case 'space view': return this.get(base);
       case 'workers list': return this.get(base + '/workers');
       case 'collab log': return this.get(base + '/log');
       case 'artifacts list': return this.get(base + '/artifacts');
@@ -330,6 +336,7 @@ class CLI {
       case 'steer': return this.post(task() + '/steer', { instruction: text('instruction') }, 202);
       case 'cancel': return this.post(task() + '/cancel', { reason: text('reason') }, 202);
       case 'decision request': return this.post(base + '/decisions', { question: text('question') }, 202);
+      case 'reply': return this.post(base + '/messages/' + encodeURIComponent(key(values.message)) + '/replies', { text: text('text') }, 202);
       case 'collab finish': return this.post(base + '/finish', { summary: text('summary') }, 200);
       case 'worker spawn': {
         if (values.tool !== 'codex') throw unavailable();

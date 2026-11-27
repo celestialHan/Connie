@@ -32,7 +32,7 @@ export async function attachWorker(control, bridge, expected, scope, requestId) 
   if (worker?.space_id !== expected.space_id || worker?.session_id !== expected.session_id ||
       worker?.daemon_id !== control.daemonId || worker?.cwd !== proof.cwd || !worker?.worker_id) throw notReady();
   await bridge.installCredential(expected.session_id, proof.lease, {
-    env: { CONNIE_WORKER_TOKEN: credential.token }, refresh: () => control.role('worker', fields),
+    space_id: expected.space_id, scope, env: { CONNIE_WORKER_TOKEN: credential.token }, refresh: () => control.role('worker', fields),
   });
   return worker;
 }

@@ -102,6 +102,14 @@ async function daemonProcess() {
     intervenable: true, exclusive: true, input_busy: false, user_turn: false,
     lease: 'local-test-lease', attach_proof: 'local-test-proof',
   });
+  const deliveries = [];
+  const turns = new Map();
+  let holdProof = false;
+  const deliver = async (session_id, item) => {
+    deliveries.push({ session_id, work_id: item.work_id, length: item.text?.length ?? 0 });
+    return { session_id, work_id: item.work_id, receipt_id: 'mock:' + item.work_id, state: 'delivered' };
+  };
+  const saveTaskCredential = env => writeFile(join(runDir, 'task-env.json'), JSON.stringify(env), { mode: 0o600 });
   const proofUses = new Set();
   const bridge = {
     claimCLI: async (proof, binding) => {
@@ -115,20 +123,29 @@ async function daemonProcess() {
     },
     capabilities: async () => caps, inspect, installCredential: async () => {},
     reserve: async () => true, release: async () => {}, interrupt: async () => {},
-    input: async () => {}, reconcile: async () => undefined,
+    input: async () => {}, deliver,
+    reconcile: async (_session, task) => holdProof ? undefined : turns.get(task),
+    refreshCredential: async (_session, _turn, credential) => saveTaskCredential({ CONNIE_WORKER_TOKEN: credential.token }),
     start: async (session_id, _lease, task) => {
       await record('task');
-      latestTurn = { session_id, task_id: task.task_id, claim_id: task.claim_id, turn_id: 'mock-turn' };
-      return latestTurn;
+      const turn = { session_id, task_id: task.task_id, claim_id: task.claim_id, turn_id: 'mock-turn:' + task.task_id };
+      turns.set(task.task_id, { ...turn, verified: true, state: 'running' });
+      await saveTaskCredential(task.env);
+      return turn;
     },
   };
   const routerClaims = new Map();
-  let latestTurn;
+  const polling = new AbortController();
   const router = {
     home: config.routerHome, cwd: config.routerCwd,
     host: {
       capabilities: async () => ({ resume: true, orphan_reconcile: true }),
-      inspect: async claim => routerClaims.get(claim),
+      inspect: async claim => holdProof ? undefined : routerClaims.get(claim), deliver,
+      refreshCredential: async (_session, credential) => {
+        const path = join(runDir, 'router-env.json');
+        const env = JSON.parse(await readFile(path, 'utf8'));
+        await writeFile(path, JSON.stringify({ ...env, CONNIE_ROUTER_TOKEN: credential.token }), { mode: 0o600 });
+      },
       start: async spec => {
         assert.equal(spec.visible, false);
         await record('router');
@@ -162,18 +179,42 @@ async function daemonProcess() {
   }
   process.on('message', async command => {
     try {
-      if (command.op === 'stop') await daemon.close();
+      let result;
+      if (command.op === 'stop') {
+        polling.abort();
+        await daemon.close();
+      }
+      if (command.op === 'release-proof') holdProof = false;
+      if (command.op === 'poll') {
+        holdProof = command.holdProof === true;
+        void daemon.run(polling.signal).catch(error => {
+          if (!polling.signal.aborted) console.error('background poll failed', error.code ?? error.name);
+        });
+      }
+      if (command.op === 'inspect') {
+        const poison = daemon.store.get('CollabOutbox', 'integration-poison');
+        result = { pid: process.pid, deliveries, turn: turns.get(command.task_id), quarantine: poison?.state };
+      }
+      if (command.op === 'attach') result = await daemon.attach({ ...command.worker, cwd: config.cwd, tool: 'codex' }, config.scope);
+      if (command.op === 'poison') {
+        const id = 'integration-poison';
+        daemon.store.save('CollabOutbox', id, { id, claim_id: command.claim_id,
+          payload: { seq: 1, kind: 'stopped', evidence: {} } });
+      }
       if (command.op === 'tick') await daemon.cycle();
       if (command.op === 'complete') {
-        assert.equal(latestTurn?.task_id, command.task_id);
-        await daemon.complete(command.task_id, { ...latestTurn, state: 'succeeded' });
+        const turn = turns.get(command.task_id);
+        assert.equal(turn?.task_id, command.task_id);
+        const stopped = { ...turn, state: 'succeeded' };
+        await daemon.complete(command.task_id, stopped);
+        turns.set(command.task_id, stopped);
       }
       if (command.op === 'router_stopped') {
         const evidence = routerClaims.get(command.claim_id);
         evidence.state = 'stopped';
         await daemon.routerStopped(command.claim_id, evidence);
       }
-      process.send({ request_id: command.request_id, ok: true });
+      process.send({ request_id: command.request_id, ok: true, ...result });
     } catch (error) {
       const reason = error.code ?? error.status ?? error.name;
       console.error('HTTP L1 Daemon operation failed:', command.op, reason);

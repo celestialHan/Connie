@@ -1,3 +1,4 @@
+import { parseCodexVersion } from './codex-capabilities.mjs';
 import { isAbsolute } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { contentHash } from '../contracts/hash.mjs';
@@ -10,7 +11,6 @@ import { AppServerTransport, NativeRpcError, jsonObject } from './app-server-tra
 // server requests (https://raw.githubusercontent.com/openai/codex/rust-v0.171.0/codex-rs/app-server/README.md).
 // Field cross-reference: ../../next/app-server-adapter/README.md:13–23.
 // No snapshot, version label or handshake response qualifies a live runtime.
-export const profile = '0.171.0';
 export const methods = Object.freeze(['initialize', 'initialized', 'thread/start', 'thread/resume', 'turn/start',
   'turn/interrupt', 'thread/turns/list', 'turn/completed']);
 const registrationFields = ['server', 'executorId', 'agentId', 'nativeEnvironmentId', 'endpoint', 'version'];
@@ -142,7 +142,7 @@ export class AppServerAdapter {
     try {
       const issuers = Object.values(this.#providers);
       if (this.#closed || this.#rpc || !this.#connection ||
-          !registrationFields.every(key => ref(this.#registration[key])) || this.#registration.version !== profile ||
+          !registrationFields.every(key => ref(this.#registration[key])) || parseCodexVersion(this.#registration.version)?.version !== this.#registration.version ||
           (!this.#controlled && (issuers.some(issuer => !jsonObject(issuer) || typeof issuer.issue !== 'function' ||
             typeof issuer.verify !== 'function') ||
           new Set(issuers).size !== issuers.length ||

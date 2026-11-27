@@ -1,7 +1,10 @@
 package server
 
 import (
+	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"regexp"
 	"slices"
@@ -49,7 +52,11 @@ func publicSpace(space Object) Object {
 }
 
 func publicTask(task Object) Object {
-	return publicFields(task, "task_id", "space_id", "worker_id", "instruction", "state", "queued", "cancel_requested")
+	out := publicFields(task, "host_mode", "task_id", "space_id", "worker_id", "instruction", "state", "queued", "cancel_requested", "result_received", "execution_stopped", "result_conflict")
+	if str(out, "host_mode") == "" {
+		out["host_mode"] = "unknown"
+	}
+	return out
 }
 
 func (c *collabCall) userSpaceOperation() (Object, error) {
@@ -121,7 +128,7 @@ func (c *collabCall) userLog() (Object, error) {
 		data := obj(item, "data")
 		// Claim and report evidence can contain arbitrary host fields.
 		out := publicFields(data, "work_id", "item_id", "reply_id", "message_id", "space_id", "created_at",
-			"text", "question", "worker_id", "summary", "instruction", "reason", "task_id", "artifact_ids", "spawn_id")
+			"text", "question", "worker_id", "summary", "instruction", "reason", "task_id", "artifact_ids", "spawn_id", "delivery_id", "delivery_state", "delivery_reason")
 		if task := obj(data, "task"); task != nil {
 			out["task"] = publicTask(task)
 		}
@@ -146,12 +153,13 @@ func (c *collabCall) userMessage() (Object, error) {
 		}
 		key := randomCollabID()
 		data["message_id"], data["kind"] = key, "message"
+		c.prepareDelivery(data, key, "router")
 		_, err := c.event("message:"+key, "message", space, 1, data)
-		return data, err
+		return publicFields(data, "space_id", "text", "created_at", "message_id", "reply_id", "item_id", "kind", "delivery_id", "delivery_state"), err
 	}
 
-	var ownerSpace, kind string
-	err := c.tx.QueryRow("SELECT space_id,kind FROM collab_event WHERE stream=? AND seq=1", "notice:"+item).Scan(&ownerSpace, &kind)
+	var ownerSpace, kind, source string
+	err := c.tx.QueryRow("SELECT space_id,kind,data FROM collab_event WHERE stream=? AND seq=1", "notice:"+item).Scan(&ownerSpace, &kind, &source)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, notFound
 	}
@@ -173,74 +181,46 @@ func (c *collabCall) userMessage() (Object, error) {
 		return nil, conflict
 	}
 	data["item_id"], data["reply_id"], data["kind"] = item, randomCollabID(), "reply"
+	if kind == "question" {
+		question, err := collabObject([]byte(source))
+		if err != nil {
+			return nil, err
+		}
+		c.prepareDelivery(data, str(data, "reply_id"), "worker")
+		data["worker_id"] = question["worker_id"]
+	} else {
+		c.prepareDelivery(data, str(data, "reply_id"), "router")
+	}
 	_, err = c.event(stream, "reply", space, 1, data)
-	return data, err
+	return publicFields(data, "space_id", "text", "created_at", "message_id", "reply_id", "item_id", "kind", "delivery_id", "delivery_state"), err
 }
 
 // Redact only the outgoing user projection. Stored events and role responses
 // retain their original content, and binding hashes and identifiers are untouched.
-func (c *collabCall) redactUserResponse(result Object) error {
-	cache := map[string]bool{}
-	var lookupErr error
-	known := func(candidate string) bool {
-		digest := collabDigest([]byte(candidate))
-		if value, ok := cache[digest]; ok {
-			return value
+func (c *collabCall) redactUserResponse(ctx context.Context, result Object) error {
+	registry := c.s.config.collab
+	var lengths []int
+	legacy := false
+	for _, registration := range registry {
+		var count int
+		if has(registration, "bearer_segments") {
+			count = int(num(registration, "bearer_segments"))
 		}
-		found := c.s.config.collab[digest] != nil
-		if !found && lookupErr == nil && len(candidate) == 64 && collabIssuedToken.MatchString(candidate) {
-			lookupErr = c.tx.QueryRow("SELECT EXISTS(SELECT 1 FROM collab_token WHERE id=?)", digest).Scan(&found)
+		legacy = legacy || count == 0
+		if count > 1 && !slices.Contains(lengths, count) {
+			lengths = append(lengths, count)
 		}
-		cache[digest] = found
-		return found
 	}
+	issued := map[string]bool{}
 	redact := func(value string) string {
 		value = collabBearerText.ReplaceAllString(value, "[redacted]")
-		value = collabIssuedToken.ReplaceAllStringFunc(value, func(candidate string) string {
-			if known(candidate) {
-				return "[redacted]"
-			}
-			return candidate
+		value = collabBearerCandidate.ReplaceAllStringFunc(value, func(candidate string) string {
+			return redactBootstrapBearer(candidate, registry, lengths, legacy)
 		})
-		return collabBearerCandidate.ReplaceAllStringFunc(value, func(candidate string) string {
-			// A registered bearer can itself contain slashes. Check the full
-			// candidate before treating slashes as path separators.
-			if known(candidate) {
-				return "[redacted]"
-			}
-			parts := strings.Split(candidate, "/")
-			const maxBearerSegments = 8
-			matched := make([]bool, len(parts))
-			// Match longer spans before shorter overlapping credentials.
-			for width := min(maxBearerSegments, len(parts)); width >= 2; width-- {
-				for start := 0; start+width <= len(parts); start++ {
-					end := start + width
-					if slices.Contains(matched[start:end], true) || !known(strings.Join(parts[start:end], "/")) {
-						continue
-					}
-					parts[start] = "[redacted]"
-					for i := start; i < end; i++ {
-						matched[i] = true
-					}
-				}
-			}
-			out := parts[:0]
-			for i, part := range parts {
-				if matched[i] {
-					if part == "[redacted]" {
-						out = append(out, part)
-					}
-					continue
-				}
-				if part != "" && known(part) {
-					part = "[redacted]"
-				} else if trimmed := strings.Trim(part, "."); trimmed != part && trimmed != "" && known(trimmed) {
-					part = strings.Replace(part, trimmed, "[redacted]", 1)
-				}
-				out = append(out, part)
-			}
-			return strings.Join(out, "/")
-		})
+		for _, candidate := range collabIssuedToken.FindAllString(value, -1) {
+			issued[collabDigest([]byte(candidate))] = false
+		}
+		return value
 	}
 	var visit func(any)
 	visit = func(value any) {
@@ -267,5 +247,248 @@ func (c *collabCall) redactUserResponse(result Object) error {
 		}
 	}
 	visit(result)
-	return lookupErr
+	if len(issued) == 0 {
+		return nil
+	}
+	digests := make([]string, 0, len(issued))
+	for digest := range issued {
+		digests = append(digests, digest)
+	}
+	// Probe only the candidate digests, using the token table's primary key.
+	rows, err := c.s.db.QueryContext(ctx, `SELECT token.id FROM json_each(?) AS candidate
+		CROSS JOIN collab_token AS token ON token.id = candidate.value`, string(jsonBytes(digests)))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var digest string
+		if err := rows.Scan(&digest); err != nil {
+			return err
+		}
+		issued[digest] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	redact = func(value string) string {
+		return collabIssuedToken.ReplaceAllStringFunc(value, func(candidate string) string {
+			if issued[collabDigest([]byte(candidate))] {
+				return "[redacted]"
+			}
+			return candidate
+		})
+	}
+	visit(result)
+	return nil
+}
+
+func redactBootstrapBearer(candidate string, registry map[string]Object, lengths []int, legacy bool) string {
+	knownDigest := func(digest []byte) bool {
+		var encoded [sha256.Size * 2]byte
+		hex.Encode(encoded[:], digest)
+		return registry[string(encoded[:])] != nil
+	}
+	known := func(value string) bool {
+		digest := sha256.Sum256([]byte(value))
+		return knownDigest(digest[:])
+	}
+	if len(registry) == 0 {
+		return candidate
+	}
+	if known(candidate) {
+		return "[redacted]"
+	}
+	type span struct{ start, end, segments int }
+	var matches []span
+	// Store the byte offset of each segment so each registered span can
+	// be checked directly without joining or hashing intervening prefixes.
+	offsets := []int{0}
+	for i := range len(candidate) {
+		if candidate[i] == '/' {
+			offsets = append(offsets, i+1)
+		}
+	}
+	offsets = append(offsets, len(candidate)+1)
+	for i, start := range offsets[:len(offsets)-1] {
+		check := func(end, segments int) {
+			value := candidate[start:end]
+			if known(value) {
+				matches = append(matches, span{start, end, segments})
+				return
+			}
+			// Other sentence punctuation is already outside the bearer regex.
+			trimmed := strings.Trim(value, ".")
+			if trimmed != value && trimmed != "" && known(trimmed) {
+				left := len(value) - len(strings.TrimLeft(value, "."))
+				matches = append(matches, span{start + left, start + left + len(trimmed), segments})
+			}
+		}
+		end := offsets[i+1] - 1
+		if end > start {
+			check(end, 1)
+		}
+		if legacy {
+			// Digest-only legacy registrations have no segment metadata.
+			// Extend prefix hashes in memory after the business transaction.
+			left := len(candidate[start:end]) - len(strings.TrimLeft(candidate[start:end], "."))
+			h, trimmed := sha256.New(), sha256.New()
+			_, _ = h.Write([]byte(candidate[start:end]))
+			_, _ = trimmed.Write([]byte(candidate[start+left : end]))
+			for j, next := range offsets[i+2:] {
+				segment := candidate[end : next-1]
+				prefix := strings.TrimRight(segment, ".")
+				_, _ = trimmed.Write([]byte(prefix))
+				_, _ = h.Write([]byte(segment))
+				end = next - 1
+				var sum [sha256.Size]byte
+				if knownDigest(h.Sum(sum[:0])) {
+					matches = append(matches, span{start, end, j + 2})
+				} else if (left > 0 || len(prefix) != len(segment)) && knownDigest(trimmed.Sum(sum[:0])) {
+					matches = append(matches, span{start + left, end - len(segment) + len(prefix), j + 2})
+				}
+				_, _ = trimmed.Write([]byte(segment[len(prefix):]))
+			}
+			continue
+		}
+		for _, count := range lengths {
+			if count < len(offsets)-i {
+				end := offsets[i+count] - 1
+				check(end, count)
+			}
+		}
+	}
+	if len(matches) == 0 {
+		return candidate
+	}
+	slices.SortStableFunc(matches, func(a, b span) int { return b.segments - a.segments })
+	covered := make([]bool, len(candidate))
+	for _, match := range matches {
+		if slices.Contains(covered[match.start:match.end], true) {
+			continue
+		}
+		for i := match.start; i < match.end; i++ {
+			covered[i] = true
+		}
+	}
+	var out strings.Builder
+	for i := 0; i < len(candidate); {
+		if !covered[i] {
+			out.WriteByte(candidate[i])
+			i++
+			continue
+		}
+		out.WriteString("[redacted]")
+		for i < len(candidate) && covered[i] {
+			i++
+		}
+	}
+	return out.String()
+}
+
+func (c *collabCall) prepareDelivery(data Object, key, target string) {
+	data["work_id"], data["delivery_id"], data["daemon_id"] = key, key, c.space["daemon_id"]
+	data["target_role"], data["delivery_state"] = target, "queued"
+}
+
+func (c *collabCall) deliveryReceipt() (Object, error) {
+	b := c.body
+	if !shape(b, map[string]rule{"request_id": id, "work_id": id,
+		"delivery_state": enum("delivered", "unsupported", "failed", "unknown")},
+		map[string]rule{"delivery_reason": enum("host_unavailable", "host_rejected", "host_unconfirmed", "target_stopped"),
+			"receipt_id": id, "session_id": id, "turn_id": id, "claim_id": id}) {
+		return nil, invalid
+	}
+	if b["delivery_state"] == "delivered" && (!id(b["receipt_id"]) || !id(b["session_id"])) ||
+		b["delivery_state"] != "delivered" && !has(b, "delivery_reason") {
+		return nil, invalid
+	}
+	var raw string
+	err := c.tx.QueryRow(`SELECT e.data FROM collab_event e JOIN collab_space s ON s.id=e.space_id
+  WHERE json_extract(e.data,'$.work_id')=? AND json_extract(e.data,'$.daemon_id')=?
+  AND json_extract(s.data,'$.owner_id')=? AND e.kind IN ('message','reply','steer','result_available','wake')`,
+		b["work_id"], c.auth["daemon_id"], c.auth["owner_id"]).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, notFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	work, err := collabObject([]byte(raw))
+	if err != nil {
+		return nil, err
+	}
+	space, err := collabGet(c.tx, spaces, str(work, "space_id"))
+	if err != nil {
+		return nil, err
+	}
+	if !narrower(obj(space, "scope"), obj(c.auth, "scope")) {
+		return nil, forbidden
+	}
+	if b["delivery_state"] == "delivered" {
+		if err := c.verifyDeliveryTarget(work, b); err != nil {
+			return nil, err
+		}
+	}
+	data := publicFields(b, "work_id", "delivery_state", "delivery_reason", "receipt_id", "session_id", "turn_id")
+	data["delivery_id"], data["space_id"], data["created_at"] = b["work_id"], work["space_id"], c.now
+	for _, key := range []string{"message_id", "reply_id", "item_id", "task_id"} {
+		if has(work, key) {
+			data[key] = work[key]
+		}
+	}
+	_, err = c.event("delivery:"+str(b, "work_id"), "delivery_receipt", str(work, "space_id"), 0, data)
+	return Object{"work_id": b["work_id"]}, err
+}
+
+func (c *collabCall) routerReply() (Object, error) {
+	if !shape(c.body, map[string]rule{"request_id": id, "text": text}, nil) {
+		return nil, invalid
+	}
+	space, item := c.p["space"], c.p["item"]
+	var owner string
+	err := c.tx.QueryRow("SELECT space_id FROM collab_event WHERE stream=? AND seq=1 AND kind='message'", "message:"+item).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, notFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if owner != space {
+		return nil, forbidden
+	}
+	data := Object{"space_id": space, "item_id": item, "reply_id": randomCollabID(), "kind": "reply", "text": c.body["text"], "created_at": c.now}
+	_, err = c.event("router-reply:"+item, "reply", space, 1, data)
+	return data, err
+}
+
+func (c *collabCall) verifyDeliveryTarget(work, receipt Object) error {
+	session := receipt["session_id"]
+	switch {
+	case work["kind"] == "steer":
+		task, err := collabGet(c.tx, tasks, str(work, "task_id"))
+		if err != nil {
+			return err
+		}
+		if session != task["session_id"] || !id(receipt["turn_id"]) || receipt["turn_id"] != task["turn_id"] {
+			return conflict
+		}
+	case work["target_role"] == "worker":
+		worker, err := collabGet(c.tx, workers, str(work, "worker_id"))
+		if err != nil {
+			return err
+		}
+		if session != worker["session_id"] || worker["space_id"] != work["space_id"] {
+			return conflict
+		}
+	default:
+		router, err := collabGet(c.tx, claims, str(receipt, "claim_id"))
+		if err != nil {
+			return err
+		}
+		if router["kind"] != "wake" || !c.controlsClaim(router) || session != router["session_id"] || router["space_id"] != work["space_id"] {
+			return conflict
+		}
+	}
+	return nil
 }

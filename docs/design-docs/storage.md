@@ -43,3 +43,19 @@ Connie 技术设计 v0.12 和首片实施任务书只画出 `LocalExecution`。�
 ## Router 本地协作增量表
 
 Server 在已有 SQLite 内维护 `collab_space`、`collab_worker`、`collab_task`、`collab_claim`、`collab_spawn`、`collab_event`、`collab_token` 和 `collab_request`。认领和幂等请求有唯一约束，凭据存摘要。本地 Daemon 维护 `CollabRouter`、`CollabWorker`、`CollabQueue`、`CollabLaunch` 与 `CollabOutbox`。既有 F1 表和单例 `NativeBinding` 保留。迁移与补报由进程内 L1 覆盖，真实宿主行为待 L2。见 [执行计划](../exec-plans/router-local-mvp.md)。
+
+## 受管实例文件
+
+管理层在 `CONNIE_HOME` 下分别保存启动身份、配置、数据、日志和运行记录。SQLite 业务表沿用现有定义。受管 Daemon 的本地游标以 Daemon 注册身份关联，同一实例成功改用其他回环端口后仍可恢复游标。见[本机冷启动和发布](cold-start.md)。
+
+阶段 2A 复用 `collab_event` 分别保存结果、执行证据和投递回执。任务 JSON 记录 `result_received`、`execution_stopped` 及冲突标记。重开时从原结果和停止事件回填事实。旧摘要单独结案的数据保留既有终态，随后可补收匹配的停止证据。
+
+`CollabInbox` 先保存分页工作及稳定投递身份，送达后保留去重记录。状态和待发回执在同一个 SQLite 事务保存。 `CollabOutbox` 持久记录退避、错误分类和隔离证据，扫描水位及上次 Server 代次也保存在本地协作库。
+
+阶段 2B 在本地协作库增加 `CollabHost`。它保存 Router 原生线程映射、启动意图、投递回执和 Worker 终态证据。调用前保存可能已送出的身份，终态与回执来自关联的原生事件或 RPC 回复。凭据与终端输入缓冲留在进程内。Server 将宿主模式存入现有 claim/task JSON。
+
+`CollabHost` 的待补报摘要和原生终态共用记录，`report_state` 在报告确认后从 `pending` 变为 `accepted`。服务端从相同控制端的历史任务签发记录核对补报绑定。工作扫描按索引查找仍可消费的 spawn。
+
+协作库打开时为恢复候选、待重签、Worker 队列和待发回执幂等建立索引。工作分页按本页的认领查询回执，轮询前只读取待恢复的状态。待发回执按有序小批读取，同一认领或投递的退避仍阻塞后续回执。已有行直接参与索引，无需重写记录。
+
+Server 的 `collab_credentials` 可提供 `bearer_segments`，值为原凭证中斜线数加一。受管安装创建的十六进制凭证填写 `1`。用户响应在业务事务提交后按登记段数筛选自由文本，并批量查验候选的 Server 签发凭证摘要。只有摘要的旧登记仍支持任意段数，在事务外进行内存匹配。

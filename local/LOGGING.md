@@ -83,3 +83,7 @@ These sanitized examples use synthetic IDs `task-1` and `message-1`.
 {"level":"error","event":"cli_error","component":"local","time":"2026-11-23T00:00:03.000Z","http_status":403,"reason":"fatal"}
 {"level":"error","event":"sqlite_stage_failed","component":"local","time":"2026-11-23T00:00:04.000Z","phase":"commit","reason":"sqlite_commit_failed"}
 ```
+
+受管协作 Daemon 将分类后的 JSON 事件写入 `CONNIE_HOME/logs/daemon.log`，并保留一代约 1 MiB 的轮转日志。`connie logs` 从两个组件读取并按允许字段展示。
+
+受管真实宿主丢弃原生子进程 stderr。探测输出仅保留版本与枚举原因，业务证据进入本地协作库。Worker 终端的模型消息经过控制字符过滤后显示。

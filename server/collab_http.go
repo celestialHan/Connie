@@ -1,10 +1,12 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -32,6 +34,7 @@ var collabRoutes = []collabRoute{
 	{"GET", "spaces/:space/tasks", "user", 200},
 	{"GET", "spaces/:space/tasks/:task", "user", 200},
 	{"POST", "spaces/:space/messages", "user", 202},
+	{"POST", "spaces/:space/messages/:item/replies", "router", 202},
 	{"POST", "spaces/:space/inbox/:item/replies", "user", 202},
 	{"POST", "spaces/:space/tasks", "router", 202},
 	{"POST", "spaces/:space/tasks/:task/steer", "router", 202},
@@ -48,6 +51,7 @@ var collabRoutes = []collabRoute{
 	{"POST", "approvals/:spawn", "user", 200},
 	{"POST", "daemons/:daemon/capabilities", "daemon", 200},
 	{"GET", "daemons/:daemon/work", "daemon", 200},
+	{"POST", "daemons/:daemon/receipts", "daemon", 200},
 	{"POST", "claims", "daemon", 200},
 	{"POST", "claims/:claim/events", "daemon", 200},
 	{"POST", "spawns/:spawn/consume", "daemon", 200},
@@ -101,25 +105,83 @@ type collabCall struct {
 	route                           collabRoute
 	secret                          string
 	now, after                      int64
+	workPage                        string
+	workLimit                       int
 	bytes                           []byte
 }
 
+type workbenchListenerKey struct{}
+
+// WorkbenchListenerContext records the bound listener address before net/http
+// supplies the per-connection address, which can be loopback on a wildcard listener.
+func WorkbenchListenerContext(ctx context.Context, addr net.Addr) context.Context {
+	tcp, ok := addr.(*net.TCPAddr)
+	return context.WithValue(ctx, workbenchListenerKey{}, ok &&
+		(tcp.IP.Equal(net.IPv4(127, 0, 0, 1)) || tcp.IP.Equal(net.IPv6loopback)))
+}
+
+func loopbackWorkbench(r *http.Request) bool {
+	loopback, _ := r.Context().Value(workbenchListenerKey{}).(bool)
+	return loopback && loopbackWorkbenchHost(r.Host)
+}
+
+func loopbackWorkbenchHost(authority string) bool {
+	host, _, err := net.SplitHostPort(authority)
+	if err != nil {
+		host = authority
+		if authority == "[::1]" {
+			return true
+		}
+	}
+	return host == "127.0.0.1" || strings.EqualFold(host, "localhost") || host == "::1" && err == nil
+}
+
+func workbenchOriginAllowed(r *http.Request) bool {
+	origins := r.Header.Values("Origin")
+	for _, site := range r.Header.Values("Sec-Fetch-Site") {
+		for _, value := range strings.Split(site, ",") {
+			if strings.EqualFold(strings.TrimSpace(value), "cross-site") {
+				return false
+			}
+		}
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return len(origins) == 1 && loopbackWorkbenchHost(r.Host) && origins[0] == scheme+"://"+r.Host
+}
+
 func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr error) {
+	w.Header().Set("X-Connie-Server-Epoch", s.serverEpoch)
 	started := time.Now()
 	c := collabCall{s: s, secret: token(r)}
 	stage := "authenticate"
 	var status int
 	defer func() { c.logRequest(stage, outErr, status, started) }()
-	secret := c.secret
-	if secret == "" || len(r.CookiesNamed(observerCookie)) != 0 {
+	if len(r.CookiesNamed(observerCookie)) != 0 {
 		return forbidden
 	}
-	var response json.RawMessage
+	routeErr := c.matchRequest(r)
+	workbench := strings.HasPrefix(c.route.path, workbenchRoutePrefix)
+	_, hasAuthorization := r.Header["Authorization"]
+	localUser := workbench && !hasAuthorization && loopbackWorkbench(r)
+	if c.secret == "" && !localUser {
+		return forbidden
+	}
+	if workbench && r.Method == http.MethodPost && !workbenchOriginAllowed(r) {
+		return forbidden
+	}
+	decodeErr := routeErr
+	if decodeErr == nil {
+		decodeErr = c.decodeRequest(r)
+	}
 	var rejection error
-	decodeErr := c.decodeRequest(r)
 	err := s.transact(r.Context(), func(tx *sql.Tx) error {
 		c.tx, c.now = tx, s.now().UnixMilli()
-		if err := c.authenticate(); err != nil {
+		if localUser {
+			c.auth = Object{"role": "user", "subject": "local-user"}
+		} else if err := c.authenticate(); err != nil {
 			return err
 		}
 		c.logRequest("authenticate", nil, 200, started)
@@ -149,13 +211,7 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 		if err != nil {
 			return err
 		}
-		if str(c.auth, "role") == "user" {
-			if err := c.redactUserResponse(result); err != nil {
-				return err
-			}
-		}
 		c.result = result
-		response = jsonBytes(result)
 		return nil
 	})
 	if err != nil {
@@ -168,24 +224,56 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 		w.WriteHeader(status)
 		return nil
 	}
-	writeJSON(w, status, response)
+	if str(c.auth, "role") == "user" {
+		if err := c.redactUserResponse(r.Context(), c.result); err != nil {
+			return err
+		}
+	}
+	writeJSON(w, status, json.RawMessage(jsonBytes(c.result)))
 	return nil
 }
 
-func (c *collabCall) decodeRequest(r *http.Request) error {
+func (c *collabCall) matchRequest(r *http.Request) error {
 	segments, err := escapedSegments(r.URL.EscapedPath())
 	if err != nil {
 		return err
 	}
 	c.route, c.p, err = matchCollab(r.Method, segments[2:])
-	if err != nil {
-		return err
-	}
+	return err
+}
+
+func (c *collabCall) decodeRequest(r *http.Request) error {
 	switch r.Method {
 	case "GET":
 		query, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil {
 			return invalid
+		}
+		if c.route.path == "daemons/:daemon/work" {
+			for key, values := range query {
+				if len(values) != 1 || (key != "after" && key != "cursor" && key != "limit") {
+					return invalid
+				}
+			}
+			if query.Has("cursor") {
+				c.workPage = query.Get("cursor")
+				if query.Has("after") || c.workPage == "" || len(c.workPage) > 2048 {
+					return invalid
+				}
+			}
+			if query.Has("limit") {
+				c.workLimit, err = strconv.Atoi(query.Get("limit"))
+				if err != nil || c.workLimit < 1 || c.workLimit > 100 {
+					return invalid
+				}
+			}
+			if query.Has("after") {
+				c.after, err = strconv.ParseInt(query.Get("after"), 10, 64)
+				if err != nil || c.after < 0 {
+					return invalid
+				}
+			}
+			return nil
 		}
 		if len(query) != 0 {
 			if len(query) != 1 || len(query["after"]) != 1 ||
@@ -213,13 +301,14 @@ func (c *collabCall) decodeRequest(r *http.Request) error {
 		if !contentType(r, "application/octet-stream") || !identity(r) {
 			return invalid
 		}
-		c.bytes, err = io.ReadAll(io.LimitReader(r.Body, maxArtifact+1))
+		data, err := io.ReadAll(io.LimitReader(r.Body, maxArtifact+1))
 		if err != nil {
 			return invalid
 		}
-		if len(c.bytes) > maxArtifact {
+		if len(data) > maxArtifact {
 			return tooLarge
 		}
+		c.bytes = data
 	}
 	return nil
 }
@@ -288,6 +377,8 @@ func (c *collabCall) logOperation() string {
 		return "request_spawn"
 	case "daemons/:daemon/work":
 		return "work"
+	case "daemons/:daemon/receipts":
+		return "delivery_receipt"
 	case "spaces/:space/wake":
 		return "wake"
 	}

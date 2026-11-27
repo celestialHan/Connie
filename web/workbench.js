@@ -84,12 +84,12 @@ export function requestGate() {
 }
 
 const spaceFields = ['space_id', 'project_id', 'goal', 'state', 'summary'];
-const taskFields = ['task_id', 'space_id', 'worker_id', 'instruction', 'state', 'queued', 'cancel_requested'];
+const taskFields = ['task_id', 'space_id', 'worker_id', 'instruction', 'state', 'queued', 'cancel_requested', 'result_received', 'execution_stopped', 'result_conflict'];
 const workerFields = ['worker_id', 'space_id', 'tool', 'state', 'activity_state'];
 const artifactFields = ['artifact_id', 'task_id', 'hash', 'size', 'type', 'published'];
 const spawnFields = ['spawn_id', 'space_id', 'daemon_id', 'role', 'cwd', 'tool', 'reason', 'state', 'expires_at', 'binding_hash', 'launch_state', 'worker_id', 'ticket_state'];
-const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'space_id', 'created_at', 'text', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id'];
-const writes = ['message_id', 'reply_id', 'item_id', 'space_id', 'kind', 'text', 'created_at'];
+const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'space_id', 'created_at', 'text', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id', 'delivery_id', 'delivery_state', 'delivery_reason'];
+const writes = ['message_id', 'reply_id', 'item_id', 'space_id', 'kind', 'text', 'created_at', 'delivery_id', 'delivery_state'];
 
 export function readState(status) {
   if (status === 401 || status === 403) return 'forbidden';
@@ -102,21 +102,13 @@ export function readState(status) {
 const safeFailure = state => ({ state });
 export const listState = result => result.state === 'ready' && !result.value.length ? 'empty' : result.state;
 
-const displayTextFields = new Set(['goal', 'summary', 'question', 'instruction', 'reason', 'text', 'cwd', 'role']);
-
-export function createAPI(token, fetcher = globalThis.fetch, timeout = () => AbortSignal.timeout(8000)) {
-  // The server redacts user-visible text. Conceal the current credential in
-  // display fields as a fallback without modifying protocol identifiers.
-  const literal = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const displayCredential = token && new RegExp('(?<![A-Za-z0-9_~+=-])' + literal + '(?![A-Za-z0-9_~+=-])', 'g');
+export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSignal.timeout(8000)) {
   function pick(value, fields) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error();
     const out = {};
     for (const key of fields) {
       const field = value[key];
-      if (typeof field === 'string') {
-        out[key] = displayCredential && displayTextFields.has(key) ? field.replace(displayCredential, '[已隐藏]') : field;
-      } else if (typeof field === 'boolean' || Number.isFinite(field)) out[key] = field;
+      if (typeof field === 'string' || typeof field === 'boolean' || Number.isFinite(field)) out[key] = field;
       else if (key === 'artifact_ids' && Array.isArray(field)) {
         out[key] = field.filter(item => typeof item === 'string');
       }
@@ -127,14 +119,12 @@ export function createAPI(token, fetcher = globalThis.fetch, timeout = () => Abo
   const project = fields => value => pick(value, fields);
   const listOf = (field, fields) => value => list(value, field, project(fields));
   async function request(path, projectValue, { signal, body, detail = false } = {}) {
-    if (!token) return safeFailure('auth');
     const deadline = timeout();
     try {
       const response = await fetcher('/v1/collab/workbench' + path, {
         method: body ? 'POST' : 'GET', credentials: 'omit', redirect: 'error', cache: 'no-store',
         signal: signal ? AbortSignal.any([deadline, signal]) : deadline,
-        headers: { Authorization: 'Bearer ' + token, ...(body && { 'Content-Type': 'application/json' }) },
-        ...(body && { body: JSON.stringify(body) }),
+        ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
       });
       if (!response.ok) return safeFailure(response.status === 404 && !detail ? 'unconnected' : readState(response.status));
       return { state: 'ready', value: projectValue(await response.json()) };
@@ -194,6 +184,7 @@ export async function loadView(api, route, signal) {
 }
 
 export function approvalPhase(spawn) {
+  if (spawn.ticket_state === 'expired' || spawn.state === 'expired') return '已过期';
   if (spawn.state !== 'approved') return undefined;
   return ({
     started: '已启动', failed: '启动失败', claimed: '已认领，等待启动证据',
@@ -207,9 +198,9 @@ export function approvalMachine(api, id = () => globalThis.crypto.randomUUID()) 
   const key = spawn => JSON.stringify([spawn.space_id, spawn.spawn_id]);
   const read = spawn => records.get(key(spawn));
   async function submit(spawn, decision) {
-    if (!['approve', 'reject'].includes(decision) || spawn.state !== 'pending') return;
+    if (!['approve', 'reject'].includes(decision) || spawn.state !== 'pending' || spawn.ticket_state === 'expired') return;
     const record = read(spawn);
-    if (record?.state === 'submitting' || record?.spawn.state && record.spawn.state !== 'pending') return;
+    if (['submitting', 'expired'].includes(record?.state) || record?.spawn.ticket_state === 'expired' || record?.spawn.state && record.spawn.state !== 'pending') return;
     if (record?.body && (!['unknown', 'failed'].includes(record.state) || record.body.decision !== decision ||
       record.body.binding_hash !== spawn.binding_hash)) return;
     const body = record?.body ?? { request_id: id(), decision, binding_hash: spawn.binding_hash };
@@ -261,14 +252,14 @@ const stateLabels = {
   online: '在线', offline: '离线', unknown: '未知', pending: '待审批', approved: '已批准', rejected: '已拒绝', expired: '已过期',
 };
 const eventNames = {
-  message: '用户消息', reply: '用户回复', question: 'Worker 提问', decision: 'Router 待确认项', task: '任务派发',
+  delivery_receipt: '宿主投递回执', result_available: '任务结果已就绪', message: '用户消息', reply: '用户回复', question: 'Worker 提问', decision: 'Router 待确认项', task: '任务派发',
   wake: 'Router 唤醒请求', spawn: 'Worker 启动审批', progress: '任务进展', result: '任务结果', blocked: '任务受阻',
   started: '启动记录', bound: '绑定记录', stopped: '停止记录', reconcile: '对账记录', unknown: '状态未知',
   failed: '失败记录', resumed: '恢复记录', cancel_ack: '取消回执', cancel: '取消请求', steer: '引导记录',
 };
 const notices = {
-  loading: '正在读取…', auth: '请输入当前 Server 的用户 Bearer 以打开工作台。',
-  forbidden: '无权访问，或凭证已失效。请检查当前用户的授权。',
+  loading: '正在读取…',
+  forbidden: '工作台访问被拒绝。请确认 Server 监听本机回环地址，并使用该地址打开工作台。',
   unconnected: '此服务尚未接通。', missing: '该条目不可用。', failed: '读取失败。请检查网络或 Server 后重试。',
   empty: '暂无记录。', conflict: '发生冲突，请核对服务端现态。', expired: '服务端确认请求已过期。',
   unknown: '提交结果未知。请核对最新记录，或重试相同提交。',
@@ -317,12 +308,18 @@ function startWorkbench() {
   const main = $('main'), layer = $('layer');
   const serverId = location.origin;
   $('server-name').textContent = location.host;
+  void fetch('/workbench/host.json', { credentials: 'omit', signal: AbortSignal.timeout(4000) })
+    .then(response => response.ok ? response.json() : null)
+    .then(host => {
+      if (host?.host_mode === 'mock') $('server-name').textContent = location.host + ' · Mock 模拟';
+      if (host?.host_mode === 'real') $('server-name').textContent = location.host + ' · Real Codex';
+    }).catch(() => {});
   $('projects').append(icon('chevron'));
   for (const name of ['menu', 'help', 'close']) $(name).append(icon(name, 20));
   const reads = requestGate();
-  let api = createAPI(''), approvals = approvalMachine(api), generation = 0, authenticated = false;
+  const api = createAPI(), approvals = approvalMachine(api);
   let projects, route, view, opener;
-  let drafts = new Map(), positions = new Map(), expanded = new Map(), deliveries = new Map();
+  const drafts = new Map(), positions = new Map(), expanded = new Map(), deliveries = new Map();
 
   const viewKey = current => routeHash(current);
   const base = () => ({ serverId, projectId: route.projectId });
@@ -342,62 +339,31 @@ function startWorkbench() {
     });
   }
 
-  function setAuth(token) {
-    reads.cancel();
-    ++generation;
-    authenticated = Boolean(token);
-    api = createAPI(token);
-    approvals = approvalMachine(api);
-    projects = route = view = undefined;
-    drafts = new Map(); positions = new Map(); expanded = new Map(); deliveries = new Map();
-    void navigate({ refreshProjects: true });
-  }
-
   function showLayer(mode, trigger) {
     if (opener !== trigger) opener?.setAttribute('aria-expanded', 'false');
     opener = trigger;
     opener.setAttribute('aria-expanded', 'true');
     layer.dataset.mode = mode;
-    const titles = { nav: '工作台视图', projects: '按源站选择项目', help: '工作台帮助', connect: '用户认证' };
+    const titles = { nav: '工作台视图', projects: '按源站选择项目', help: '工作台帮助' };
     $('layer-title').textContent = titles[mode];
     fillLayer(mode);
     if (!layer.open) layer.showModal();
-    if (mode === 'connect') $('bearer').focus();
   }
 
   function fillLayer(mode) {
     const content = $('layer-content');
-    if (mode === 'connect') {
-      const input = make('input', { id: 'bearer', type: 'password', autocomplete: 'off', required: true, spellcheck: 'false' });
-      content.replaceChildren(make('form', { class: 'stack', autocomplete: 'off', on: { submit: event => {
-        event.preventDefault();
-        const token = input.value.trim();
-        if (!/^[A-Za-z0-9._~+\/-]+=*$/.test(token)) {
-          input.setCustomValidity('请输入有效的用户 Bearer。');
-          input.reportValidity();
-          return;
-        }
-        input.value = '';
-        layer.close();
-        setAuth(token);
-      } } }, make('label', { for: 'bearer' }, '用户 Bearer'), input,
-      text('凭证保存在本页内存中。重新载入页面需要再次认证。', 'muted'),
-      make('div', { class: 'row' }, make('button', { class: 'primary' }, '连接'),
-        authenticated && button('清除凭证', () => { layer.close(); setAuth(''); }))));
-      input.addEventListener('input', () => input.setCustomValidity(''));
-    } else if (mode === 'projects') {
+    if (mode === 'projects') {
       content.replaceChildren(make('h3', {}, '当前源站'), text(serverId, 'mono muted'),
         projectList().map(project => routeLink(project.goal, { serverId, projectId: project.project_id },
           { class: 'action list-link', 'aria-current': project.project_id === route?.projectId ? 'page' : undefined })),
         ...(projectList().length ? [] : [failure(projects, '此用户暂无项目。')]),
-        make('div', { class: 'row' }, refresh(), button('用户认证', () => showLayer('connect', $('projects')))));
+        refresh());
     } else if (mode === 'nav') {
       content.replaceChildren(make('nav', { 'aria-label': '工作台视图' }, navLinks()),
         ...(route?.state === 'ready' ? [] : [text('请选择可访问的项目。')]));
     } else {
       content.replaceChildren(
-        facts([['当前源站', serverId, true], ['项目读取', projects?.state === 'ready' ? '已连接' : notices[projects?.state ?? 'auth']]]),
-        text('工作台使用用户 Bearer 读取本源站的项目和待审批项。请在顶部「认证」输入用户凭证。'),
+        facts([['当前源站', serverId, true], ['项目读取', projects?.state === 'ready' ? '已连接' : notices[projects?.state ?? 'loading']]]),
         text('批准后可回查启动状态。消息和回复保存到会话流。资料库显示元数据，下载尚未接通。'),
         text('观察页使用独立认证。'), make('a', { class: 'action', href: '/observe/' }, '打开观察页'));
     }
@@ -410,7 +376,7 @@ function startWorkbench() {
   });
   layer.addEventListener('click', event => { if (event.target === layer) layer.close(); });
   $('close').addEventListener('click', () => layer.close());
-  for (const [id, mode] of [['menu', 'nav'], ['projects', 'projects'], ['connect', 'connect'], ['help', 'help']]) {
+  for (const [id, mode] of [['menu', 'nav'], ['projects', 'projects'], ['help', 'help']]) {
     $(id).addEventListener('click', () => showLayer(mode, $(id)));
   }
   globalThis.matchMedia('(min-width: 768px)').addEventListener('change', event => {
@@ -483,11 +449,9 @@ function startWorkbench() {
       }
       const body = prior?.state !== 'ready' && prior?.body.text === content
         ? prior.body : { request_id: crypto.randomUUID(), text: content };
-      const identity = generation;
       deliveries.set(key, { state: 'submitting', body });
       render();
       const result = item ? await api.reply(id, item, body) : await api.message(id, body);
-      if (identity !== generation) return;
       if (result.state === 'ready') {
         if (drafts.get(key)?.trim() === content) drafts.delete(key);
         deliveries.set(key, { state: 'ready', body, response: result.value });
@@ -509,27 +473,28 @@ function startWorkbench() {
 
   function approvalCard(spawn) {
     const record = approvals.read(spawn);
-    const current = record?.spawn ?? spawn;
+    const current = spawn.ticket_state === 'expired' ? spawn : record?.spawn ?? spawn;
     const phase = approvalPhase(current);
     const focusKey = 'approval:' + spawn.spawn_id;
     const update = async decision => {
-      const machine = approvals, context = viewKey(route), identity = generation;
+      const machine = approvals, context = viewKey(route);
       const pending = decision ? machine.submit(current, decision) : machine.verify(current);
       render();
       const outcome = await pending;
-      if (identity !== generation || route?.state !== 'ready' || viewKey(route) !== context) return;
+      if (route?.state !== 'ready' || viewKey(route) !== context) return;
       if (outcome?.check) announce(notices[outcome.check] ?? notices.failed);
-      if (outcome?.state === 'ready') announce(stateLabels[outcome.spawn.state] ?? '');
+      if (outcome?.state === 'ready') announce(stateLabels[outcome.spawn.ticket_state === 'expired' ? 'expired' : outcome.spawn.state] ?? '');
       render();
     };
     const retry = record?.body && ['unknown', 'failed'].includes(record.state);
-    const canDecide = current.state === 'pending' && current.binding_hash && (!record?.body || retry);
+    const canDecide = record?.state !== 'expired' && current.ticket_state !== 'expired' && current.state === 'pending' && current.binding_hash && (!record?.body || retry);
     return make('article', { class: 'card stack approval', tabindex: '-1', 'data-focus': focusKey },
-      make('div', { class: 'row spread' }, make('h3', {}, 'Worker 启动申请'), badge(record?.state === 'expired' ? 'expired' : current.state)),
+      make('div', { class: 'row spread' }, make('h3', {}, 'Worker 启动申请'), badge(record?.state === 'expired' || current.ticket_state === 'expired' ? 'expired' : current.state)),
       facts([['空间', current.space_id, true], ['角色', current.role], ['目录', current.cwd, true],
         ['工具', current.tool], ['原因', current.reason], ['期限', date(current.expires_at)],
         ['绑定摘要', current.binding_hash, true]]),
       phase && text(phase),
+      phase === '已过期' && current.launch_state === 'started' && text('另有已启动记录，请核对票据与启动状态。', 'muted'),
       record && !['ready', 'submitting'].includes(record.state) && text(notices[record.state] ?? notices.failed, 'muted'),
       record?.state === 'submitting' && text('正在提交…', 'muted'),
       record?.check && record.check !== record.state && text(notices[record.check] ?? notices.failed, 'muted'),
@@ -553,8 +518,14 @@ function startWorkbench() {
       Number.isFinite(data.created_at) && make('time', { class: 'meta' }, date(data.created_at)));
     const references = data.artifact_ids?.filter(validID).map(id => artifactLink(id, data.task_id));
     const taskID = data.task_id ?? data.task?.task_id;
+    const delivery = ({ queued: '等待宿主接收', delivered: '已送入会话', unsupported: '宿主不支持此操作',
+      failed: '投递失败', unknown: '投递结果待核实', answered: '已收到回复' })[data.delivery_state];
+    const reason = ({ host_unavailable: '宿主缺少投递能力', host_rejected: '宿主拒绝投递',
+      host_unconfirmed: '宿主未返回可验证回执', target_stopped: '目标任务已停止' })[data.delivery_reason];
     return make('article', { class: 'card stack entry ' + (event.kind === 'message' ? 'message' : '') }, heading,
       body && text(body),
+      delivery && badge(data.delivery_state, delivery),
+      reason && text(reason, 'muted'),
       references?.length ? make('div', { class: 'row' }, references) : null,
       taskID && routeLink('查看任务', { ...base(), tab: 'router', view: 'tasks', item: taskID }, { class: 'action' }),
       details('事件记录', event.cursor, facts([['事件序号', String(event.cursor)], ['任务', taskID, true], ['成员', data.worker_id, true]])),
@@ -570,7 +541,14 @@ function startWorkbench() {
     for (const delivery of deliveries.values()) if (delivery.state === 'ready' && delivery.response?.space_id === route.projectId && delivery.response.item_id) replied.add(delivery.response.item_id);
     const spawns = new Map(approvals.forSpace(route.projectId).map(r => [r.spawn.spawn_id, r.spawn]));
     for (const spawn of list('approvals')) if (!spawns.has(spawn.spawn_id)) spawns.set(spawn.spawn_id, spawn);
-    const timeline = events.filter(entry => entry.kind !== 'spawn' || !spawns.has(entry.data.spawn_id));
+    const receipts = new Map(events.filter(e => e.kind === 'delivery_receipt').map(e => [e.data.delivery_id, e.data]));
+    const timeline = events.filter(entry => entry.kind !== 'spawn' || !spawns.has(entry.data.spawn_id)).map(entry => {
+      const receipt = entry.kind !== 'delivery_receipt' && receipts.get(entry.data.delivery_id);
+      const answered = entry.kind === 'message' && replied.has(entry.data.message_id);
+      if (!receipt && !answered) return entry;
+      return { ...entry, data: { ...entry.data, delivery_state: answered ? 'answered' : receipt.delivery_state,
+        delivery_reason: answered ? undefined : receipt.delivery_reason } };
+    });
     const spaceState = view.overview.value?.space.state ?? project?.state;
     const writable = view.log.state === 'ready' && spaceState !== 'finished' && (events.length || list('approvals').length);
     return make('div', { class: 'stack section reading' },
@@ -606,6 +584,9 @@ function startWorkbench() {
         text(detail.instruction),
         facts([['任务', detail.task_id, true], ['成员', detail.worker_id, true], ['排队', detail.queued ? '等待领取' : undefined],
           ['取消请求', detail.cancel_requested ? '已请求' : undefined]]),
+        detail.result_conflict && text('结果摘要与执行停止证据的终态不一致。', 'muted'),
+        detail.result_received && !detail.execution_stopped && text('已收到结果摘要，等待执行停止证据。', 'muted'),
+        detail.execution_stopped && !detail.result_received && text('执行已停止，等待结果摘要。', 'muted'),
         item.result?.summary && text(item.result.summary),
         make('h3', {}, '关联产物'),
         item.artifacts.length ? make('div', { class: 'row' }, item.artifacts.map(a => artifactLink(a.artifact_id, a.task_id))) : text('暂无关联产物。', 'muted'))
@@ -656,16 +637,14 @@ function startWorkbench() {
     const focusKey = active?.dataset.focus;
     const selection = focusKey && typeof active.setSelectionRange === 'function' ? [active.selectionStart, active.selectionEnd] : null;
     $('project-name').textContent = activeProject()?.goal ?? '选择项目';
-    $('connect').textContent = authenticated ? '凭证' : '认证';
     $('nav').replaceChildren(...navLinks());
     if (route?.state !== 'ready') {
-      const state = route?.state ?? (authenticated ? 'loading' : 'auth');
+      const state = route?.state ?? 'loading';
       const message = ({ empty: '此用户暂无项目。', unavailable: '该源站或项目不可用，请选择有权访问的项目。',
         invalid: '工作台地址无效，请重新选择项目。' })[state];
       main.replaceChildren(make('div', { class: 'page stack reading' }, make('h1', {}, '项目工作台'), notice(state, message),
-        make('div', { class: 'row' }, state === 'auth' || state === 'forbidden'
-          ? button('用户认证', () => showLayer('connect', $('connect')), { class: 'primary' })
-          : button('选择项目', () => showLayer('projects', $('projects'))), authenticated && refresh())));
+        state !== 'forbidden' && state !== 'loading' && make('div', { class: 'row' },
+          button('选择项目', () => showLayer('projects', $('projects'))), refresh())));
       return;
     }
     const conversationView = route.tab === 'router' && route.view !== 'tasks';
@@ -695,7 +674,7 @@ function startWorkbench() {
 
   function syncRoute() { void navigate({ focus: true }); }
   globalThis.addEventListener('hashchange', syncRoute);
-  render();
+  void navigate();
 }
 
 if (typeof document !== 'undefined') startWorkbench();

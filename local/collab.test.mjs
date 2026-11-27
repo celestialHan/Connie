@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import { receiveDaemonReply } from '../integration/http-l1-daemon.mjs';
 import { mkdtemp, mkdir, readdir, rm, symlink } from 'node:fs/promises';
@@ -8,7 +8,10 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { CollabDaemon } from './collab-daemon.mjs';
 import { userControlHandler, hash } from './daemon-control.mjs';
-import { HttpError } from './http.mjs';
+import { RealHost } from './real-codex-host.mjs';
+import { steerNative } from './codex-native.mjs';
+import { AppServerTransport } from './app-server-transport.mjs';
+import { HttpError, Transport } from './http.mjs';
 
 async function fixture(t, checkpoint, overrides = {}) {
   const root = await mkdtemp(join(tmpdir(), 'connie-collab-l1-'));
@@ -17,7 +20,7 @@ async function fixture(t, checkpoint, overrides = {}) {
   await Promise.all([cwd, home, routerCwd, join(userHome, '.codex')].map(dir => mkdir(dir, { recursive: true })));
   const scope = { directories: [cwd], actions: ['edit'] };
   const calls = [], routerStarts = [], workerStarts = [], launches = [], inputs = [], interrupts = [], installed = [];
-  const items = [], claims = new Map(), events = new Map(), requests = new Map();
+  const receipts = [], items = [], claims = new Map(), events = new Map(), requests = new Map();
   const proofs = new Map(), reservations = new Map(), routerProof = new Map();
   const proof = session_id => ({ session_id, cwd, lease: 'lease:' + session_id, attach_proof: 'proof:' + session_id,
     identity_verified: true, authorized: true, visible: true, intervenable: true, exclusive: true, input_busy: false, user_turn: false });
@@ -63,7 +66,9 @@ async function fixture(t, checkpoint, overrides = {}) {
     },
   };
   const now = 1_780_000_000_000;
-  let userValid = true;
+  let userValid = true, epoch = 'test-epoch';
+  let failEvent;
+  let pages;
   const send = async (token, method, path, body, status) => {
     calls.push({ method, path });
     if (path === '/v1/collab/approvals') {
@@ -75,11 +80,12 @@ async function fixture(t, checkpoint, overrides = {}) {
       assert.equal(body.capabilities.http_fallback, true);
       return body.capabilities;
     }
+    if (path.includes('/work?') && pages) return pages(path);
     if (path.includes('/work?after=')) {
       const after = Number(path.split('=').at(-1));
       return { items: items.filter(item => item.cursor > after ||
         ['task', 'wake', 'spawn'].includes(item.kind) && !claims.has(item.work_id)),
-      next_cursor: Math.max(after, items.length), claims: [...claims.values()].filter(claim => claim.state !== 'completed') };
+      server_epoch: epoch, next_cursor: Math.max(after, items.length), claims: [...claims.values()].filter(claim => claim.state !== 'completed') };
     }
     if (path === '/v1/collab/tokens') {
       assert.equal(token, 'control');
@@ -123,7 +129,13 @@ async function fixture(t, checkpoint, overrides = {}) {
       claim.daemon_instance_id ??= body.daemon_instance_id;
       return { spawn_id: claim.spawn_id, launch_id: claim.launch_id, claim_id: claim.claim_id, launch_state: 'claimed', grant_outcome };
     }
+    if (path.endsWith('/receipts')) {
+      receipts.push(body);
+      return { work_id: body.work_id };
+    }
     if (path.endsWith('/events')) {
+      const failure = failEvent?.(body);
+      if (failure) throw failure;
       const id = path.split('/').at(-2);
       const previous = requests.get(body.request_id);
       if (previous) {
@@ -136,7 +148,7 @@ async function fixture(t, checkpoint, overrides = {}) {
       stream.push(body);
       events.set(id, stream);
       const claim = claims.get(id);
-      claim.state = ({ started: 'started', stopped: 'completed', reconcile: 'completed', unknown: 'unknown', bound: 'completed' })[body.kind];
+      claim.state = ({ started: 'started', stopped: 'completed', reconcile: body.evidence.state === 'running' ? 'started' : 'completed', unknown: 'unknown', bound: 'completed' })[body.kind];
       claim.session_id = body.evidence.session_id ?? claim.session_id;
       return { last_seq: body.seq };
     }
@@ -152,7 +164,13 @@ async function fixture(t, checkpoint, overrides = {}) {
     another() { return new CollabDaemon({ ...options, db: join(root, 'another.sqlite') }); },
     expireUser() { userValid = false; },
     async reopen() { await daemon.close(); daemon = new CollabDaemon(options); },
-    cwd, home, root, routerCwd, scope, proof, proofs, bridge, claims, routerProof, reservations, calls, events,
+    setPages(handler) { pages = handler; },
+    failEvent(handler) { failEvent = handler; },
+    restartServer() {
+      epoch = 'new-epoch';
+      for (const claim of claims.values()) if (claim.state === 'started') claim.state = 'unknown';
+    },
+    routerHost, receipts, cwd, home, root, routerCwd, scope, proof, proofs, bridge, claims, routerProof, reservations, calls, events,
     routerStarts, workerStarts, launches, inputs, interrupts, installed, now,
     notice(kind, work_id, extra = {}) {
       const item = { cursor: items.length + 1, kind, work_id, daemon_id: 'daemon', space_id: 'space', ...extra };
@@ -606,4 +624,266 @@ test('L1 silent release backs off per Worker while healthy work and input drain 
   for (const secret of ['private-release-task', f.cwd, 'worker:terminal', 'queued input', 'approval_ticket']) {
     assert.ok(!JSON.stringify(records).includes(secret));
   }
+});
+
+test('Outbox quarantines a conflict and isolates transient backoff across claims in both spaces', async t => {
+  const h = await fixture(t);
+  const { store } = h.daemon;
+  const stage = (claim_id, space_id, seq) => {
+    const id = claim_id + ':' + seq;
+    if (!h.claims.has(claim_id)) h.claims.set(claim_id, { claim_id, space_id, daemon_id: 'daemon', kind: 'wake', state: 'completed' });
+    if (!h.events.has(claim_id)) h.events.set(claim_id, []);
+    store.save('CollabOutbox', id, { id, claim_id, space_id, payload: { seq, kind: 'started', evidence: { session_id: claim_id } } });
+  };
+  stage('poison', 'space-a', 1);
+  stage('retry', 'space-a', 1);
+  stage('retry', 'space-a', 2);
+  stage('same-space', 'space-a', 1);
+  stage('other-space', 'space-b', 1);
+  const sent = [];
+  h.failEvent(body => {
+    sent.push(body.request_id);
+    if (body.request_id === 'poison:1') return new HttpError(409, 'event_conflict');
+    if (body.request_id === 'retry:1') return new HttpError(409, 'not_ready');
+  });
+  await h.daemon.cycle();
+  await h.daemon.cycle();
+  assert.deepEqual(sent, ['poison:1', 'retry:1', 'same-space:1', 'other-space:1']);
+  assert.equal(store.get('CollabOutbox', 'poison:1').state, 'quarantined');
+  assert.equal(store.get('CollabOutbox', 'retry:1').state, 'retry');
+  assert.equal(store.get('CollabOutbox', 'retry:2').state, undefined);
+  assert.equal(store.get('CollabOutbox', 'other-space:1'), undefined);
+});
+
+test('normal polling reconciles a new epoch without repeating a Router or Worker start', async t => {
+  const h = await fixture(t);
+  await h.attach();
+  h.notice('wake', 'router-claim');
+  h.task();
+  await h.daemon.cycle();
+  h.bridge.reconcile = async () => ({ verified: true, task_id: 'task', session_id: 'terminal', turn_id: 'turn:task',
+    claim_id: 'task', state: 'running' });
+  const refresh = [];
+  h.bridge.refreshCredential = async (session, turn) => refresh.push([session, turn]);
+  h.routerHost.refreshCredential = async (session, binding) => refresh.push([session, binding.claim_id]);
+  h.restartServer();
+  await h.daemon.cycle();
+  assert.equal(h.claims.get('task').state, 'started');
+  assert.equal(h.claims.get('router-claim').state, 'started');
+  assert.deepEqual(refresh, [['terminal', 'turn:task'], ['router-session', 'router-claim']]);
+  assert.equal(h.daemon.store.get('CollabOutbox', 'cursor').server_epoch, 'new-epoch');
+  assert.equal(h.routerStarts.length, 1);
+  assert.equal(h.workerStarts.length, 1);
+});
+
+test('steer unsupported or rejected is reported durably and ambiguous delivery is never resent', async t => {
+  const h = await fixture(t);
+  await h.attach();
+  h.task();
+  await h.daemon.cycle();
+  h.notice('steer', 'missing', { task_id: 'task', instruction: 'first' });
+  await h.daemon.cycle();
+  assert.equal(h.receipts[0].delivery_state, 'unsupported');
+  await h.reopen();
+  const calls = [];
+  h.bridge.steer = async (_session, _turn, _text, id) => {
+    calls.push(id);
+    if (id === 'rejected') return false;
+    throw Error('lost receipt');
+  };
+  h.bridge.reconcile = async () => ({ verified: true, task_id: 'task', session_id: 'terminal', turn_id: 'turn:task',
+    claim_id: 'task', state: 'running' });
+  h.notice('steer', 'rejected', { task_id: 'task', instruction: 'second' });
+  h.notice('steer', 'unknown', { task_id: 'task', instruction: 'third' });
+  await h.daemon.cycle();
+  await h.daemon.cycle();
+  assert.deepEqual(calls, ['rejected', 'unknown']);
+  assert.deepEqual(h.receipts.map(receipt => [receipt.work_id, receipt.delivery_state]),
+    [['missing', 'unsupported'], ['rejected', 'failed'], ['unknown', 'unknown']]);
+  h.bridge.reconcileInput = async () => ({ verified: true, state: 'delivered', work_id: 'unknown',
+    session_id: 'terminal', turn_id: 'turn:task', receipt_id: 'recovered-receipt' });
+  await h.daemon.cycle();
+  assert.equal(h.receipts.at(-1).receipt_id, 'recovered-receipt');
+});
+
+test('Daemon delivers each work page before fetching the next and replays a failed scan without duplicates', async t => {
+  const h = await fixture(t);
+  await h.attach();
+  h.notice('wake', 'router-claim');
+  await h.daemon.cycle();
+  const deliveries = [];
+  const deliver = async (session_id, item) => {
+    deliveries.push([session_id, item.work_id, item.text.length]);
+    return { work_id: item.work_id, state: 'delivered', session_id, receipt_id: 'receipt:' + item.work_id };
+  };
+  h.routerHost.deliver = h.bridge.deliver = deliver;
+  const records = Array.from({ length: 13 }, (_, i) => ({ work_id: 'record-' + i, space_id: 'space', daemon_id: 'daemon',
+    kind: i === 12 ? 'reply' : 'message', worker_id: i === 12 ? 'worker:terminal' : undefined,
+    target_role: i === 12 ? 'worker' : 'router', delivery_state: 'queued', cursor: i + 2,
+    text: 'x'.repeat(i === 5 ? 400_000 : 100_000) }));
+  const large = Buffer.from(JSON.stringify(records[5]));
+  const size = 96 * 1024;
+  let interruptScan = true;
+  h.setPages(path => {
+    const cursor = new URL(path, 'https://example.test').searchParams;
+    const page = { server_epoch: 'test-epoch', claims: [], items: [], next_cursor: 1 };
+    if (cursor.get('after') === '14') return { ...page, next_cursor: 14 };
+    const next = cursor.get('cursor');
+    if (next === '2' && interruptScan) {
+      assert.deepEqual(deliveries.map(([, id]) => id), ['record-0', 'record-1']);
+      assert.deepEqual(h.receipts.map(receipt => receipt.work_id), ['record-0', 'record-1']);
+      interruptScan = false;
+      throw new HttpError(503, 'unavailable');
+    }
+    if (next?.startsWith('chunk-')) {
+      const offset = Number(next.slice(6));
+      const end = Math.min(large.length, offset + size);
+      return { server_epoch: page.server_epoch, chunk: large.subarray(offset, end).toString('base64'),
+        length: large.length, digest: hash(large), next_page_cursor: end < large.length ? 'chunk-' + end : null };
+    }
+    const index = next ? Number(next) : 0;
+    page.items = records.slice(index, index + 2).map(item => item === records[5] ? { work_id: item.work_id, detail_cursor: 'chunk-0' } : item);
+    page.has_more = index + 2 < records.length;
+    if (page.has_more) page.next_page_cursor = String(index + 2);
+    else page.next_cursor = 14;
+    assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 256 * 1024);
+    return page;
+  });
+  await assert.rejects(h.daemon.cycle(), { status: 503 });
+  assert.equal(h.daemon.store.get('CollabOutbox', 'cursor').cursor, 1);
+  assert.equal(h.daemon.store.get('CollabInbox', records[0].work_id).delivery_state, 'delivered');
+  assert.equal(deliveries.length, 2);
+  await h.daemon.cycle();
+  await h.daemon.cycle();
+  assert.deepEqual(deliveries, records.map((item, i) => [i === 12 ? 'terminal' : 'router-session', item.work_id, item.text.length]));
+  assert.deepEqual(h.receipts.map(receipt => receipt.work_id), records.map(item => item.work_id));
+});
+
+test('a multi-page work scan skips historical records and checks outbox state by claim', async t => {
+  const h = await fixture(t, undefined, { hostTick: async () => {} });
+  const store = h.daemon.store;
+  const pages = 5;
+  store.transaction(() => {
+    for (let i = 0; i < 100; i++) {
+      const id = 'history-' + i;
+      for (const table of ['CollabQueue', 'CollabRouter', 'CollabLaunch']) {
+        store.save(table, id, { id, state: 'completed', session_id: id });
+      }
+      store.save('CollabOutbox', id, { id, claim_id: id, state: 'quarantined', payload: { kind: 'reconcile' } });
+    }
+    for (let i = 0; i < pages; i++) {
+      const id = 'current-' + i;
+      store.save('CollabQueue', id, { id, state: 'unknown', claim_id: id });
+      store.save('CollabOutbox', id, { id, claim_id: id, next_attempt_at: Number.MAX_SAFE_INTEGER,
+        payload: { kind: 'reconcile' } });
+    }
+  });
+  const rows = store.rows.bind(store);
+  store.rows = table => {
+    assert.ok(!['CollabQueue', 'CollabRouter', 'CollabLaunch', 'CollabOutbox'].includes(table), table);
+    return rows(table);
+  };
+  let seen = 0;
+  h.setPages(() => {
+    const id = 'current-' + seen++;
+    return {
+      items: [], claims: [{ claim_id: id, task_id: id, kind: 'task', state: 'unknown', daemon_id: 'daemon' }],
+      server_epoch: 'test-epoch', next_cursor: seen, has_more: seen < pages, next_page_cursor: String(seen),
+    };
+  });
+  await h.daemon.cycle();
+  assert.equal(seen, pages);
+  assert.equal(store.get('CollabOutbox', 'cursor').cursor, pages);
+  assert.equal(store.get('CollabOutbox', 'current-4').payload.kind, 'reconcile');
+  assert.equal(store.get('CollabQueue', 'current-4').state, 'unknown');
+});
+
+test('managed shutdown requires the local user verifier and does not depend on Server reachability', async t => {
+  const f = await fixture(t);
+  let handle;
+  let stopped = 0;
+  const userBearerHash = hash('local-user');
+  await f.daemon.startUserControl({
+    runDir: f.root, userBearerHash, shutdown: () => { stopped++; },
+    listen: async (_dir, callback) => { handle = callback; return { close: async () => {} }; },
+  });
+  await assert.rejects(handle('not-the-user', { op: 'shutdown' }), error => error.status === 403);
+  await assert.rejects(handle('local-user', { op: 'shutdown', pid: '123' }), error => error.status === 403);
+  assert.equal(stopped, 0);
+  const before = f.calls.length;
+  const reply = await handle('local-user', { op: 'shutdown' });
+  assert.equal(reply.state, 'stopping');
+  assert.equal(f.calls.length, before);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(stopped, 1);
+});
+
+test('Real Host restores a pending native result from SQLite and marks it accepted after reporting', async t => {
+  const f = await fixture(t);
+  await f.attach();
+  f.task();
+  await f.daemon.cycle();
+  const row = f.daemon.store.get('CollabQueue', 'task');
+  const session = { id: row.session_id, thread: 'native-thread', instance: 'native-host', native: { pid: 999 } };
+  const turn = { session, id: row.turn_id, task: { task_id: row.task_id, claim_id: row.claim_id },
+    terminal: 'succeeded', summary: 'Durable Worker result' };
+  session.active = turn;
+  const oldHost = new RealHost({ store: f.daemon.store });
+  oldHost.finish(session, turn);
+  assert.equal(oldHost.read('task:' + row.claim_id).report_state, 'pending');
+
+  await f.reopen();
+  const restartHost = () => new RealHost({ origin: 'https://example.test', workerHome: f.home });
+  const host = restartHost();
+  const reports = [];
+  t.mock.method(Transport.prototype, 'json', async function (method, path, body) {
+    assert.equal(method, 'POST');
+    assert.equal(path, '/v1/collab/spaces/space/tasks/task/reports');
+    assert.equal(this.token, 'worker:task');
+    reports.push(body);
+    if (reports.length === 1) throw new HttpError(503, 'unavailable');
+    return { last_seq: 1 };
+  });
+  host.restorePendingResults(f.daemon.store, row => f.daemon.recoverResultCredential(row));
+  await host.pump();
+  assert.equal(host.read('task:' + row.claim_id).report_state, 'pending');
+
+  await f.reopen();
+  const retry = restartHost();
+  retry.restorePendingResults(f.daemon.store, row => f.daemon.recoverResultCredential(row));
+  await retry.pump();
+  await retry.pump();
+  assert.equal(reports.length, 2);
+  assert.deepEqual(reports[1], reports[0]);
+  assert.equal(reports[1].summary, turn.summary);
+  assert.equal(reports[1].evidence.turn_id, row.turn_id);
+  assert.equal(retry.read('task:' + row.claim_id).report_state, 'accepted');
+});
+
+test('App-server steer rejection persists a failed receipt and reports host_rejected', async t => {
+  const f = await fixture(t);
+  const readable = new PassThrough();
+  const writable = new PassThrough();
+  const rpc = new AppServerTransport({ readable, writable });
+  t.after(() => rpc.close());
+  writable.on('data', data => {
+    const { id, method, params } = JSON.parse(data);
+    assert.equal(method, 'turn/steer');
+    assert.equal(params.expectedTurnId, 'turn:task');
+    readable.write(JSON.stringify({ id, error: { code: -32000, message: 'rejected' } }) + '\n');
+  });
+  const native = { steer: (...args) => steerNative(rpc, ...args) };
+  const host = new RealHost({ store: f.daemon.store });
+  // Use the production transport and native steer mapping through the Daemon receipt path.
+  f.bridge.steer = (...args) => host.steer(...args);
+  await f.attach();
+  f.task();
+  await f.daemon.cycle();
+  const row = f.daemon.store.get('CollabQueue', 'task');
+  host.sessions.set(row.session_id, { role: 'worker', native, thread: 'thread', active: { id: row.turn_id } });
+  f.notice('steer', 'steer-rejected', { task_id: 'task', instruction: 'Adjust', delivery_state: 'queued' });
+  await f.daemon.cycle();
+  assert.equal(host.reconcileInput(row.session_id, 'steer-rejected', row.turn_id)?.state, 'failed');
+  assert.deepEqual(f.receipts.map(({ work_id, delivery_state, delivery_reason }) =>
+    [work_id, delivery_state, delivery_reason]), [['steer-rejected', 'failed', 'host_rejected']]);
 });

@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS collab_task(id TEXT PRIMARY KEY NOT NULL, data TEXT N
 CREATE TABLE IF NOT EXISTS collab_claim(id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS collab_claim_work ON collab_claim(json_extract(data,'$.work_id'));
 CREATE TABLE IF NOT EXISTS collab_spawn(id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS collab_spawn_ready ON collab_spawn(json_extract(data,'$.expires_at'))
+ WHERE json_extract(data,'$.state')='approved' AND json_extract(data,'$.launch_state')='not_started';
 CREATE TABLE IF NOT EXISTS collab_token(id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS collab_request(
  subject TEXT NOT NULL, operation TEXT NOT NULL, request_id TEXT NOT NULL,
@@ -40,6 +42,13 @@ UPDATE collab_claim SET data=CASE WHEN json_extract(data,'$.kind')='wake' THEN
  AND json_extract(s.data,'$.launch_state')='claimed'));
 UPDATE collab_task SET data=json_set(data,'$.state','unknown')
  WHERE json_extract(data,'$.state') IN ('accepted','running') AND json_extract(data,'$.claim_id') != '';
+UPDATE collab_task SET data=json_set(data,'$.result_received',json('true'))
+ WHERE NOT COALESCE(json_extract(data,'$.result_received'),0) AND EXISTS(
+ SELECT 1 FROM collab_event WHERE stream='task:'||collab_task.id AND kind='result');
+UPDATE collab_task SET data=json_set(data,'$.execution_stopped',json('true'))
+ WHERE NOT COALESCE(json_extract(data,'$.execution_stopped'),0) AND EXISTS(
+ SELECT 1 FROM collab_event WHERE stream='claim:'||json_extract(collab_task.data,'$.claim_id') AND
+ (kind='stopped' OR (kind='reconcile' AND json_extract(data,'$.evidence.state') IN ('succeeded','failed','cancelled'))));
 UPDATE collab_spawn SET data=json_set(data,'$.launch_state','unknown')
  WHERE json_extract(data,'$.launch_state')='claimed';
 UPDATE collab_space SET data=json_set(data,'$.state','unknown')
@@ -127,12 +136,12 @@ func (c *collabCall) event(stream, kind, space string, seq int64, data Object) (
 		var prior string
 		err := c.tx.QueryRow("SELECT data FROM collab_event WHERE stream=? AND seq=? AND kind=?", stream, seq, kind).Scan(&prior)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && prior != string(jsonBytes(data)) {
-			return nil, conflict
+			return nil, eventConflict
 		}
 		return reply, err
 	}
 	if seq != last+1 {
-		return nil, conflict
+		return nil, sequenceGap
 	}
 	_, err := c.tx.Exec("INSERT INTO collab_event(space_id,stream,seq,kind,data) VALUES(?,?,?,?,?)", space, stream, seq, kind, jsonBytes(data))
 	reply["last_seq"] = seq

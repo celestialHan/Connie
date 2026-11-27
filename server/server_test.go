@@ -67,6 +67,10 @@ func (r *testServer) reopen() {
 
 func (r *testServer) request(method, path, token, media string, body []byte) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, bytes.NewReader(body))
+	if method == http.MethodPost && strings.HasPrefix(path, "/v1/collab/workbench/") {
+		req.Host = "127.0.0.1"
+		req.Header.Set("Origin", "http://"+req.Host)
+	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}

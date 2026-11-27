@@ -42,7 +42,7 @@ test('invalid params recover only within a known project', () => {
 test('a late response from the previous project cannot replace the selected view', async () => {
   const gate = requestGate();
   let finishA;
-  const api = createAPI('synthetic-browser-key', url => {
+  const api = createAPI(url => {
     if (url === '/v1/collab/workbench/spaces/space-a') return new Promise(resolve => { finishA = resolve; });
     if (url === '/v1/collab/workbench/spaces/space-b') return response({ space: { space_id: 'space-b' }, tasks: [] });
     return response({ items: [] });
@@ -78,10 +78,11 @@ test('workbench loads genuine view data and submits only the user API shapes', a
     '/v1/collab/workbench/spaces/space-a/messages': { message_id: 'message-a', text: 'hello' },
     '/v1/collab/workbench/spaces/space-a/inbox/item-a/replies': { reply_id: 'reply-a', item_id: 'item-a' },
   };
-  const api = createAPI('synthetic-browser-key', async (url, options) => {
+  const api = createAPI(async (url, options) => {
     calls.push([url, options]);
     assert.equal(options.credentials, 'omit');
-    assert.equal(options.headers.Authorization, 'Bearer synthetic-browser-key');
+    assert.equal(options.headers?.Authorization, undefined);
+    assert.equal(options.headers?.['Content-Type'], options.method === 'POST' ? 'application/json' : undefined);
     assert.ok(data[url], url);
     return response(data[url], options.method === 'POST' ? 202 : 200);
   });
@@ -106,14 +107,13 @@ test('workbench loads genuine view data and submits only the user API shapes', a
 
 test('empty, unauthorized, unconnected, unavailable detail and network failure remain distinct', async () => {
   const statuses = [200, 403, 404, 404, 503];
-  const api = createAPI('synthetic-browser-key', async () => response({ items: [] }, statuses.shift()));
+  const api = createAPI(async () => response({ items: [] }, statuses.shift()));
   assert.equal(listState(await api.spaces()), 'empty');
   assert.deepEqual(await api.spaces(), { state: 'forbidden' });
   assert.deepEqual(await api.spaces(), { state: 'unconnected' });
   assert.deepEqual(await api.task('space-a', 'missing'), { state: 'missing' });
   assert.deepEqual(await api.spaces(), { state: 'failed' });
-  assert.deepEqual(await createAPI('').spaces(), { state: 'auth' });
-  assert.deepEqual(await createAPI('synthetic-browser-key', async () => { throw new Error('offline'); }).spaces(), { state: 'failed' });
+  assert.deepEqual(await createAPI(async () => { throw new Error('offline'); }).spaces(), { state: 'failed' });
 });
 
 test('approval decisions are explicit, preserve the binding and separate approval from launch', async () => {
@@ -121,7 +121,7 @@ test('approval decisions are explicit, preserve the binding and separate approva
   const calls = [];
   let status = 200;
   let answer = { ...spawn, state: 'approved', launch_state: 'not_started' };
-  const api = createAPI('synthetic-browser-key', async (url, options) => {
+  const api = createAPI(async (url, options) => {
     calls.push({ url, method: options.method, body: options.body && JSON.parse(options.body) });
     return response(answer, status);
   });
@@ -148,10 +148,32 @@ test('approval decisions are explicit, preserve the binding and separate approva
   }
 });
 
+test('an expired approval ticket takes precedence over the launch result', async () => {
+  const spawn = { spawn_id: 'spawn-a', space_id: 'space-a', state: 'approved',
+    ticket_state: 'expired', binding_hash: 'binding-a' };
+  let writes = 0;
+  const api = createAPI(async (_url, options) => {
+    if (options.method === 'POST') writes++;
+    return response({ ...spawn, launch_state: 'unknown' });
+  });
+  const machine = approvalMachine(api);
+  const result = await machine.verify(spawn);
+  assert.equal(approvalPhase(result.spawn), '已过期');
+  for (const launch_state of ['not_started', 'unknown', 'started', 'claimed']) {
+    for (const state of ['approved', 'pending']) {
+      const expired = { ...spawn, state, launch_state };
+      assert.equal(approvalPhase(expired), '已过期');
+      assert.equal(await machine.submit(expired, 'approve'), undefined);
+      assert.equal(await machine.submit(expired, 'reject'), undefined);
+    }
+  }
+  assert.equal(writes, 0);
+});
+
 test('approval timeout preserves unknown and retries only the same request ID and decision', async () => {
   const spawn = { spawn_id: 'spawn-a', space_id: 'space-a', binding_hash: 'binding-a', state: 'pending' };
   const posted = [];
-  const api = createAPI('synthetic-browser-key', async (_url, options) => {
+  const api = createAPI(async (_url, options) => {
     if (options.method === 'GET') return response(spawn);
     posted.push(JSON.parse(options.body));
     if (posted.length === 1) throw new DOMException('private detail', 'TimeoutError');
@@ -170,12 +192,12 @@ test('approval timeout preserves unknown and retries only the same request ID an
 test('credentials and approval tickets stay out of state, URLs and error messages', async () => {
   const token = 'synthetic-browser-key';
   let url;
-  const api = createAPI(token, async (input, options) => {
+  const api = createAPI(async (input, options) => {
     url = input;
     assert.equal(options.credentials, 'omit');
     if (input.endsWith('/missing')) throw new Error('private-ticket ' + token);
     return response({ spawn_id: 'spawn-a', space_id: 'space-a', state: 'approved',
-      ticket_state: 'consumed', reason: 'contains ' + token,
+      ticket_state: 'consumed', reason: '[redacted]',
       approval_ticket: 'private-ticket', worker_token: 'private-worker-token' });
   });
   const machine = approvalMachine(api, () => 'request-a');
@@ -187,14 +209,14 @@ test('credentials and approval tickets stay out of state, URLs and error message
   assert.deepEqual(failed, { state: 'failed' });
 });
 
-test('a short Bearer preserves structured fields and the approval binding', async () => {
+test('workbench preserves structured fields and the approval binding', async () => {
   const spawn = {
     spawn_id: 'spawn-a', space_id: 'space-a', binding_hash: 'a1'.repeat(32),
     state: 'pending', launch_state: 'not_started', reason: 'a can review data',
   };
   const posted = [];
-  const api = createAPI('a', async (url, options) => {
-    assert.equal(options.headers.Authorization, 'Bearer a');
+  const api = createAPI(async (url, options) => {
+    assert.equal(options.headers?.Authorization, undefined);
     if (options.method === 'POST') {
       posted.push([url, JSON.parse(options.body)]);
       return response({ ...spawn, state: 'approved' });
@@ -202,7 +224,7 @@ test('a short Bearer preserves structured fields and the approval binding', asyn
     return response({ items: [spawn] });
   });
   const pending = (await api.approvals()).value[0];
-  assert.deepEqual(pending, { ...spawn, reason: '[已隐藏] can review data' });
+  assert.deepEqual(pending, spawn);
   const approval = await approvalMachine(api, () => 'request-a').submit(pending, 'approve');
   assert.deepEqual(posted, [['/v1/collab/workbench/approvals/spawn-a', {
     request_id: 'request-a', decision: 'approve', binding_hash: spawn.binding_hash,

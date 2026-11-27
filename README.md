@@ -113,8 +113,8 @@ writeFileSync(join(CONNIE_RUN, 'server.json'), JSON.stringify({
   mock: true, fixture_bearer: 'demo-workbench-fixture',
   executors: [], mock_sources: [], artifact_media_types: ['text/plain'],
   collab_credentials: [
-    { bearer_hash: hash(CONNIE_USER_TOKEN), role: 'user', subject: 'demo-owner' },
-    { bearer_hash: hash(control), role: 'daemon', subject: 'demo-controller', daemon_id: 'daemon', owner_id: 'demo-owner', scope },
+    { bearer_hash: hash(CONNIE_USER_TOKEN), role: 'user', subject: 'local-user' },
+    { bearer_hash: hash(control), role: 'daemon', subject: 'demo-controller', daemon_id: 'daemon', owner_id: 'local-user', scope },
   ],
 }));
 writeFileSync(join(CONNIE_HOME, 'host.json'), JSON.stringify({
@@ -160,7 +160,7 @@ else {
 JS
 ~~~
 
-**浏览器 · 认证。** 打开 http://127.0.0.1:8787/workbench/，在「认证」输入 demo-workbench-user。凭证只留在当前页面内存，重新载入页面后需再次输入。请勿把 Router 或 Worker token 粘进工作台。/observe/ 仍是独立入口。
+**浏览器 · 工作台。** 打开 http://127.0.0.1:8787/workbench/，页面直接读取本机 `local-user` 的项目和待审批项。观察页 `/observe/` 使用独立认证。
 
 **终端 C · 发起协同并提出启动申请。** 同样先加载终端 A 打印的环境文件。以下包装为实际的 collab start --goal 提供 L1 合成绑定证明，随后由 mock Router 创建真实 Server 审批记录。角色凭证留在当前包装进程和 mock 宿主的私有运行目录。
 
@@ -350,3 +350,58 @@ At the start of a task, read the [task entry point](AGENTS.md), then the [produc
 ## Router 本地协作
 
 `/v1/collab`、Daemon 与角色 CLI 已实现。旧 `/v1/poll` 模拟链路仍可使用。默认 `npm test` 纳入协作 mock 与适配器测试，并保留依赖 `pino` 的旧测试。编码方宿主已用 `CONNIE_TEST_LOOPBACK=1 npm run test:l1:http` 完成双进程 HTTP L1 复跑，执行宿主使用 mock。真实 Codex CLI L2 与浏览器真机未验证。观察页保持现有范围。工作台试用入口见上文，协作实施与证据见 [Router MVP 执行计划](docs/exec-plans/router-local-mvp.md)。
+
+## 本机冷启动候选 / Managed local startup candidate
+
+有兼容 Node 和完整离线 npm 缓存的构建机可构建统一包。安装者准备 Node 22.5 或更高版本和归档的 SHA256。推荐 Node 24。
+
+A build host with compatible Node and a populated offline npm cache can assemble the release. The user needs Node 22.5 or later and the archive's SHA256. Node 24 is recommended.
+
+```sh
+scripts/build-release.sh linux/amd64 0.1.0-rc.1 ./tmp/releases
+scripts/install.sh ARCHIVE EXPECTED_SHA256
+```
+
+归档根目录的启动器是 `./connie`。安装器输出该启动器的安装路径。把其所在目录加入 `PATH` 后，可用以下管理命令。回环工作台打开后直接读取项目和审批。CLI 用户凭证保存在私有的 `CONNIE_HOME/user.json`。当前 box 未完成完整包的回环实跑。
+
+The archive launcher is `./connie` at the package root. Add the installed launcher's directory to `PATH` to use the commands below. The loopback workbench opens directly. The CLI loads its user credential from private `CONNIE_HOME/user.json`.
+
+```sh
+connie up --no-open
+connie status --json
+connie logs --component all --tail 100
+connie doctor --json
+connie stop
+```
+
+[命令与状态目录 / Commands and state directories](docs/design-docs/cold-start.md) · [验收记录 / Acceptance record](docs/exec-plans/connie-cold-start-20261126.md)
+
+阶段 2A 的协作协议支持独立的摘要和停止证据、Server 单端重启对账、宿主消息回执及工作分页。跨进程验证使用 HTTP L1 的宿主替身。阶段 2B 接入真实 Codex 宿主，实际模型闭环待宿主 L2。见[协议](docs/design-docs/protocol.md#router-协作协议)和[宿主回调](docs/design-docs/router-local-collab.md#阶段-2b-宿主接入点)。
+
+Phase 2A adds independent result and stop evidence, Server-only restart reconciliation, host delivery receipts, and paginated work. HTTP L1 uses test hosts. Phase 2B adds the real local Codex host. L2 model and desktop acceptance are pending.
+
+
+### 真实宿主与演示模式 / Real and demo hosts
+
+`connie up` 默认使用 `real`。Router 默认用 app-server，也可显式选 `--router-backend exec`。Codex 缺失、能力不匹配、隔离配置未登录或终端不可用时，工作台仍可启动并报告降级。最低候选版本为 `0.165.0`，运行能力仍须通过探测。用 `connie doctor --json` 查看两个隔离配置的探测结果，任一配置登录失败时会报告降级。PATH 上的 Codex 可通过绝对路径 `CONNIE_CODEX_BIN` 覆盖。用单独的 `CONNIE_HOME` 和 `connie up --mock` 启动模拟实例，CLI 与工作台均标记 Mock。
+
+`connie up` defaults to the real host. The Router uses app-server by default and accepts the explicit `--router-backend exec` option. The workbench remains available in degraded mode if the CLI, isolated sign-ins, capabilities, or a supported terminal are unavailable. The minimum candidate version is `0.165.0`, subject to capability checks. `connie doctor --json` reports both profiles and degrades when either isolated sign-in fails. Set `CONNIE_CODEX_BIN` to an absolute executable path to override PATH. Run `connie up --mock` with a separate `CONNIE_HOME` for a labeled demo instance.
+
+在首次启动创建私有目录后，分别登录两个隔离的配置。完整启用需要重启 Connie。
+
+After the first startup creates the private directories, sign in to each isolated profile and restart Connie.
+
+```sh
+export CONNIE_HOME="${CONNIE_HOME:-$HOME/.connie}"
+HOME="$CONNIE_HOME/router-home" CODEX_HOME="$CONNIE_HOME/router-home" codex login
+HOME="$CONNIE_HOME/worker-home" CODEX_HOME="$CONNIE_HOME/worker-home" codex login
+connie stop
+connie up --no-open
+connie session open --tool codex --cwd "$CONNIE_HOME/data/workspace"
+```
+
+在打开的 Worker 终端输入 `start 目标` 创建协作项目。终端以人工模式打开，`delegate` 接收派单，`takeover` 请求中断并在取得停止证据后交回输入权，`say 文本` 发起人工回合。Router 发起的新 Worker 必须先在工作台核对绑定并批准。无可接管终端时，Router 和工作台仍可运行，显性 Worker 降级为不可用。
+
+Enter `start GOAL` in the initial Worker terminal to create the collaboration. Use `delegate` to accept dispatch, `takeover` to interrupt and recover manual input after stop evidence, and `say TEXT` to start a manual turn. Approve Router-requested Workers in the workbench after reviewing the binding. Without a controllable terminal, the Router and workbench remain available and visible Workers are disabled.
+
+宿主验证命令及真实 L2 的人工步骤见[质量规范](docs/testing/README.md#阶段-2b-宿主验收)。 Host commands and the interactive L2 procedure are in the [test guide](docs/testing/README.md#阶段-2b-宿主验收).

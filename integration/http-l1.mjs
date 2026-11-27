@@ -75,11 +75,11 @@ async function harness() {
     async function http(path, token, method = 'GET', body) {
       const response = await fetch(origin + path, {
         method, signal: AbortSignal.any([interrupted.signal, AbortSignal.timeout(8000)]),
-        headers: { ...(token && { Authorization: 'Bearer ' + token }), ...(body && { 'Content-Type': 'application/json' }) },
+        headers: { ...(token && { Authorization: 'Bearer ' + token }), ...(body && { 'Content-Type': 'application/json', Origin: origin }) },
         body: body && JSON.stringify(body),
       });
       const text = await response.text();
-      return { status: response.status, body: text ? JSON.parse(text) : null };
+      return { status: response.status, bytes: Buffer.byteLength(text), body: text ? JSON.parse(text) : null };
     }
     async function expectHTTP(status, path, token, method, body) {
       const reply = await http(path, token, method, body);
@@ -204,7 +204,7 @@ async function harness() {
     assert.equal((await decide(approved, 'approve')).state, 'approved');
     await tick();
     await tick();
-    const getSpawn = item => expectHTTP(200, spacePath + '/spawns/' + item.spawn_id, workerToken);
+    const getSpawn = (item, token = workerToken) => expectHTTP(200, spacePath + '/spawns/' + item.spawn_id, token);
     assert.equal((await getSpawn(approved)).launch_state, 'started');
     assert.ok((await getSpawn(approved)).worker_id);
     assert.equal((await getSpawn(rejected)).launch_state, 'not_started');
@@ -214,6 +214,19 @@ async function harness() {
     assert.equal((await expectHTTP(200, spacePath, router)).tasks.find(task => task.task_id === task_id).state, 'running');
     assert.deepEqual(await actionLog(), ['router', 'spawn', 'task']);
 
+    const taskEnv = async () => JSON.parse(await readFile(join(runDir, 'task-env.json'), 'utf8'));
+    const taskPath = spacePath + '/tasks/' + task_id;
+    const report = async (path, bearer, turn, req) => expectHTTP(200, path + '/reports', bearer, 'POST', {
+      request_id: req, seq: 1, kind: 'result', summary: 'verified summary', evidence: { ...turn, state: 'succeeded' },
+    });
+    const taskProof = (await daemonRPC({ op: 'inspect', task_id })).turn;
+    const steer = await expectHTTP(202, taskPath + '/steer', router, 'POST', { request_id: 'steer-unsupported', instruction: 'steer' });
+    await tick();
+    const readLog = space => expectHTTP(200, rootPath + '/workbench/spaces/' + space + '/log', user);
+    const receipt = (log, id) => log.items.findLast(event => event.kind === 'delivery_receipt' && event.data.work_id === id)?.data;
+    assert.equal(receipt(await readLog(space_id), steer.work_id).delivery_state, 'unsupported');
+    await report(taskPath, (await taskEnv()).CONNIE_WORKER_TOKEN, taskProof, 'summary-before-stop');
+    assert.equal((await expectHTTP(200, spacePath, workerToken)).tasks.find(task => task.task_id === task_id).state, 'running');
     await daemonRPC({ op: 'complete', task_id });
     assert.equal((await expectHTTP(200, spacePath, workerToken)).tasks.find(task => task.task_id === task_id).state, 'succeeded');
     phase('Router stop and claim rollover');
@@ -242,23 +255,140 @@ async function harness() {
     const beforeRestart = await actionLog();
     assert.deepEqual(beforeRestart, ['router', 'spawn', 'task', 'router', 'task']);
 
-    phase('Server and Daemon restart');
+    phase('Server-only restart, automatic polling and credential rotation');
+    const workPath = route('daemons', 'daemon', 'work');
+    const oldEpoch = (await expectHTTP(200, workPath, control)).server_epoch;
+    const oldTaskToken = (await taskEnv()).CONNIE_WORKER_TOKEN;
+    const running = await daemonRPC({ op: 'inspect', task_id: inFlightId });
+    await daemonRPC({ op: 'poll', holdProof: true });
+    await stopProcess(server);
+    await launchServer();
+    const epoch = (await expectHTTP(200, workPath, control)).server_epoch;
+    assert.notEqual(epoch, oldEpoch);
+    const inFlightPath = spacePath + '/tasks/' + inFlightId;
+    await expectHTTP(403, spacePath, workerToken);
+    const unknown = await expectHTTP(200, spacePath, user);
+    assert.equal(unknown.space.state, 'unknown');
+    assert.equal(unknown.tasks.find(task => task.task_id === inFlightId).state, 'unknown');
+    const oldWorker = await http(inFlightPath + '/reports', oldTaskToken, 'POST', {
+      request_id: 'old-task-denied', seq: 1, kind: 'result', evidence: { ...running.turn, state: 'succeeded' },
+    });
+    assert.equal(oldWorker.status, 403);
+    await expectHTTP(403, spacePath + '/workers', newRouterEnv.CONNIE_ROUTER_TOKEN);
+    await daemonRPC({ op: 'release-proof' });
+    const waitFor = async check => {
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline) {
+        if (await check()) return;
+        await delay(100);
+      }
+      assert.fail('background poll failed to converge');
+    };
+    await waitFor(async () => {
+      const view = await expectHTTP(200, spacePath, user);
+      return view.space.state === 'running' && view.tasks.find(task => task.task_id === inFlightId).state === 'running' &&
+        (await injectedRouter()).CONNIE_ROUTER_TOKEN !== newRouterEnv.CONNIE_ROUTER_TOKEN &&
+        (await taskEnv()).CONNIE_WORKER_TOKEN !== oldTaskToken;
+    });
+    const recovered = await daemonRPC({ op: 'inspect', task_id: inFlightId });
+    assert.equal(recovered.pid, running.pid);
+    assert.deepEqual(recovered.turn, running.turn);
+    assert.deepEqual(await actionLog(), beforeRestart);
+    assert.equal((await getSpawn(pending, user)).state, 'pending');
+    assert.equal((await getSpawn(rejected, user)).state, 'rejected');
+    const recoveredTaskToken = (await taskEnv()).CONNIE_WORKER_TOKEN;
+    const revivedRouterToken = (await injectedRouter()).CONNIE_ROUTER_TOKEN;
+    await expectHTTP(200, spacePath + '/workers', revivedRouterToken);
+
+    phase('Permanent Outbox conflict and stopped-before-summary across two spaces');
+    const secondSession = 'mock-second-terminal', secondRequest = 'second-space';
+    const secondCreate = await issue({ role: 'worker', session_id: secondSession, cwd, scope, create_request: secondRequest });
+    const second = await expectHTTP(201, rootPath + '/spaces', secondCreate.token, 'POST',
+      { request_id: secondRequest, goal: 'second space', scope });
+    const secondWorker = await daemonRPC({ op: 'attach', worker: { session_id: secondSession, space_id: second.space_id } });
+    const secondToken = await issue({ role: 'worker', space_id: second.space_id, session_id: secondSession, cwd,
+      attach_proof_hash: hash('local-test-proof') });
+    const secondPath = route('spaces', second.space_id);
+    await expectHTTP(202, secondPath + '/wake', secondToken.token, 'POST', { request_id: 'second-wake' });
+    await waitFor(async () => (await injectedRouter()).CONNIE_SPACE_ID === second.space_id);
+    const secondRouter = (await injectedRouter()).CONNIE_ROUTER_TOKEN;
+    const secondTask = await expectHTTP(202, secondPath + '/tasks', secondRouter, 'POST',
+      { request_id: 'second-task', worker_id: secondWorker.worker_id, scope, instruction: 'second task' });
+    const secondId = secondTask.task_id;
+    const secondTaskPath = secondPath + '/tasks/' + secondId;
+    await waitFor(async () => (await expectHTTP(200, secondTaskPath, user)).task.state === 'running');
+    const secondProof = (await daemonRPC({ op: 'inspect', task_id: secondId })).turn;
+    const secondReportToken = (await taskEnv()).CONNIE_WORKER_TOKEN;
+    await daemonRPC({ op: 'poison', claim_id: taskProof.claim_id });
+    await daemonRPC({ op: 'complete', task_id: secondId });
+    assert.equal((await daemonRPC({ op: 'inspect' })).quarantine, 'quarantined');
+    assert.equal((await expectHTTP(200, secondTaskPath, user)).task.state, 'succeeded');
+    await report(secondTaskPath, secondReportToken, secondProof, 'summary-after-stop');
+    assert.equal((await expectHTTP(200, secondTaskPath, user)).result.summary, 'verified summary');
+    await daemonRPC({ op: 'complete', task_id: inFlightId });
+    await report(inFlightPath, recoveredTaskToken, recovered.turn, 'recovered-task-summary');
+
+    phase('Workbench deliveries, reply correlation and work backlog above 1 MiB');
+    const workbench = rootPath + '/workbench/spaces/' + second.space_id;
+    const question = await expectHTTP(202, secondPath + '/questions', secondToken.token, 'POST',
+      { request_id: 'second-question', text: 'question in the second space' });
+    const reply = await expectHTTP(202, workbench + '/inbox/' + question.work_id + '/replies', user, 'POST',
+      { request_id: 'workbench-reply', text: 'reply to the Worker' });
+    const ids = new Set();
+    for (let i = 0; i < 12; i++) {
+      const msg = await expectHTTP(202, workbench + '/messages', user, 'POST',
+        { request_id: 'paged-message-' + i, text: 'x'.repeat(i === 1 ? 400_000 : 100_000) });
+      ids.add(msg.delivery_id);
+    }
+    let page = await http(workPath + '?after=0', control), pageCount = 0;
+    const observed = new Set();
+    do {
+      assert.equal(page.status, 200);
+      assert.ok(page.bytes <= 256 * 1024);
+      assert.ok(++pageCount < 40);
+      for (const item of page.body.items) if (ids.has(item.work_id)) {
+        assert.ok(!observed.has(item.work_id));
+        observed.add(item.work_id);
+      }
+      if (!page.body.next_page_cursor) break;
+      page = await http(workPath + '?cursor=' + encodeURIComponent(page.body.next_page_cursor), control);
+    } while (true);
+    assert.deepEqual(observed, ids);
+    await waitFor(async () => {
+      const { deliveries } = await daemonRPC({ op: 'inspect' });
+      return deliveries.filter(item => ids.has(item.work_id)).length === ids.size &&
+        deliveries.some(item => item.work_id === reply.delivery_id && item.session_id === secondSession);
+    });
+    await waitFor(async () => {
+      const log = await readLog(second.space_id);
+      return [...ids, reply.delivery_id].every(id => receipt(log, id)?.delivery_state === 'delivered');
+    });
+    const log = await readLog(second.space_id);
+    for (const id of ids) assert.equal(receipt(log, id)?.delivery_state, 'delivered');
+    assert.equal(receipt(log, reply.delivery_id)?.reply_id, reply.reply_id);
+    const answer = await cli(['reply', '--message', [...ids][0], '--text', 'Router answer'], {
+      CONNIE_ROUTER_TOKEN: secondRouter, CONNIE_SPACE_ID: second.space_id,
+    });
+    assert.equal(answer.item_id, [...ids][0]);
+    assert.ok((await readLog(second.space_id)).items.some(event => event.kind === 'reply' && event.data.reply_id === answer.reply_id));
+
+    phase('Server and Daemon restart with no surviving host evidence');
+    const orphan = await expectHTTP(202, secondPath + '/tasks', secondRouter, 'POST',
+      { request_id: 'leave-orphan', worker_id: secondWorker.worker_id, scope, instruction: 'stop both processes' });
+    const orphanPath = secondPath + '/tasks/' + orphan.task_id;
+    await waitFor(async () => (await expectHTTP(200, orphanPath, user)).task.state === 'running');
+    const actions = await actionLog();
     await cli(['daemon', 'stop']);
     await stopProcess(server);
     await launchServer();
     await cli(['daemon', 'start']);
     await tick();
-    assert.deepEqual(await actionLog(), beforeRestart);
-    assert.equal((await getSpawn(pending)).state, 'pending');
-    assert.equal((await getSpawn(pending)).launch_state, 'not_started');
-    assert.equal((await getSpawn(rejected)).state, 'rejected');
-    const view = await expectHTTP(200, spacePath, workerToken);
-    assert.equal(view.space.state, 'unknown');
-    assert.equal(view.tasks.find(task => task.task_id === inFlightId).state, 'unknown');
+    assert.equal((await expectHTTP(200, orphanPath, user)).task.state, 'unknown');
+    assert.deepEqual(await actionLog(), actions);
     await cli(['daemon', 'stop']);
   };
   try {
-    await bounded(workflow(), 'overall harness deadline (90 seconds)', 90_000);
+    await bounded(workflow(), 'overall harness deadline (150 seconds)', 150_000);
   } catch (error) {
     interrupted.abort();
     throw new Error(stage + ': ' + (error.stderr || error.message));
@@ -274,7 +404,7 @@ async function harness() {
       await rm(root, { recursive: true, force: true });
     }
   }
-  console.log('HTTP L1 passed: real Go and Node processes, mock hosts, role boundaries, legacy auth, spawn and restart.');
+  console.log('HTTP L1 passed: real Go and Node processes, mock hosts, completion races, Outbox isolation, Server-only recovery, delivery and pagination.');
 }
 
 if (import.meta.main) {

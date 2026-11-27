@@ -46,7 +46,7 @@
 
 - 现行 CLI 只接受 `--adapter fake` 和持久化数据库路径。`--once` 完成一轮即退出，省略时持续轮询。`CONNIE_FAKE_OUTCOME` 选择 `succeeded`、`failed`、`unknown` 或 `hold`。fake 只生成合成执行事实。见 [CLI](../../local/cli.mjs)和 [fake](../../local/fake.mjs)。
 - [受控宿主](../../local/controlled-host.mjs)使用私有管道启动指定二进制的 app-server stdio 子进程。它核查连接版本、线程返回的隔离策略和工作目录。执行操作需要当前可信连接以及精确的任务、注册和适用的线程及轮次证据。接入真实执行时须校验执行能力和有效隔离，并在领取到释放期间维持排他。已有线程需核对旧执行者已退出或首次持有已获证实。见[候选准入](../../local/app-server-adapter.mjs#L42-L58)。只读策略无法证明工具彻底禁用。原生制品保持 `not_connected`。
-- [Codex 适配器](../../local/app-server-adapter.mjs#L10-L13)的 `0.171.0` 是候选映射。连接建立、标签和合成测试不能验证真实运行时。适配器证据见[接口用例](../testing/interface-cases/cases.md)，其测试不在默认 Node 套件。CLI 没有真实适配器选项。[受控原生冒烟](../../local/core-smoke.mjs)单独授权，设计为启动一次真实 Codex 模型轮次，现有记录未在获准宿主执行。
+- [Codex 能力探测](../../local/codex-capabilities.mjs)独立解析 CLI SemVer、命令能力与隔离配置登录态。[受控原生冒烟](../../local/core-smoke.mjs)将实际 CLI 版本与审批绑定。协作宿主复用 [app-server 传输](../../local/app-server-transport.mjs)，启动前核对 schema、初始化身份、有效配置和线程策略。exec 兼容模式由用户显式选择，按已保存原生会话 ID 续接。真实模型、恢复与可见终端仍待 L2。
 - 两机 WSS 和 HTTPS 属于 Connie 技术设计 v0.12。当前跨端通信为 HTTP 轮询、回报和制品传输。生产飞书尚未接通。两机部署和实际 app-server 协议尚待验证。
 
 接口、状态语义或证据边界变化时，维护者同步本页、模式、[恢复](recovery.md)和[接口用例](../testing/interface-cases/cases.md)。
@@ -55,4 +55,14 @@
 
 `/v1/collab` 提供空间、Worker、任务、认领、审批、回执和制品接口。Daemon 通过 HTTP 拉取，声明 `ws_wakeup=false` 和 `http_fallback=true`。用户、Worker 和 Router 各用对应的短时凭据或用户登记。协作越权返回 403，原 `/v1/poll` 的鉴权和传输保留。接口见 [协作契约](../../contracts/collab-v1.schema.json)，验收状态见 [执行计划](../exec-plans/router-local-mvp.md)。
 
-浏览器的 `/v1/collab/workbench` 命名空间仅允许 `user` 角色。资源读取和写入按 owner 校验，列表按 owner 过滤。用户自由文本在响应投影时脱敏。语义和验证范围见[工作台前端设计](web-ui.md#用户态接口映射)。
+浏览器的 `/v1/collab/workbench` 命名空间仅允许 `user` 角色。绑定回环地址的监听器对回环 Host、缺少 Authorization 头且匹配工作台路由的请求使用 `local-user`。显式 Authorization 和其他协作路由沿用 Bearer 鉴权。观察 cookie 一律拒绝。工作台 POST 要求 JSON 和与回环访问地址同源的 Origin，拒绝缺失 Origin 以及 `Sec-Fetch-Site: cross-site`。资源读取和写入按 owner 校验，列表按 owner 过滤。用户自由文本在响应投影时脱敏。语义和验证范围见[工作台前端设计](web-ui.md#用户态接口映射)。
+
+协作任务分开记录 Worker 的结果摘要与 Daemon 的执行停止证据。摘要可以在执行仍在进行时保存，也可以在停止或空间结案后按任务补报。执行终态以匹配 claim、session 和 turn 的停止证据为准。结果与停止证据的终态有差异时，两份事实均保留并标记冲突。
+
+`GET /v1/collab/daemons/{daemon}/work?after=N&limit=50` 从已完成扫描的水位开始。后续页用 `cursor=<next_page_cursor>`，省略 `after`。服务端固定本轮工作事件上界，按键继续扫描，仍可重新检查待认领项。待审申请在批准时生成新工作通知，已消费和过期的 spawn 在分页前排除。尾部按 claim 键返回在途认领。默认每段扫描 50 条，上限 100 条，JSON 响应最多 256 KiB。超大项通过 `detail_cursor` 分块读取，客户端校验完整长度及摘要。只有完整扫描后才推进 `checkpoint_after`，数值 `next_cursor` 保留为同一水位。分页游标绑定控制凭据和 `server_epoch`。Daemon 逐页写入 Inbox、处理工作并提交回执。
+
+消息、回复和 steer 使用稳定 `work_id`。Daemon 向 `POST /v1/collab/daemons/{daemon}/receipts` 回传投递事实。成功回执绑定目标 session，steer 还绑定 turn。工作台按消息和回复的关联 ID 显示队列、投递与失败状态。Router 可用 `connie reply --message ID --text TEXT` 回复原用户消息。
+
+受管 Daemon 声明 `host_mode`。Server 在认领与任务执行事实中保存该值，旧记录的公开投影为 `unknown`。
+
+Worker 创建、会话和任务短时凭据均绑定签发时的 `server_epoch`。恢复持久摘要时，原控制端可凭同一任务和 claim 的历史签发记录取得仅限该任务报告路由的新凭据。

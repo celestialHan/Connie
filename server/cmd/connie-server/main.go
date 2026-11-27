@@ -19,7 +19,13 @@ import (
 )
 
 func main() {
+	if handled, code := managementUtility(os.Args[1:]); handled {
+		os.Exit(code)
+	}
 	logger := server.NewJSONLogger()
+	if path := os.Getenv("CONNIE_MANAGED_LOG"); path != "" && os.Getenv("CONNIE_MANAGED_INSTANCE") != "" {
+		logger = slog.New(slog.NewJSONHandler(&managedLog{path: path}, nil))
+	}
 	if reason := run(logger); reason != "" {
 		logger.Error("process.failed", "component", "server", "event", "process.failed", "reason", reason)
 		os.Exit(1)
@@ -33,6 +39,7 @@ func run(logger *slog.Logger) string {
 	db := flags.String("db", "", "SQLite database path")
 	artifacts := flags.String("artifacts", "", "artifact storage directory")
 	config := flags.String("config", "", "server config JSON path")
+	generation := flags.String("managed-generation", "", "managed startup identifier")
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			flags.SetOutput(os.Stdout)
@@ -43,6 +50,17 @@ func run(logger *slog.Logger) string {
 	}
 	if flags.NArg() != 0 || *listen == "" || *db == "" || *artifacts == "" || *config == "" {
 		return "arguments"
+	}
+	instanceKey := os.Getenv("CONNIE_MANAGED_INSTANCE")
+	if instanceKey != "" {
+		var gate [1]byte
+		if !challengePattern.MatchString(instanceKey) || !challengePattern.MatchString(*generation) {
+			return "instance_key"
+		}
+		syscall.Umask(0077)
+		if _, err := io.ReadFull(os.Stdin, gate[:]); err != nil || gate[0] != 1 {
+			return "startup_cancelled"
+		}
 	}
 	raw, err := os.ReadFile(*config)
 	if err != nil {
@@ -63,14 +81,17 @@ func run(logger *slog.Logger) string {
 		return "listen"
 	}
 	logger.Info("http.listening", "component", "server", "event", "http.listening")
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	httpServer := &http.Server{
+		BaseContext: func(listener net.Listener) context.Context {
+			return server.WorkbenchListenerContext(context.Background(), listener.Addr())
+		},
 		ErrorLog: log.New(httpErrorLog{logger}, "", 0),
-		Handler:  web.Handler(app), ConnContext: app.ConnContext, ReadHeaderTimeout: 5 * time.Second,
+		Handler:  managedHandler(web.Handler(app), instanceKey, stop), ConnContext: app.ConnContext, ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 2 * time.Minute, WriteTimeout: 2 * time.Minute,
 		IdleTimeout: time.Minute,
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	exited := make(chan error, 1)
 	go func() { exited <- httpServer.Serve(ln) }()
 	select {
