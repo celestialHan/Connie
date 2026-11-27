@@ -1,4 +1,5 @@
 const tabs = ['router', 'members', 'library'];
+const pollInterval = 3000, maxPollInterval = 15000;
 const labels = { router: 'Router 视角', members: '成员', library: '资料库' };
 const validID = value => typeof value === 'string' && value !== '.' && value !== '..' &&
   value.length > 0 && new TextEncoder().encode(value).length <= 1024 && !/[\u0000-\u001f\u007f]/u.test(value);
@@ -236,6 +237,10 @@ export function approvalMachine(api, id = () => globalThis.crypto.randomUUID()) 
     if (prior?.state === 'submitting') return prior;
     const result = await api.spawn(spawn.space_id, spawn.spawn_id, signal);
     if (read(spawn) !== prior || signal?.aborted) return read(spawn);
+    return applyVerification(spawn, result);
+  }
+  function applyVerification(spawn, result) {
+    const prior = read(spawn);
     if (result.state === 'ready') {
       const value = result.value;
       const state = value.state === 'pending' && prior ? prior.state : 'ready';
@@ -247,7 +252,7 @@ export function approvalMachine(api, id = () => globalThis.crypto.randomUUID()) 
     records.set(key(spawn), next);
     return next;
   }
-  return { read, submit, verify, forSpace: id => [...records.values()].filter(r => r.spawn.space_id === id) };
+  return { read, submit, verify, applyVerification, forSpace: id => [...records.values()].filter(r => r.spawn.space_id === id) };
 }
 
 const iconPaths = {
@@ -283,7 +288,9 @@ const notices = {
   unknown: '提交结果未知。请核对最新记录，或重试相同提交。',
 };
 
-function startWorkbench() {
+export function startWorkbench({
+  fetcher = globalThis.fetch, setTimer = globalThis.setTimeout, clearTimer = globalThis.clearTimeout, now = () => performance.now(),
+} = {}) {
   const $ = id => document.getElementById(id);
   const make = (tag, attrs = {}, ...children) => {
     const node = document.createElement(tag);
@@ -318,15 +325,21 @@ function startWorkbench() {
       ['offline', 'unknown'].includes(state) ? icon(state, 16) : null,
     caption ?? stateLabels[state] ?? '未知');
   const date = value => Number.isFinite(value) ? new Date(value).toLocaleString('zh-CN') : '未知';
-  const routeLink = (label, destination, attrs = {}) => make('a', { href: routeHash(destination), ...attrs,
+  const routeLink = (label, destination, attrs = {}) => make('a', {
+    href: routeHash(destination), 'data-focus': routeHash(destination), ...attrs,
     on: { click: () => { if ($('layer').open) $('layer').close(); } } }, label);
   const back = destination => routeLink([icon('arrow'), destination.item ? '返回原任务' :
     destination.tab === 'router' && !destination.view ? '返回会话流' : '返回列表'], destination, { class: 'action' });
-  const refresh = () => button([icon('refresh'), '刷新'], () => void navigate({ refreshProjects: true }), { class: 'quiet' });
+  const refresh = () => button([icon('refresh'), '刷新'], () => void navigate({ refreshProjects: true }), { class: 'quiet', 'data-focus': 'refresh' });
   const main = $('main'), layer = $('layer');
+  const pollStatus = make('p', { class: 'page muted', role: 'status', hidden: true });
+  function showPollStatus(message = '') {
+    if (pollStatus.textContent !== message) pollStatus.textContent = message;
+    pollStatus.hidden = !message;
+  }
   const serverId = location.origin;
   $('server-name').textContent = location.host;
-  void fetch('/workbench/host.json', { credentials: 'omit', signal: AbortSignal.timeout(4000) })
+  void fetcher('/workbench/host.json', { credentials: 'omit', signal: AbortSignal.timeout(4000) })
     .then(response => response.ok ? response.json() : null)
     .then(host => {
       if (host?.host_mode === 'mock') $('server-name').textContent = location.host + ' · Mock 模拟';
@@ -335,7 +348,7 @@ function startWorkbench() {
   $('projects').append(icon('chevron'));
   for (const name of ['menu', 'help', 'close']) $(name).append(icon(name, 20));
   const reads = requestGate();
-  const api = createAPI(), approvals = approvalMachine(api);
+  const api = createAPI(fetcher), approvals = approvalMachine(api);
   let projects, route, view, opener;
   const drafts = new Map(), positions = new Map(), expanded = new Map(), deliveries = new Map();
 
@@ -369,20 +382,27 @@ function startWorkbench() {
     if (!layer.open) layer.showModal();
   }
 
-  function fillLayer(mode) {
+  function fillLayer(mode, silent = false) {
     const content = $('layer-content');
+    const update = (...nodes) => {
+      if (silent) {
+        const active = content.contains(document.activeElement) ? document.activeElement : null;
+        patchChildren(content, nodes.flat());
+        restoreFocus(content, active);
+      } else content.replaceChildren(...nodes.flat());
+    };
     if (mode === 'projects') {
-      content.replaceChildren(make('h3', {}, '当前源站'), text(serverId, 'mono muted'),
+      update(make('h3', {}, '当前源站'), text(serverId, 'mono muted'),
         projectList().map(project => routeLink(project.goal, { serverId, projectId: project.project_id },
           { class: 'action list-link', 'aria-current': project.project_id === route?.projectId ? 'page' : undefined })),
         ...(projectList().length ? [] : [failure(projects, '此用户暂无项目。')]),
         refresh());
     } else if (mode === 'nav') {
-      content.replaceChildren(make('nav', { 'aria-label': '工作台视图' }, navLinks()),
+      update(make('nav', { 'aria-label': '工作台视图' }, navLinks()),
         ...(route?.state === 'ready' ? [] : [text('请选择可访问的项目。')]));
     } else {
-      content.replaceChildren(
-        facts([['当前源站', serverId, true], ['项目读取', projects?.state === 'ready' ? '已连接' : notices[projects?.state ?? 'loading']]]),
+      update(
+        facts([['当前源站', serverId, true], ['项目读取', pollStatus.textContent || (projects?.state === 'ready' ? '已连接' : notices[projects?.state ?? 'loading'])]]),
         text('批准后可回查启动状态。消息和回复保存到会话流。资料库显示元数据，下载尚未接通。'),
         text('观察页使用独立认证。'), make('a', { class: 'action', href: '/observe/' }, '打开观察页'));
     }
@@ -398,11 +418,132 @@ function startWorkbench() {
   for (const [id, mode] of [['menu', 'nav'], ['projects', 'projects'], ['help', 'help']]) {
     $(id).addEventListener('click', () => showLayer(mode, $(id)));
   }
-  globalThis.matchMedia('(min-width: 768px)').addEventListener('change', event => {
+  const desktop = globalThis.matchMedia('(min-width: 768px)');
+  function desktopChanged(event) {
     if (event.matches && layer.open && layer.dataset.mode === 'nav') layer.close();
-  });
+  }
 
-  async function navigate({ refreshProjects = false, focus = false } = {}) {
+  let navigating = 0, writing = 0;
+  let polling, timer, stopped = false, pageHidden = false, immediate = false;
+  let delay = pollInterval, retryAt = 0;
+  function backOff(failures = []) {
+    delay = Math.min(delay * 2, maxPollInterval);
+    retryAt = now() + delay;
+    showPollStatus(failures.some(result => result.state === 'forbidden')
+      ? '工作台访问受限，当前为上次快照，正在重试…'
+      : '自动刷新受阻，当前为上次快照，正在重试…');
+  }
+  const hidden = () => document.hidden || document.visibilityState === 'hidden';
+
+  function schedule() {
+    clearTimer(timer);
+    timer = undefined;
+    if (stopped || pageHidden || hidden() || polling || navigating || writing) return;
+    const wait = retryAt - now();
+    if (wait > 0) {
+      timer = setTimer(poll, wait);
+    } else if (immediate || retryAt) {
+      immediate = false;
+      void poll();
+    } else {
+      timer = setTimer(poll, delay);
+    }
+  }
+
+  async function poll() {
+    timer = undefined;
+    if (stopped || pageHidden || hidden() || polling || navigating || writing) return;
+    immediate = false;
+    retryAt = 0;
+    const controller = new AbortController();
+    polling = controller;
+    const { signal } = controller;
+    const hash = location.hash;
+    const current = () => !signal.aborted && hash === location.hash;
+    try {
+      const found = await api.spaces(signal);
+      if (!current()) return;
+      const next = found.state === 'ready' ? parseRoute(hash, serverId, found.value) : { state: found.state };
+      if (found.state !== 'ready' || route?.state === 'ready' && next.state !== 'ready') {
+        backOff([found]);
+        return;
+      }
+      const loaded = next.state === 'ready' ? await loadView(api, next, signal) : undefined;
+      if (!current()) return;
+      // A missing addressed detail is a valid view. Other failed reads leave the previous snapshot intact.
+      const failed = (key, result) => result.state !== 'ready' && !(key === 'task' && result.state === 'missing');
+      const failures = Object.entries(loaded ?? {}).filter(([key, result]) => failed(key, result)).map(([, result]) => result);
+      if (failures.length) {
+        backOff(failures);
+        return;
+      }
+      const checked = await Promise.all(verificationTargets(next, loaded, route?.projectId === next.projectId ? view : undefined).map(async spawn =>
+        [spawn, await api.spawn(spawn.space_id, spawn.spawn_id, signal)]));
+      if (!current()) return;
+      const verificationFailures = checked.map(([, result]) => result)
+        .filter(result => !['ready', 'missing', 'expired'].includes(result.state));
+      if (verificationFailures.length) {
+        backOff(verificationFailures);
+        return;
+      }
+      for (const [spawn, result] of checked) {
+        if (result.state === 'expired') {
+          approvals.applyVerification(spawn, { state: 'ready', value: { ...spawn, state: 'expired' } });
+        } else if (result.state === 'ready' || result.state === 'missing' && !spawn.state && !approvals.read(spawn)) {
+          approvals.applyVerification(spawn, result);
+        }
+      }
+      renderSnapshot(found, next, loaded);
+      if (next.state === 'ready' && (!hash || next.canonical)) history.replaceState(null, '', routeHash(next));
+      showPollStatus();
+      if (layer.open) fillLayer(layer.dataset.mode, true);
+      delay = pollInterval;
+    } catch {
+      if (!signal.aborted) backOff();
+    } finally {
+      polling = undefined;
+      schedule();
+    }
+  }
+
+  function renderSnapshot(found, next, loaded) {
+    const previous = { projects, route, view };
+    projects = found;
+    route = next;
+    view = loaded;
+    try {
+      render(true);
+    } catch (error) {
+      ({ projects, route, view } = previous);
+      throw error;
+    }
+  }
+
+  async function whileWriting(operation) {
+    writing++;
+    polling?.abort();
+    schedule();
+    try {
+      return await operation();
+    } finally {
+      writing--;
+      schedule();
+    }
+  }
+
+  async function navigate(options) {
+    navigating++;
+    polling?.abort();
+    schedule();
+    try {
+      await readRoute(options);
+    } finally {
+      navigating--;
+      schedule();
+    }
+  }
+
+  async function readRoute({ refreshProjects = false, focus = false } = {}) {
     const request = reads.begin();
     if (route?.state === 'ready' && view) positions.set(viewKey(route), globalThis.scrollY);
     if (refreshProjects || !projects) {
@@ -426,18 +567,26 @@ function startWorkbench() {
     view = loaded;
     render();
     globalThis.scrollTo(0, positions.get(viewKey(scope)) ?? 0);
-    const ids = new Set([
-      ...list('approvals').map(s => s.spawn_id), ...approvals.forSpace(scope.projectId).map(r => r.spawn.spawn_id),
-    ]);
-    if (scope.tab === 'router' && scope.view !== 'tasks') {
-      const historical = list('log').filter(entry => entry.kind === 'spawn' && validID(entry.data.spawn_id) && !ids.has(entry.data.spawn_id));
-      const pending = new Set(list('approvals').map(spawn => spawn.spawn_id));
-      const verify = [...historical.map(entry => ({ spawn_id: entry.data.spawn_id, space_id: scope.projectId })),
-        ...approvals.forSpace(scope.projectId).filter(r => !pending.has(r.spawn.spawn_id)).map(r => r.spawn)];
-      await Promise.all(verify.map(spawn => approvals.verify(spawn, request.signal)));
-      if (!request.current()) return;
+    await Promise.all(verificationTargets(scope, loaded).map(spawn => approvals.verify(spawn, request.signal)));
+    if (request.current()) render();
+  }
+
+  function verificationTargets(scope, loaded, previous) {
+    if (scope.state !== 'ready' || scope.tab !== 'router' || scope.view === 'tasks') return [];
+    const pending = new Set((loaded.approvals.value ?? []).map(spawn => spawn.spawn_id));
+    const targets = new Map(approvals.forSpace(scope.projectId).filter(record => !pending.has(record.spawn.spawn_id))
+      .map(record => [record.spawn.spawn_id, record.spawn]));
+    for (const spawn of previous?.approvals?.value ?? []) {
+      if (validID(spawn.spawn_id) && !pending.has(spawn.spawn_id) && !targets.has(spawn.spawn_id)) {
+        targets.set(spawn.spawn_id, spawn);
+      }
     }
-    render();
+    for (const { kind, data } of loaded.log.value ?? []) {
+      if (kind === 'spawn' && validID(data.spawn_id) && !pending.has(data.spawn_id) && !targets.has(data.spawn_id)) {
+        targets.set(data.spawn_id, { spawn_id: data.spawn_id, space_id: scope.projectId });
+      }
+    }
+    return [...targets.values()];
   }
 
   function details(title, key, ...children) {
@@ -457,7 +606,7 @@ function startWorkbench() {
     if (delivery?.state === 'submitting') area.readOnly = true;
     const send = make('button', { class: 'primary', disabled: delivery?.state === 'submitting' },
       delivery?.state === 'unknown' ? '重试相同提交' : item ? '发送回复' : '发送消息');
-    const form = make('form', { class: 'card composer stack', on: { submit: async event => {
+    const form = make('form', { class: 'card composer stack', 'data-poll-key': key, on: { submit: async event => {
       event.preventDefault();
       const content = area.value.trim();
       const prior = deliveries.get(key);
@@ -470,7 +619,7 @@ function startWorkbench() {
         ? prior.body : { request_id: crypto.randomUUID(), text: content };
       deliveries.set(key, { state: 'submitting', body });
       render();
-      const result = item ? await api.reply(id, item, body) : await api.message(id, body);
+      const result = await whileWriting(() => item ? api.reply(id, item, body) : api.message(id, body));
       if (result.state === 'ready') {
         if (drafts.get(key)?.trim() === content) drafts.delete(key);
         deliveries.set(key, { state: 'ready', body, response: result.value });
@@ -492,12 +641,12 @@ function startWorkbench() {
 
   function approvalCard(spawn) {
     const record = approvals.read(spawn);
-    const current = spawn.ticket_state === 'expired' ? spawn : record?.spawn ?? spawn;
+    const current = approvalPhase(spawn) === '已过期' ? spawn : record?.spawn ?? spawn;
     const phase = approvalPhase(current);
     const focusKey = 'approval:' + spawn.spawn_id;
     const update = async decision => {
       const machine = approvals, context = viewKey(route);
-      const pending = decision ? machine.submit(current, decision) : machine.verify(current);
+      const pending = whileWriting(() => decision ? machine.submit(current, decision) : machine.verify(current));
       render();
       const outcome = await pending;
       if (route?.state !== 'ready' || viewKey(route) !== context) return;
@@ -507,7 +656,7 @@ function startWorkbench() {
     };
     const retry = record?.body && ['unknown', 'failed'].includes(record.state);
     const canDecide = record?.state !== 'expired' && current.ticket_state !== 'expired' && current.state === 'pending' && current.binding_hash && (!record?.body || retry);
-    return make('article', { class: 'card stack approval', tabindex: '-1', 'data-focus': focusKey },
+    return make('article', { class: 'card stack approval', 'data-poll-key': focusKey, tabindex: '-1', 'data-focus': focusKey },
       make('div', { class: 'row spread' }, make('h3', {}, 'Worker 启动申请'), badge(record?.state === 'expired' || current.ticket_state === 'expired' ? 'expired' : current.state)),
       facts([['空间', current.space_id, true], ['成员', nameOf(current.worker_id)], ['角色', current.role], ['目录', current.cwd, true],
         ['工具', current.tool], ['原因', current.reason], ['期限', date(current.expires_at)],
@@ -543,7 +692,7 @@ function startWorkbench() {
       failed: '投递失败', unknown: '投递结果待核实', answered: '已收到回复' })[data.delivery_state];
     const reason = ({ host_unavailable: '宿主缺少投递能力', host_rejected: '宿主拒绝投递',
       host_unconfirmed: '宿主未返回可验证回执', target_stopped: '目标任务已停止' })[data.delivery_reason];
-    return make('article', { class: 'card stack entry ' + (event.kind === 'message' ? 'message' : '') }, heading,
+    return make('article', { class: 'card stack entry ' + (event.kind === 'message' ? 'message' : ''), 'data-poll-key': 'event:' + event.cursor }, heading,
       body && text(body),
       delivery && badge(data.delivery_state, delivery),
       reason && text(reason, 'muted'),
@@ -561,7 +710,7 @@ function startWorkbench() {
     // Also hold a confirmed reply while a refresh is unavailable.
     for (const delivery of deliveries.values()) if (delivery.state === 'ready' && delivery.response?.space_id === route.projectId && delivery.response.item_id) replied.add(delivery.response.item_id);
     const spawns = new Map(approvals.forSpace(route.projectId).map(r => [r.spawn.spawn_id, r.spawn]));
-    for (const spawn of list('approvals')) if (!spawns.has(spawn.spawn_id)) spawns.set(spawn.spawn_id, spawn);
+    for (const spawn of list('approvals')) if (!spawns.has(spawn.spawn_id) || approvalPhase(spawn) === '已过期') spawns.set(spawn.spawn_id, spawn);
     const receipts = new Map(events.filter(e => e.kind === 'delivery_receipt').map(e => [e.data.delivery_id, e.data]));
     const timeline = events.filter(entry => entry.kind !== 'spawn' || !spawns.has(entry.data.spawn_id)).map(entry => {
       const receipt = entry.kind !== 'delivery_receipt' && receipts.get(entry.data.delivery_id);
@@ -572,11 +721,11 @@ function startWorkbench() {
     });
     const spaceState = view.overview.value?.space.state ?? project?.state;
     const writable = view.log.state === 'ready' && spaceState !== 'finished' && (events.length || list('approvals').length);
-    return make('div', { class: 'stack section reading' },
-      make('section', { class: 'stack', 'aria-label': '启动审批' },
+    return make('div', { class: 'stack section reading', 'data-poll-key': 'conversation' },
+      make('section', { class: 'stack', 'data-poll-key': 'approvals', 'aria-label': '启动审批' },
         make('h2', {}, '启动审批'), view.approvals.state !== 'ready' && failure(view.approvals),
         spawns.size ? [...spawns.values()].map(approvalCard) : view.approvals.state === 'ready' && text('暂无待审批申请。', 'muted')),
-      make('section', { class: 'stack', 'aria-label': '会话记录' },
+      make('section', { class: 'stack', 'data-poll-key': 'timeline', 'aria-label': '会话记录' },
         timeline.length ? timeline.map(e => eventCard(e, writable, replied)) :
           failure(view.log, events.length ? '暂无其他会话记录。' : '暂无会话记录。')),
       writable && composer());
@@ -586,12 +735,12 @@ function startWorkbench() {
     const dest = { ...base(), tab: route.tab, view: route.view };
     const source = view[items];
     const records = list(items);
-    return make('div', { class: 'split' + (route.item ? ' with-detail' : '') },
-      make('section', { class: 'stack list-pane', 'aria-label': title },
+    return make('div', { class: 'split' + (route.item ? ' with-detail' : ''), 'data-poll-key': 'master-detail' },
+      make('section', { class: 'stack list-pane', 'aria-label': title, 'data-poll-key': 'list-pane' },
         records.length ? records.map(item => {
           const key = itemKey(item);
           return routeLink(row(item), { ...dest, item: key }, {
-            class: 'action list-link', 'aria-current': key === route.item ? 'page' : undefined,
+            class: 'action list-link', 'data-poll-key': 'list-item:' + key, 'aria-current': key === route.item ? 'page' : undefined,
           });
         }) : failure(source, '暂无' + title + '。')),
       route.item ? content : records.length ? notice('empty', '选择一条' + title + '查看详情。') : null);
@@ -658,19 +807,67 @@ function startWorkbench() {
     ]);
   }
 
-  function render() {
+  function patchChildren(parent, children) {
+    const previous = [...parent.childNodes];
+    const keyed = new Map(previous.filter(node => node.dataset?.pollKey).map(node => [node.dataset.pollKey, node]));
+    const unkeyed = previous.filter(node => !node.dataset?.pollKey);
+    let index = 0;
+    const updated = children.map(next => {
+      const key = next.dataset?.pollKey;
+      const old = key ? keyed.get(key) : unkeyed[index++];
+      let node = next;
+      if (old?.nodeName === next.nodeName) {
+        if (next.localName === 'details') next.open = old.open;
+        if (old.isEqualNode(next)) node = old;
+        else if (next.localName !== 'form' && next.localName !== 'details' &&
+          ((key && (['timeline', 'approvals', 'conversation', 'master-detail', 'list-pane'].includes(key) ||
+            key.startsWith('event:') || key.startsWith('list-item:'))) ||
+            !key && ['page stack section', 'stack section reading'].includes(next.className) && old.className === next.className)) {
+          patchChildren(old, [...next.childNodes]);
+          node = old;
+        }
+      }
+      return node;
+    });
+    const retained = new Set(updated);
+    for (const old of previous) if (!retained.has(old)) old.remove();
+
+    // When cards reorder, leave the focused subtree attached and move its siblings.
+    const anchor = updated.findIndex(node => node.parentNode === parent && node.contains(document.activeElement));
+    let position = parent.firstChild;
+    if (anchor >= 0) {
+      position = updated[anchor];
+      for (let i = anchor - 1; i >= 0; i--) {
+        if (updated[i].nextSibling !== position) parent.insertBefore(updated[i], position);
+        position = updated[i];
+      }
+      position = updated[anchor].nextSibling;
+    }
+    for (const node of updated.slice(anchor + 1)) {
+      if (node !== position) parent.insertBefore(node, position);
+      position = node.nextSibling;
+    }
+  }
+
+  function render(silent = false) {
     const active = document.activeElement;
     const focusKey = active?.dataset.focus;
+    const nav = $('nav');
+    const focusScope = main.contains(active) ? main : silent && nav.contains(active) ? nav : null;
     const selection = focusKey && typeof active.setSelectionRange === 'function' ? [active.selectionStart, active.selectionEnd] : null;
-    $('project-name').textContent = activeProject()?.goal ?? '选择项目';
-    $('nav').replaceChildren(...navLinks());
+    const projectName = activeProject()?.goal ?? '选择项目';
+    if ($('project-name').textContent !== projectName) $('project-name').textContent = projectName;
+    if (silent) patchChildren(nav, navLinks());
+    else nav.replaceChildren(...navLinks());
     if (route?.state !== 'ready') {
       const state = route?.state ?? 'loading';
       const message = ({ empty: '此用户暂无项目。', unavailable: '该源站或项目不可用，请选择有权访问的项目。',
         invalid: '工作台地址无效，请重新选择项目。' })[state];
-      main.replaceChildren(make('div', { class: 'page stack reading' }, make('h1', {}, '项目工作台'), notice(state, message),
+      const page = make('div', { class: 'page stack reading' }, make('h1', {}, '项目工作台'), notice(state, message),
         state !== 'forbidden' && state !== 'loading' && make('div', { class: 'row' },
-          button('选择项目', () => showLayer('projects', $('projects'))), refresh())));
+          button('选择项目', () => showLayer('projects', $('projects'))), refresh()));
+      if (silent) patchChildren(main, [pollStatus, page]);
+      else main.replaceChildren(pollStatus, page);
       return;
     }
     const conversationView = route.tab === 'router' && route.view !== 'tasks';
@@ -688,18 +885,82 @@ function startWorkbench() {
       overview && overview.state !== 'ready' && notice(overview.state),
       !visibleView() ? notice('loading') : overview.state === 'forbidden' ? null :
         conversationView ? conversation() : route.tab === 'router' ? tasksView() : route.tab === 'members' ? memberView() : libraryView());
-    main.replaceChildren(page);
-    if (focusKey && !layer.open) {
-      const candidates = [...main.querySelectorAll('[data-focus]')];
-      const next = candidates.find(node => node.dataset.focus === focusKey) ??
-        candidates.find(node => focusKey.startsWith(node.dataset.focus + ':'));
-      next?.focus({ preventScroll: true });
-      if (selection) next?.setSelectionRange?.(...selection);
+    if (silent) {
+      const scroll = document.scrollingElement;
+      const top = scroll.scrollTop;
+      const height = scroll.scrollHeight;
+      const nearBottom = height > scroll.clientHeight && height - scroll.clientHeight - top <= 48;
+      patchChildren(main, [pollStatus, page]);
+      const target = nearBottom && scroll.scrollHeight > height ? scroll.scrollHeight - scroll.clientHeight : top;
+      if (scroll.scrollTop !== target) globalThis.scrollTo(0, target);
+    } else {
+      main.replaceChildren(pollStatus, page);
+    }
+    if (focusScope && (focusScope !== main || !layer.open)) {
+      restoreFocus(focusScope, active, focusKey, selection);
     }
   }
 
+  function restoreFocus(scope, active, key = active?.dataset.focus, selection) {
+    if (!key || scope.contains(active)) return;
+    const candidates = [...scope.querySelectorAll('[data-focus]')];
+    const next = candidates.find(node => node.dataset.focus === key) ??
+      candidates.find(node => node.dataset.focus.startsWith('approval:') && key.startsWith(node.dataset.focus + ':'));
+    next?.focus({ preventScroll: true });
+    if (selection) next?.setSelectionRange?.(...selection);
+  }
+
   function syncRoute() { void navigate({ focus: true }); }
-  globalThis.addEventListener('hashchange', syncRoute);
+  function visibilityChanged() {
+    if (hidden()) {
+      immediate = false;
+      polling?.abort();
+    } else {
+      immediate = true;
+    }
+    schedule();
+  }
+  function pageHiding() {
+    pageHidden = true;
+    immediate = false;
+    polling?.abort();
+    schedule();
+  }
+  function pageShowing() {
+    if (!pageHidden) return;
+    pageHidden = false;
+    visibilityChanged();
+  }
+  function stop() {
+    stopped = true;
+    polling?.abort();
+    reads.cancel();
+    schedule();
+    document.removeEventListener('visibilitychange', visibilityChanged);
+    desktop.removeEventListener('change', desktopChanged);
+    globalThis.removeEventListener('hashchange', syncRoute);
+    globalThis.removeEventListener('beforeunload', stop);
+    globalThis.removeEventListener('pagehide', pageHiding);
+    globalThis.removeEventListener('pageshow', pageShowing);
+    globalThis.addEventListener('pageshow', restoreAfterUnload);
+  }
+  function restoreAfterUnload(event) {
+    if (!event.persisted) return;
+    globalThis.removeEventListener('pageshow', restoreAfterUnload);
+    stopped = false;
+    pageHidden = true;
+    listen();
+    pageShowing();
+  }
+  function listen() {
+    document.addEventListener('visibilitychange', visibilityChanged);
+    desktop.addEventListener('change', desktopChanged);
+    globalThis.addEventListener('beforeunload', stop);
+    globalThis.addEventListener('pagehide', pageHiding);
+    globalThis.addEventListener('pageshow', pageShowing);
+    globalThis.addEventListener('hashchange', syncRoute);
+  }
+  listen();
   void navigate();
 }
 
