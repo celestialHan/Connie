@@ -160,8 +160,14 @@ export async function cooperativeCommand(cli) {
           rejected?.(error);
           throw error;
         }
+        try {
+          await refresh();
+        } catch (refreshError) {
+          // The server rejected the request, and no retry was sent.
+          rejected?.(error);
+          throw refreshError;
+        }
       }
-      await refresh();
       try {
         return await send();
       } catch (error) {
@@ -181,9 +187,10 @@ export async function cooperativeCommand(cli) {
         }
         return { ...body, request_id: b.pending.request_id };
       }, statusCode, claim, error => {
-        // Authentication can fail before the server checks whether this request already committed.
+        // Authentication can fail before the server checks whether a replay already committed.
         if (error instanceof HttpError && error.status >= 400 && error.status < 500 &&
-            ![401, 403, 408, 429].includes(error.status) && error.code !== 'request_conflict') {
+            ![408, 429].includes(error.status) && error.code !== 'request_conflict' &&
+            !(previous && [401, 403].includes(error.status))) {
           delete b.pending;
           save(b);
         }

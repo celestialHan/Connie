@@ -937,6 +937,7 @@ test('cooperative CLI isolates private bindings and replays durable requests acr
   const wireCalls = [], daemonCalls = [];
   let epoch = 'epoch-1', lostAttach = true, lostClaim = true, lostFinal = true;
   let denyRenewal = false, replayError, inboxItems, nextID = 0;
+  let deniedRenewals = 0;
   const tokenFor = (session, task) => 'worker-secret-' + session + '-' + (task ?? 'member') + '-' + epoch;
   let f;
   f = await fixture(t, undefined, {
@@ -1006,7 +1007,10 @@ test('cooperative CLI isolates private bindings and replays durable requests acr
       return { isSocket: () => true, mode: 0o700, uid: process.getuid() };
     },
     control: async (_connection, token, command) => {
-      if (denyRenewal && command.op === 'renew_cooperative') throw new HttpError(403, 'forbidden');
+      if (denyRenewal && command.op === 'renew_cooperative') {
+        deniedRenewals++;
+        throw new HttpError(403, 'forbidden');
+      }
       const reply = await ipc(token, command);
       if (command.op === 'attach_cooperative' && lostAttach) {
         lostAttach = false;
@@ -1034,7 +1038,11 @@ test('cooperative CLI isolates private bindings and replays durable requests acr
             [{ cursor: after + 1, kind: 'task', data: { work_id: ['item-a', 'item-b'][after], task_id: 'task-a' } }] : [];
           return { items, cursor: items[0]?.cursor ?? after, has_more: false };
         }
-        if (kind === 'ack') return { state: 'read', item_id: path.split('/').at(-2) };
+        if (kind === 'ack') {
+          const item_id = path.split('/').at(-2);
+          if (item_id === 'wrong_id') throw new HttpError(403, 'forbidden');
+          return { state: 'read', item_id };
+        }
         if (kind === 'claims') {
           assert.equal(token, tokenFor('cs_first'));
           if (lostClaim) {
@@ -1167,6 +1175,23 @@ test('cooperative CLI isolates private bindings and replays durable requests acr
     assert.equal((await readBinding('cs_first')).pending, undefined);
   });
 
+  await t.test('first write leaves no pending request when epoch renewal fails after HTTP rejection', async () => {
+    epoch = 'epoch-after-restart';
+    denyRenewal = true;
+    const before = wireCalls.length;
+    const renewalsBefore = deniedRenewals;
+    try {
+      const result = await cli(cmd('ask-router', 'rejected before renewal'), 1);
+      assert.equal(result.status, 403);
+      assert.equal(wireCalls.length, before + 1);
+      assert.equal(deniedRenewals, renewalsBefore + 1);
+      assert.equal((await readBinding('cs_first')).pending, undefined);
+    } finally {
+      denyRenewal = false;
+    }
+    assert.equal((await cli(cmd('ask-router', 'after renewal recovers'))).work_id, 'question-a');
+  });
+
   await cli(cmd('claim', 'task-a'), 1);
   assert.equal((await readBinding('cs_first')).pending.operation, 'claim');
   const claim = await cli(cmd('claim', 'task-a'));
@@ -1175,7 +1200,12 @@ test('cooperative CLI isolates private bindings and replays durable requests acr
   assert.equal((await readBinding('cs_first')).pending, undefined);
   assert.deepEqual(await inboxIDs(), ['item-a']);
   assert.equal((await readBinding('cs_first')).inbox_cursor, 0);
-  await cli(cmd('inbox', '--ack', 'item-a'));
+  await t.test('first forbidden ACK leaves no pending request and correct ACK succeeds', async () => {
+    const result = await cli(cmd('inbox', '--ack', 'wrong_id'), 1);
+    assert.equal(result.status, 403);
+    assert.equal((await readBinding('cs_first')).pending, undefined);
+    assert.equal((await cli(cmd('inbox', '--ack', 'item-a'))).state, 'read');
+  });
   assert.equal((await readBinding('cs_first')).inbox_cursor, 2);
   assert.deepEqual(await inboxIDs(), []);
   await t.test('inbox stops at 50 unacknowledged items and resumes after ACK', async () => {
