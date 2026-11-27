@@ -11,7 +11,7 @@ const required = new Set([
   'contracts/collab-v1.schema.json',
   'contracts/v1.schema.json',
   'install.sh',
-  'integration/real-codex-l2.mjs',
+  'tests/integration/real-codex-l2.mjs',
   'local/cli.mjs',
   'local/codex-capabilities.mjs',
   'local/codex-host-tools.mjs',

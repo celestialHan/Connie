@@ -4,7 +4,7 @@
 
 ## 线格式
 
-[JSON Schema Draft 2020-12](contracts/v1.schema.json) 定义闭合对象。信封包含 `version: 1`、`type`、`message_id` 和分类 `payload`。各 payload 共用 `task_id`、`idempotency_key` 和 `content_hash`。仅接受版本 1，其他版本直接拒绝并记录 `unsupported_version`，禁止降级解释或执行。confirmation 通过已登记任务与 `content_hash` 核对内容。
+[JSON Schema Draft 2020-12](../../contracts/v1.schema.json) 定义闭合对象。信封包含 `version: 1`、`type`、`message_id` 和分类 `payload`。各 payload 共用 `task_id`、`idempotency_key` 和 `content_hash`。仅接受版本 1，其他版本直接拒绝并记录 `unsupported_version`，禁止降级解释或执行。confirmation 通过已登记任务与 `content_hash` 核对内容。
 
 | 类型 | 专用字段 |
 | --- | --- |
@@ -30,7 +30,7 @@
 - 字符串编码为 ASCII `s` + UTF-8 字节数的十进制 + ASCII `:` + 原始 UTF-8 字节。数组编码为 ASCII `a` + 元素数的十进制 + ASCII `:` + 依次拼接的元素编码。数字计数统一无前导零，零写为 `0`。编码无需 JSON 重序列化、转义、分隔符或尾随换行。
 - 输出 SHA-256 摘要的 64 位小写十六进制。Go 可用 `len(s)` 计 UTF-8 字节，`strconv.Itoa` / `strconv.FormatInt` 写十进制，`crypto/sha256` 与 `encoding/hex` 生成摘要。JS 参考实现使用 `Buffer` 与 `node:crypto`。
 
-[固定向量](fixtures/contracts/hash-vectors.json) 包含双方可比对的投影、规范化字节 hex 和摘要，覆盖两种目标模式、确认期限、空数组、中文、补充平面字符、换行和分解 Unicode。消息 ID、幂等键、来源、身份和授权引用由各自的信任和去重规则验证。确认的 approve/deny 决定由已验证的回调及持久化待确认记录约束，绑定哈希用于比对任务快照与期限。
+[固定向量](../../tests/fixtures/contracts/hash-vectors.json) 包含双方可比对的投影、规范化字节 hex 和摘要，覆盖两种目标模式、确认期限、空数组、中文、补充平面字符、换行和分解 Unicode。消息 ID、幂等键、来源、身份和授权引用由各自的信任和去重规则验证。确认的 approve/deny 决定由已验证的回调及持久化待确认记录约束，绑定哈希用于比对任务快照与期限。
 
 ## 消费端语义
 
@@ -46,6 +46,6 @@
 
 - 最小稳定错误码为 `invalid_hash`、`hash_conflict`、`expired`、`denied`、`unauthorized`、`unknown_execution`、`cancel_requested`、`unsupported_version`、`turn_failed`。schema 保持开放字符串。未知 code 原样保留为普通失败信息，不得使状态机崩溃或自动重试执行。错误信息本身不能证明 `failed`，`cancel_requested` 也不能证明 `cancelled`。
 - 首版推荐配置为单成果 32 MiB、单任务输入与输出成果合计 64 MiB、单控制消息 1 MiB、每项标识及引用 1 KiB，均按实际字节计算，文本按 UTF-8。成果实际字节须校验并累计，同一固定成果的重传不重复计额。媒体类型显式配置白名单，首版可用 `text/plain`、`text/markdown`、`application/json`。
-- [消息样例](fixtures/contracts/messages.json) 中复用任务 ID 和序号的合法样例是独立分支，不能作为顺序日志接收。`valid` 仅表示结构合法，无法证明顺序一致、授权有效或成果字节正确。
+- [消息样例](../../tests/fixtures/contracts/messages.json) 中复用任务 ID 和序号的合法样例是独立分支，不能作为顺序日志接收。`valid` 仅表示结构合法，无法证明顺序一致、授权有效或成果字节正确。
 
-从草稿根目录运行 `node --test integration/contract-test.mjs`。12 项测试覆盖七类消息样例、四个固定 hash 向量和简化的重放、确认、启动及取消语义模型，结构测试只覆盖现有 schema 关键字子集。同任务异 hash 有语义模型检查，同成果 ID 异 hash 仍是实现要求。证据枚举的原生结果须由可信 Adapter 核验。严格解码、Go 一致实现、鉴权、持久化原子性、崩溃恢复及成果上传仍待实现验证。完整 L1、真实 Codex/Claude、真实 Router、L2 会话和 L3 两机飞书均未验收。
+从草稿根目录运行 `node --test tests/integration/contract-test.mjs`。12 项测试覆盖七类消息样例、四个固定 hash 向量和简化的重放、确认、启动及取消语义模型，结构测试只覆盖现有 schema 关键字子集。同任务异 hash 有语义模型检查，同成果 ID 异 hash 仍是实现要求。证据枚举的原生结果须由可信 Adapter 核验。严格解码、Go 一致实现、鉴权、持久化原子性、崩溃恢复及成果上传仍待实现验证。完整 L1、真实 Codex/Claude、真实 Router、L2 会话和 L3 两机飞书均未验收。

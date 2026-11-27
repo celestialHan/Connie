@@ -3,10 +3,10 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
   bindingHash, canonicalBytes, confirmationProjection, contentHash, taskProjection,
-} from '../contracts/hash.mjs';
+} from '../../contracts/hash.mjs';
 
 const json = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-const schema = json('../contracts/v1.schema.json');
+const schema = json('../../contracts/v1.schema.json');
 const fixtures = (name) => json(`../fixtures/contracts/${name}.json`);
 const cases = fixtures('messages');
 const valid = cases.filter(({ valid }) => valid).map(({ message }) => message);
@@ -177,7 +177,7 @@ test('停止请求和 interrupt 回执不改变执行状态，终态按匹配的
 });
 
 test('collab-v1 fixture, role routes and HTTP fallback', () => {
-  const contract = json('../contracts/collab-v1.schema.json');
+  const contract = json('../../contracts/collab-v1.schema.json');
   const fixture = fixtures('collab-v1');
   assert.ok(matches(fixture, contract, contract));
   assert.equal(fixture.wake.ws_wakeup, false);
@@ -202,7 +202,7 @@ test('collab-v1 fixture, role routes and HTTP fallback', () => {
 });
 
 test('collab-v1 declares all workbench routes with user-only roles', () => {
-  const contract = json('../contracts/collab-v1.schema.json');
+  const contract = json('../../contracts/collab-v1.schema.json');
   const prefix = '/v1/collab/workbench';
   const routes = contract['x-http'].filter(route => route.path.startsWith(prefix + '/'));
   const space = '/spaces/{space_id}';
@@ -224,7 +224,7 @@ test('collab-v1 declares all workbench routes with user-only roles', () => {
 });
 
 test('collab-v1 instance-bound spawn grant and expired ticket view', () => {
-  const contract = json('../contracts/collab-v1.schema.json');
+  const contract = json('../../contracts/collab-v1.schema.json');
   const sample = fixtures('collab-v1');
   const { daemon_instance_id, ...missingInstance } = sample.consume;
   assert.ok(daemon_instance_id);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { PassThrough, Readable } from 'node:stream';
 import { EventEmitter } from 'node:events';
-import { receiveDaemonReply } from '../integration/http-l1-daemon.mjs';
+import { receiveDaemonReply } from '../tests/integration/http-l1-daemon.mjs';
 import { mkdtemp, mkdir, readdir, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

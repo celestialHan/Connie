@@ -16,13 +16,14 @@ You can prepare and run the local mock from source. There is no formal installat
 | --- | --- |
 | [`server/`](server/) | Go 任务 HTTP 接口和 SQLite 持久化。<br>Go task HTTP API and SQLite persistence. |
 | [`local/`](local/) | Node 守护进程、受控 stdio 宿主和协议适配器。<br>Node daemon, controlled stdio host, and protocol adapter. |
-| [`contracts/`](contracts/) 和 / and [`fixtures/`](fixtures/) | 协议模式和合成数据。<br>Protocol schemas and synthetic data. |
+| [`contracts/`](contracts/) | 共享协议与响应模式。<br>Shared protocol and response schemas. |
+| [`tests/`](tests/) | 跨组件验证与合成样例。<br>Cross-component verification and synthetic fixtures. |
 | [`web/`](web/) | 观察界面源码。<br>Observer UI source. |
-| [`deploy/`](deploy/) 和 / and [`compose.yaml`](compose.yaml) | 模拟部署和打包文件。<br>Mock deployment and packaging files. |
+| [`Dockerfile`](Dockerfile)、[`.dockerignore`](.dockerignore)、[`compose.yaml`](compose.yaml) | 从仓库根目录构建模拟部署镜像。离线构建需要预先准备 `vendor/`。<br>Build the mock deployment image from the repository root. The offline build requires a prepared `vendor/` tree. |
 
-生产飞书链路和观察界面的生产来源尚未接通。当前 Go 可执行文件未注入观察策略。原生制品按设计保持 `not_connected`。模拟配置禁用真实外发。模拟发送器只在 SQLite 中记录配置的结果。见[观察说明](server/OBSERVER.md)和[模拟传输](TRANSPORT.md)。
+生产飞书链路和观察界面的生产来源尚未接通。当前 Go 可执行文件未注入观察策略。原生制品按设计保持 `not_connected`。模拟配置禁用真实外发。模拟发送器只在 SQLite 中记录配置的结果。见[观察说明](server/OBSERVER.md)和[模拟传输](docs/design-docs/transport.md)。
 
-The production Feishu path and the observer's production source are disconnected. The current Go executable injects no observer policy. Native artifacts remain `not_connected` by design. The mock configuration disables real outbound delivery. The mock sender only records the configured outcome in SQLite. See the [observer notes](server/OBSERVER.md) and [mock transport](TRANSPORT.md).
+The production Feishu path and the observer's production source are disconnected. The current Go executable injects no observer policy. Native artifacts remain `not_connected` by design. The mock configuration disables real outbound delivery. The mock sender only records the configured outcome in SQLite. See the [observer notes](server/OBSERVER.md) and [mock transport](docs/design-docs/transport.md).
 
 ## 你从仓库根目录准备源码 / Prepare the source from the repository root
 
@@ -84,7 +85,7 @@ npm ci
 
 ### L1 离线验证环境下的 mock 试用
 
-以下步骤使用真实 Go Server、Node Daemon 和仓库的 [L1 mock 宿主](integration/http-l1-daemon.mjs)。该宿主生成合成会话和启动证据，不启动真实模型。示例凭证均为合成占位值，仅供私有回环试用，请勿替换为生产凭据。完整浏览器试用属于 **L2 与浏览器真机未验证**。
+以下步骤使用真实 Go Server、Node Daemon 和仓库的 [L1 mock 宿主](tests/integration/http-l1-daemon.mjs)。该宿主生成合成会话和启动证据，不启动真实模型。示例凭证均为合成占位值，仅供私有回环试用，请勿替换为生产凭据。完整浏览器试用属于 **L2 与浏览器真机未验证**。
 
 **终端 A · 配置并启动 Server。** 从检出根目录执行。模块已缓存时可给构建命令加 GOPROXY=off。短运行路径为 macOS Unix socket 留出空间。
 
@@ -139,7 +140,7 @@ node local/cli.mjs login --json
 node --input-type=module <<'JS'
 import { setTimeout as delay } from 'node:timers/promises';
 import { runCLI } from './local/cli.mjs';
-import * as host from './integration/http-l1-daemon.mjs';
+import * as host from './tests/integration/http-l1-daemon.mjs';
 
 const stop = new AbortController();
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => stop.abort());
@@ -256,9 +257,9 @@ Run these steps only on a host where you have permission to listen. Choose a fre
      -config ./tmp/connie-source/server.json
    ```
 
-2. 在第二个终端检查公开的 `GET /healthz`。就绪响应是 HTTP 200，正文为 `{"ok":true}`。健康响应只证明服务就绪。见[服务端路由](server/http.go)和[模拟传输](TRANSPORT.md)。
+2. 在第二个终端检查公开的 `GET /healthz`。就绪响应是 HTTP 200，正文为 `{"ok":true}`。健康响应只证明服务就绪。见[服务端路由](server/http.go)和[模拟传输](docs/design-docs/transport.md)。
 
-   Check the public `GET /healthz` endpoint in the second terminal. A ready server returns HTTP 200 with `{"ok":true}`. The health response confirms server readiness only. See the [server routes](server/http.go) and [mock transport](TRANSPORT.md).
+   Check the public `GET /healthz` endpoint in the second terminal. A ready server returns HTTP 200 with `{"ok":true}`. The health response confirms server readiness only. See the [server routes](server/http.go) and [mock transport](docs/design-docs/transport.md).
 
    ```sh
    curl --fail --include http://127.0.0.1:8080/healthz
@@ -276,13 +277,13 @@ Run these steps only on a host where you have permission to listen. Choose a fre
      --token FIXTURE_EXECUTOR_BEARER --adapter fake --once
    ```
 
-   [`local/cli.mjs`](local/cli.mjs) 要求示例中的七个带值选项，且适配器只能是 `fake`。`--once` 完成一轮后退出。省略它时守护进程继续轮询。可选环境变量 `CONNIE_FAKE_OUTCOME` 接受 `succeeded`（默认）、`failed`、`unknown` 或 `hold`。见[模拟传输](TRANSPORT.md)。
+   [`local/cli.mjs`](local/cli.mjs) 要求示例中的七个带值选项，且适配器只能是 `fake`。`--once` 完成一轮后退出。省略它时守护进程继续轮询。可选环境变量 `CONNIE_FAKE_OUTCOME` 接受 `succeeded`（默认）、`failed`、`unknown` 或 `hold`。见[模拟传输](docs/design-docs/transport.md)。
 
-   [`local/cli.mjs`](local/cli.mjs) requires the seven options with values shown above and accepts only the `fake` adapter. `--once` exits after one cycle. Omit it to keep polling. The optional `CONNIE_FAKE_OUTCOME` environment variable accepts `succeeded` (default), `failed`, `unknown`, or `hold`. See [mock transport](TRANSPORT.md).
+   [`local/cli.mjs`](local/cli.mjs) requires the seven options with values shown above and accepts only the `fake` adapter. `--once` exits after one cycle. Omit it to keep polling. The optional `CONNIE_FAKE_OUTCOME` environment variable accepts `succeeded` (default), `failed`, `unknown`, or `hold`. See [mock transport](docs/design-docs/transport.md).
 
-4. 如需核对任务流转，按[模拟传输](TRANSPORT.md)和[示例配置](config.example.json)准备合成输入。示例开启 `confirmation_required`，所以任务必须先获得匹配的确认才能派发。模拟入口和来源记录只供合成测试使用。 按模拟传输说明，用 `POST /fixture/feishu` 提交派发请求，再用 `GET /fixture/tasks/{id}` 读取任务视图。用视图中已保存的 `confirmation.expires_at` 和 `confirmation.binding_hash` 构造匹配的确认，再提交到 `POST /fixture/feishu`。如果第 3 步的 `--once` 守护进程已退出，请在确认后重跑第 3 步的命令，随后读取任务。先在空数据库上运行可选的 `fake --once`，再准备并确认任务，会让任务等到下一轮轮询。这是单轮试跑的顺序问题，不是服务故障。省略 `--once` 时，守护进程持续轮询。
+4. 如需核对任务流转，按[模拟传输](docs/design-docs/transport.md)和[示例配置](config.example.json)准备合成输入。示例开启 `confirmation_required`，所以任务必须先获得匹配的确认才能派发。模拟入口和来源记录只供合成测试使用。 按模拟传输说明，用 `POST /fixture/feishu` 提交派发请求，再用 `GET /fixture/tasks/{id}` 读取任务视图。用视图中已保存的 `confirmation.expires_at` 和 `confirmation.binding_hash` 构造匹配的确认，再提交到 `POST /fixture/feishu`。如果第 3 步的 `--once` 守护进程已退出，请在确认后重跑第 3 步的命令，随后读取任务。先在空数据库上运行可选的 `fake --once`，再准备并确认任务，会让任务等到下一轮轮询。这是单轮试跑的顺序问题，不是服务故障。省略 `--once` 时，守护进程持续轮询。
 
-   To check task flow, prepare synthetic input using [mock transport](TRANSPORT.md) and the [example configuration](config.example.json). The example sets `confirmation_required`, so a task needs matching confirmation before dispatch. Mock ingress and source records are for synthetic testing only. Follow the mock transport instructions to submit dispatch with `POST /fixture/feishu`, then fetch the task view with `GET /fixture/tasks/{id}`. Use the saved `confirmation.expires_at` and `confirmation.binding_hash` to construct a matching confirmation and submit it to `POST /fixture/feishu`. If the `--once` daemon from step 3 has exited, rerun that command after confirmation, then read the task. Running the optional `fake --once` on an empty database before preparing and confirming a task leaves the task waiting for the next poll. This is an ordering issue in the single-cycle trial, not a service failure. Omit `--once` to keep polling.
+   To check task flow, prepare synthetic input using [mock transport](docs/design-docs/transport.md) and the [example configuration](config.example.json). The example sets `confirmation_required`, so a task needs matching confirmation before dispatch. Mock ingress and source records are for synthetic testing only. Follow the mock transport instructions to submit dispatch with `POST /fixture/feishu`, then fetch the task view with `GET /fixture/tasks/{id}`. Use the saved `confirmation.expires_at` and `confirmation.binding_hash` to construct a matching confirmation and submit it to `POST /fixture/feishu`. If the `--once` daemon from step 3 has exited, rerun that command after confirmation, then read the task. Running the optional `fake --once` on an empty database before preparing and confirming a task leaves the task waiting for the next poll. This is an ordering issue in the single-cycle trial, not a service failure. Omit `--once` to keep polling.
 
 5. 用 SIGINT 或 SIGTERM 停止仍在运行的进程。Go 服务为 `Shutdown` 设置 10 秒期限。Node 守护进程停止轮询并关闭存储。保留两份独立的 SQLite 数据库和两个制品目录。Go 使用 `-db` 和 `-artifacts` 指定的路径。Node 使用 `--db` 和 `--artifacts` 指定的路径。将配置、数据库及其附属文件和制品目录保持私有。
 
@@ -293,9 +294,9 @@ Run these steps only on a host where you have permission to listen. Choose a fre
 - 启动参数缺失、监听失败或配置无法读取或解析时，检查 Go 服务的 `process.failed` 原因。核对四个必填参数、监听地址和配置文件。见[服务端入口](server/cmd/connie-server/main.go)。
 
   If a required flag is missing, listening fails, or the configuration cannot be read or parsed, check the Go server's `process.failed` reason. Verify the four required flags, the listen address, and the configuration file. See the [server entry point](server/cmd/connie-server/main.go).
-- Node 拒绝缺少必填选项、适配器非 `fake`、`--db :memory:` 和格式无效的令牌。模拟入口令牌只能用于模拟入口相关路由。轮询使用执行端令牌。见 [CLI 入口](local/cli.mjs)和[模拟传输](TRANSPORT.md)。
+- Node 拒绝缺少必填选项、适配器非 `fake`、`--db :memory:` 和格式无效的令牌。模拟入口令牌只能用于模拟入口相关路由。轮询使用执行端令牌。见 [CLI 入口](local/cli.mjs)和[模拟传输](docs/design-docs/transport.md)。
 
-  Node rejects missing required options, adapters other than `fake`, `--db :memory:`, and malformed tokens. The fixture bearer works only on fixture routes. Polling uses the executor bearer. See the [CLI entry point](local/cli.mjs) and [mock transport](TRANSPORT.md).
+  Node rejects missing required options, adapters other than `fake`, `--db :memory:`, and malformed tokens. The fixture bearer works only on fixture routes. Polling uses the executor bearer. See the [CLI entry point](local/cli.mjs) and [mock transport](docs/design-docs/transport.md).
 - 找不到 `node:sqlite` 时，检查 Node 是否提供该模块。找不到 `pino` 时，检查锁文件依赖是否已安装。设置 `GOPROXY=off` 后，如果 Go 报模块不可用，请检查本地模块缓存。见[本地存储](local/store.mjs)、[日志入口](local/logging.mjs)和 [Go 模块清单](go.mod)。
 
   If `node:sqlite` is missing, check that Node provides the module. If `pino` is missing, check that the lockfile dependencies are installed. If Go reports unavailable modules with `GOPROXY=off`, check the local module cache. See [local storage](local/store.mjs), the [logging entry point](local/logging.mjs), and the [Go module manifest](go.mod).

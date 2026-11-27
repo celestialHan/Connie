@@ -16,14 +16,14 @@ mkdir -p "$output"
 output=$(CDPATH='' cd -- "$output" && pwd)
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-mkdir -p "$stage/bin" "$stage/local" "$stage/integration" "$stage/contracts" "$stage/skills/collab"
+mkdir -p "$stage/bin" "$stage/local" "$stage/tests/integration" "$stage/contracts" "$stage/skills/collab"
 cp "$root/package.json" "$root/package-lock.json" "$stage/"
 cp "$root/contracts/collab-v1.schema.json" "$root/contracts/v1.schema.json" "$root/contracts/hash.mjs" "$stage/contracts/"
 cp "$root/skills/collab/SKILL.md" "$stage/skills/collab/"
 for file in "$root"/local/*.mjs; do
     case "$file" in *.test.mjs|*-smoke.mjs) ;; *) cp "$file" "$stage/local/";; esac
 done
-cp "$root/integration/real-codex-l2.mjs" "$stage/integration/"
+cp "$root/tests/integration/real-codex-l2.mjs" "$stage/tests/integration/"
 cp "$root/scripts/connie" "$stage/connie"
 cp "$root/scripts/install.sh" "$stage/install.sh"
 chmod 755 "$stage/connie" "$stage/install.sh"

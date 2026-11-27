@@ -4,6 +4,8 @@
 
 评审者核对改动范围和授权，逐条核对事实来源。跨端变更检查 Go、Node 和契约的一致性。持久化改动检查旧数据、原子性、重试和重放。证据不足时保留未决状态。描述请求受理时，只写受理事实。执行成功需要对应证据。
 
+提交前，变更作者检查根目录和变更清单，确认顶层文件仅承担仓库入口、构建、配置或依赖管理等职责。新增或迁移的协议说明、设计笔记、研发上下文和过程文档须归入 docs/ 对应目录。Code Review 时，评审者复核根目录、文档归档位置及受影响的引用。
+
 单元测试断言可观察行为及相关风险。优先使用可重复的合成数据，覆盖边界和失败。用输入和公开结果表达断言，避免复刻实现。模拟结果只证明模拟场景。
 
 ## 仓库声明四个测试脚本
@@ -12,10 +14,10 @@
 
 | 入口 | 脚本 |
 | --- | --- |
-| `npm test` | `env -u CONNIE_TEST_LOOPBACK node --test --test-isolation=none integration/contract-test.mjs local/local.test.mjs local/logging.test.mjs local/collab.test.mjs local/collab-cli.test.mjs local/app-server-adapter.test.mjs local/codex-capabilities.test.mjs` |
+| `npm test` | `env -u CONNIE_TEST_LOOPBACK node --test --test-isolation=none tests/integration/contract-test.mjs local/local.test.mjs local/logging.test.mjs local/collab.test.mjs local/collab-cli.test.mjs local/app-server-adapter.test.mjs local/codex-capabilities.test.mjs` |
 | `npm run test:go` | `GOPROXY=off GOTOOLCHAIN=local GOCACHE="$PWD/.gocache" go test -race -mod=readonly -v ./server/...` |
-| `npm run test:l2:real` | `node integration/real-codex-l2.mjs`，需获准的宿主、独立登录和真实终端。 |
-| `npm run test:l1:http` | `node integration/http-l1.mjs`，验收用 `CONNIE_TEST_LOOPBACK=1 npm run test:l1:http`。 |
+| `npm run test:l2:real` | `node tests/integration/real-codex-l2.mjs`，需获准的宿主、独立登录和真实终端。 |
+| `npm run test:l1:http` | `node tests/integration/http-l1.mjs`，验收用 `CONNIE_TEST_LOOPBACK=1 npm run test:l1:http`。 |
 
 Node 需要 `node:sqlite`。缺少锁文件依赖 `pino` 时，`local/local.test.mjs` 和
 `local/logging.test.mjs` 无法运行。独立 HTTP L1 需要 TCP 回环和 Unix socket，
@@ -45,7 +47,7 @@ Node 需要 `node:sqlite`。缺少锁文件依赖 `pino` 时，`local/local.test
 | 持久化或迁移 | 同步上行，并更新[存储](design-docs/storage.md)、相关组件说明和[技术债](exec-plans/tech-debt-tracker.md)。涉及观察迁移时更新[服务端观察说明](../server/OBSERVER.md)。 |
 | 组件边界或技术决策 | 同步[架构](design-docs/architecture.md)、[决策约束](design-docs/decisions.md)和[设计索引](design-docs/index.md)。 |
 | Web 观察交互与服务状态 | [观察页设计](DESIGN.md)、[页面说明](../web/README.md)、[服务端观察说明](../server/OBSERVER.md)。影响观察契约时同时更新[观察契约](../contracts/observer-v1.md)和[响应模式](../contracts/observer-v1.schema.json)。影响来源隔离时同时更新[架构](design-docs/architecture.md)和[决策约束](design-docs/decisions.md)。 |
-| 契约、HTTP 传输或跨端语义 | [协议](design-docs/protocol.md)、[恢复](design-docs/recovery.md)、[决策约束](design-docs/decisions.md)、[架构](design-docs/architecture.md)、[F1 协议](../CONTRACT-NOTES.md)、[F1 模拟传输](../TRANSPORT.md)，按影响更新[任务信封模式](../contracts/v1.schema.json)或[观察契约](../contracts/observer-v1.md)及[响应模式](../contracts/observer-v1.schema.json)。影响交互时，同时更新[观察页设计](DESIGN.md)。 |
+| 契约、HTTP 传输或跨端语义 | [协议](design-docs/protocol.md)、[恢复](design-docs/recovery.md)、[决策约束](design-docs/decisions.md)、[架构](design-docs/architecture.md)、[F1 协议](design-docs/contract-notes.md)、[F1 模拟传输](design-docs/transport.md)，按影响更新[任务信封模式](../contracts/v1.schema.json)或[观察契约](../contracts/observer-v1.md)及[响应模式](../contracts/observer-v1.schema.json)。影响交互时，同时更新[观察页设计](DESIGN.md)。 |
 | 日志字段、事件、脱敏、缓冲、退出或收集责任 | 变更作者更新[日志设计](design-docs/logging.md)及受影响的 [Server 日志说明](../server/LOGGING.md)、[Local 日志说明](../local/LOGGING.md)。安全或可观测性边界变化时同步[架构](design-docs/architecture.md)。 |
 | 设计来源、版本取代或证据边界 | 变更作者更新[来源矩阵](design-docs/source-map.md)、[设计索引](design-docs/index.md)和对应设计页，记录迁入、未迁入及原因。 |
 | 对外用法或验证表述 | 同步[仓库说明](../README.md)中的中文和英文。 |

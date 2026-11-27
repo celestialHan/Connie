@@ -10,3 +10,6 @@
 !web/index.html
 !web/app.css
 !web/app.js
+!web/workbench.html
+!web/workbench.css
+!web/workbench.js

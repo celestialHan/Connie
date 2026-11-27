@@ -131,7 +131,7 @@ sequenceDiagram
 
 1. 接入执行 Agent 时，从 [产品判断](../PRODUCT_SENSE.md)确认职责。从 [协议](protocol.md)检查执行端登记、目标模式、消息和适配器证据，从 [存储](storage.md)确认记录所有权。新真实适配器需验证隔离、原生标识和可查询证据，当前 CLI 无真实适配器开关。实现时先用合成配置登记执行端和 Agent，匹配目标、范围和输入，再核对有据的运行、终态和制品回报。接入真实适配器需另外确定受信能力证据、排他和断线核对方式。
 2. 改恢复时，先读[恢复](recovery.md)的提交边界和禁止重启规则，再查[存储](storage.md)的事务与[协议](protocol.md)的水位。[接口用例](../testing/interface-cases/cases.md)列出既有断言和源码位置。
-3. 查技术约束时读 [F1 模拟传输](../../TRANSPORT.md)、[F1 契约备注](../../CONTRACT-NOTES.md)和[设计来源沿革](source-map.md)。观察相关改动读[观察页设计](../DESIGN.md)及[观察服务](../../server/OBSERVER.md)。评审使用[开发规则](../DEVELOPMENT.md)和[质量规范](../testing/README.md)。
+3. 查技术约束时读 [F1 模拟传输](transport.md)、[F1 契约备注](contract-notes.md)和[设计来源沿革](source-map.md)。观察相关改动读[观察页设计](../DESIGN.md)及[观察服务](../../server/OBSERVER.md)。评审使用[开发规则](../DEVELOPMENT.md)和[质量规范](../testing/README.md)。
 
 生产飞书、观察策略接入、两机传输、真实 app-server 协议和原生制品均有独立边界。原生制品按设计保持 `not_connected`。受控冒烟设计为启动一次真实 Codex 模型轮次，现有记录未在获准宿主机执行。架构或证据变化时更新本页及相关专题。
 

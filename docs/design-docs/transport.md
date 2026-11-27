@@ -1,6 +1,6 @@
 # Connie F1 mock HTTP transport
 
-Frozen for the independent B Server and C local implementations. [CONTRACT-NOTES.md](CONTRACT-NOTES.md) governs decoding, authorization, replay, evidence and limits. Use canonical envelopes from [v1.schema.json](contracts/v1.schema.json). The HTTP wrappers, inspection fields and config below are transport data.
+Frozen for the independent B Server and C local implementations. [F1 公共协议](contract-notes.md) governs decoding, authorization, replay, evidence and limits. Use canonical envelopes from [v1.schema.json](../../contracts/v1.schema.json). The HTTP wrappers, inspection fields and config below are transport data.
 
 ## Startup and config
 
@@ -42,7 +42,7 @@ Exact server config example:
 
 All keys shown are required except `confirmation_ttl_seconds` (default 600, integer 1–1800) and `input_seeds` (default []). Input seed entries are exactly `{"artifact_id":"id","type":"text/plain","bytes_base64":"YWJj"}` with standard padded base64. Reject unknown keys, invalid values, duplicate executor IDs, agent IDs within an executor, bearer values, message refs or seed IDs, and source targets outside the registry. Bearers are nonempty ASCII HTTP bearer tokens. Mock source entries are server-only verified fixture records. They bind the original message, registered initiator, original authorization, target, content hash and reply location. A record authorizes exactly that content, with an additional fixture confirmation gate when configured. `reply_outcome` is `sent` or `unknown`. When `mock` is false both fixture routes return 404, mock sources are inactive, and the mock Router and sender cannot run. F1 has no sourced real Feishu signature implementation and accepts no real Feishu events or callbacks.
 
-The example accepts the `msg-dispatch-2` envelope from `fixtures/contracts/messages.json`. Fetch the task view after dispatch and use its persisted expiry and binding hash when constructing the confirmation callback. The canonical confirmation fixture has a fixed expiry for hash tests.
+The example accepts the `msg-dispatch-2` envelope from `tests/fixtures/contracts/messages.json`. Fetch the task view after dispatch and use its persisted expiry and binding hash when constructing the confirmation callback. The canonical confirmation fixture has a fixed expiry for hash tests.
 
 ## Requests and acknowledgements
 
