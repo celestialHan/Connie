@@ -44,6 +44,8 @@ Connie 技术设计 v0.12 和首片实施任务书只画出 `LocalExecution`。�
 
 Server 在已有 SQLite 内维护 `collab_space`、`collab_worker`、`collab_task`、`collab_claim`、`collab_spawn`、`collab_event`、`collab_token` 和 `collab_request`。认领和幂等请求有唯一约束，凭据存摘要。本地 Daemon 维护 `CollabRouter`、`CollabWorker`、`CollabQueue`、`CollabLaunch` 与 `CollabOutbox`。既有 F1 表和单例 `NativeBinding` 保留。迁移与补报由进程内 L1 覆盖，真实宿主行为待 L2。见 [执行计划](../exec-plans/router-local-mvp.md)。
 
+已清洗的显式会话名和任务标题分别保存为现有 Worker 与任务 JSON 的可选字段。旧记录直接参与名称推导，无需回填。推导出的名称只出现在用户投影中。
+
 ## 受管实例文件
 
 管理层在 `CONNIE_HOME` 下分别保存启动身份、配置、数据、日志和运行记录。SQLite 业务表沿用现有定义。受管 Daemon 的本地游标以 Daemon 注册身份关联，同一实例成功改用其他回环端口后仍可恢复游标。见[本机冷启动和发布](cold-start.md)。
