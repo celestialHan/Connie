@@ -1,17 +1,20 @@
 import assert from 'node:assert/strict';
 import { PassThrough, Readable } from 'node:stream';
 import { EventEmitter } from 'node:events';
-import { receiveDaemonReply } from '../integration/http-l1-daemon.mjs';
-import { mkdtemp, mkdir, readdir, rm, symlink } from 'node:fs/promises';
+import { receiveDaemonReply } from '../tests/integration/http-l1-daemon.mjs';
+import { chmod, lstat, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { run } from './collab-cli.mjs';
 import { CollabDaemon } from './collab-daemon.mjs';
 import { userControlHandler, hash } from './daemon-control.mjs';
 import { RealHost } from './real-codex-host.mjs';
 import { steerNative } from './codex-native.mjs';
 import { AppServerTransport } from './app-server-transport.mjs';
 import { HttpError, Transport } from './http.mjs';
+import { safeName } from './cooperative-control.mjs';
+import { attachWorker } from './worker-session.mjs';
 
 async function fixture(t, checkpoint, overrides = {}) {
   const root = await mkdtemp(join(tmpdir(), 'connie-collab-l1-'));
@@ -576,6 +579,36 @@ test('L1 authenticated attach_worker registers binding before wake and injects o
   assert.ok(!JSON.stringify(attached).includes('TOKEN'));
 });
 
+test('controlled reattach requests a fresh credential and pins native renewal to its epoch', async t => {
+  const { cwd, scope } = await fixture(t);
+  const calls = [];
+  let attachedCredential;
+  let refresh;
+  const control = {
+    daemonId: 'daemon',
+    async role(role, fields, options) {
+      calls.push({ role, fields, options });
+      return { token: options?.refresh ? 'fresh' : 'renewed' };
+    },
+    async asRole(credential) {
+      attachedCredential = credential;
+      return { worker_id: 'worker', daemon_id: 'daemon', space_id: 'space', session_id: 'terminal', cwd, membership_epoch: 2 };
+    },
+  };
+  const bridge = {
+    async inspect() {
+      return { identity_verified: true, authorized: true, session_id: 'terminal', cwd, visible: true,
+        intervenable: true, exclusive: true, input_busy: false, user_turn: false, lease: 'lease', attach_proof: 'proof' };
+    },
+    async installCredential(_session, _lease, credential) { refresh = credential.refresh; },
+  };
+  await attachWorker(control, bridge, { space_id: 'space', session_id: 'terminal', tool: 'codex', cwd, membership_epoch: 1 }, scope, 'attach');
+  assert.equal(attachedCredential.token, 'fresh');
+  assert.equal(calls[0].fields.membership_epoch, undefined);
+  assert.deepEqual(await refresh(), { token: 'renewed' });
+  assert.equal(calls[1].fields.membership_epoch, 2);
+});
+
 test('L1 silent release backs off per Worker while healthy work and input drain continue', async t => {
   const records = [];
   let now = 1_780_000_000_000;
@@ -886,4 +919,356 @@ test('App-server steer rejection persists a failed receipt and reports host_reje
   assert.equal(host.reconcileInput(row.session_id, 'steer-rejected', row.turn_id)?.state, 'failed');
   assert.deepEqual(f.receipts.map(({ work_id, delivery_state, delivery_reason }) =>
     [work_id, delivery_state, delivery_reason]), [['steer-rejected', 'failed', 'host_rejected']]);
+});
+
+test('cooperative display names normalize canonical equivalents before validation', () => {
+  assert.equal(safeName('  Cafe\u0301 각  '), safeName('Café 각'));
+  assert.equal(safeName('a\u0315\u0300'), 'à\u0315');
+  assert.equal(safeName('e\u0301'.repeat(64)), 'é'.repeat(64));
+  assert.equal(safeName('a' + '\u0301'.repeat(40)), 'á' + '\u0301'.repeat(39));
+  assert.throws(() => safeName('Name\t'), { code: 'invalid_display_name' });
+});
+
+test('cooperative CLI isolates private bindings and replays durable requests across process failures', async t => {
+  const server = 'http://127.0.0.1:8765';
+  const instance = 'local-' + 'a'.repeat(24);
+  const members = new Map();
+  let transientRequest;
+  const wireCalls = [], daemonCalls = [];
+  let epoch = 'epoch-1', lostAttach = true, lostClaim = true, lostFinal = true;
+  let denyRenewal = false, replayError, inboxItems, nextID = 0;
+  let deniedRenewals = 0;
+  const tokenFor = (session, task) => 'worker-secret-' + session + '-' + (task ?? 'member') + '-' + epoch;
+  let f;
+  f = await fixture(t, undefined, {
+    server, daemonId: instance,
+    bridge: { capabilities: async () => ({}) },
+    send: async (token, method, path, body) => {
+      daemonCalls.push({ method, path });
+      if (path.endsWith('/approvals')) {
+        assert.equal(token, 'local-user');
+        return { items: [] };
+      }
+      assert.equal(token, 'control');
+      if (path.endsWith('/capabilities')) return { ...body.capabilities, cooperative_attach_v1: true };
+      if (path.includes('/work?')) return { items: [], claims: [], next_cursor: 0, server_epoch: epoch };
+      const member = members.get(body.session_id);
+      if (path.endsWith('/cooperative-registrations')) {
+        assert.deepEqual(Object.keys(body).sort(), ['cwd', 'display_name', 'registration_hash', 'request_id', 'session_id']);
+        if (member?.state === 'attached') {
+          assert.equal(body.request_id, member.request_id);
+          assert.equal(body.registration_hash, member.registration_hash);
+          return member;
+        }
+        const current = { ...body, worker_id: 'worker:' + body.session_id, space_id: 'space',
+          attach_mode: 'cooperative', state: 'attached', membership_epoch: (member?.membership_epoch ?? 0) + 1,
+          execution_eligible: true, router_state: 'unavailable' };
+        members.set(body.session_id, current);
+        return current;
+      }
+      assert.equal(body.registration_hash, member.registration_hash);
+      assert.equal(body.membership_epoch, member.membership_epoch);
+      if (path.endsWith('/cooperative-membership')) return member;
+      if (path.endsWith('/cooperative-prepare')) {
+        if (body.cwd) {
+          assert.equal(body.cwd, f.cwd);
+          return { state: 'verified' };
+        }
+        return { scope: f.scope, grant: f.scope, cwd: f.cwd };
+      }
+      assert.equal(path, '/v1/collab/tokens');
+      assert.equal(body.attach_mode, 'cooperative');
+      assert.equal(Object.hasOwn(body, 'attach_proof_hash'), false);
+      if (body.task_id) assert.equal(body.claim_id, 'claim-a');
+      return { token: tokenFor(body.session_id, body.task_id), expires_at: Date.now() + 1800_000, server_epoch: epoch };
+    },
+  });
+  const runDir = join(f.root, 'run');
+  const connectionDir = join(runDir, 'cc-private');
+  await mkdir(runDir, { mode: 0o700 });
+  await mkdir(connectionDir, { mode: 0o700 });
+  const connectionFile = join(connectionDir, 'connection.json');
+  const socketPath = join(connectionDir, 'control.sock');
+  for (const [path, value] of [[connectionFile, { socketPath }],
+    [join(f.root, 'user.json'), { server, token: 'local-user' }],
+    [join(f.root, 'daemon.json'), { server, daemon_id: instance, cooperative_attach_v1: true, connectionFile }]]) {
+    await writeFile(path, JSON.stringify(value), { mode: 0o600 });
+  }
+  const bindingPath = session => join(f.root, 'sessions', instance, session, 'binding.json');
+  await f.daemon.cycle();
+  let ipc = await mockUserClient(f.daemon, runDir);
+  let claimRequest, finalRequest;
+  const options = {
+    env: { CONNIE_HOME: f.root },
+    id: () => 'req-' + ++nextID,
+    // This sandbox blocks Unix listeners. Real discovery still verifies the private files.
+    inspectSocket: path => {
+      assert.equal(path, socketPath);
+      return { isSocket: () => true, mode: 0o700, uid: process.getuid() };
+    },
+    control: async (_connection, token, command) => {
+      if (denyRenewal && command.op === 'renew_cooperative') {
+        deniedRenewals++;
+        throw new HttpError(403, 'forbidden');
+      }
+      const reply = await ipc(token, command);
+      if (command.op === 'attach_cooperative' && lostAttach) {
+        lostAttach = false;
+        throw Error('registration response lost');
+      }
+      return reply;
+    },
+    transport: (origin, token) => ({
+      async json(method, path, body) {
+        assert.equal(origin, server);
+        wireCalls.push({ method, path, body });
+        const kind = path.split('/').at(-1);
+        if (!token.endsWith(epoch)) {
+          throw Object.assign(new HttpError(403, 'unauthorized'), { server_epoch: epoch });
+        }
+        if (path.includes('/inbox?')) {
+          const after = Number(new URL(path, server).searchParams.get('after'));
+          if (inboxItems) {
+            const remaining = inboxItems.filter(item => item.cursor > after);
+            const size = remaining[0]?.kind === 'reply' ? 20 : after < 10 ? 30 : 50;
+            const items = remaining.slice(0, size);
+            return { items, cursor: items.at(-1)?.cursor ?? after, has_more: remaining.length > items.length };
+          }
+          const items = token === tokenFor('cs_first') && after < 2 ?
+            [{ cursor: after + 1, kind: 'task', data: { work_id: ['item-a', 'item-b'][after], task_id: 'task-a' } }] : [];
+          return { items, cursor: items[0]?.cursor ?? after, has_more: false };
+        }
+        if (kind === 'ack') {
+          const item_id = path.split('/').at(-2);
+          if (item_id === 'wrong_id') throw new HttpError(403, 'forbidden');
+          return { state: 'read', item_id };
+        }
+        if (kind === 'claims') {
+          assert.equal(token, tokenFor('cs_first'));
+          if (lostClaim) {
+            lostClaim = false;
+            claimRequest = body;
+            throw Error('claim response lost');
+          }
+          assert.deepEqual(body, claimRequest);
+          return { claim_id: 'claim-a', task_id: 'task-a', session_id: 'cs_first', execution_mode: 'cooperative', state: 'running' };
+        }
+        if (kind === 'questions') {
+          assert.equal(token, tokenFor('cs_first'));
+          if (body.text === 'oversize') throw new HttpError(413, 'too_large');
+          if (body.text === 'replay' && replayError) throw replayError;
+          if (body.text === 'reject-once') {
+            if (!transientRequest) {
+              transientRequest = body;
+              throw new HttpError(429, 'too_many_requests');
+            }
+            assert.deepEqual(body, transientRequest);
+          }
+          return { work_id: 'question-a', text: body.text };
+        }
+        if (kind === 'reports') {
+          assert.equal(token, tokenFor('cs_first', 'task-a'));
+          if (body.kind === 'result') {
+            assert.deepEqual(Object.keys(body.evidence).sort(),
+              ['claim_id', 'membership_epoch', 'session_id', 'source', 'state', 'task_id', 'work_finished']);
+            assert.equal(body.evidence.source, 'self_report');
+            if (lostFinal) {
+              lostFinal = false;
+              finalRequest = body;
+              throw Error('result response lost');
+            }
+            assert.deepEqual(body, finalRequest);
+          }
+          return { last_seq: body.seq };
+        }
+        if (kind === 'detach') {
+          const member = members.get('cs_first');
+          member.state = 'detached';
+          return { state: member.state, worker_id: member.worker_id, membership_epoch: member.membership_epoch };
+        }
+        assert.fail(path);
+      },
+    }),
+  };
+  const cli = async (args, status = 0, env = {}) => {
+    const output = [];
+    assert.equal(await run([...args, '--json'], { ...options, env: { ...options.env, ...env }, print: raw => output.push(raw) }), status, output.join(''));
+    assert.equal(output.length, 1);
+    assert.doesNotMatch(output[0], /worker-secret|registration_hash|registration_secret|local-user/);
+    return JSON.parse(output[0]);
+  };
+  const attach = sid => ['attach', '--space', 'space', '--name', '协作 Cafe\u0301', '--cwd', f.cwd, '--session', sid];
+  const cmd = (name, ...args) => [name, ...args, '--session', 'cs_first'];
+  const readBinding = async sid => JSON.parse(await readFile(bindingPath(sid), 'utf8'));
+  assert.equal((await cli(['inbox'], 1)).error, 'session_required');
+  assert.equal((await cli(attach('cs_first'), 1, { CONNIE_SERVER: 'https://evil.invalid' })).status, 403);
+  assert.equal(daemonCalls.filter(call => call.path.endsWith('/approvals')).length, 0);
+  await cli(attach('cs_first'), 1);
+  const pending = await readBinding('cs_first');
+  assert.equal(pending.state, 'pending_attach');
+  assert.equal((await lstat(bindingPath('cs_first'))).mode & 0o777, 0o600);
+  assert.equal((await lstat(join(f.root, 'sessions', instance, 'cs_first'))).mode & 0o777, 0o700);
+  await f.reopen();
+  await f.daemon.cycle();
+  ipc = await mockUserClient(f.daemon, runDir);
+  const [first, repeated] = await Promise.all([cli(attach('cs_first')), cli(attach('cs_first'))]);
+  const second = await cli(attach('cs_second'));
+  assert.equal(first.worker_id, repeated.worker_id);
+  assert.notEqual(first.worker_id, second.worker_id);
+  assert.equal(first.display_name, '协作 Café');
+  assert.equal((await cli(attach('cs_first').map(arg => arg.normalize('NFC')))).worker_id, first.worker_id);
+  assert.equal(first.router_state, 'unavailable');
+  assert.notEqual((await readBinding('cs_first')).credential.token, (await readBinding('cs_second')).credential.token);
+  const inboxIDs = async () => (await cli(cmd('inbox'))).items.map(item => item.data.work_id);
+  assert.deepEqual(await inboxIDs(), ['item-a']);
+  assert.deepEqual(await inboxIDs(), ['item-a', 'item-b']);
+  assert.deepEqual(await inboxIDs(), ['item-a', 'item-b']);
+  assert.equal((await readBinding('cs_first')).inbox_cursor, 0);
+  assert.deepEqual((await cli(['inbox'], 0, { CONNIE_COLLAB_BINDING: bindingPath('cs_second') })).items, []);
+  assert.equal((await cli(attach('cs_first').map(item => item === '协作 Cafe\u0301' ? 'invalid\nname' : item), 1)).error, 'invalid_display_name');
+  await chmod(bindingPath('cs_second'), 0o644);
+  await cli(['inbox', '--session', 'cs_second'], 1);
+  await chmod(bindingPath('cs_second'), 0o600);
+  const otherPath = bindingPath('cs_second') + '.safe';
+  await writeFile(otherPath, JSON.stringify(await readBinding('cs_second')), { mode: 0o600 });
+  await rm(bindingPath('cs_second'));
+  await symlink(otherPath, bindingPath('cs_second'));
+  await cli(['inbox', '--session', 'cs_second'], 1);
+
+  const expireCredential = async () => {
+    const binding = await readBinding('cs_first');
+    binding.credential.expires_at = 0;
+    await writeFile(bindingPath('cs_first'), JSON.stringify(binding));
+  };
+  await t.test('failed preflight renewal leaves no pending write and ACK can proceed', async () => {
+    await expireCredential();
+    denyRenewal = true;
+    const before = wireCalls.length;
+    assert.equal((await cli(cmd('ask-router', 'not sent'), 1)).status, 403);
+    assert.equal(wireCalls.length, before);
+    assert.equal((await readBinding('cs_first')).pending, undefined);
+    denyRenewal = false;
+    assert.equal((await cli(cmd('inbox', '--ack', 'item-b'))).state, 'read');
+  });
+  await t.test('unknown writes keep their request ID across renewal and HTTP auth failures', async () => {
+    const replay = cmd('ask-router', 'replay');
+    replayError = Error('socket closed before reply');
+    await cli(replay, 1);
+    const original = (await readBinding('cs_first')).pending;
+    assert.equal(original.request_id, wireCalls.at(-1).body.request_id);
+    await expireCredential();
+    denyRenewal = true;
+    const before = wireCalls.length;
+    assert.equal((await cli(replay, 1)).status, 403);
+    assert.equal(wireCalls.length, before);
+    assert.deepEqual((await readBinding('cs_first')).pending, original);
+    denyRenewal = false;
+    for (const status of [401, 403]) {
+      replayError = new HttpError(status, 'unauthorized');
+      assert.equal((await cli(replay, 1)).status, status);
+      assert.equal(wireCalls.at(-1).body.request_id, original.request_id);
+      assert.deepEqual((await readBinding('cs_first')).pending, original);
+    }
+    replayError = undefined;
+    assert.equal((await cli(replay)).work_id, 'question-a');
+    assert.equal(wireCalls.at(-1).body.request_id, original.request_id);
+    assert.equal((await readBinding('cs_first')).pending, undefined);
+  });
+
+  await t.test('first write leaves no pending request when epoch renewal fails after HTTP rejection', async () => {
+    epoch = 'epoch-after-restart';
+    denyRenewal = true;
+    const before = wireCalls.length;
+    const renewalsBefore = deniedRenewals;
+    try {
+      const result = await cli(cmd('ask-router', 'rejected before renewal'), 1);
+      assert.equal(result.status, 403);
+      assert.equal(wireCalls.length, before + 1);
+      assert.equal(deniedRenewals, renewalsBefore + 1);
+      assert.equal((await readBinding('cs_first')).pending, undefined);
+    } finally {
+      denyRenewal = false;
+    }
+    assert.equal((await cli(cmd('ask-router', 'after renewal recovers'))).work_id, 'question-a');
+  });
+
+  await cli(cmd('claim', 'task-a'), 1);
+  assert.equal((await readBinding('cs_first')).pending.operation, 'claim');
+  const claim = await cli(cmd('claim', 'task-a'));
+  assert.equal(claim.claim_id, 'claim-a');
+  assert.equal((await cli(cmd('ask-router', 'oversize'), 1)).error, 'too_large');
+  assert.equal((await readBinding('cs_first')).pending, undefined);
+  assert.deepEqual(await inboxIDs(), ['item-a']);
+  assert.equal((await readBinding('cs_first')).inbox_cursor, 0);
+  await t.test('first forbidden ACK leaves no pending request and correct ACK succeeds', async () => {
+    const result = await cli(cmd('inbox', '--ack', 'wrong_id'), 1);
+    assert.equal(result.status, 403);
+    assert.equal((await readBinding('cs_first')).pending, undefined);
+    assert.equal((await cli(cmd('inbox', '--ack', 'item-a'))).state, 'read');
+  });
+  assert.equal((await readBinding('cs_first')).inbox_cursor, 2);
+  assert.deepEqual(await inboxIDs(), []);
+  await t.test('inbox stops at 50 unacknowledged items and resumes after ACK', async () => {
+    inboxItems = Array.from({ length: 65 }, (_, i) => ({
+      cursor: i + 3, kind: 'task', data: { work_id: 'backlog-' + i },
+    }));
+    assert.equal((await cli(cmd('inbox'))).items.length, 30);
+    const full = await cli(cmd('inbox'));
+    assert.deepEqual(full.items, inboxItems.slice(0, 50));
+    assert.equal(full.cursor, 52);
+    assert.equal(full.has_more, true);
+    const before = wireCalls.length;
+    assert.deepEqual(await cli(cmd('inbox')), { ...full, replayed: true });
+    assert.equal(wireCalls.length, before);
+    assert.equal((await readBinding('cs_first')).inbox_cursor, 2);
+    await cli(cmd('inbox', '--ack', 'backlog-0'));
+    const next = await cli(cmd('inbox'));
+    assert.deepEqual(next.items, inboxItems.slice(1, 51));
+    assert.equal(next.cursor, 53);
+    assert.equal(next.has_more, true);
+    inboxItems = undefined;
+  });
+  await t.test('inbox caps UTF-8 cache bytes and resumes from the last retained cursor', async () => {
+    const session = 'cs_large';
+    const inbox = (...args) => cli(['inbox', '--session', session, ...args]);
+    await cli(attach(session));
+    inboxItems = Array.from({ length: 45 }, (_, i) => ({
+      cursor: i + 3, kind: 'reply', data: { work_id: 'large-' + i, text: '回'.repeat(3_000) },
+    }));
+    assert.equal((await inbox()).items.length, 20);
+    const full = await inbox();
+    assert.ok(full.items.length > 20 && full.items.length < 40);
+    assert.deepEqual(full.items, inboxItems.slice(0, full.items.length));
+    assert.equal(full.has_more, true);
+    assert.ok(Buffer.byteLength(JSON.stringify((await readBinding(session)).inbox_page.items)) <= 256 * 1024);
+    const before = wireCalls.length;
+    assert.deepEqual(await inbox(), { ...full, replayed: true });
+    assert.equal(wireCalls.length, before);
+    await inbox('--ack', 'large-0');
+    const next = await inbox();
+    assert.deepEqual(next.items, inboxItems.slice(1, full.items.length + 1));
+    assert.equal(new URL(wireCalls.at(-1).path, server).searchParams.get('after'), String(full.cursor));
+    inboxItems = undefined;
+  });
+  assert.equal((await cli(cmd('ask-router', '需要确认'))).work_id, 'question-a');
+  assert.equal((await cli(cmd('ask-router', 'reject-once'), 1)).status, 429);
+  assert.equal((await cli(cmd('ask-router', 'different'), 1)).error, 'pending_operation');
+  assert.equal((await cli(cmd('ask-router', 'reject-once'))).work_id, 'question-a');
+  assert.equal((await cli(cmd('report', 'progress', '--task', 'task-a', '--summary', 'working'))).last_seq, 1);
+  epoch = 'epoch-2';
+  const final = cmd('report', 'result', '--task', 'task-a', '--outcome', 'succeeded', '--summary', 'done');
+  await cli(final, 1);
+  assert.equal((await readBinding('cs_first')).pending.body.seq, 2);
+  assert.equal((await cli(final)).last_seq, 2);
+  assert.equal((await cli(final)).last_seq, 2);
+  assert.equal((await cli(cmd('detach'))).state, 'detached');
+  assert.equal((await cli(cmd('detach'))).state, 'detached');
+  assert.equal((await readBinding('cs_first')).registration_secret, undefined);
+  assert.equal((await readBinding('cs_first')).credential, undefined);
+  await cli(attach('cs_first'));
+  assert.equal((await readBinding('cs_first')).membership_epoch, 2);
+  assert.notEqual((await readBinding('cs_first')).registration_secret, pending.registration_secret);
+  assert.deepEqual(f.workerStarts, []);
+  assert.deepEqual(f.installed, []);
+  assert.ok(wireCalls.some(call => call.path.includes('/reports')));
 });

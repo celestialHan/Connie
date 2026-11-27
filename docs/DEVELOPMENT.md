@@ -4,6 +4,8 @@
 
 评审者核对改动范围和授权，逐条核对事实来源。跨端变更检查 Go、Node 和契约的一致性。持久化改动检查旧数据、原子性、重试和重放。证据不足时保留未决状态。描述请求受理时，只写受理事实。执行成功需要对应证据。
 
+提交前，变更作者检查根目录和变更清单，确认顶层文件仅承担仓库入口、构建、配置或依赖管理等职责。新增或迁移的协议说明、设计笔记、研发上下文和过程文档须归入 docs/ 对应目录。Code Review 时，评审者复核根目录、文档归档位置及受影响的引用。
+
 单元测试断言可观察行为及相关风险。优先使用可重复的合成数据，覆盖边界和失败。用输入和公开结果表达断言，避免复刻实现。模拟结果只证明模拟场景。
 
 ## 仓库声明四个测试脚本
@@ -12,16 +14,16 @@
 
 | 入口 | 脚本 |
 | --- | --- |
-| `npm test` | `env -u CONNIE_TEST_LOOPBACK node --test --test-isolation=none integration/contract-test.mjs local/local.test.mjs local/logging.test.mjs local/collab.test.mjs local/collab-cli.test.mjs local/app-server-adapter.test.mjs local/codex-capabilities.test.mjs` |
+| `npm test` | `env -u CONNIE_TEST_LOOPBACK node --test --test-isolation=none tests/integration/contract-test.mjs local/local.test.mjs local/logging.test.mjs local/collab.test.mjs local/collab-cli.test.mjs local/app-server-adapter.test.mjs local/codex-capabilities.test.mjs` |
 | `npm run test:go` | `GOPROXY=off GOTOOLCHAIN=local GOCACHE="$PWD/.gocache" go test -race -mod=readonly -v ./server/...` |
-| `npm run test:l2:real` | `node integration/real-codex-l2.mjs`，需获准的宿主、独立登录和真实终端。 |
-| `npm run test:l1:http` | `node integration/http-l1.mjs`，验收用 `CONNIE_TEST_LOOPBACK=1 npm run test:l1:http`。 |
+| `npm run test:l2:real` | `node tests/integration/real-codex-l2.mjs`，需获准的宿主、独立登录和真实终端。 |
+| `npm run test:l1:http` | `node tests/integration/http-l1.mjs`，验收用 `CONNIE_TEST_LOOPBACK=1 npm run test:l1:http`。 |
 
 Node 需要 `node:sqlite`。缺少锁文件依赖 `pino` 时，`local/local.test.mjs` 和
 `local/logging.test.mjs` 无法运行。独立 HTTP L1 需要 TCP 回环和 Unix socket，
 使用 Go Server、Node Daemon 和 mock 宿主。验证证据见[质量规范](testing/README.md)。
 
-基线目录树无 `.github/`，未见仓库内 CI 流水线文件。远程流水线、必过检查、平台规则和权限均未核验。
+GitHub Release 工作流定义见下文。远程平台规则与必过检查仍待核验。
 
 ## 按组件质量要求验收
 
@@ -40,12 +42,12 @@ Node 需要 `node:sqlite`。缺少锁文件依赖 `pino` 时，`local/local.test
 
 | 变更 | 写回位置 |
 | --- | --- |
-| 产品闭环、生产接入、运行验证 | [产品目标](PRODUCT_SENSE.md)、[仓库说明](../README.md)、[架构](design-docs/architecture.md)，接入或验证欠项记入[技术债](exec-plans/tech-debt-tracker.md)。影响交互时，同时更新[观察页设计](DESIGN.md)。 |
+| 产品闭环、生产接入、运行验证 | [产品设计](PRODUCT_DESIGN.md)、[仓库说明](../README.md)、[架构](design-docs/architecture.md)，接入或验证欠项记入[技术债](exec-plans/tech-debt-tracker.md)。影响交互时，同时更新[产品设计](PRODUCT_DESIGN.md)。 |
 | Go 或 Node 数据、持久化与重放 | [架构](design-docs/architecture.md)、[存储](design-docs/storage.md)、[恢复](design-docs/recovery.md)和[决策约束](design-docs/decisions.md)。影响协议时同时执行契约行。 |
 | 持久化或迁移 | 同步上行，并更新[存储](design-docs/storage.md)、相关组件说明和[技术债](exec-plans/tech-debt-tracker.md)。涉及观察迁移时更新[服务端观察说明](../server/OBSERVER.md)。 |
 | 组件边界或技术决策 | 同步[架构](design-docs/architecture.md)、[决策约束](design-docs/decisions.md)和[设计索引](design-docs/index.md)。 |
-| Web 观察交互与服务状态 | [观察页设计](DESIGN.md)、[页面说明](../web/README.md)、[服务端观察说明](../server/OBSERVER.md)。影响观察契约时同时更新[观察契约](../contracts/observer-v1.md)和[响应模式](../contracts/observer-v1.schema.json)。影响来源隔离时同时更新[架构](design-docs/architecture.md)和[决策约束](design-docs/decisions.md)。 |
-| 契约、HTTP 传输或跨端语义 | [协议](design-docs/protocol.md)、[恢复](design-docs/recovery.md)、[决策约束](design-docs/decisions.md)、[架构](design-docs/architecture.md)、[F1 协议](../CONTRACT-NOTES.md)、[F1 模拟传输](../TRANSPORT.md)，按影响更新[任务信封模式](../contracts/v1.schema.json)或[观察契约](../contracts/observer-v1.md)及[响应模式](../contracts/observer-v1.schema.json)。影响交互时，同时更新[观察页设计](DESIGN.md)。 |
+| Web 观察交互与服务状态 | [产品设计](PRODUCT_DESIGN.md)、[页面说明](../web/README.md)、[服务端观察说明](../server/OBSERVER.md)。影响观察契约时同时更新[观察契约](../contracts/observer-v1.md)和[响应模式](../contracts/observer-v1.schema.json)。影响来源隔离时同时更新[架构](design-docs/architecture.md)和[决策约束](design-docs/decisions.md)。 |
+| 契约、HTTP 传输或跨端语义 | [协议](design-docs/protocol.md)、[恢复](design-docs/recovery.md)、[决策约束](design-docs/decisions.md)、[架构](design-docs/architecture.md)、[F1 协议](design-docs/contract-notes.md)、[F1 模拟传输](design-docs/transport.md)，按影响更新[任务信封模式](../contracts/v1.schema.json)或[观察契约](../contracts/observer-v1.md)及[响应模式](../contracts/observer-v1.schema.json)。影响交互时，同时更新[产品设计](PRODUCT_DESIGN.md)。 |
 | 日志字段、事件、脱敏、缓冲、退出或收集责任 | 变更作者更新[日志设计](design-docs/logging.md)及受影响的 [Server 日志说明](../server/LOGGING.md)、[Local 日志说明](../local/LOGGING.md)。安全或可观测性边界变化时同步[架构](design-docs/architecture.md)。 |
 | 设计来源、版本取代或证据边界 | 变更作者更新[来源矩阵](design-docs/source-map.md)、[设计索引](design-docs/index.md)和对应设计页，记录迁入、未迁入及原因。 |
 | 对外用法或验证表述 | 同步[仓库说明](../README.md)中的中文和英文。 |
@@ -62,3 +64,21 @@ Node 需要 `node:sqlite`。缺少锁文件依赖 `pino` 时，`local/local.test
 变更作者负责写记录，先查现有计划、技术债和开发规则。发现重复记录时更新原条目。来源变化时，将原记录标为失效或已替代，并写明原因。每条经验或测试、lint 候选都须记录证据、状态、适用条件，以及复核负责人或复核触发条件。变更作者按风险和可复现性登记测试或 lint 候选。测试人员独立核查，维护者据此更新规则。本次只登记候选。候选为检查文档相对链接和锚点，以及核对两套默认脚本的文档覆盖清单。新增的静态候选覆盖未处理的 Go 错误、动态拼接 SQL、动态执行与子进程，以及库模块顶层副作用。检测范围和例外见[质量规范](testing/README.md)。候选均尚未实施。本轮未新增测试或 lint 实现，也未改测试脚本。
 
 脚本、评审规则、证据或归档流程变化时，维护者更新本页。
+
+## 从源码构建发行包
+
+从仓库根目录运行。需要 Node.js 24、Go 1.26.0 或兼容的更新版本。Windows 打包还需要 Python 3。先填充依赖缓存，打包脚本随后离线运行。
+
+```sh
+npm ci --ignore-scripts
+go mod download
+scripts/build-release.sh darwin/arm64 dev ./tmp/releases
+archive=./tmp/releases/connie-dev-darwin-arm64.tar.gz
+scripts/install.sh "$archive" "$(awk 'NR == 1 {print $1}' "$archive.sha256")"
+```
+
+[发布工作流](../.github/workflows/release.yml)在推送 `v*` 标签后运行，也支持手动提供版本。省略版本时使用选中的标签，分支上默认用 `v0.1.0`。正式包名包含完整标签。目标为 Darwin、Linux 和 Windows 各自的 `amd64` 与 `arm64`。Darwin 和 Linux 使用 `.tar.gz`，Windows 使用包含对应 Linux 运行时及 `connie.cmd` 的 WSL 2 安装 ZIP。工作流上传所有归档、逐包 `.sha256` 和汇总 `SHA256SUMS.txt`。
+
+发布按最终标签互斥。同标签重跑会覆盖资产、更新发布说明并发布中断留下的草稿。
+
+两个安装器默认读取 GitHub 的 `releases/latest/download`，设置 `CONNIE_VERSION` 后读取 `releases/download/<tag>`。`CONNIE_REPO` 可切换 GitHub 仓库。`CONNIE_RELEASE_BASE_URL` 可指定直接包含归档及 `SHA256SUMS.txt` 的 HTTPS 下载目录。测试可设置 `CONNIE_ALLOW_INSECURE_LOOPBACK=1` 允许回环 HTTP。Windows 将运行时安装在默认 WSL 发行版的用户目录，Windows 启动器位于 `%LOCALAPPDATA%\Connie\bin\<tag>`。支持续装的发行包经重新校验确认 WSL 目录与包内清单一致后，可重试写入启动器和用户 Path。

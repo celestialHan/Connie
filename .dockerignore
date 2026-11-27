@@ -1,0 +1,15 @@
+**
+!go.mod
+!go.sum
+!server/
+!server/**
+!vendor/
+!vendor/**
+!web/
+!web/assets.go
+!web/index.html
+!web/app.css
+!web/app.js
+!web/workbench.html
+!web/workbench.css
+!web/workbench.js

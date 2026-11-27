@@ -316,6 +316,13 @@ func TestCollabL1Spawn(t *testing.T) {
 	if visible["worker_id"] != worker["worker_id"] || str(visible, "launch_state") != "started" {
 		t.Fatal(visible)
 	}
+	people := list(l.call("GET", "/workbench"+l.space+"/workers", "user-a", nil, 200), "workers")
+	spawned := slices.IndexFunc(people, func(person any) bool {
+		return person.(Object)["worker_id"] == worker["worker_id"]
+	})
+	if spawned < 0 || people[spawned].(Object)["session_name"] != "reviewer" {
+		t.Fatal("missing bound member with reviewer role")
+	}
 	l.router = l.rewake("spawn-rewake")
 	key2, sp2 := create("reject")
 	l.write("/approvals/"+key2, "user-a", "reject", Object{"decision": "reject", "binding_hash": sp2["binding_hash"]}, 200)
@@ -1606,6 +1613,107 @@ func TestCollabRecoveredResultReissuesReportOnlyCredentialAfterRestart(t *testin
 	got := l.call("GET", path, "user-a", nil, 200)
 	if obj(got, "task")["result_received"] != true || obj(got, "task")["execution_stopped"] != true ||
 		obj(got, "result")["summary"] != report["summary"] {
+		t.Fatal(got)
+	}
+}
+
+func TestCollabWorkbenchMemberNames(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	path := "/workbench" + l.space + "/workers"
+	check := func(want string) {
+		t.Helper()
+		result := l.call("GET", path, "user-a", nil, 200)
+		got := list(result, "workers")[0].(Object)
+		if got["worker_id"] != l.workerID || got["session_name"] != want || got["display_name"] != want ||
+			has(got, "cwd") || has(got, "session_id") {
+			t.Fatalf("unexpected member projection: %v", got)
+		}
+	}
+	check("Codex · project")
+	l.write(l.space+"/tasks", l.router, "named-task", Object{
+		"worker_id": l.workerID, "instruction": "private task instructions", "title": "核对回执", "scope": l.scope,
+	}, 202)
+	check("核对回执")
+	check("核对回执")
+
+	attach := Object{"tool": "codex", "session_id": "terminal", "cwd": "/workspace/project", "attach_proof": "proof",
+		"capabilities": Object{"bind_existing": true, "input_busy": true, "exclusive_turn": true}}
+	for i, bad := range []string{l.worker, "Bearer private-key", "/Users/alice/Private", "authorization: bearer private-key", "user-a", "proof"} {
+		attach["session_name"] = bad
+		response := l.write(l.space+"/attachments", l.worker, fmt.Sprintf("bad-name-%d", i), attach, 201)
+		if has(response, "session_name") {
+			t.Fatal("unsafe name was persisted")
+		}
+		check("核对回执")
+	}
+
+	credential := l.write("/tokens", "daemon-a", "named-token", Object{
+		"role": "worker", "space_id": strings.TrimPrefix(l.space, "/spaces/"), "session_id": "terminal",
+		"cwd": "/workspace/project", "attach_proof_hash": collabDigest([]byte("proof")), "session_name": "审阅会话",
+	}, 200)
+	delete(attach, "session_name")
+	l.write(l.space+"/attachments", str(credential, "token"), "name-from-token", attach, 201)
+	check("审阅会话")
+	attach["session_name"] = " Connie 主会话 "
+	l.write(l.space+"/attachments", str(credential, "token"), "name-from-attach", attach, 201)
+	check("Connie 主会话")
+	l.reopen()
+	check("Connie 主会话")
+}
+
+func TestCollabWorkbenchMemberNameFromSafeDirectory(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	credential := "private/path-secret"
+	l.config.collab[collabDigest([]byte(credential))] = Object{"role": "user", "subject": "other", "bearer_segments": json.Number("2")}
+	for _, tc := range []struct{ cwd, name string }{
+		{"/Users/alice/Private/Connie", "Codex · Connie"},
+		{`C:\Users\alice\Private\Connie`, "Codex · Connie"},
+		{"/Users/alice/" + credential, "成员 #" + l.workerID[len(l.workerID)-6:]},
+		{"/Users/alice/" + l.worker, "成员 #" + l.workerID[len(l.workerID)-6:]},
+		{"/Users/alice/token=secret", "成员 #" + l.workerID[len(l.workerID)-6:]},
+		{"/", "成员 #" + l.workerID[len(l.workerID)-6:]},
+		{"", "成员 #" + l.workerID[len(l.workerID)-6:]},
+	} {
+		_, err := l.app.db.Exec("UPDATE collab_worker SET data=json_set(data,'$.cwd',?) WHERE id=?", tc.cwd, l.workerID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := l.call("GET", "/workbench"+l.space+"/workers", "user-a", nil, 200)
+		got := list(result, "workers")[0].(Object)
+		if got["session_name"] != tc.name || got["display_name"] != tc.name || has(got, "cwd") {
+			t.Fatalf("unsafe or incorrect directory-derived label: %v", got)
+		}
+	}
+}
+
+func TestControlledTokenCannotCrossMembershipEpoch(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	detach := l.space + "/workers/" + l.workerID + "/detach"
+	previous := l.write(detach, l.worker, "same-detach-id", Object{}, 202)
+	issue := Object{"role": "worker", "space_id": strings.TrimPrefix(l.space, "/spaces/"),
+		"session_id": "terminal", "cwd": "/workspace/project", "attach_proof_hash": collabDigest([]byte("proof"))}
+	next := str(l.write("/tokens", "daemon-a", "reattach-token", issue, 200), "token")
+	attach := Object{"tool": "codex", "session_id": "terminal", "cwd": "/workspace/project", "attach_proof": "proof",
+		"capabilities": Object{"bind_existing": true, "input_busy": true, "exclusive_turn": true}}
+	l.write(l.space+"/attachments", l.worker, "stale-attach", attach, 403)
+	l.write(detach, next, "premature-detach", Object{}, 403)
+	current := l.write(l.space+"/attachments", next, "attach", attach, 201)
+	if current["worker_id"] != l.workerID || num(current, "membership_epoch") != num(previous, "membership_epoch")+1 {
+		t.Fatal(current)
+	}
+	l.call("GET", l.space, l.worker, nil, 403)
+	l.write(detach, l.worker, "same-detach-id", Object{}, 403)
+	l.write(detach, l.worker, "stale-detach", Object{}, 403)
+	l.write("/tokens", "daemon-a", "issue-worker", issue, 403)
+	issue["membership_epoch"] = previous["membership_epoch"]
+	l.write("/tokens", "daemon-a", "stale-renewal", issue, 403)
+	issue["membership_epoch"] = current["membership_epoch"]
+	l.write("/tokens", "daemon-a", "current-renewal", issue, 200)
+	l.call("GET", l.space, next, nil, 200)
+	if got := l.write(detach, next, "same-detach-id", Object{}, 202); got["membership_epoch"] != current["membership_epoch"] || got["state"] != "detached" {
 		t.Fatal(got)
 	}
 }

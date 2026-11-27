@@ -18,7 +18,7 @@ import { FakeAdapter } from './fake.mjs';
 import { artifactRoute } from './http.mjs';
 import { checkEnvelope, CONTROL_LIMIT, decodeJSON } from './wire.mjs';
 
-const read = name => JSON.parse(readFileSync(new URL(`../fixtures/contracts/${name}.json`, import.meta.url)));
+const read = name => JSON.parse(readFileSync(new URL(`../tests/fixtures/contracts/${name}.json`, import.meta.url)));
 const messages = read('messages');
 const base = messages.find(entry => entry.message.message_id === 'msg-dispatch-2').message;
 const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url));

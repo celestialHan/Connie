@@ -2,7 +2,7 @@ services:
   server:
     build:
       context: .
-      dockerfile: deploy/Dockerfile
+      dockerfile: Dockerfile
     command:
       - --listen=0.0.0.0:8080
       - --db=/var/lib/connie/sqlite/server.sqlite

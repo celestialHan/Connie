@@ -16,12 +16,12 @@
 | Connie 首片实施任务书（最终合并稿） | [协议](protocol.md)保留任务字段与目标。[恢复](recovery.md)保留确认、取消和分层证据。[存储](storage.md)核对精简表。 | 独立真实 Router、生产卡片回调、按当时阶段整理的分工和验证。 | 真实入口未落地，冻结接口与当前证据替代拟议条目。 |
 | 首片任务书补充约束 | [架构](architecture.md)保留两端部署边界及 Compose 模拟限制。[存储](storage.md)保留独立持久化目录。 | 当时的工具链探测、依赖状态和外部操作授权。 | 历史环境事实，当前依赖和运行证据另查仓库。 |
 | Connie T-3 最小真实协议接线任务书 | [协议](protocol.md)记录候选映射和受控宿主。[恢复](recovery.md)保留精确绑定与排他。 | 候选帧未经核验的假设、外部参考代码和现场操作步骤。 | 当前代码已演进，真实协议仍未验证，外部资料不入库。 |
-| F1 契约评阅 | [协议](protocol.md)保留版本、连续水位、错误。[恢复](recovery.md)保留确认期限与终态证据。 | 草稿测试命令和早期状态报告。 | 冻结契约以 [CONTRACT-NOTES.md](../../CONTRACT-NOTES.md)和当前实现为准。 |
+| F1 契约评阅 | [协议](protocol.md)保留版本、连续水位、错误。[恢复](recovery.md)保留确认期限与终态证据。 | 草稿测试命令和早期状态报告。 | 冻结契约以 [F1 公共协议](contract-notes.md)和当前实现为准。 |
 | Connie 基础设施选型（原稿） | [架构](architecture.md)保留 Go 与 Node 分工。[存储](storage.md)记录 SQLite。[日志](logging.md)保留 stderr、固定原因、字段白名单、同源字节摘要和宿主轮转。 | 旧依赖探测、未采用框架以及跨端已有相同输出保护的假设。 | 旧清单已替代。Go 仍使用标准库，Node 已用 `pino 10.4.0`。Go 未实现 Node 的缓冲与故障计数。 |
 | Connie 基础设施选型（修正稿） | [日志](logging.md)保留日志 EPIPE 与网络结果不明的区分、背压丢弃、限时排空、脱敏第二道保护和轮转责任。[恢复](recovery.md)承接网络结果不明时的原操作补报。 | Pino 未声明、未锁版本及 Node 自制日志的结论。拟议的通用异步保护没有作为 Go 现行能力迁入。 | 当前 [包清单](../../package.json)和[锁文件](../../package-lock.json)已声明并锁定依赖。Go 和 Node 的输出故障处理不同，异步证据仍有缺口。 |
 | Connie 观察与 adapter 后续任务书 | [架构](architecture.md)记录观察策略。[存储](storage.md)与[恢复](recovery.md)记录同库原子投影和异步操作边界。 | 独立 journal 候选与旧部署状态。 | 同库实现已替代独立库。Compose 运行仍未验证。 |
 | Connie MVP 阻断评审 | [恢复](recovery.md)保留取消后接收匹配结果和分层验收。[协议](protocol.md)记录现行 ACK。 | 沿用当时的单项阻断判定、测试数字和环境障碍。 | 历史快照。当前源码和仓库历史模拟证据范围不同。 |
-| Connie Web 范围证据 | [架构](architecture.md)链接[观察页设计](../DESIGN.md)和仓库观察说明。 | 第三方界面与内部资料。 | Connie 的范围由本仓库观察文档确定，第三方材料不入库。 |
+| Connie Web 范围证据 | [架构](architecture.md)链接[产品设计](../PRODUCT_DESIGN.md)和仓库观察说明。 | 第三方界面与内部资料。 | Connie 的范围由本仓库观察文档确定，第三方材料不入库。 |
 | Codex 0.171.0 工作区审批路径核对 | [协议](protocol.md)只引用当前受控宿主明示的准入边界。 | 沙箱审批研究、内部操作与环境诊断。 | 该材料不定义 Connie 协议或运行能力。 |
 | Server 日志说明与 Local daemon 日志说明（Round 4） | [日志](logging.md)记录字段、原因、背压、计数、退出及历史验证范围。 | 将监听、异步管道或轮转记为通过。 | 两份说明均按各自范围记录。历史环境阻塞未提供运行证据。 |
 
@@ -36,7 +36,7 @@
 | 主题 | 实现与契约 | 验证范围 |
 | --- | --- | --- |
 | 两端存储、迁移和制品 | [Go Store](../../server/store.go)、[来源迁移](../../server/observer_read.go)、[Node Store](../../local/store.mjs)、[Go 制品](../../server/artifacts.go)、[Node 制品](../../local/artifacts.mjs) | 现行源码与字段对应，未运行迁移或制品流程。 |
-| 授权、事件、恢复 | [Go HTTP](../../server/http.go)、[任务](../../server/task.go)、[事件](../../server/events.go)、[daemon](../../local/daemon.mjs)、[F1 传输](../../TRANSPORT.md) | 现行处理与契约，历史运行范围见[仓库说明](../../README.md)。 |
+| 授权、事件、恢复 | [Go HTTP](../../server/http.go)、[任务](../../server/task.go)、[事件](../../server/events.go)、[daemon](../../local/daemon.mjs)、[F1 传输](transport.md) | 现行处理与契约，历史运行范围见[仓库说明](../../README.md)。 |
 | 日志字段与目标 | [Go 日志](../../server/logging.go)、[Node 日志](../../local/logging.mjs)、[Server 容器配置](../../compose.yaml) | 现行代码与静态配置。真实管道故障、Compose 运行和采集器轮转待核。 |
 | 执行与观察入口 | [CLI](../../local/cli.mjs)、[受控宿主](../../local/controlled-host.mjs)、[观察说明](../../server/OBSERVER.md) | 现行 CLI 使用 fake。真实适配器与生产接入待核。 |
 

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -13,6 +14,8 @@ import (
 
 var (
 	collabBearerText      = regexp.MustCompile(`(?i)\b(?:authorization[[:space:]]*:[[:space:]]*)?bearer[[:space:]]+[A-Za-z0-9._~+/-]+=*`)
+	collabNameText        = regexp.MustCompile(`^[\p{L}\p{M}\p{N} ._·()（）-]{1,120}$`)
+	collabOpaqueName      = regexp.MustCompile(`(?i)[a-f0-9]{64}`)
 	collabIssuedToken     = regexp.MustCompile(`[a-f0-9]{64}`)
 	collabBearerCandidate = regexp.MustCompile(`[A-Za-z0-9._~+/-]+=*`)
 )
@@ -52,7 +55,7 @@ func publicSpace(space Object) Object {
 }
 
 func publicTask(task Object) Object {
-	out := publicFields(task, "host_mode", "task_id", "space_id", "worker_id", "instruction", "state", "queued", "cancel_requested", "result_received", "execution_stopped", "result_conflict")
+	out := publicFields(task, "host_mode", "task_id", "space_id", "worker_id", "instruction", "state", "queued", "cancel_requested", "result_received", "execution_stopped", "result_conflict", "execution_mode", "completion_basis", "self_reported_finished")
 	if str(out, "host_mode") == "" {
 		out["host_mode"] = "unknown"
 	}
@@ -90,15 +93,7 @@ func (c *collabCall) userSpaceOperation() (Object, error) {
 		}
 		return out, err
 	case "spaces/:space/workers":
-		items, err := collabList(c.tx, workers, space)
-		for i, item := range items {
-			items[i] = publicFields(item, "worker_id", "space_id", "tool", "state")
-			if !enum("attached", "detaching", "detached")(items[i]["state"]) {
-				items[i]["state"] = "unknown"
-			}
-			items[i]["activity_state"] = "unknown"
-		}
-		return Object{"workers": items}, err
+		return c.userWorkers(space)
 	case "spaces/:space/artifacts":
 		items, err := c.spaceArtifacts("")
 		return Object{"artifacts": items}, err
@@ -108,6 +103,83 @@ func (c *collabCall) userSpaceOperation() (Object, error) {
 		return c.userMessage()
 	}
 	return nil, notFound
+}
+
+// Keep candidate text within the authorized space. Choose the newest bound
+// role, then prefer a running task title over a queued one.
+func (c *collabCall) userWorkers(space string) (Object, error) {
+	workers, err := collabRows(c.tx, `SELECT json_set(w.data,
+		'$.role', (SELECT json_extract(s.data,'$.role') FROM collab_spawn s
+			WHERE json_extract(s.data,'$.space_id')=? AND json_extract(s.data,'$.worker_id')=w.id
+			ORDER BY json_extract(s.data,'$.expires_at') DESC, s.id LIMIT 1),
+		'$.title', (SELECT json_extract(t.data,'$.title') FROM collab_task t
+			WHERE json_extract(t.data,'$.space_id')=? AND json_extract(t.data,'$.worker_id')=w.id
+			AND json_extract(t.data,'$.state') IN ('running','accepted','unknown')
+			AND json_type(t.data,'$.title')='text'
+			ORDER BY CASE json_extract(t.data,'$.state') WHEN 'running' THEN 0 WHEN 'accepted' THEN 1 ELSE 2 END,
+			t.id LIMIT 1))
+		FROM collab_worker w WHERE json_extract(w.data,'$.space_id')=? ORDER BY w.id`, space, space, space)
+	if err != nil {
+		return nil, err
+	}
+	candidates := make([]Object, 0, len(workers))
+	for _, worker := range workers {
+		candidates = append(candidates, publicFields(worker, "session_name", "display_name", "role", "title", "cwd"))
+	}
+	// Check credentials against the full path before taking its basename.
+	if err := c.redactUserText(context.Background(), Object{"names": candidates}, c.tx.QueryContext); err != nil {
+		return nil, err
+	}
+	for i, worker := range workers {
+		out := publicFields(worker, "worker_id", "space_id", "tool", "state", "attach_mode", "last_seen_at")
+		out["session_name"] = workerSessionName(worker, candidates[i])
+		out["display_name"] = out["session_name"]
+		if !enum("attached", "detaching", "detached")(out["state"]) {
+			out["state"] = "unknown"
+		}
+		out["activity_state"] = "unknown"
+		workers[i] = out
+	}
+	return Object{"workers": workers}, nil
+}
+
+func cleanCollabName(value string) string {
+	value = strings.TrimSpace(value)
+	if !collabNameText.MatchString(value) || collabOpaqueName.MatchString(value) ||
+		strings.Trim(value, " ._·()（）-") == "" {
+		return ""
+	}
+	return value
+}
+
+func workerSessionName(worker, candidates Object) string {
+	for _, key := range []string{"session_name", "display_name", "role", "title"} {
+		if name := cleanCollabName(str(candidates, key)); name != "" {
+			return name
+		}
+	}
+	cwd := str(candidates, "cwd")
+	if cwd != "" && !strings.Contains(cwd, "[redacted]") {
+		dir := cleanCollabName(path.Base(strings.ReplaceAll(cwd, `\`, "/")))
+		tool := map[string]string{"codex": "Codex", "claude_code": "Claude Code"}[str(worker, "tool")]
+		if tool != "" && dir != "" {
+			return tool + " · " + dir
+		}
+	}
+	key := str(worker, "worker_id")
+	if !hash(key) {
+		key = collabDigest([]byte(key))
+	}
+	return "成员 #" + key[len(key)-6:]
+}
+
+func (c *collabCall) safeCollabName(value string) (string, error) {
+	if value = cleanCollabName(value); value == "" {
+		return "", nil
+	}
+	candidate := Object{"session_name": value}
+	err := c.redactUserText(context.Background(), candidate, c.tx.QueryContext)
+	return cleanCollabName(str(candidate, "session_name")), err
 }
 
 func (c *collabCall) spaceArtifacts(task string) ([]Object, error) {
@@ -122,8 +194,8 @@ func (c *collabCall) spaceArtifacts(task string) ([]Object, error) {
 }
 
 func (c *collabCall) userLog() (Object, error) {
-	items, err := collabRows(c.tx, `SELECT json_object('cursor',cursor,'kind',kind,'seq',seq,'data',json(data),'stream',stream)
-		FROM collab_event WHERE space_id=? AND cursor>? ORDER BY cursor`, c.p["space"], c.after)
+	items, err := collabRows(c.tx, `SELECT json_object('cursor',cursor,'kind',kind,'seq',seq,'data',json(`+cooperativeDeliveryData+`),'stream',stream)
+		FROM collab_event AS e WHERE space_id=? AND cursor>? ORDER BY cursor`, c.p["space"], c.after)
 	for _, item := range items {
 		data := obj(item, "data")
 		// Claim and report evidence can contain arbitrary host fields.
@@ -186,7 +258,15 @@ func (c *collabCall) userMessage() (Object, error) {
 		if err != nil {
 			return nil, err
 		}
-		c.prepareDelivery(data, str(data, "reply_id"), "worker")
+		if has(question, "question_epoch") {
+			data["work_id"], data["cooperative_worker_id"], data["membership_epoch"] = data["reply_id"], question["worker_id"], question["question_epoch"]
+			data["delivery_state"] = "queued"
+			if len(jsonBytes(data)) > maxCooperativeInboxItem {
+				return nil, tooLarge
+			}
+		} else {
+			c.prepareDelivery(data, str(data, "reply_id"), "worker")
+		}
 		data["worker_id"] = question["worker_id"]
 	} else {
 		c.prepareDelivery(data, str(data, "reply_id"), "router")
@@ -198,6 +278,10 @@ func (c *collabCall) userMessage() (Object, error) {
 // Redact only the outgoing user projection. Stored events and role responses
 // retain their original content, and binding hashes and identifiers are untouched.
 func (c *collabCall) redactUserResponse(ctx context.Context, result Object) error {
+	return c.redactUserText(ctx, result, c.s.db.QueryContext)
+}
+
+func (c *collabCall) redactUserText(ctx context.Context, result Object, query func(context.Context, string, ...any) (*sql.Rows, error)) error {
 	registry := c.s.config.collab
 	var lengths []int
 	legacy := false
@@ -228,7 +312,7 @@ func (c *collabCall) redactUserResponse(ctx context.Context, result Object) erro
 		case Object:
 			for key, item := range value {
 				switch key {
-				case "goal", "summary", "question", "instruction", "reason", "text", "cwd", "role":
+				case "goal", "summary", "question", "instruction", "reason", "text", "cwd", "role", "session_name", "display_name", "title":
 					if field, ok := item.(string); ok {
 						value[key] = redact(field)
 					}
@@ -255,7 +339,7 @@ func (c *collabCall) redactUserResponse(ctx context.Context, result Object) erro
 		digests = append(digests, digest)
 	}
 	// Probe only the candidate digests, using the token table's primary key.
-	rows, err := c.s.db.QueryContext(ctx, `SELECT token.id FROM json_each(?) AS candidate
+	rows, err := query(ctx, `SELECT token.id FROM json_each(?) AS candidate
 		CROSS JOIN collab_token AS token ON token.id = candidate.value`, string(jsonBytes(digests)))
 	if err != nil {
 		return err
@@ -406,7 +490,9 @@ func (c *collabCall) deliveryReceipt() (Object, error) {
 	var raw string
 	err := c.tx.QueryRow(`SELECT e.data FROM collab_event e JOIN collab_space s ON s.id=e.space_id
   WHERE json_extract(e.data,'$.work_id')=? AND json_extract(e.data,'$.daemon_id')=?
-  AND json_extract(s.data,'$.owner_id')=? AND e.kind IN ('message','reply','steer','result_available','wake')`,
+  AND json_extract(s.data,'$.owner_id')=? AND e.kind IN ('message','reply','steer','result_available','wake','question')
+  AND json_extract(e.data,'$.cooperative_worker_id') IS NULL
+  AND (e.kind!='question' OR json_extract(e.data,'$.question_epoch') IS NOT NULL)`,
 		b["work_id"], c.auth["daemon_id"], c.auth["owner_id"]).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, notFound
@@ -446,8 +532,24 @@ func (c *collabCall) routerReply() (Object, error) {
 		return nil, invalid
 	}
 	space, item := c.p["space"], c.p["item"]
+	question, err := c.workItem(item)
+	if err != nil && err != notFound {
+		return nil, err
+	}
+	if question["kind"] == "question" && has(question, "question_epoch") {
+		if question["space_id"] != space {
+			return nil, forbidden
+		}
+		data := Object{"item_id": item, "text": c.body["text"], "cooperative_worker_id": question["worker_id"], "membership_epoch": question["question_epoch"]}
+		out, err := c.notice("reply", data)
+		if err != nil {
+			return nil, err
+		}
+		_, err = c.event("cooperative-reply:"+item, "reply_binding", space, 1, Object{"work_id": out["work_id"]})
+		return out, err
+	}
 	var owner string
-	err := c.tx.QueryRow("SELECT space_id FROM collab_event WHERE stream=? AND seq=1 AND kind='message'", "message:"+item).Scan(&owner)
+	err = c.tx.QueryRow("SELECT space_id FROM collab_event WHERE stream=? AND seq=1 AND kind='message'", "message:"+item).Scan(&owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, notFound
 	}

@@ -97,7 +97,7 @@ async function fixture(t) {
 test('L1 CLI creates, attaches and wakes in order; attach failure preserves the original request', async t => {
   const f = await fixture(t);
   const start = ['collab', 'start', '--goal', 'ship'];
-  const success = await f.invoke(start, 'worker');
+  const success = await f.invoke(start, 'worker', { transitionBinary: '/unused/connie' });
   assert.equal(success.code, 0);
   assert.deepEqual([success.last.space_id, success.last.worker_id, success.last.state], ['space', 'worker', 'wake_accepted']);
   const paths = () => f.calls.map(call => call.path?.split('/').at(-1));
@@ -183,4 +183,30 @@ test('L1 Router and Worker never load the user device session', async t => {
   assert.equal((await f.invoke(['workers', 'list'], 'router')).code, 0);
   assert.equal((await f.invoke(['context'], 'worker')).code, 0);
   assert.equal((await f.invoke(['context'], undefined)).last.status, 403);
+});
+
+test('transition short commands ignore the environment provider and label collaboration errors', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'connie-transition-cli-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const marker = join(home, 'loaded');
+  const provider = join(home, 'provider.mjs');
+  await writeFile(provider, `import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(marker)}, 'loaded');
+export function session() { throw new Error('unexpected provider'); }`);
+  const env = { CONNIE_HOME: home, CONNIE_ROLE_HOME: home, CONNIE_SERVER: 'https://test.invalid',
+    CONNIE_SESSION_PROVIDER: provider };
+  for (const [args, stage, status] of [
+    [['attach', '--mode', 'controlled', '--space', 'space'], 'attach', 403],
+    [['attach', '--invalid'], 'arguments', 400],
+  ]) {
+    const output = [];
+    const code = await runCLI([...args, '--json'], env, undefined, undefined, {
+      transitionBinary: '/unused/connie', id: () => 'request', print: line => output.push(JSON.parse(line)),
+    });
+    assert.equal(code, 1);
+    const metadata = status === 403 ? { space_id: 'space', request_id: 'request', next: 'attach' } : {};
+    assert.deepEqual(output, [{ ...metadata, error: status === 403 ? 'unauthorized' : 'invalid_request',
+      status, stage, runtime: 'node-transition' }]);
+  }
+  await assert.rejects(stat(marker), { code: 'ENOENT' });
 });

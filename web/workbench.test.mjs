@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { approvalMachine, approvalPhase, createAPI, listState, loadView, parseRoute, requestGate, returnRoute, routeHash, startWorkbench } from './workbench.js';
+import { approvalMachine, approvalPhase, completionNote, createAPI, memberMode, memberName, listState, loadView, parseRoute, requestGate, returnRoute, routeHash, startWorkbench } from './workbench.js';
 
 const serverId = 'http://127.0.0.1:8080';
 const projects = [{ project_id: 'space-a' }, { project_id: 'space-b' }];
@@ -362,6 +363,8 @@ async function workbench(t, { fetch, hash = routeHash(base) } = {}) {
         '/spaces/space-b': { space: { state: 'running' }, tasks: [] },
         '/spaces/space-a/log?after=0': { items: log },
         '/spaces/space-b/log?after=0': { items: [{ cursor: 2, kind: 'message', data: { text: '空间 B' } }] },
+        '/spaces/space-a/workers': { workers: [] },
+        '/spaces/space-b/workers': { workers: [] },
         '/approvals': { items: [] },
       };
       return await fetch?.(path, options) ?? response(items[path] ?? {});
@@ -406,13 +409,13 @@ test('polling is serial and pauses on visibility changes even with a slow fetch'
   slow = undefined;
   request.resolve(response({ items: projects }));
   await flush();
-  assert.equal(wb.calls.length, initial + 5);
+  assert.equal(wb.calls.length, initial + 6);
   assert.deepEqual(wb.delays(), [3000]);
   await wb.visibility(true);
   assert.deepEqual(wb.delays(), []);
   const count = wb.calls.length;
   await wb.visibility(false);
-  assert.equal(wb.calls.length, count + 4);
+  assert.equal(wb.calls.length, count + 5);
   assert.deepEqual(wb.delays(), [3000]);
 });
 
@@ -540,7 +543,7 @@ for (const unload of [false, true]) {
     wb.log.push({ cursor: 2, kind: 'message', data: { text: '恢复后的新消息' } });
     wb.window.dispatchEvent(persisted('pageshow'));
     await flush();
-    assert.equal(wb.calls.length, calls + 4);
+    assert.equal(wb.calls.length, calls + 5);
     assert.match(wb.ids.main.textContent, /恢复后的新消息/);
     assert.deepEqual(wb.delays(), [3000]);
     wb.location.hash = routeHash({ ...base, projectId: 'space-b' });
@@ -693,4 +696,190 @@ test('a silent render exception is caught and the next poll retries', async t =>
   await wb.tick(6000);
   assert.deepEqual(wb.delays(), [3000]);
   assert.doesNotMatch(wb.ids.main.textContent, /自动刷新受阻/);
+});
+
+test('silent polls keep member names, cooperative badges and reply delivery state', async t => {
+  const workerID = 'ab'.repeat(32);
+  const worker = { worker_id: workerID, session_name: '主会话', activity_state: 'online',
+    attach_mode: 'cooperative', state: 'attached' };
+  const items = [{ cursor: 1, kind: 'reply', data: { reply_id: 'reply-a', text: '用户回复',
+    worker_id: workerID, delivery_state: 'read' } }];
+  const wb = await workbench(t, { fetch: path => {
+    if (path.endsWith('/workers')) return response({ workers: [worker] });
+    if (path.includes('/log?after=')) return response({ items });
+  } });
+  assert.match(wb.ids.main.textContent, /主会话/);
+  assert.match(wb.ids.main.textContent, /成员已确认接收/);
+  assert.doesNotMatch(wb.ids.main.textContent, /自动刷新受阻/);
+  await wb.tick();
+  assert.match(wb.ids.main.textContent, /主会话/);
+  assert.match(wb.ids.main.textContent, /成员已确认接收/);
+  wb.location.hash = routeHash({ ...base, tab: 'members' });
+  wb.window.dispatchEvent(new Event('hashchange'));
+  await flush();
+  assert.match(wb.ids.main.textContent, /主会话/);
+  assert.match(wb.ids.main.textContent, /自主协作 · cooperative/);
+  await wb.tick();
+  assert.match(wb.ids.main.textContent, /主会话/);
+  assert.match(wb.ids.main.textContent, /自主协作 · cooperative/);
+  assert.doesNotMatch(wb.ids.main.textContent, /自动刷新受阻/);
+});
+
+test('member headings use the session name with a safe legacy fallback', () => {
+  const id = 'ab'.repeat(29) + '123456';
+  assert.equal(memberName({ worker_id: id, session_name: '主会话', display_name: '别名' }), '主会话');
+  assert.equal(memberName({ worker_id: id, session_name: id, display_name: '旧版会话' }), '旧版会话');
+  assert.equal(memberName({ worker_id: id }), '成员 #123456');
+  assert.equal(memberName(undefined, '/private/local/path'), '成员');
+});
+
+test('members, tasks, events and approvals render names as text beside intact badges', async () => {
+  const workerID = 'ab'.repeat(32);
+  const name = '<img src=x onerror=alert(1)>' + '长会话'.repeat(30);
+  const task = { task_id: 'task-a', worker_id: workerID, instruction: 'review', execution_mode: 'cooperative',
+    completion_basis: 'self_report', self_reported_finished: true, result_received: true };
+  const worker = { worker_id: workerID, session_name: name, activity_state: 'unknown',
+    attach_mode: 'cooperative', state: 'attached', last_seen_at: 5 };
+  const space = { space_id: 'space-a', project_id: 'space-a', goal: 'project' };
+  const paths = {
+    '/spaces': { items: [space] },
+    '/spaces/space-a': { space, tasks: [task] },
+    '/spaces/space-a/workers': { workers: [worker] },
+    '/spaces/space-a/tasks': { items: [task] },
+    '/spaces/space-a/tasks/task-a': { task, artifacts: [] },
+    '/spaces/space-a/log?after=0': { items: [
+      { cursor: 1, seq: 1, kind: 'progress', data: { task_id: task.task_id } },
+      { cursor: 2, seq: 1, kind: 'reply', data: { reply_id: 'reply-a', text: '用户回复', delivery_state: 'queued' } },
+    ] },
+    '/approvals': { items: [{ spawn_id: 'spawn-a', space_id: space.space_id, worker_id: workerID, state: 'pending' }] },
+  };
+
+  // Exercise the browser entry point with text nodes kept distinct from elements.
+  class Element {
+    constructor(tag) { this.tag = tag; }
+    children = [];
+    attributes = {};
+    setAttribute(key, value) { this.attributes[key] = value; }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
+    addEventListener() {}
+    contains(node) { return !!node && (node === this || this.children.some(child => child instanceof Element && child.contains(node))); }
+    focus() {}
+    set innerHTML(_) { assert.fail('HTML insertion is unsafe'); }
+    get textContent() { return this.children.map(child => typeof child === 'string' ? child : child.textContent).join(''); }
+    set textContent(value) { this.children = [value]; }
+    *walk() {
+      yield this;
+      for (const child of this.children) if (child instanceof Element) yield* child.walk();
+    }
+  }
+
+  const nodes = new Map();
+  const get = id => {
+    if (!nodes.has(id)) nodes.set(id, new Element(id));
+    return nodes.get(id);
+  };
+  const location = { origin: serverId, host: '127.0.0.1:8080' };
+  let navigate;
+  const globals = {
+    document: { getElementById: get, createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag),
+      addEventListener() {}, removeEventListener() {}, visibilityState: 'visible' },
+    location,
+    addEventListener: (type, listener) => { if (type === 'hashchange') navigate = listener; },
+    removeEventListener() {},
+    setTimeout() { return 0; },
+    clearTimeout() {},
+    matchMedia: () => ({ addEventListener() {}, removeEventListener() {} }),
+    scrollTo() {},
+    fetch: async url => {
+      if (url === '/workbench/host.json') return response(null, 404);
+      const data = paths[url.replace('/v1/collab/workbench', '')];
+      return data ? response(data) : response(null, 404);
+    },
+  };
+  const restore = Object.fromEntries(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, value });
+  const show = async route => {
+    location.hash = routeHash({ ...base, ...route });
+    if (navigate) navigate();
+    else await import('./workbench.js?member-rendering');
+    await new Promise(resolve => setImmediate(resolve));
+    const elements = [...get('main').walk()];
+    assert.ok(elements.every(element => element.tag !== 'img' && element.tag !== 'script'));
+    return elements;
+  };
+  const classIs = (node, name) => node.attributes.class?.split(' ').includes(name);
+  try {
+    const members = await show({ tab: 'members', item: workerID });
+    const row = members.find(element => classIs(element, 'list-link'));
+    const [label, badge] = row.children;
+    assert.equal(label.textContent, name);
+    assert.ok(classIs(label, 'list-label') && classIs(label, 'member-name') && !classIs(label, 'mono'));
+    assert.ok(classIs(badge, 'badge'));
+    assert.equal(badge.textContent, '未知');
+    assert.equal(row.children[2].textContent, '自主协作 · cooperative');
+    assert.ok(members.some(element => element.tag === 'dd' && element.textContent === '自主协作 · cooperative'));
+    assert.ok(members.some(element => element.tag === 'h2' && element.textContent === name));
+    assert.ok(members.some(element => element.tag === 'dd' && classIs(element, 'mono') && element.textContent === workerID));
+
+    const tasks = await show({ tab: 'router', view: 'tasks', item: task.task_id });
+    assert.ok(tasks.some(element => element.tag === 'dd' && element.textContent === name));
+    assert.ok(get('main').textContent.includes('已结束（会话自报）'));
+    assert.ok(!get('main').textContent.includes('等待执行停止证据'));
+    assert.ok(!get('main').textContent.includes(workerID));
+
+    const timeline = await show({ tab: 'router' });
+    for (const kind of ['entry', 'approval']) {
+      const card = timeline.find(element => classIs(element, kind));
+      assert.ok([...card.walk()].some(element => element.tag === 'dd' && element.textContent === name));
+    }
+    assert.ok(!get('main').textContent.includes(workerID));
+
+    const replyBadge = elements => elements.find(element => classIs(element, 'entry') &&
+      element.textContent.includes('用户回复')).children.find(element => classIs(element, 'badge'));
+    assert.equal(replyBadge(timeline).textContent, '等待成员确认');
+    paths['/spaces/space-a/log?after=0'].items[1].data.delivery_state = 'read';
+    assert.equal(replyBadge(await show({ tab: 'router' })).textContent, '成员已确认接收');
+
+    delete worker.session_name;
+    const legacy = await show({ tab: 'members' });
+    assert.equal(legacy.find(element => classIs(element, 'member-name')).textContent, '成员 #ababab');
+  } finally {
+    for (const [key, descriptor] of Object.entries(restore)) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  }
+
+  const css = readFileSync(new URL('./workbench.css', import.meta.url), 'utf8');
+  assert.match(css, /\.badge\s*\{[^}]*flex-shrink:\s*0;[^}]*white-space:\s*nowrap;/);
+  assert.match(css, /\.list-link\s*\{[^}]*display:\s*flex;[^}]*min-width:\s*0;/);
+  assert.match(css, /\.list-label\s*\{[^}]*min-width:\s*0;/);
+  assert.match(css, /\.member-name\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/);
+  const source = readFileSync(new URL('./workbench.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /\b(?:innerHTML|outerHTML|insertAdjacentHTML)\b/);
+});
+
+test('member cards show display names and modes while self-reports keep their own completion basis', async () => {
+  const display_name = '<img src=x onerror=alert(1)> 项目';
+  const api = createAPI(async path => response(path.endsWith('/workers') ? { workers: [
+    { worker_id: 'coop-a', display_name, attach_mode: 'cooperative', last_seen_at: 5,
+      registration_hash: 'private', activity_state: 'unknown' },
+    { worker_id: 'ab'.repeat(29) + '123456', attach_mode: 'controlled' },
+    { worker_id: 'old-public-id' },
+  ] } : { task: { task_id: 'task', state: 'succeeded', result_received: true,
+    execution_mode: 'cooperative', completion_basis: 'self_report', self_reported_finished: true,
+    membership_epoch: 4 }, result: { summary: 'checked' }, artifacts: [] }));
+  const workers = (await api.workers('space-a')).value;
+  assert.equal(memberName(workers[0]), display_name);
+  assert.equal(memberMode(workers[0]), '自主协作 · cooperative');
+  assert.equal(memberName(workers[1]), '成员 #123456');
+  assert.equal(memberMode(workers[1]), '受控 · controlled');
+  assert.equal(memberMode(workers[2]), '模式未知');
+  assert.equal(workers[0].registration_hash, undefined);
+  assert.equal(workers[0].last_seen_at, 5);
+  const task = (await api.task('space-a', 'task')).value.task;
+  assert.equal(task.membership_epoch, undefined);
+  assert.equal(completionNote(task), '已结束（会话自报）');
+  assert.match(completionNote({ result_received: true }), /等待执行停止证据/);
 });
