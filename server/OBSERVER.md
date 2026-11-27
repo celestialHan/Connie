@@ -60,3 +60,5 @@ returns 404 before expiry. A matching retired record returns 410
 `cursor_expired`. Restart and effective policy changes invalidate old cookies
 (401) and rotate the key. After reauthentication, old handles return 400.
 Both cursor errors have a re-read path in the UI.
+
+工作台的成员模式、显示名称及自主任务自报依据来自 `/v1/collab/workbench` 的用户投影。此协作 API 与 `/observe/v1` 分属不同的路由和认证策略。

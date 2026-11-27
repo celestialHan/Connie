@@ -1,0 +1,519 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:connie:collab:v1:workbench",
+  "title": "Connie collaboration v1 workbench",
+  "$defs": {
+    "user_space": {
+      "type": "object",
+      "properties": {
+        "space_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "goal": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/text"
+        },
+        "state": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/space_state"
+        },
+        "summary": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/text"
+        },
+        "project_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        }
+      },
+      "required": [
+        "space_id",
+        "goal",
+        "state",
+        "project_id"
+      ],
+      "additionalProperties": false
+    },
+    "user_task": {
+      "type": "object",
+      "properties": {
+        "host_mode": {
+          "enum": [
+            "real",
+            "mock",
+            "unknown"
+          ]
+        },
+        "task_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "space_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "worker_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "instruction": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/text"
+        },
+        "state": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/task_state"
+        },
+        "queued": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/bool"
+        },
+        "cancel_requested": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/bool"
+        },
+        "result_received": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/bool"
+        },
+        "execution_stopped": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/bool"
+        },
+        "result_conflict": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/bool"
+        },
+        "execution_mode": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/attach_mode"
+        },
+        "completion_basis": {
+          "const": "self_report"
+        },
+        "self_reported_finished": {
+          "const": true
+        }
+      },
+      "required": [
+        "task_id",
+        "space_id",
+        "worker_id",
+        "instruction",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "user_worker": {
+      "type": "object",
+      "properties": {
+        "session_name": {
+          "$ref": "urn:connie:collab:v1:space#/$defs/member_label"
+        },
+        "display_name": {
+          "$ref": "urn:connie:collab:v1:space#/$defs/member_label"
+        },
+        "worker_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "space_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "tool": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/tool"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "attached",
+            "detaching",
+            "detached",
+            "unknown"
+          ]
+        },
+        "activity_state": {
+          "type": "string",
+          "enum": [
+            "unknown"
+          ]
+        },
+        "attach_mode": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/attach_mode"
+        },
+        "last_seen_at": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/millis"
+        }
+      },
+      "required": [
+        "worker_id",
+        "space_id",
+        "tool",
+        "state",
+        "activity_state"
+      ],
+      "additionalProperties": false
+    },
+    "user_artifact": {
+      "type": "object",
+      "properties": {
+        "artifact_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "hash": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/hash"
+        },
+        "size": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/size"
+        },
+        "type": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/text"
+        },
+        "task_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "published": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/bool"
+        }
+      },
+      "required": [
+        "artifact_id",
+        "hash",
+        "size",
+        "type",
+        "task_id",
+        "published"
+      ],
+      "additionalProperties": false
+    },
+    "user_task_result": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/text"
+        },
+        "artifact_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "urn:connie:collab:v1:common#/$defs/id"
+          }
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "user_spaces_view": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/user_space"
+          }
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "user_space_view": {
+      "type": "object",
+      "properties": {
+        "space": {
+          "$ref": "#/$defs/user_space"
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/user_task"
+          }
+        }
+      },
+      "required": [
+        "space",
+        "tasks"
+      ],
+      "additionalProperties": false
+    },
+    "user_tasks_view": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/user_task"
+          }
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "user_task_view": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "$ref": "#/$defs/user_task"
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/user_artifact"
+          }
+        },
+        "result": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/user_task_result"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "task",
+        "artifacts",
+        "result"
+      ],
+      "additionalProperties": false
+    },
+    "user_workers_view": {
+      "type": "object",
+      "properties": {
+        "workers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/user_worker"
+          }
+        }
+      },
+      "required": [
+        "workers"
+      ],
+      "additionalProperties": false
+    },
+    "user_artifacts_view": {
+      "type": "object",
+      "properties": {
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/user_artifact"
+          }
+        }
+      },
+      "required": [
+        "artifacts"
+      ],
+      "additionalProperties": false
+    },
+    "user_log_entry": {
+      "type": "object",
+      "properties": {
+        "cursor": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/seq"
+        },
+        "kind": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "seq": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/seq"
+        },
+        "data": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "cursor",
+        "kind",
+        "seq",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "user_log_view": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/user_log_entry"
+          }
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "user_text": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "text": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/text"
+        }
+      },
+      "required": [
+        "request_id",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "user_message": {
+      "type": "object",
+      "properties": {
+        "message_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "space_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "message"
+          ]
+        },
+        "text": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/text"
+        },
+        "created_at": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/millis"
+        },
+        "delivery_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "delivery_state": {
+          "$ref": "#/$defs/delivery_state"
+        }
+      },
+      "required": [
+        "message_id",
+        "space_id",
+        "kind",
+        "text",
+        "created_at"
+      ],
+      "additionalProperties": false
+    },
+    "user_reply": {
+      "type": "object",
+      "properties": {
+        "reply_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "item_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "space_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "reply"
+          ]
+        },
+        "text": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/text"
+        },
+        "created_at": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/millis"
+        },
+        "delivery_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "delivery_state": {
+          "$ref": "#/$defs/delivery_state"
+        }
+      },
+      "required": [
+        "reply_id",
+        "item_id",
+        "space_id",
+        "kind",
+        "text",
+        "created_at"
+      ],
+      "additionalProperties": false
+    },
+    "work_chunk": {
+      "type": "object",
+      "properties": {
+        "chunk": {
+          "type": "string",
+          "contentEncoding": "base64"
+        },
+        "digest": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/hash"
+        },
+        "length": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/size"
+        },
+        "next_page_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "server_epoch": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        }
+      },
+      "required": [
+        "chunk",
+        "digest",
+        "length",
+        "next_page_cursor",
+        "server_epoch"
+      ],
+      "additionalProperties": false
+    },
+    "delivery_state": {
+      "enum": [
+        "queued",
+        "read",
+        "delivered",
+        "unsupported",
+        "failed",
+        "unknown"
+      ]
+    },
+    "delivery_receipt": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "work_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "delivery_state": {
+          "enum": [
+            "delivered",
+            "unsupported",
+            "failed",
+            "unknown"
+          ]
+        },
+        "delivery_reason": {
+          "enum": [
+            "host_unavailable",
+            "host_rejected",
+            "host_unconfirmed",
+            "target_stopped"
+          ]
+        },
+        "receipt_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "session_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "turn_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "claim_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        }
+      },
+      "required": [
+        "request_id",
+        "work_id",
+        "delivery_state"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

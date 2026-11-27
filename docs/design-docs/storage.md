@@ -37,12 +37,12 @@ Connie 技术设计 v0.12 和首片实施任务书只画出 `LocalExecution`。�
 - 两端限制通过制品路径越出受管根。Node 显式拒绝符号链接根和文件。Go 对配置目录取绝对路径，通过 `os.OpenRoot` 限制读取，要求存储键是单文件名且文件为普通文件。当前 Go 入口未显式拒绝符号链接根。Server 在根内暂存并验证长度和 SHA-256，按任务串行约束发布和配额。执行端验证下载字节，仅从受管路径收集并暂存输出。当前限制为单制品 32 MiB、单任务累计 64 MiB。
 - 文件字节不存入业务表。上传失败或尚未发布的清单不能读取，引用它的结果尚不具备提交条件。重传复用原清单和字节。文件暂存和 SQLite 提交分别可能失败。残留的未引用文件无法证明结果持久化。Server 读回制品需要已提交的 `storage_key` 及验证通过的文件。daemon 补报本地结果需要已提交的 `LocalExecution` 记录引用对应清单和出站结果。见[本地暂存](../../local/artifacts.mjs#L129-L160)。数据库和制品目录分别保留，跨端只传元数据与所需字节。
 
-实现见 [Server 制品](../../server/artifacts.go)、[Server 根目录初始化](../../server/store.go)、[Node 制品](../../local/artifacts.mjs)及 [F1 模拟传输](transport.md)。配额与摘要是当前约束。磁盘耗尽、备份恢复和容量基线仍待验证。本次未启动数据库或运行用例。字段、迁移或发布边界变化时，更新本页及[接口用例](../testing/interface-cases/cases.md)。
+实现见 [Server 制品](../../server/artifacts.go)、[Server 根目录初始化](../../server/store.go)、[Node 制品](../../local/artifacts.mjs)及 [F1 模拟传输](transport.md)。配额与摘要是当前约束。磁盘耗尽、备份恢复和容量基线仍待验证。本次未启动数据库或运行用例。字段、迁移或发布边界变化时，同步更新本页及相关测试。
 
 
 ## Router 本地协作增量表
 
-Server 在已有 SQLite 内维护 `collab_space`、`collab_worker`、`collab_task`、`collab_claim`、`collab_spawn`、`collab_event`、`collab_token` 和 `collab_request`。认领和幂等请求有唯一约束，凭据存摘要。本地 Daemon 维护 `CollabRouter`、`CollabWorker`、`CollabQueue`、`CollabLaunch` 与 `CollabOutbox`。既有 F1 表和单例 `NativeBinding` 保留。迁移与补报由进程内 L1 覆盖，真实宿主行为待 L2。见 [执行计划](../exec-plans/router-local-mvp.md)。
+Server 在已有 SQLite 内维护 `collab_space`、`collab_worker`、`collab_task`、`collab_claim`、`collab_spawn`、`collab_event`、`collab_token` 和 `collab_request`。认领和幂等请求有唯一约束，凭据存摘要。本地 Daemon 维护 `CollabRouter`、`CollabWorker`、`CollabQueue`、`CollabLaunch` 与 `CollabOutbox`。既有 F1 表和单例 `NativeBinding` 保留。迁移与补报由进程内 L1 覆盖，真实宿主行为待 L2。
 
 已清洗的显式会话名和任务标题分别保存为现有 Worker 与任务 JSON 的可选字段。旧记录直接参与名称推导，无需回填。推导出的名称只出现在用户投影中。
 
@@ -61,6 +61,12 @@ Server 在已有 SQLite 内维护 `collab_space`、`collab_worker`、`collab_tas
 协作库打开时为恢复候选、待重签、Worker 队列和待发回执幂等建立索引。工作分页按本页的认领查询回执，轮询前只读取待恢复的状态。待发回执按有序小批读取，同一认领或投递的退避仍阻塞后续回执。已有行直接参与索引，无需重写记录。
 
 Server 的 `collab_credentials` 可提供 `bearer_segments`，值为原凭证中斜线数加一。受管安装创建的十六进制凭证填写 `1`。用户响应在业务事务提交后按登记段数筛选自由文本，并批量查验候选的 Server 签发凭证摘要。只有摘要的旧登记仍支持任意段数，在事务外进行内存匹配。
+
+## 自主成员及 CLI 状态
+
+Server 在 `collab_worker` 保存模式、显示名、逻辑会话、成员代次和本地登记摘要。已知来自原有受控注册的记录幂等补齐元数据。保留原活跃会话唯一索引和旧任务证据。`collab_retained_registration` 保留旧登记摘要，阻止同一会话使用旧密钥再次加入。任务查询和收件箱使用成员索引。认领、报告、取消及退出与对应请求记录在 SQLite 事务内提交。
+
+Daemon 的 `CollabRegistration` 持久化登记摘要、空间、逻辑会话和成员代次。自主记录独立于受控宿主队列。CLI 每个会话在 `$CONNIE_HOME/sessions/<instance>/<session>/` 下保存一个 `0600` 绑定文件。绑定文件保存成员凭据、独立任务凭据、未确认收件项、拉取位置、确认游标及待确认的原始请求。目录权限为 `0700`。SQLite 事务提供会话级跨进程文件锁，文件用独占暂存、文件同步和原子替换提交，再同步父目录。退出完成后绑定只保留七日回执，过期回执在使用时清理。
 
 ## Stage B 本机协作状态
 

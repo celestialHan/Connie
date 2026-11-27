@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 
 	"connie/server/internal/host"
 	"connie/server/internal/localstore"
@@ -24,6 +26,8 @@ type sessionCommand struct {
 	Goal         string `json:"goal"`
 	Name         string `json:"display_name"`
 	Task         string `json:"task_id"`
+	Epoch        string `json:"membership_epoch"`
+	Refresh      bool   `json:"refresh"`
 }
 
 type membership struct {
@@ -34,10 +38,11 @@ type membership struct {
 }
 
 var sessionID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,100}$`)
+var cooperativeSessionID = regexp.MustCompile(`^cs_[A-Za-z0-9_-]{1,80}$`)
 var registrationID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 func (d *Daemon) coop(ctx context.Context, c sessionCommand) (any, error) {
-	if !sessionID.MatchString(c.Session) || !registrationID.MatchString(c.Registration) {
+	if !cooperativeSessionID.MatchString(c.Session) || !registrationID.MatchString(c.Registration) {
 		return nil, host.ErrBinding
 	}
 	hash := digest([]byte(c.Registration))
@@ -56,7 +61,26 @@ func (d *Daemon) coop(ctx context.Context, c sessionCommand) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if found && (saved.Hash != hash || c.Space != "" && saved.Space != c.Space) {
+	if found && saved.Hash != hash {
+		if c.Op != "attach_cooperative" && c.Op != "start_cooperative" {
+			return nil, host.ErrBinding
+		}
+		var prior membership
+		if err = d.post(ctx, Route("spaces", saved.Space, "cooperative-membership"), host.ID(), object{
+			"session_id": saved.Session, "membership_epoch": saved.Epoch, "registration_hash": saved.Hash,
+		}, &prior); err != nil {
+			return nil, err
+		}
+		if prior.State != "detached" {
+			return nil, host.ErrBinding
+		}
+		found = false
+	}
+	if found && c.Space != "" && saved.Space != c.Space {
+		return nil, host.ErrBinding
+	}
+	if c.Op != "attach_cooperative" && c.Op != "start_cooperative" &&
+		(!found || saved.Space != c.Space || saved.Epoch < 1 || c.Epoch != strconv.FormatInt(saved.Epoch, 10)) {
 		return nil, host.ErrBinding
 	}
 	switch c.Op {
@@ -64,8 +88,9 @@ func (d *Daemon) coop(ctx context.Context, c sessionCommand) (any, error) {
 		if c.Request == "" || !filepath.IsAbs(c.CWD) {
 			return nil, host.ErrBinding
 		}
-		scope, _ := json.Marshal(object{"directories": []string{d.Workspace}, "actions": []string{"edit"}})
-		if !scopeAllows(c.CWD, scope) {
+		scopeJSON, _ := json.Marshal(object{"directories": []string{d.Workspace}, "actions": []string{"edit"}})
+		scope := json.RawMessage(scopeJSON)
+		if info, err := os.Stat(c.CWD); err != nil || !info.IsDir() || !scopeAllows(c.CWD, scope) {
 			return nil, host.ErrBinding
 		}
 		space := c.Space
@@ -98,7 +123,7 @@ func (d *Daemon) coop(ctx context.Context, c sessionCommand) (any, error) {
 		}, &member); err != nil {
 			return nil, err
 		}
-		if member.ID == "" || member.Space != space || member.Session != c.Session || member.Daemon != d.ID ||
+		if member.ID == "" || member.Space != space || member.Session != c.Session || member.State != "attached" ||
 			member.CWD != c.CWD || member.Mode != "cooperative" || member.Epoch < 1 {
 			return nil, host.ErrBinding
 		}
@@ -106,72 +131,69 @@ func (d *Daemon) coop(ctx context.Context, c sessionCommand) (any, error) {
 		if err := d.Store.Transaction(func(t *localstore.Tx) error { return t.Save(localstore.Sessions, "cooperative:"+c.Session, member) }); err != nil {
 			return nil, err
 		}
-		if c.Op == "start_cooperative" {
-			token, err := d.coopRole(ctx, member, "", "")
-			if err != nil {
-				return nil, err
-			}
-			if err = d.asRole(ctx, token, http.MethodPost, Route("spaces", space, "wake"), c.Request+":wake", object{}, nil); err != nil {
-				return nil, err
-			}
-		}
 		member.Hash = ""
 		return member, nil
 	case "member_credential":
-		if !found {
-			return nil, host.ErrBinding
-		}
-		token, err := d.coopRole(ctx, saved, "", "")
-		return object{"token": token}, err
+		return d.coopRole(ctx, saved, "", "", c.Refresh)
 	case "claim_cooperative":
-		if !found || !sessionID.MatchString(c.Task) || c.Request == "" {
+		if !sessionID.MatchString(c.Task) || c.Request == "" {
 			return nil, host.ErrBinding
-		}
-		token, err := d.coopRole(ctx, saved, "", "")
-		if err != nil {
-			return nil, err
 		}
 		base := Route("spaces", saved.Space, "workers", saved.ID)
-		var inbox struct{ Items []taskData }
-		if err = d.asRole(ctx, token, http.MethodGet, base+"/inbox", "", nil, &inbox); err != nil {
+		prepare := Route("spaces", saved.Space, "tasks", c.Task, "cooperative-prepare")
+		fields := object{"session_id": saved.Session, "membership_epoch": saved.Epoch, "registration_hash": saved.Hash}
+		var check struct {
+			CWD   string          `json:"cwd"`
+			Scope json.RawMessage `json:"scope"`
+			Grant json.RawMessage `json:"grant"`
+		}
+		if err = d.post(ctx, prepare, host.ID(), fields, &check); err != nil {
 			return nil, err
 		}
-		permitted := false
-		for _, item := range inbox.Items {
-			if item.ID == c.Task && item.Worker == saved.ID && item.Space == saved.Space && scopeAllows(saved.CWD, item.Scope) {
-				permitted = true
-				break
-			}
-		}
-		if !permitted {
+		if info, err := os.Stat(check.CWD); err != nil || !info.IsDir() || check.CWD != saved.CWD ||
+			!scopeAllows(check.CWD, check.Scope) || !scopeAllows(check.CWD, check.Grant) {
 			return nil, host.ErrBinding
 		}
-		var claim work
-		if err = d.asRole(ctx, token, http.MethodPost, base+"/claims", c.Request, object{"task_id": c.Task}, &claim); err != nil {
+		fields["cwd"] = check.CWD
+		if err = d.post(ctx, prepare, host.ID(), fields, nil); err != nil {
 			return nil, err
+		}
+		var claim work
+		for _, refresh := range []bool{false, true} {
+			credential, err := d.coopRole(ctx, saved, "", "", refresh)
+			if err != nil {
+				return nil, err
+			}
+			err = d.asRole(ctx, credential.Token, http.MethodPost, base+"/claims", c.Request, object{"task_id": c.Task}, &claim)
+			if !refresh && IsAuthRejection(err) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			break
 		}
 		if claim.Claim == "" || claim.Task != c.Task || claim.Session != saved.Session {
 			return nil, host.ErrBinding
 		}
 		return claim, nil
 	case "task_credential":
-		if !found || !sessionID.MatchString(c.Task) || !sessionID.MatchString(c.Request) {
+		if !sessionID.MatchString(c.Task) || !sessionID.MatchString(c.Request) {
 			return nil, host.ErrBinding
 		}
-		token, err := d.coopRole(ctx, saved, c.Task, c.Request)
-		return object{"token": token}, err
+		return d.coopRole(ctx, saved, c.Task, c.Request, c.Refresh)
 	default:
 		return nil, errors.New("unknown session operation")
 	}
 }
 
-func (d *Daemon) coopRole(ctx context.Context, w membership, task, claim string) (string, error) {
-	fields := object{"role": "worker", "attach_mode": "cooperative", "worker_id": w.ID, "space_id": w.Space, "session_id": w.Session,
+func (d *Daemon) coopRole(ctx context.Context, w membership, task, claim string, refresh bool) (credential, error) {
+	fields := object{"role": "worker", "attach_mode": "cooperative", "space_id": w.Space, "session_id": w.Session,
 		"membership_epoch": w.Epoch, "registration_hash": w.Hash}
 	if task != "" {
 		fields["task_id"], fields["claim_id"] = task, claim
 	}
-	return d.role(ctx, fields)
+	return d.roleCredential(ctx, fields, refresh)
 }
 
 func (d *Daemon) startControlled(ctx context.Context, c sessionCommand) (any, error) {
@@ -186,7 +208,8 @@ func (d *Daemon) startControlled(ctx context.Context, c sessionCommand) (any, er
 	if err != nil || !proof.Verified || proof.Session != c.Session || !wh.WithinWorkspace(proof.CWD) {
 		return nil, host.ErrBinding
 	}
-	scope, _ := json.Marshal(object{"directories": []string{d.Workspace}, "actions": []string{"edit"}})
+	scopeJSON, _ := json.Marshal(object{"directories": []string{d.Workspace}, "actions": []string{"edit"}})
+	scope := json.RawMessage(scopeJSON)
 	space := proof.Space
 	if space == "" {
 		token, err := d.role(ctx, object{"role": "worker", "session_id": c.Session, "cwd": proof.CWD, "create_request": c.Request, "scope": scope})

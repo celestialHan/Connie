@@ -16,6 +16,14 @@ import (
 )
 
 func publishArtifact(ctx context.Context, client *daemon.HTTP, path, token, id, file string) (map[string]any, error) {
+	return publishArtifactWithCredential(ctx, client, path, id, file, func(send func(string) (map[string]any, error)) (map[string]any, error) {
+		return send(token)
+	})
+}
+
+func publishArtifactWithCredential(ctx context.Context, client *daemon.HTTP, path, id, file string,
+	withCredential func(func(string) (map[string]any, error)) (map[string]any, error),
+) (map[string]any, error) {
 	selected, err := os.Lstat(file)
 	const maxArtifact = 32 * 1024 * 1024
 	if err != nil || !selected.Mode().IsRegular() || selected.Size() > maxArtifact {
@@ -44,12 +52,16 @@ func publishArtifact(ctx context.Context, client *daemon.HTTP, path, token, id, 
 	}
 	sum := sha256.Sum256(raw)
 	artifact := hex.EncodeToString(sum[:])
-	if _, err = collabRequest(ctx, client, http.MethodPost, path, token, map[string]any{"request_id": id, "artifact_id": artifact,
-		"hash": artifact, "size": len(raw), "type": "application/octet-stream"}); err != nil {
+	body := map[string]any{"request_id": id, "artifact_id": artifact, "hash": artifact, "size": len(raw), "type": "application/octet-stream"}
+	if _, err = withCredential(func(token string) (map[string]any, error) {
+		return collabRequest(ctx, client, http.MethodPost, path, token, body)
+	}); err != nil {
 		return nil, err
 	}
-	if _, err = client.Request(ctx, http.MethodPut, path+"/"+artifact, token, raw, 64*1024); err != nil {
-		return nil, err
-	}
-	return map[string]any{"state": "published", "artifact_id": artifact}, nil
+	return withCredential(func(token string) (map[string]any, error) {
+		if _, err := client.Request(ctx, http.MethodPut, path+"/"+artifact, token, raw, 64*1024); err != nil {
+			return nil, err
+		}
+		return map[string]any{"state": "published", "artifact_id": artifact}, nil
+	})
 }

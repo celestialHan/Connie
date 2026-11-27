@@ -42,6 +42,7 @@ type Daemon struct {
 type credential struct {
 	Token   string `json:"token"`
 	Expires int64  `json:"expires_at"`
+	Epoch   string `json:"server_epoch,omitempty"`
 }
 
 func (d *Daemon) request(ctx context.Context, method, path string, body any, limit int, out any) error {
@@ -527,20 +528,31 @@ func (d *Daemon) recover(ctx context.Context, claims []localstore.Record) error 
 }
 
 func (d *Daemon) role(ctx context.Context, fields object) (string, error) {
+	c, err := d.roleCredential(ctx, fields, false)
+	return c.Token, err
+}
+
+func (d *Daemon) roleCredential(ctx context.Context, fields object, refresh bool) (credential, error) {
 	key, _ := json.Marshal(fields)
 	existing := d.credentials[string(key)]
-	if existing.Expires > time.Now().Add(time.Minute).UnixMilli() {
-		return existing.Token, nil
+	if !refresh && existing.Expires > time.Now().Add(time.Minute).UnixMilli() {
+		return existing, nil
 	}
+	delete(d.credentials, string(key))
+	// A forced renewal can reach the current server before the work scan sees its epoch.
 	var c credential
 	if err := d.post(ctx, Route("tokens"), host.ID(), fields, &c); err != nil {
-		return "", err
+		return credential{}, err
 	}
-	if c.Token == "" || c.Token == d.Token || c.Expires <= time.Now().UnixMilli() {
-		return "", errors.New("invalid role credential")
+	if c.Token == "" || c.Token == d.Token || c.Expires <= time.Now().UnixMilli() ||
+		fields["attach_mode"] == "cooperative" && c.Epoch == "" {
+		return credential{}, errors.New("invalid role credential")
+	}
+	if d.credentials == nil {
+		d.credentials = make(map[string]credential)
 	}
 	d.credentials[string(key)] = c
-	return c.Token, nil
+	return c, nil
 }
 
 func (d *Daemon) refreshPending(ctx context.Context) error {

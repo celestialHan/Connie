@@ -4,6 +4,7 @@ import { CollabStore } from './store.mjs';
 import { DaemonControl, boundedHost, denied, hash, listenUserControl, notReady, route, scopedPath } from './daemon-control.mjs';
 import { RouterRuntime } from './router-runtime.mjs';
 import { attachWorker, currentSession, workerFields } from './worker-session.mjs';
+import { cooperativeControl, loopbackOrigin } from './cooperative-control.mjs';
 import { WorkerQueue } from './worker-queue.mjs';
 
 const terminal = ['succeeded', 'failed', 'cancelled'];
@@ -13,6 +14,7 @@ export class CollabDaemon {
   #operations = Promise.resolve();
   #ready = false;
   #closed = false;
+  #cooperativeServer = false;
   #releaseBackoff = new Map();
 
   constructor({ db, bridge, router, visibleHost, maxActive = 3, hostTimeout = 5000, log = event => process.stderr.write(JSON.stringify({ component: 'collab_daemon', ...event }) + '\n'), checkpoint = () => {}, managedIdentity, hostMode, hostTick, ...options }) {
@@ -49,6 +51,8 @@ export class CollabDaemon {
       return id;
     });
   }
+
+  get cooperativeAttachAvailable() { return this.#cooperativeServer && loopbackOrigin(this.control.server); }
 
   #reason(error) {
     if (error?.code === 'HOST_TIMEOUT') return 'host_timeout';
@@ -103,6 +107,8 @@ export class CollabDaemon {
           setImmediate(shutdown);
           return { state: 'stopping', daemon_id: this.control.daemonId };
         }
+        if (typeof command?.op === 'string' && command.op.includes('cooperative') &&
+            !loopbackOrigin(this.control.server)) throw denied();
         await this.control.authenticateUser(token, userBearerHash);
         return this.#serial(() => this.#userCommand(command));
       });
@@ -113,6 +119,11 @@ export class CollabDaemon {
 
   async #userCommand(command) {
     const keys = {
+      cooperative_discover: ['op'],
+      attach_cooperative: ['op', 'space_id', 'session_id', 'request_id', 'registration_secret', 'cwd', 'display_name'],
+      cooperative_status: ['op', 'space_id', 'session_id', 'registration_secret', 'membership_epoch'],
+      renew_cooperative: ['op', 'space_id', 'session_id', 'registration_secret', 'membership_epoch', 'task_id', 'claim_id'],
+      prepare_cooperative: ['op', 'space_id', 'session_id', 'registration_secret', 'membership_epoch', 'task_id'],
       open_session: ['op', 'cwd'],
       status: ['op', 'worker_id', 'space_id'],
       intervene: ['op', 'worker_id'],
@@ -126,6 +137,15 @@ export class CollabDaemon {
     const worker = command.worker_id && this.store.get('CollabWorker', command.worker_id);
     if (command.worker_id && !worker) throw denied();
     switch (command.op) {
+      case 'cooperative_discover':
+        return { daemon_id: this.control.daemonId, server: this.control.server, cooperative_attach_v1: this.cooperativeAttachAvailable,
+          state: this.#closed ? 'stopping' : 'running' };
+      case 'attach_cooperative':
+      case 'cooperative_status':
+      case 'renew_cooperative':
+      case 'prepare_cooperative':
+        if (!this.cooperativeAttachAvailable) throw notReady();
+        return cooperativeControl(this.control, this.store, command);
       case 'open_session':
         if (!this.openSession) throw notReady();
         return this.openSession(command.cwd);
@@ -150,7 +170,7 @@ export class CollabDaemon {
             tasks: this.store.rows('CollabQueue').filter(task => task.kind === 'task' && task.worker_id === row.worker_id)
               .map(task => ({ task_id: task.task_id, state: task.state })) };
         }));
-        return { daemon_id: this.control.daemonId, state: this.#ready ? 'running' : 'starting',
+        return { daemon_id: this.control.daemonId, server: this.control.server, cooperative_attach_v1: this.cooperativeAttachAvailable, state: this.#ready ? 'running' : 'starting',
           ...this.hostStatus?.(),
           spaces: routers.map(row => ({ space_id: row.id, state: row.state })), workers: workerViews,
         };
@@ -226,6 +246,7 @@ export class CollabDaemon {
     };
     const declared = await this.control.post(this.daemonPath + '/capabilities', { capabilities: caps });
     if (declared?.ws_wakeup !== false || declared?.http_fallback !== true) throw notReady();
+    this.#cooperativeServer = declared.cooperative_attach_v1 === true;
     this.caps = caps;
     for (const worker of this.store.rows('CollabWorker')) await this.queue.reconcileInput(worker);
     await this.#scan(true, processWork);
@@ -384,6 +405,7 @@ export class CollabDaemon {
       this.store.transaction(() => {
         for (const item of items) {
           if (!item?.work_id || item.daemon_id !== this.control.daemonId) throw denied();
+          if (item.cooperative_worker_id || item.task?.execution_mode === 'cooperative') continue;
           if (!this.store.get('CollabInbox', item.work_id)) {
             this.store.save('CollabInbox', item.work_id, item.notification_only && this.router.host.deliver
               ? { ...item, delivery_state: 'queued' } : item);
@@ -456,6 +478,7 @@ export class CollabDaemon {
 
   async #work(item) {
     if (!item?.work_id || item.daemon_id !== this.control.daemonId) throw denied();
+    if (item.cooperative_worker_id || item.task?.execution_mode === 'cooperative') return;
     switch (item.kind) {
       case 'wake': return this.#wake(item);
       case 'task': return this.#dispatch(item);
@@ -474,6 +497,9 @@ export class CollabDaemon {
         }
         break;
       }
+      case 'question':
+        if (item.question_epoch) return this.#deliver(item);
+        break;
       case 'steer':
       case 'message':
       case 'reply':

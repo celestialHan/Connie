@@ -51,6 +51,7 @@ export function atomic(path, value) {
   try {
     const fd = openSync(temporary, 'wx', 0o600);
     try {
+      fchmodSync(fd, 0o600);
       writeFileSync(fd, value);
       fsyncSync(fd);
     } finally { closeSync(fd); }
@@ -99,13 +100,13 @@ export function skills(home, version, { force = false, preview = false } = {}) {
         try { meta = JSON.parse(metaBytes); } catch { /* Unrecognized metadata. */ }
         managed = meta?.schema_version === 1 && !!prior && [meta.files?.['SKILL.md'], meta.previous_fingerprint].includes(digest(prior));
         if (!managed && !(meta?.schema_version === 1 && meta.previous_fingerprint === null && !prior) && !force) return [{ host, state: 'modified' }];
-        if (managed && meta.version === version && meta.template_version === 1 && !Object.hasOwn(meta, 'previous_fingerprint') &&
+        if (managed && meta.version === version && meta.template_version === 2 && !Object.hasOwn(meta, 'previous_fingerprint') &&
             digest(prior) === fingerprint) return [{ host, state: 'current' }];
       }
       if (preview) return [{ host, state: 'pending' }];
       if (!inspect(parent)) mkdirSync(parent, { mode: 0o700 });
       const staged = join(parent, '.connie-staged-' + randomUUID());
-      const metadata = { schema_version: 1, version, template_version: 1, files: { 'SKILL.md': fingerprint } };
+      const metadata = { schema_version: 1, version, template_version: 2, files: { 'SKILL.md': fingerprint } };
       if (!existing) {
         mkdirSync(staged, { mode: 0o700 });
         try {

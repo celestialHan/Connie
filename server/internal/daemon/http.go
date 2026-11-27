@@ -39,6 +39,11 @@ type HTTPError struct {
 	RetryAfter time.Duration
 }
 
+func IsAuthRejection(err error) bool {
+	var fault *HTTPError
+	return errors.As(err, &fault) && (fault.Status == http.StatusUnauthorized || fault.Status == http.StatusForbidden)
+}
+
 func (e *HTTPError) Error() string { return fmt.Sprintf("server returned HTTP %d", e.Status) }
 
 func (c *HTTP) Request(ctx context.Context, method, path, token string, payload any, limit int) (json.RawMessage, error) {

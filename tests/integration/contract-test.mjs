@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import {
   bindingHash, canonicalBytes, confirmationProjection, contentHash, taskProjection,
@@ -7,6 +7,63 @@ import {
 
 const json = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
 const schema = json('../../contracts/v1.schema.json');
+const collabDirectory = new URL('../../contracts/collab-v1/', import.meta.url);
+const collabResources = new Map();
+
+function assertAbsoluteURI(uri) {
+  assert.match(uri, /^[a-z][a-z0-9+.-]*:[a-z0-9._~:/?\[\]@!$&'()*+,;=%-]*$/i,
+    `expected an absolute URI, got ${uri}`);
+  assert.doesNotMatch(uri, /%(?![a-f0-9]{2})/i, `invalid URI escape in ${uri}`);
+  assert.ok(URL.canParse(uri), `invalid URI ${uri}`);
+}
+
+for (const file of readdirSync(collabDirectory).filter(name => name.endsWith('.schema.json'))) {
+  const resource = json(new URL(file, collabDirectory));
+  const id = resource.$id;
+  assert.equal(typeof id, 'string', `missing $id in ${file}`);
+  assertAbsoluteURI(id);
+  assert.ok(!collabResources.has(id), `duplicate $id ${id}`);
+  collabResources.set(id, resource);
+}
+const contract = collabResources.get('urn:connie:collab:v1');
+assert.ok(contract, 'missing collab-v1 entry resource');
+
+// The contracts use fragment-only JSON Pointers and absolute resource IDs.
+function resolveRef(ref, source) {
+  const context = `$ref in ${source.$id ?? 'the F1 envelope'}`;
+  assert.ok(typeof ref === 'string' && ref.trim().length > 0, `${context} must be a non-empty string`);
+  const hash = ref.indexOf('#');
+  assert.ok(hash >= 0, `missing JSON Pointer in ${context}: ${ref}`);
+  const id = ref.slice(0, hash);
+  if (id) assertAbsoluteURI(id);
+  const resource = id ? collabResources.get(id) : source;
+  assert.ok(resource, `unregistered resource in ${context}: ${ref}`);
+
+  const fragment = ref.slice(hash + 1);
+  assert.match(fragment, /^[a-z0-9._~:/?@!$&'()*+,;=%-]+$/i, `invalid URI fragment: ${ref}`);
+  const pointer = decodeURIComponent(fragment);
+  assert.match(pointer, /^\//, `expected a JSON Pointer: ${ref}`);
+  let rule = resource;
+  for (const token of pointer.slice(1).split('/')) {
+    assert.doesNotMatch(token, /~(?![01])/, `invalid JSON Pointer escape: ${ref}`);
+    const key = token.replaceAll('~1', '/').replaceAll('~0', '~');
+    assert.ok(rule && typeof rule === 'object' && Object.hasOwn(rule, key) &&
+      (!Array.isArray(rule) || /^(0|[1-9][0-9]*)$/.test(key)), `unresolved ${context}: ${ref}`);
+    rule = rule[key];
+  }
+  assert.ok(typeof rule === 'boolean' || (rule && typeof rule === 'object' && !Array.isArray(rule)),
+    `expected a schema at ${ref}`);
+  return [rule, resource];
+}
+
+function validateRefs(node, resource) {
+  if (node === null || typeof node !== 'object') return;
+  for (const [key, child] of Object.entries(node)) {
+    if (key === '$ref') resolveRef(child, resource);
+    else validateRefs(child, resource);
+  }
+}
+
 const fixtures = (name) => json(`../fixtures/contracts/${name}.json`);
 const cases = fixtures('messages');
 const valid = cases.filter(({ valid }) => valid).map(({ message }) => message);
@@ -21,13 +78,11 @@ const keywords = new Set([
   'minimum', 'maximum', 'pattern', 'items', 'const', 'enum', 'if', 'then',
   'else', 'not', 'allOf', 'anyOf', 'oneOf', '$id', 'description', 'x-http', 'minItems',
 ]);
-function matches(value, rule, root = schema) {
+function matches(value, rule, resource = rule) {
+  if (typeof rule === 'boolean') return rule;
   for (const key of Object.keys(rule)) assert.ok(keywords.has(key), key);
-  const check = (subrule) => matches(value, subrule, root);
-  if (rule.$ref) {
-    assert.match(rule.$ref, /^#\/\$defs\/\w+$/);
-    if (!check(root.$defs[rule.$ref.split('/').at(-1)])) return false;
-  }
+  const check = (subrule) => matches(value, subrule, resource);
+  if (Object.hasOwn(rule, '$ref') && !matches(value, ...resolveRef(rule.$ref, resource))) return false;
   const object = value !== null && typeof value === 'object' && !Array.isArray(value);
   const kinds = { object, boolean: typeof value === 'boolean', array: Array.isArray(value), string: typeof value === 'string', integer: Number.isSafeInteger(value) };
   if (rule.type && !kinds[rule.type]) return false;
@@ -48,7 +103,7 @@ function matches(value, rule, root = schema) {
     }
     for (const [key, child] of Object.entries(value)) {
       if (Object.hasOwn(rule.properties ?? {}, key)) {
-        if (!matches(child, rule.properties[key], root)) return false;
+        if (!matches(child, rule.properties[key], resource)) return false;
       } else if (rule.additionalProperties === false) return false;
     }
   }
@@ -59,7 +114,7 @@ function matches(value, rule, root = schema) {
   }
   if (typeof value === 'number' && (value < rule.minimum || value > rule.maximum)) return false;
   return !Array.isArray(value) || (value.length >= (rule.minItems ?? 0) &&
-    (!rule.items || value.every(item => matches(item, rule.items, root))));
+    (!rule.items || value.every(item => matches(item, rule.items, resource))));
 }
 
 for (const type of types) {
@@ -176,21 +231,47 @@ test('停止请求和 interrupt 回执不改变执行状态，终态按匹配的
   assert.equal(byType('result', 3).evidence, 'start_revoked');
 });
 
+
+test('collab-v1 modules are valid JSON and every $ref resolves', () => {
+  const seen = new Set();
+  assert.equal(contract.$defs, undefined);
+  for (const resource of collabResources.values()) {
+    assert.equal(resource.$schema, 'https://json-schema.org/draft/2020-12/schema');
+    validateRefs(resource, resource);
+    for (const name of Object.keys(resource.$defs ?? {})) {
+      assert.ok(!seen.has(name), `duplicate definition ${name}`);
+      seen.add(name);
+    }
+  }
+  assert.equal(seen.size, 90);
+});
+
+test('collab-v1 rejects a relative file $ref under a URN $id', () => {
+  const route = { response: { $ref: 'space.schema.json#/$defs/space' } };
+  assert.throws(() => validateRefs({ 'x-http': [route] }, contract), /expected an absolute URI/);
+});
+
+test('collab-v1 rejects non-string and empty $ref values', () => {
+  for (const ref of [42, {}, null, '', ' ']) {
+    const route = { response: { $ref: ref } };
+    assert.throws(() => validateRefs({ 'x-http': [route] }, contract), /must be a non-empty string/);
+  }
+});
+
 test('collab-v1 fixture, role routes and HTTP fallback', () => {
-  const contract = json('../../contracts/collab-v1.schema.json');
   const fixture = fixtures('collab-v1');
-  assert.ok(matches(fixture, contract, contract));
+  assert.ok(matches(fixture, contract));
   assert.equal(fixture.wake.ws_wakeup, false);
   assert.equal(fixture.wake.http_fallback, true);
   assert.equal(fixture.spawn.state, 'pending');
   assert.equal(fixture.spawn.launch_state, 'not_started');
   const paths = contract['x-http'].map(operation => operation.method + ' ' + operation.path);
-  assert.equal(paths.length, 47);
+  assert.equal(paths.length, 53);
   assert.equal(new Set(paths).size, paths.length);
   for (const operation of contract['x-http']) {
     assert.ok(operation.path.startsWith('/v1/collab/'));
     if (operation.method === 'POST') {
-      const body = contract.$defs[operation.request.$ref.split('/').at(-1)];
+      const [body] = resolveRef(operation.request.$ref, contract);
       const variants = body.oneOf ?? [body];
       assert.ok(variants.every(variant => variant.required.includes('request_id')));
     }
@@ -198,11 +279,10 @@ test('collab-v1 fixture, role routes and HTTP fallback', () => {
   assert.deepEqual(contract['x-http'].find(x => x.path === '/v1/collab/approvals').roles, ['user']);
   const invalid = structuredClone(fixture);
   invalid.spawn.state = 'running';
-  assert.equal(matches(invalid, contract, contract), false);
+  assert.equal(matches(invalid, contract), false);
 });
 
 test('collab-v1 declares all workbench routes with user-only roles', () => {
-  const contract = json('../../contracts/collab-v1.schema.json');
   const prefix = '/v1/collab/workbench';
   const routes = contract['x-http'].filter(route => route.path.startsWith(prefix + '/'));
   const space = '/spaces/{space_id}';
@@ -224,15 +304,34 @@ test('collab-v1 declares all workbench routes with user-only roles', () => {
 });
 
 test('collab-v1 instance-bound spawn grant and expired ticket view', () => {
-  const contract = json('../../contracts/collab-v1.schema.json');
   const sample = fixtures('collab-v1');
   const { daemon_instance_id, ...missingInstance } = sample.consume;
   assert.ok(daemon_instance_id);
-  assert.equal(matches(missingInstance, contract.$defs.consume, contract), false);
+  assert.equal(matches(missingInstance, contract.properties.consume, contract), false);
   for (const grant_outcome of ['granted', 'already_consumed', 'unknown']) {
-    assert.ok(matches({ ...sample.launch, grant_outcome }, contract.$defs.launch_record, contract));
+    assert.ok(matches({ ...sample.launch, grant_outcome }, contract.properties.launch, contract));
   }
-  assert.equal(matches({ ...sample.launch, grant_outcome: 'claimed' }, contract.$defs.launch_record, contract), false);
+  assert.equal(matches({ ...sample.launch, grant_outcome: 'claimed' }, contract.properties.launch, contract), false);
   assert.equal(sample.approved_spawn.state, 'approved');
   assert.equal(sample.approved_spawn.ticket_state, 'expired');
+});
+
+test('cooperative member and self-report fixtures preserve the proof boundary', () => {
+  const { cooperative_member: member, cooperative_report: report } = fixtures('collab-v1');
+  assert.ok(matches(member, contract.properties.cooperative_member, contract));
+  assert.ok(matches(report, contract.properties.cooperative_report, contract));
+  for (const field of ['attach_proof', 'verified', 'turn_id']) {
+    assert.equal(matches({ ...report, evidence: { ...report.evidence, [field]: 'forged' } }, contract.properties.cooperative_report, contract), false);
+  }
+  const bad = { ...member, capabilities: { ...member.capabilities, exclusive_turn: true } };
+  assert.equal(matches(bad, contract.properties.cooperative_member, contract), false);
+  const token = { request_id: 'issue', role: 'worker', attach_mode: 'cooperative', space_id: member.space_id,
+    session_id: member.session_id, membership_epoch: member.membership_epoch, registration_hash: 'a'.repeat(64) };
+  const issueToken = resolveRef('urn:connie:collab:v1:space#/$defs/issue_token', contract);
+  assert.ok(matches(token, ...issueToken));
+  assert.equal(matches({ ...token, task_id: 'task-a' }, ...issueToken), false);
+  assert.equal(matches({ ...token, attach_proof_hash: 'a'.repeat(64) }, ...issueToken), false);
+  const attach = resolveRef('urn:connie:collab:v1:space#/$defs/attach', contract);
+  assert.equal(matches({ request_id: 'attach', session_id: 'native', tool: 'codex', cwd: '/workspace/project',
+    capabilities: { bind_existing: true, input_busy: true, exclusive_turn: true } }, ...attach), false);
 });

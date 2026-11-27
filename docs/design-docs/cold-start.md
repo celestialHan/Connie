@@ -1,6 +1,6 @@
 # 本机冷启动和发布
 
-发行包包含内嵌工作台与观察页的 Go Server、Node CLI 和 Daemon、锁定的生产依赖及协作 Skill。发布脚本接受 `linux/amd64`、`linux/arm64`、`darwin/amd64` 和 `darwin/arm64`。包根目录的启动器是 `./connie`，服务端二进制位于 `bin/connie-server`。安装器在解包前校验调用者提供的归档 SHA256，随后校验文件清单和目标平台。运行需要 Node 22.5 或更高版本，并须能使用 `node:sqlite`。推荐 Node 24。Linux 停机使用内核 pidfd 安全发信号。
+发行包包含内嵌工作台与观察页的 Go Server、Node CLI 和 Daemon、锁定的生产依赖及协作 Skill。发布目标为 Darwin、Linux 和 Windows 各自的 `amd64` 和 `arm64`。Darwin 和 Linux 包根目录的启动器是 `./connie`，服务端二进制位于 `bin/connie-server`。Windows ZIP 带有 `connie.cmd`，通过默认 WSL 2 发行版运行对应 Linux 包。远程安装器用 GitHub Release 的 `SHA256SUMS.txt` 校验归档，随后验证 Linux 或 Darwin 运行时的文件清单和目标平台。Shell 安装器也接受显式提供的本地归档及 SHA-256。推荐 Node.js 24。远程安装前检查 `node:sqlite` 和 `import.meta.main`。Linux 停机使用内核 pidfd 安全发信号。
 
 ## 命令行为
 
@@ -29,6 +29,6 @@ Server 和 Daemon 使用独立数据库与日志。管理层在临时库验证�
 
 在独立的 `CONNIE_HOME` 测试其他本机命令时，传入 `--daemon-runtime=node --legacy-root /absolute/trusted/package`。该目录须包含同一候选源码中的 `local/`、`skills/` 和已安装的锁定 Node 依赖。过渡管理结果标记 `runtime=node-transition`。受管 Server 由当前 Go 二进制的 `server` 子命令启动，沿用已有的状态文件及 Daemon IPC。SQLite 健康检查通过 Go 驱动执行。Linux 候选的信号回退核对 PID、启动身份、命令摘要和代次。Darwin 候选只通过已鉴权通道停机。
 
-此入口仍处于开发验证。管理与受控协作依赖 Node 过渡路径，cooperative 协议尚待实施。现有发行入口继续使用原有启动方式。
+此入口仍处于开发验证。管理与协作（含已有会话自主加入）依赖 Node 过渡路径。现有发行入口继续使用原有启动方式。
 
 同配置通过 `stop --component server` 停止 Server 后，`up` 会复用通过 IPC 就绪检查的 Daemon。若替换 Server 启动或就绪检查失败，私有实例清单保留 Daemon 的 PID、启动身份和代次，供后续重试或停机使用。

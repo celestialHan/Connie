@@ -2,7 +2,7 @@
 
 ## 授权、进度和结果必须能对应到同一任务
 
-[产品判断](../PRODUCT_SENSE.md)要求用户知道谁获准执行、任务是否结束、结果回到哪里。Server 管理授权来源、派发和结果视图。Node daemon 管理本地启动和执行证据。执行 Agent 承担实际工作。两端以任务标识、内容摘要和连续事件水位对账。用户看到完成前，Server 必须收到与该执行匹配的证据。
+[产品设计](../PRODUCT_DESIGN.md)要求用户知道谁获准执行、任务是否结束、结果回到哪里。Server 管理授权来源、派发和结果视图。Node daemon 管理本地启动和执行证据。执行 Agent 承担实际工作。两端以任务标识、内容摘要和连续事件水位对账。用户看到完成前，Server 必须收到与该执行匹配的证据。
 
 **目标层。** 同一套 Connie 支持个人和团队两种部署目标。个人 Server 连接所有者自己电脑上的一个或多个 Agent。共享 Server 连接不同团队成员的 Agent，供成员协作。两种部署的差别在权限和数据共享边界。共享 Server 权限模型尚未实现。当前运行证据限于本地回环合成链路。
 
@@ -40,7 +40,7 @@ flowchart LR
 | Go Server | 按来源和登记授权接纳任务。模拟 Router 保留原目标。Server 保存确认、派发资格、连续事件和回复记录。 | [启动入口](../../server/cmd/connie-server/main.go)、[HTTP 路由](../../server/http.go)、[任务逻辑](../../server/task.go) |
 | Node daemon | 主动轮询。持久接收整批消息。验证输入，领取启动资格，再调用适配器。保存出站事件并据水位补报。 | [CLI](../../local/cli.mjs)、[daemon](../../local/daemon.mjs) |
 | 执行适配器 | 当前 CLI 只启用 `fake`。受控宿主用私有 stdio 与 Codex app-server 通信，候选映射和准入范围见协议页。 | [fake](../../local/fake.mjs)、[受控宿主](../../local/controlled-host.mjs)、[协议](protocol.md) |
-| 观察界面 | 同源读取独立观察接口。启用需要可信宿主注入策略。观察只查询生产来源；当前可执行文件未注入策略。 | [观察页设计](../DESIGN.md)、[页面说明](../../web/README.md)、[观察服务](../../server/OBSERVER.md) |
+| 观察界面 | 同源读取独立观察接口。启用需要可信宿主注入策略。观察只查询生产来源；当前可执行文件未注入策略。 | [产品设计](../PRODUCT_DESIGN.md)、[页面说明](../../web/README.md)、[观察服务](../../server/OBSERVER.md) |
 
 **部署边界。** Connie 技术设计 v0.12 给出开发机协调、用户电脑执行的拓扑，替代 v0.11 的同机假设。v0.12 的主控 Agent 负责协调，执行 Agent 负责本地操作。当前模拟 Router 只是 Server 内透传。即使两端同机安装，协议也只交换信封和制品字节。双方不共享数据库或文件路径，也不做跨库事务。
 
@@ -48,7 +48,7 @@ flowchart LR
 
 ## Router 与 Worker 的协调边界
 
-Server 持久化空间、任务、认领及审批。Daemon 通过 HTTP 拉取工作并对接受信宿主。每条协作流关联一个 Router 会话，Router 使用独立家目录与工作目录。显性 Worker 通过会话桥挂载，新 Worker 的启动须经明确批准并消费启动资格。用户态 CLI 通过本机控制通道查询状态或请求介入。旧模拟执行链路保持原 HTTP 轮询与 fake 适配器。协作运行时已跑进程内 L1 mock，真实 Codex 待 L2。见 [执行计划](../exec-plans/router-local-mvp.md)。
+Server 持久化空间、任务、认领及审批。Daemon 通过 HTTP 拉取工作并对接受信宿主。每条协作流关联一个 Router 会话，Router 使用独立家目录与工作目录。显性 Worker 通过会话桥挂载，新 Worker 的启动须经明确批准并消费启动资格。用户态 CLI 通过本机控制通道查询状态或请求介入。旧模拟执行链路保持原 HTTP 轮询与 fake 适配器。协作运行时已跑进程内 L1 mock，真实 Codex 待 L2。
 
 ## 业务关系按存储所有权落地
 
@@ -125,13 +125,13 @@ sequenceDiagram
 | 两端各管本地数据 | 两个信任域有独立 SQLite 与制品目录。`task_id` 是业务关联。文件路径和数据库均不跨端共享。制品经受限接口传递，清单和字节按任务归属校验。Server 验证长度、SHA-256 和配额后发布，`storage_key` 定位 Server 文件。`local_ref` 只作执行端引用。Go 限制根内读取及普通文件，Node 额外显式拒绝符号链接根和文件。 | 原生制品按设计保持 `not_connected`。真实 app-server 协议及两机数据隔离未运行验证。 |
 | 日志只为诊断关联 | 选择固定事件、原因与允许字段。禁止记录凭据、原始错误、请求正文、文件字节和本地路径。两端使用原 UTF-8 标识摘要关联状态和 ACK。Node 有有界缓冲、丢弃计数和故障停用，持久记录独立于日志。 | Go 未实现日志写失败计数、背压或退出排空。Node 异步管道故障、轮转和生产负载仍待验证。 |
 
-详细规则见[日志](logging.md)、[存储](storage.md)、[协议](protocol.md)、[恢复](recovery.md)和[观察服务](../../server/OBSERVER.md)。代码评审按[开发规则](../DEVELOPMENT.md)核对敏感字段、授权和证据。
+详细规则见[日志](logging.md)、[存储](storage.md)、[协议](protocol.md)、[恢复](recovery.md)和[观察服务](../../server/OBSERVER.md)。代码评审按[仓库开发指南](../../AGENTS.md)核对敏感字段、授权和证据。
 
 ## 按实际改动进入对应设计
 
-1. 接入执行 Agent 时，从 [产品判断](../PRODUCT_SENSE.md)确认职责。从 [协议](protocol.md)检查执行端登记、目标模式、消息和适配器证据，从 [存储](storage.md)确认记录所有权。新真实适配器需验证隔离、原生标识和可查询证据，当前 CLI 无真实适配器开关。实现时先用合成配置登记执行端和 Agent，匹配目标、范围和输入，再核对有据的运行、终态和制品回报。接入真实适配器需另外确定受信能力证据、排他和断线核对方式。
-2. 改恢复时，先读[恢复](recovery.md)的提交边界和禁止重启规则，再查[存储](storage.md)的事务与[协议](protocol.md)的水位。[接口用例](../testing/interface-cases/cases.md)列出既有断言和源码位置。
-3. 查技术约束时读 [F1 模拟传输](transport.md)、[F1 契约备注](contract-notes.md)和[设计来源沿革](source-map.md)。观察相关改动读[观察页设计](../DESIGN.md)及[观察服务](../../server/OBSERVER.md)。评审使用[开发规则](../DEVELOPMENT.md)和[质量规范](../testing/README.md)。
+1. 接入执行 Agent 时，从 [产品设计](../PRODUCT_DESIGN.md)确认职责。从 [协议](protocol.md)检查执行端登记、目标模式、消息和适配器证据，从 [存储](storage.md)确认记录所有权。新真实适配器需验证隔离、原生标识和可查询证据，当前 CLI 无真实适配器开关。实现时先用合成配置登记执行端和 Agent，匹配目标、范围和输入，再核对有据的运行、终态和制品回报。接入真实适配器需另外确定受信能力证据、排他和断线核对方式。
+2. 改恢复时，先读[恢复](recovery.md)的提交边界和禁止重启规则，再查[存储](storage.md)的事务与[协议](protocol.md)的水位。既有断言见 [server_test.go](../../server/server_test.go) 与 [local.test.mjs](../../local/local.test.mjs)。
+3. 查技术约束时读 [F1 模拟传输](transport.md)、[F1 契约备注](contract-notes.md)和[设计来源沿革](source-map.md)。观察相关改动读[产品设计](../PRODUCT_DESIGN.md)及[观察服务](../../server/OBSERVER.md)。评审使用[仓库开发指南](../../AGENTS.md)。
 
 生产飞书、观察策略接入、两机传输、真实 app-server 协议和原生制品均有独立边界。原生制品按设计保持 `not_connected`。受控冒烟设计为启动一次真实 Codex 模型轮次，现有记录未在获准宿主机执行。架构或证据变化时更新本页及相关专题。
 
@@ -146,6 +146,10 @@ sequenceDiagram
 真实宿主把 Worker 原生停止证据与待补报摘要写入本地 SQLite，协调器负责恢复报告所需的任务凭据。回环工作台写入要求同源 Origin 与 JSON，并拒绝跨站 Fetch Metadata 和观察 cookie。
 
 Stage A 的 Go CLI 为本机管理和协作显式选择过渡 Node 运行时。过渡短命令不从环境加载会话 provider，受控会话仍受 Daemon 认证 IPC 和 proof 约束。详见[本机冷启动和发布](cold-start.md)。
+
+## 已有会话的自主协作
+
+已有会话经本机私有 Unix socket 请求 Daemon 登记，随后使用限定于成员或任务的 Worker 凭据访问 Server。Server 区分 `controlled` 与 `cooperative`，并用成员代次限制两种模式下的成员和任务凭据。前者的受控宿主链路核验 proof、占用、排他、lease 和原生停止证据。后者使用逻辑会话 ID、自主收件箱、任务认领和自报结果。Server 从受控 Daemon 工作页排除自主任务和认领，工作台按证据来源投影。见[自主协作协议](protocol.md#已有会话自主协作)。
 
 ## Stage B Go 协作候选
 

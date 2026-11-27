@@ -55,7 +55,7 @@ func publicSpace(space Object) Object {
 }
 
 func publicTask(task Object) Object {
-	out := publicFields(task, "host_mode", "task_id", "space_id", "worker_id", "instruction", "state", "queued", "cancel_requested", "result_received", "execution_stopped", "result_conflict", "attach_mode", "completion_basis")
+	out := publicFields(task, "host_mode", "task_id", "space_id", "worker_id", "instruction", "state", "queued", "cancel_requested", "result_received", "execution_stopped", "result_conflict", "execution_mode", "completion_basis", "self_reported_finished")
 	if str(out, "host_mode") == "" {
 		out["host_mode"] = "unknown"
 	}
@@ -124,14 +124,14 @@ func (c *collabCall) userWorkers(space string) (Object, error) {
 	}
 	candidates := make([]Object, 0, len(workers))
 	for _, worker := range workers {
-		candidates = append(candidates, publicFields(worker, "session_name", "role", "title", "cwd"))
+		candidates = append(candidates, publicFields(worker, "session_name", "display_name", "role", "title", "cwd"))
 	}
 	// Check credentials against the full path before taking its basename.
 	if err := c.redactUserText(context.Background(), Object{"names": candidates}, c.tx.QueryContext); err != nil {
 		return nil, err
 	}
 	for i, worker := range workers {
-		out := publicFields(worker, "worker_id", "space_id", "tool", "state", "attach_mode", "identity_source", "display_name", "membership_epoch")
+		out := publicFields(worker, "worker_id", "space_id", "tool", "state", "attach_mode", "last_seen_at")
 		out["session_name"] = workerSessionName(worker, candidates[i])
 		out["display_name"] = out["session_name"]
 		if !enum("attached", "detaching", "detached")(out["state"]) {
@@ -153,7 +153,7 @@ func cleanCollabName(value string) string {
 }
 
 func workerSessionName(worker, candidates Object) string {
-	for _, key := range []string{"session_name", "role", "title"} {
+	for _, key := range []string{"session_name", "display_name", "role", "title"} {
 		if name := cleanCollabName(str(candidates, key)); name != "" {
 			return name
 		}
@@ -194,8 +194,8 @@ func (c *collabCall) spaceArtifacts(task string) ([]Object, error) {
 }
 
 func (c *collabCall) userLog() (Object, error) {
-	items, err := collabRows(c.tx, `SELECT json_object('cursor',cursor,'kind',kind,'seq',seq,'data',json(data),'stream',stream)
-		FROM collab_event WHERE space_id=? AND cursor>? ORDER BY cursor`, c.p["space"], c.after)
+	items, err := collabRows(c.tx, `SELECT json_object('cursor',cursor,'kind',kind,'seq',seq,'data',json(`+cooperativeDeliveryData+`),'stream',stream)
+		FROM collab_event AS e WHERE space_id=? AND cursor>? ORDER BY cursor`, c.p["space"], c.after)
 	for _, item := range items {
 		data := obj(item, "data")
 		// Claim and report evidence can contain arbitrary host fields.
@@ -258,7 +258,15 @@ func (c *collabCall) userMessage() (Object, error) {
 		if err != nil {
 			return nil, err
 		}
-		c.prepareDelivery(data, str(data, "reply_id"), "worker")
+		if has(question, "question_epoch") {
+			data["work_id"], data["cooperative_worker_id"], data["membership_epoch"] = data["reply_id"], question["worker_id"], question["question_epoch"]
+			data["delivery_state"] = "queued"
+			if len(jsonBytes(data)) > maxCooperativeInboxItem {
+				return nil, tooLarge
+			}
+		} else {
+			c.prepareDelivery(data, str(data, "reply_id"), "worker")
+		}
 		data["worker_id"] = question["worker_id"]
 	} else {
 		c.prepareDelivery(data, str(data, "reply_id"), "router")
@@ -482,7 +490,9 @@ func (c *collabCall) deliveryReceipt() (Object, error) {
 	var raw string
 	err := c.tx.QueryRow(`SELECT e.data FROM collab_event e JOIN collab_space s ON s.id=e.space_id
   WHERE json_extract(e.data,'$.work_id')=? AND json_extract(e.data,'$.daemon_id')=?
-  AND json_extract(s.data,'$.owner_id')=? AND e.kind IN ('message','reply','steer','result_available','wake')`,
+  AND json_extract(s.data,'$.owner_id')=? AND e.kind IN ('message','reply','steer','result_available','wake','question')
+  AND json_extract(e.data,'$.cooperative_worker_id') IS NULL
+  AND (e.kind!='question' OR json_extract(e.data,'$.question_epoch') IS NOT NULL)`,
 		b["work_id"], c.auth["daemon_id"], c.auth["owner_id"]).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, notFound
@@ -522,8 +532,24 @@ func (c *collabCall) routerReply() (Object, error) {
 		return nil, invalid
 	}
 	space, item := c.p["space"], c.p["item"]
+	question, err := c.workItem(item)
+	if err != nil && err != notFound {
+		return nil, err
+	}
+	if question["kind"] == "question" && has(question, "question_epoch") {
+		if question["space_id"] != space {
+			return nil, forbidden
+		}
+		data := Object{"item_id": item, "text": c.body["text"], "cooperative_worker_id": question["worker_id"], "membership_epoch": question["question_epoch"]}
+		out, err := c.notice("reply", data)
+		if err != nil {
+			return nil, err
+		}
+		_, err = c.event("cooperative-reply:"+item, "reply_binding", space, 1, Object{"work_id": out["work_id"]})
+		return out, err
+	}
 	var owner string
-	err := c.tx.QueryRow("SELECT space_id FROM collab_event WHERE stream=? AND seq=1 AND kind='message'", "message:"+item).Scan(&owner)
+	err = c.tx.QueryRow("SELECT space_id FROM collab_event WHERE stream=? AND seq=1 AND kind='message'", "message:"+item).Scan(&owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, notFound
 	}

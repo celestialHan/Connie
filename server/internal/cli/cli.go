@@ -23,15 +23,15 @@ const help = `Usage: connie <command> [options]
   version, server [run]
   up, stop, status, logs, doctor
   login, session open, skill install, approvals
-  daemon, collab, attach, detach, context, report, ask-router
-  inbox, claim
+  daemon, collab, attach, detach, context, report, ask-router, inbox, claim
   space view, workers list, worker spawn, dispatch, steer, cancel, reply
   decision request, artifact add, artifacts list
 
 Local commands use the Go runtime by default.
+Development builds can pass --daemon-runtime=node --legacy-root /absolute/trusted/package.
 `
 
-var localCommands = strings.Fields("up stop status logs doctor login session skill approvals daemon collab attach detach context report ask-router space workers worker dispatch steer cancel reply decision artifact artifacts inbox claim")
+var localCommands = strings.Fields("up stop status logs doctor login session skill approvals daemon collab attach detach context report ask-router inbox claim space workers worker dispatch steer cancel reply decision artifact artifacts")
 
 func Run(args []string) int {
 	if len(args) > 0 && args[0] == "--json" {

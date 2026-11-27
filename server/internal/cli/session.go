@@ -19,10 +19,11 @@ import (
 	"connie/server/internal/privatefs"
 )
 
+var cooperativeSessionID = regexp.MustCompile(`^cs_[A-Za-z0-9_-]{1,80}$`)
 var localSessionID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,100}$`)
 
 type sessionBinding struct {
-	Cursor       int64           `json:"inbox_cursor,omitempty"`
+	Epoch        int64           `json:"membership_epoch,omitempty"`
 	Session      string          `json:"session_id"`
 	Space        string          `json:"space_id,omitempty"`
 	Worker       string          `json:"worker_id,omitempty"`
@@ -49,9 +50,9 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 		return nil, flag.ErrHelp
 	}
 	if session == "" && attaching && mode != "controlled" {
-		session = host.ID()
+		session = "cs_" + host.ID()
 	}
-	if !localSessionID.MatchString(session) {
+	if !localSessionID.MatchString(session) || attaching && mode != "controlled" && !cooperativeSessionID.MatchString(session) {
 		return nil, errors.New("session_required")
 	}
 	identity, err := daemon.ReadIdentity(i.Home)
@@ -59,7 +60,7 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 		return nil, err
 	}
 	sock := i.Socket()
-	call := func(payload map[string]string, out any) error {
+	call := func(payload any, out any) error {
 		return control.Call(ctx, sock, identity.User, payload, out)
 	}
 	dir := filepath.Join(i.Home, "sessions")
@@ -128,11 +129,8 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 			if !filepath.IsAbs(cwd) {
 				return nil, flag.ErrHelp
 			}
-			registration := b.Registration
-			if registration == "" {
-				registration = host.ID() + host.ID()
-			}
-			b = sessionBinding{Session: session, Origin: i.Origin(), CWD: cwd, Mode: "cooperative", State: "pending_attach", Name: v["name"],
+			registration := host.ID() + host.ID()
+			b = sessionBinding{Session: session, Origin: i.Origin(), CWD: cwd, Mode: "cooperative", State: "pending_attach", Name: first(v["name"], session),
 				Request: first(v["request-id"], host.ID()), Registration: registration, Space: v["space"]}
 			if err = save(); err != nil {
 				return nil, err
@@ -150,6 +148,7 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 			Worker  string `json:"worker_id"`
 			Session string `json:"session_id"`
 			Mode    string `json:"attach_mode"`
+			Epoch   int64  `json:"membership_epoch"`
 		}
 		op := "attach_cooperative"
 		if name == "collab start" {
@@ -159,10 +158,10 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 			"request_id": b.Request, "registration": b.Registration, "display_name": b.Name, "goal": v["goal"]}, &result); err != nil {
 			return nil, err
 		}
-		if result.Session != session || result.Mode != "cooperative" || result.Space == "" || result.Worker == "" {
+		if result.Session != session || result.Mode != "cooperative" || result.Space == "" || result.Worker == "" || result.Epoch < 1 {
 			return nil, errors.New("unconfirmed session binding")
 		}
-		b.State, b.Space, b.Worker = "attached", result.Space, result.Worker
+		b.State, b.Space, b.Worker, b.Epoch = "attached", result.Space, result.Worker, result.Epoch
 		return bindingView(b), save()
 	}
 	if b.Session != session || b.Origin != i.Origin() || b.Space == "" || b.Worker == "" {
@@ -199,19 +198,24 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 		return nil, errors.New("invalid session mode")
 	}
 
-	request := func(op string) map[string]string {
-		return map[string]string{"op": op, "session_id": session, "space_id": b.Space, "registration": b.Registration}
+	request := func(op string) map[string]any {
+		return map[string]any{"op": op, "session_id": session, "space_id": b.Space, "registration": b.Registration,
+			"membership_epoch": strconv.FormatInt(b.Epoch, 10)}
 	}
-	creds := func(task bool) (string, error) {
+	creds := func(task, refresh bool) (string, error) {
 		in := request("member_credential")
 		if task {
 			in["op"], in["task_id"], in["request_id"] = "task_credential", b.Task, b.Claim
 		}
-		var out struct{ Token string }
+		in["refresh"] = refresh
+		var out struct {
+			Token string
+			Epoch string `json:"server_epoch"`
+		}
 		if err := call(in, &out); err != nil {
 			return "", err
 		}
-		if out.Token == "" {
+		if out.Token == "" || out.Epoch == "" {
 			return "", errors.New("missing session credential")
 		}
 		return out.Token, nil
@@ -220,6 +224,14 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 	if err != nil {
 		return nil, err
 	}
+	withCredential := func(task bool, send func(string) (map[string]any, error)) (map[string]any, error) {
+		return cooperativeRequest(func(refresh bool) (string, error) { return creds(task, refresh) }, send)
+	}
+	send := func(task bool, method, path string, payload any) (map[string]any, error) {
+		return withCredential(task, func(token string) (map[string]any, error) {
+			return collabRequest(ctx, client, method, path, token, payload)
+		})
+	}
 	base := daemon.Route("spaces", b.Space)
 	worker := daemon.Route("spaces", b.Space, "workers", b.Worker)
 	switch name {
@@ -227,11 +239,10 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 		if b.Task == "" || b.Claim == "" {
 			return nil, errors.New("no task claimed")
 		}
-		token, err := creds(true)
-		if err != nil {
-			return nil, err
-		}
-		return publishArtifact(ctx, client, daemon.Route("spaces", b.Space, "tasks", b.Task, "artifacts"), token, first(v["request-id"], host.ID()), pos[0])
+		path, id := daemon.Route("spaces", b.Space, "tasks", b.Task, "artifacts"), first(v["request-id"], host.ID())
+		return publishArtifactWithCredential(ctx, client, path, id, pos[0], func(send func(string) (map[string]any, error)) (map[string]any, error) {
+			return withCredential(true, send)
+		})
 	case "claim":
 		if b.State != "attached" || b.Task != "" || !localSessionID.MatchString(pos[0]) {
 			return nil, errors.New("session unavailable for claim")
@@ -257,7 +268,7 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 			return nil, errors.New("claim binding mismatch")
 		}
 		b.Task, b.Claim, b.Seq = task, claim, 0
-		if _, err = creds(true); err != nil {
+		if _, err = creds(true, false); err != nil {
 			return nil, err
 		}
 		b.PendingClaim, b.ClaimRequest = "", ""
@@ -266,11 +277,12 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 		}
 		return result, nil
 	case "report":
-		if b.Task == "" || b.Claim == "" {
-			return nil, errors.New("no task claimed")
+		if b.Task == "" || b.Claim == "" || v["task"] != "" && v["task"] != b.Task {
+			return nil, errors.New("no matching task claimed")
 		}
 		kind := pos[0]
-		if kind != "result" && kind != "progress" && kind != "blocked" {
+		if (kind != "result" && kind != "progress" && kind != "blocked") || v["evidence"] != "" ||
+			kind != "result" && (v["outcome"] != "" || v["state"] != "") {
 			return nil, flag.ErrHelp
 		}
 		var payload map[string]any
@@ -295,18 +307,13 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 			if v["summary"] != "" {
 				payload["summary"] = v["summary"]
 			}
-			if v["evidence"] != "" {
-				raw := json.RawMessage(v["evidence"])
-				if !json.Valid(raw) {
-					return nil, flag.ErrHelp
-				}
-				payload["evidence"] = raw
-			} else if kind == "result" {
-				state := first(v["state"], "succeeded")
+			if kind == "result" {
+				state := first(v["outcome"], first(v["state"], "succeeded"))
 				if state != "succeeded" && state != "failed" && state != "cancelled" {
 					return nil, flag.ErrHelp
 				}
-				payload["evidence"] = map[string]string{"state": state}
+				payload["evidence"] = map[string]any{"source": "self_report", "work_finished": true,
+					"state": state, "task_id": b.Task, "claim_id": b.Claim, "session_id": b.Session, "membership_epoch": b.Epoch}
 			}
 			b.Pending, err = json.Marshal(payload)
 			if err != nil {
@@ -316,11 +323,7 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 				return nil, err
 			}
 		}
-		token, err := creds(true)
-		if err != nil {
-			return nil, err
-		}
-		result, err := collabRequest(ctx, client, http.MethodPost, daemon.Route("spaces", b.Space, "tasks", b.Task, "reports"), token, payload)
+		result, err := send(true, http.MethodPost, daemon.Route("spaces", b.Space, "tasks", b.Task, "reports"), payload)
 		if err != nil {
 			return nil, err
 		}
@@ -339,22 +342,35 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 		}
 		return result, save()
 	}
-	token, err := creds(false)
-	if err != nil {
-		return nil, err
-	}
 	switch name {
 	case "inbox":
-		return readCooperativeInbox(ctx, client, worker, token, dir, &b, save)
+		if id := v["ack"]; id != "" {
+			if !localSessionID.MatchString(id) {
+				return nil, flag.ErrHelp
+			}
+			return send(false, http.MethodPost, worker+"/inbox/"+id+"/ack",
+				map[string]any{"request_id": "inbox:" + id})
+		}
+		after := int64(0)
+		if v["after"] != "" {
+			after, err = strconv.ParseInt(v["after"], 10, 64)
+			if err != nil || after < 0 {
+				return nil, flag.ErrHelp
+			}
+		}
+		return send(false, http.MethodGet, worker+"/inbox?after="+strconv.FormatInt(after, 10), nil)
 	case "context":
-		return collabRequest(ctx, client, http.MethodGet, base, token, nil)
+		return send(false, http.MethodGet, base, nil)
 	case "ask-router":
-		return collabRequest(ctx, client, http.MethodPost, base+"/questions", token, map[string]any{"request_id": host.ID(), "text": pos[0]})
+		return send(false, http.MethodPost, base+"/questions", map[string]any{"request_id": host.ID(), "text": pos[0]})
 	case "detach":
+		if b.State == "detached" {
+			return bindingView(b), nil
+		}
 		if b.PendingClaim != "" {
 			return nil, errors.New("claim response is pending")
 		}
-		out, err := collabRequest(ctx, client, http.MethodPost, worker+"/detach", token, map[string]any{"request_id": b.Request + ":detach"})
+		out, err := send(false, http.MethodPost, worker+"/detach", map[string]any{"request_id": b.Request + ":detach"})
 		if err != nil {
 			return nil, err
 		}
@@ -369,53 +385,22 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 	}
 }
 
-func bindingView(b sessionBinding) map[string]any {
-	return map[string]any{"session_id": b.Session, "space_id": b.Space, "worker_id": b.Worker, "state": b.State, "attach_mode": b.Mode}
+func cooperativeRequest(credential func(refresh bool) (string, error), send func(string) (map[string]any, error)) (map[string]any, error) {
+	token, err := credential(false)
+	if err != nil {
+		return nil, err
+	}
+	out, err := send(token)
+	if !daemon.IsAuthRejection(err) {
+		return out, err
+	}
+	token, err = credential(true)
+	if err != nil {
+		return nil, err
+	}
+	return send(token)
 }
 
-func readCooperativeInbox(ctx context.Context, client *daemon.HTTP, worker, token, dir string, b *sessionBinding, save func() error) (map[string]any, error) {
-	messages := []any{}
-	for {
-		path := worker + "/inbox?after=" + strconv.FormatInt(b.Cursor, 10)
-		out, err := collabRequest(ctx, client, http.MethodGet, path, token, nil)
-		if err != nil {
-			return nil, err
-		}
-		cursor, ok := out["next_cursor"].(json.Number)
-		if !ok {
-			return nil, errors.New("inbox cursor missing")
-		}
-		next, err := cursor.Int64()
-		if err != nil || next < b.Cursor || next == b.Cursor && out["has_more"] == true {
-			return nil, errors.New("invalid inbox cursor")
-		}
-		batch, _ := out["messages"].([]any)
-		// The page is durable before acknowledging messages or committing its cursor.
-		if err = privatefs.WriteJSON(filepath.Join(dir, "inbox-"+strconv.FormatInt(next, 10)+".json"), out); err != nil {
-			return nil, err
-		}
-		for _, item := range batch {
-			row, ok := item.(map[string]any)
-			if !ok {
-				return nil, errors.New("invalid inbox message")
-			}
-			id, _ := row["work_id"].(string)
-			if !localSessionID.MatchString(id) {
-				return nil, errors.New("invalid inbox message ID")
-			}
-			_, err = collabRequest(ctx, client, http.MethodPost, worker+"/inbox/"+id+"/ack", token, map[string]any{"request_id": "inbox:" + id})
-			if err != nil {
-				return nil, err
-			}
-		}
-		b.Cursor = next
-		if err = save(); err != nil {
-			return nil, err
-		}
-		messages = append(messages, batch...)
-		if out["has_more"] != true {
-			out["messages"] = messages
-			return out, nil
-		}
-	}
+func bindingView(b sessionBinding) map[string]any {
+	return map[string]any{"session_id": b.Session, "space_id": b.Space, "worker_id": b.Worker, "state": b.State, "attach_mode": b.Mode, "membership_epoch": b.Epoch}
 }

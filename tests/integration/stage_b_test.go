@@ -71,17 +71,19 @@ func TestGoCandidateLifecycleWithoutNode(t *testing.T) {
 		t.Fatal(got)
 	}
 	workspace := filepath.Join(home, "data", "workspace")
-	created := run("collab", "start", "--session", "test-session", "--cwd", workspace, "--goal", "integration test")
+	created := run("collab", "start", "--session", "cs_test-session", "--cwd", workspace, "--goal", "integration test")
 	if created["state"] != "attached" || created["attach_mode"] != "cooperative" {
 		t.Fatal(created)
 	}
-	run("inbox", "--session", "test-session")
+	if inbox := run("inbox", "--session", "cs_test-session"); inbox["cursor"] == nil || inbox["items"] == nil {
+		t.Fatal(inbox)
+	}
 	run("stop", "--component", "server")
 	after := run("up", "--mock", "--port", port, "--no-open")
 	if after["server_pid"] == start["server_pid"] || after["daemon_pid"] != start["daemon_pid"] {
 		t.Fatal(after)
 	}
-	if got := run("detach", "--session", "test-session"); got["state"] != "detached" {
+	if got := run("detach", "--session", "cs_test-session"); got["state"] != "detached" {
 		t.Fatal(got)
 	}
 	run("doctor")

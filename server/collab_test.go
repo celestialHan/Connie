@@ -1687,3 +1687,33 @@ func TestCollabWorkbenchMemberNameFromSafeDirectory(t *testing.T) {
 		}
 	}
 }
+
+func TestControlledTokenCannotCrossMembershipEpoch(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	detach := l.space + "/workers/" + l.workerID + "/detach"
+	previous := l.write(detach, l.worker, "same-detach-id", Object{}, 202)
+	issue := Object{"role": "worker", "space_id": strings.TrimPrefix(l.space, "/spaces/"),
+		"session_id": "terminal", "cwd": "/workspace/project", "attach_proof_hash": collabDigest([]byte("proof"))}
+	next := str(l.write("/tokens", "daemon-a", "reattach-token", issue, 200), "token")
+	attach := Object{"tool": "codex", "session_id": "terminal", "cwd": "/workspace/project", "attach_proof": "proof",
+		"capabilities": Object{"bind_existing": true, "input_busy": true, "exclusive_turn": true}}
+	l.write(l.space+"/attachments", l.worker, "stale-attach", attach, 403)
+	l.write(detach, next, "premature-detach", Object{}, 403)
+	current := l.write(l.space+"/attachments", next, "attach", attach, 201)
+	if current["worker_id"] != l.workerID || num(current, "membership_epoch") != num(previous, "membership_epoch")+1 {
+		t.Fatal(current)
+	}
+	l.call("GET", l.space, l.worker, nil, 403)
+	l.write(detach, l.worker, "same-detach-id", Object{}, 403)
+	l.write(detach, l.worker, "stale-detach", Object{}, 403)
+	l.write("/tokens", "daemon-a", "issue-worker", issue, 403)
+	issue["membership_epoch"] = previous["membership_epoch"]
+	l.write("/tokens", "daemon-a", "stale-renewal", issue, 403)
+	issue["membership_epoch"] = current["membership_epoch"]
+	l.write("/tokens", "daemon-a", "current-renewal", issue, 200)
+	l.call("GET", l.space, next, nil, 200)
+	if got := l.write(detach, next, "same-detach-id", Object{}, 202); got["membership_epoch"] != current["membership_epoch"] || got["state"] != "detached" {
+		t.Fatal(got)
+	}
+}

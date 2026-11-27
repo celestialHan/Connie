@@ -9,8 +9,8 @@ CGO_ENABLED=0 go build -mod=readonly -trimpath -o /tmp/connie ./server/cmd/conni
 export CONNIE_HOME="$HOME/.connie-stage-b"
 /tmp/connie up --mock --no-open
 /tmp/connie login
-/tmp/connie collab start --session review --cwd "$CONNIE_HOME/data/workspace" --goal "Review the project"
-/tmp/connie inbox --session review
+/tmp/connie collab start --session cs_review --cwd "$CONNIE_HOME/data/workspace" --goal "Review the project"
+/tmp/connie inbox --session cs_review
 /tmp/connie stop
 ```
 
@@ -19,7 +19,7 @@ export CONNIE_HOME="$HOME/.connie-stage-b"
 ## 协作协议
 
 - `GET /v1/collab/daemons/:daemon/work` 沿用 `next_page_cursor`、`checkpoint_after` 和 `scan_complete`。超大条目按详情游标分块读取，必须匹配声明长度和 SHA-256。
-- `POST /v1/collab/spaces/:space/cooperative-registrations` 由认证 Daemon 登记逻辑会话。成员凭据经 `/tokens` 绑定 daemon、空间、成员、session 和 membership epoch，最长有效期 30 分钟。成员可拉取 `GET .../workers/:worker/inbox`，提交 `POST .../workers/:worker/claims` 并用 `POST .../workers/:worker/inbox/:item/ack` 确认回复。认领和报告分别持久保存稳定请求 ID。成员和任务各有受限凭据。
+- `POST /v1/collab/spaces/:space/cooperative-registrations` 由认证 Daemon 登记逻辑会话。成员凭据经 `/tokens` 绑定 daemon、空间、成员、session 和 membership epoch，最长有效期 30 分钟。成员可拉取 `GET .../workers/:worker/inbox`，提交 `POST .../workers/:worker/claims` 并用 `POST .../workers/:worker/inbox/:item/ack` 确认回复，CLI 对应命令为 `inbox --session CS_ID --ack ITEM_ID`。认领和报告分别持久保存稳定请求 ID。Daemon 在认领前通过 `cooperative-prepare` 核对成员代次及目录范围。成员和任务各有受限凭据。Server 单端重启后，CLI 收到 401 或 403 时通过私有 IPC 请求 Daemon 续签，并沿用原请求重试一次。认领请求由 Daemon 执行同样的重试。续签核对原登记与成员代次，直接向当前 Server 签发，无需等到下一次轮询。
 - Cooperative 结果使用 `completion_basis=self_report`。受控结果摘要与匹配的原生停止证据分别记录。Daemon 恢复时，只有已持久化的匹配终态或当前可核验的原生宿主能推进原 claim。无证据的运行保持 `unknown`。
 - Go 使用与 Node 同名的本机协作表，并增加状态版本、会话和恢复等表。从旧版本迁移前应停止旧实例。两种运行时分别用独立的状态目录验收。
 

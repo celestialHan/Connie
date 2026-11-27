@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -35,6 +35,7 @@ async function harness() {
   let port, origin;
   const root = await realpath(await mkdtemp(join(tmpdir(), 'connie-http-l1-')));
   const runDir = join(root, 'cli');
+  const daemonId = 'local-' + 'a'.repeat(24);
   const cwd = join(root, 'project');
   const routerHome = join(root, 'router-home');
   const routerCwd = join(root, 'router-cwd');
@@ -64,16 +65,17 @@ async function harness() {
   const workflow = async () => {
     phase('setup');
     await Promise.all([runDir, cwd, routerHome, routerCwd].map(path => mkdir(path, { mode: 0o700 })));
+    await mkdir(join(runDir, 'run'), { mode: 0o700 });
     await writeFile(config, JSON.stringify({
       mock: true, fixture_bearer: fixture,
       executors: [{ executor_id: 'pc', bearer: executor, agent_ids: ['codex'] }],
       mock_sources: [], artifact_media_types: ['text/plain'],
       collab_credentials: [
         { bearer_hash: hash(user), role: 'user', subject: 'owner' },
-        { bearer_hash: hash(control), role: 'daemon', subject: 'controller', daemon_id: 'daemon', owner_id: 'owner', scope },
+        { bearer_hash: hash(control), role: 'daemon', subject: 'controller', daemon_id: daemonId, owner_id: 'owner', scope },
       ],
     }), { mode: 0o600 });
-    await writeFile(join(runDir, 'host.json'), JSON.stringify({ cwd, routerHome, routerCwd, control, scope, proof }), { mode: 0o600 });
+    await writeFile(join(runDir, 'host.json'), JSON.stringify({ cwd, routerHome, routerCwd, control, scope, proof, daemonId }), { mode: 0o600 });
     await writeFile(host, `export { start, stop } from ${JSON.stringify(new URL('./http-l1-daemon.mjs', import.meta.url).href)};\n`);
 
     async function http(path, token, method = 'GET', body) {
@@ -157,7 +159,7 @@ async function harness() {
     const workerToken = entryEnv.CONNIE_WORKER_TOKEN;
     const spacePath = route('spaces', space_id);
     await tick();
-    const work = await expectHTTP(200, route('daemons', 'daemon', 'work'), control);
+    const work = await expectHTTP(200, route('daemons', daemonId, 'work'), control);
     const wake = work.claims.find(claim => claim.kind === 'wake');
     assert.equal(wake.state, 'started');
     const injectedRouter = async () => JSON.parse(await readFile(join(runDir, 'router-env.json'), 'utf8'));
@@ -262,7 +264,7 @@ async function harness() {
     assert.deepEqual(beforeRestart, ['router', 'spawn', 'task', 'router', 'task']);
 
     phase('Server-only restart, automatic polling and credential rotation');
-    const workPath = route('daemons', 'daemon', 'work');
+    const workPath = route('daemons', daemonId, 'work');
     const oldEpoch = (await expectHTTP(200, workPath, control)).server_epoch;
     const oldTaskToken = (await taskEnv()).CONNIE_WORKER_TOKEN;
     const running = await daemonRPC({ op: 'inspect', task_id: inFlightId });
@@ -377,6 +379,38 @@ async function harness() {
     });
     assert.equal(answer.item_id, [...ids][0]);
     assert.ok((await readLog(second.space_id)).items.some(event => event.kind === 'reply' && event.data.reply_id === answer.reply_id));
+
+    phase('Cooperative CLI and authenticated Daemon registration');
+    const pointerPath = join(runDir, 'daemon.json');
+    const pointer = JSON.parse(await readFile(pointerPath, 'utf8'));
+    await writeFile(pointerPath, JSON.stringify({ ...pointer, daemon_id: daemonId, cooperative_attach_v1: true }));
+    const attached = await cli(['attach', '--space', second.space_id, '--cwd', cwd, '--name', '自主验收']);
+    const sameSession = ['--session', attached.session_id];
+    const bindingPath = join(runDir, 'sessions', daemonId, attached.session_id, 'binding.json');
+    assert.equal((await lstat(bindingPath)).mode & 0o777, 0o600);
+    const beforeCooperative = await actionLog();
+    const dispatch = await expectHTTP(202, secondPath + '/tasks', secondRouter, 'POST', {
+      request_id: randomUUID(), worker_id: attached.worker_id, scope, instruction: 'cooperative task',
+    });
+    assert.equal(dispatch.delivery_state, 'waiting_for_claim');
+    const inbox = await cli(['inbox', ...sameSession]);
+    assert.equal(inbox.items[0].data.task.task_id, dispatch.task_id);
+    const selfClaim = await cli(['claim', dispatch.task_id, ...sameSession]);
+    assert.equal(selfClaim.turn_id, undefined);
+    const ask = await cli(['ask-router', '请确认执行顺序', ...sameSession]);
+    await cli(['reply', '--message', ask.question_id, '--text', '确认'], {
+      CONNIE_ROUTER_TOKEN: secondRouter, CONNIE_SPACE_ID: second.space_id,
+    });
+    assert.ok((await cli(['inbox', ...sameSession])).items.some(item => item.data.item_id === ask.question_id));
+    await cli(['report', 'progress', '--task', dispatch.task_id, '--summary', 'working', ...sameSession]);
+    assert.equal((await cli(['detach', ...sameSession])).state, 'detaching');
+    await cli(['report', 'result', '--task', dispatch.task_id, '--outcome', 'succeeded', '--summary', 'checked', ...sameSession]);
+    assert.equal((await cli(['detach', ...sameSession])).state, 'detached');
+    const projected = (await expectHTTP(200, workbench + '/tasks/' + dispatch.task_id, user)).task;
+    assert.equal(projected.completion_basis, 'self_report');
+    assert.notEqual(projected.execution_stopped, true);
+    assert.equal(JSON.parse(await readFile(bindingPath, 'utf8')).credential, undefined);
+    assert.deepEqual(await actionLog(), beforeCooperative);
 
     phase('Server and Daemon restart with no surviving host evidence');
     const orphan = await expectHTTP(202, secondPath + '/tasks', secondRouter, 'POST',

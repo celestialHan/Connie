@@ -109,5 +109,41 @@
     "launch_id": "launch-a",
     "launch_state": "claimed",
     "grant_outcome": "granted"
+  },
+  "cooperative_member": {
+    "worker_id": "cooperative-worker",
+    "space_id": "project-space",
+    "session_id": "cs_a",
+    "cwd": "/workspace/project",
+    "display_name": "项目 · cs_a",
+    "attach_mode": "cooperative",
+    "membership_epoch": 2,
+    "state": "attached",
+    "execution_eligible": true,
+    "identity_source": "local_registration",
+    "router_state": "unavailable",
+    "capabilities": {
+      "bind_existing": false,
+      "input_busy": false,
+      "exclusive_turn": false,
+      "steer_supported": false,
+      "self_pull": true,
+      "self_report": true
+    }
+  },
+  "cooperative_report": {
+    "request_id": "result-a",
+    "kind": "result",
+    "seq": 2,
+    "summary": "核查完成",
+    "evidence": {
+      "source": "self_report",
+      "task_id": "task-a",
+      "claim_id": "claim-a",
+      "session_id": "cs_a",
+      "membership_epoch": 2,
+      "state": "succeeded",
+      "work_finished": true
+    }
   }
 }
