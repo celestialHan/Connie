@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { PassThrough, Readable } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import { receiveDaemonReply } from '../tests/integration/http-l1-daemon.mjs';
-import { mkdtemp, mkdir, readdir, rm, symlink } from 'node:fs/promises';
+import { chmod, lstat, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { run } from './collab-cli.mjs';
 import { CollabDaemon } from './collab-daemon.mjs';
 import { userControlHandler, hash } from './daemon-control.mjs';
 import { RealHost } from './real-codex-host.mjs';
@@ -886,4 +887,199 @@ test('App-server steer rejection persists a failed receipt and reports host_reje
   assert.equal(host.reconcileInput(row.session_id, 'steer-rejected', row.turn_id)?.state, 'failed');
   assert.deepEqual(f.receipts.map(({ work_id, delivery_state, delivery_reason }) =>
     [work_id, delivery_state, delivery_reason]), [['steer-rejected', 'failed', 'host_rejected']]);
+});
+
+test('cooperative CLI isolates private bindings and replays durable requests across process failures', async t => {
+  const server = 'http://127.0.0.1:8765';
+  const instance = 'local-' + 'a'.repeat(24);
+  const members = new Map();
+  const wireCalls = [], daemonCalls = [];
+  let epoch = 'epoch-1', lostAttach = true, lostClaim = true, lostFinal = true;
+  const tokenFor = (session, task) => 'worker-secret-' + session + '-' + (task ?? 'member') + '-' + epoch;
+  let f;
+  f = await fixture(t, undefined, {
+    server, daemonId: instance,
+    bridge: { capabilities: async () => ({}) },
+    send: async (token, method, path, body) => {
+      daemonCalls.push({ method, path });
+      if (path.endsWith('/approvals')) {
+        assert.equal(token, 'local-user');
+        return { items: [] };
+      }
+      assert.equal(token, 'control');
+      if (path.endsWith('/capabilities')) return { ...body.capabilities, cooperative_attach_v1: true };
+      if (path.includes('/work?')) return { items: [], claims: [], next_cursor: 0, server_epoch: epoch };
+      const member = members.get(body.session_id);
+      if (path.endsWith('/cooperative-registrations')) {
+        assert.deepEqual(Object.keys(body).sort(), ['cwd', 'display_name', 'registration_hash', 'request_id', 'session_id']);
+        if (member?.state === 'attached') {
+          assert.equal(body.request_id, member.request_id);
+          assert.equal(body.registration_hash, member.registration_hash);
+          return member;
+        }
+        const current = { ...body, worker_id: 'worker:' + body.session_id, space_id: 'space',
+          attach_mode: 'cooperative', state: 'attached', membership_epoch: (member?.membership_epoch ?? 0) + 1,
+          execution_eligible: true, router_state: 'unavailable' };
+        members.set(body.session_id, current);
+        return current;
+      }
+      assert.equal(body.registration_hash, member.registration_hash);
+      assert.equal(body.membership_epoch, member.membership_epoch);
+      if (path.endsWith('/cooperative-membership')) return member;
+      if (path.endsWith('/cooperative-prepare')) {
+        if (body.cwd) {
+          assert.equal(body.cwd, f.cwd);
+          return { state: 'verified' };
+        }
+        return { scope: f.scope, grant: f.scope, cwd: f.cwd };
+      }
+      assert.equal(path, '/v1/collab/tokens');
+      assert.equal(body.attach_mode, 'cooperative');
+      assert.equal(Object.hasOwn(body, 'attach_proof_hash'), false);
+      if (body.task_id) assert.equal(body.claim_id, 'claim-a');
+      return { token: tokenFor(body.session_id, body.task_id), expires_at: Date.now() + 1800_000, server_epoch: epoch };
+    },
+  });
+  const runDir = join(f.root, 'run');
+  const connectionDir = join(runDir, 'cc-private');
+  await mkdir(runDir, { mode: 0o700 });
+  await mkdir(connectionDir, { mode: 0o700 });
+  const connectionFile = join(connectionDir, 'connection.json');
+  const socketPath = join(connectionDir, 'control.sock');
+  for (const [path, value] of [[connectionFile, { socketPath }],
+    [join(f.root, 'user.json'), { server, token: 'local-user' }],
+    [join(f.root, 'daemon.json'), { server, daemon_id: instance, cooperative_attach_v1: true, connectionFile }]]) {
+    await writeFile(path, JSON.stringify(value), { mode: 0o600 });
+  }
+  const bindingPath = session => join(f.root, 'sessions', instance, session, 'binding.json');
+  await f.daemon.cycle();
+  let ipc = await mockUserClient(f.daemon, runDir);
+  let claimRequest, finalRequest;
+  const options = {
+    env: { CONNIE_HOME: f.root },
+    // This sandbox blocks Unix listeners. Real discovery still verifies the private files.
+    inspectSocket: path => {
+      assert.equal(path, socketPath);
+      return { isSocket: () => true, mode: 0o700, uid: process.getuid() };
+    },
+    control: async (_connection, token, command) => {
+      const reply = await ipc(token, command);
+      if (command.op === 'attach_cooperative' && lostAttach) {
+        lostAttach = false;
+        throw Error('registration response lost');
+      }
+      return reply;
+    },
+    transport: (origin, token) => ({
+      async json(method, path, body) {
+        assert.equal(origin, server);
+        wireCalls.push({ method, path, body });
+        const kind = path.split('/').at(-1);
+        if (!token.endsWith(epoch)) {
+          throw Object.assign(new HttpError(403, 'unauthorized'), { server_epoch: epoch });
+        }
+        if (path.includes('/inbox?')) {
+          const own = token === tokenFor('cs_first');
+          return { items: own ? [{ cursor: 1, kind: 'task', data: { task_id: 'task-a' } }] : [], cursor: own ? 1 : 0, has_more: false };
+        }
+        if (kind === 'claims') {
+          assert.equal(token, tokenFor('cs_first'));
+          if (lostClaim) {
+            lostClaim = false;
+            claimRequest = body;
+            throw Error('claim response lost');
+          }
+          assert.deepEqual(body, claimRequest);
+          return { claim_id: 'claim-a', task_id: 'task-a', session_id: 'cs_first', execution_mode: 'cooperative', state: 'running' };
+        }
+        if (kind === 'questions') {
+          assert.equal(token, tokenFor('cs_first'));
+          return { work_id: 'question-a', text: body.text };
+        }
+        if (kind === 'reports') {
+          assert.equal(token, tokenFor('cs_first', 'task-a'));
+          if (body.kind === 'result') {
+            assert.deepEqual(Object.keys(body.evidence).sort(),
+              ['claim_id', 'membership_epoch', 'session_id', 'source', 'state', 'task_id', 'work_finished']);
+            assert.equal(body.evidence.source, 'self_report');
+            if (lostFinal) {
+              lostFinal = false;
+              finalRequest = body;
+              throw Error('result response lost');
+            }
+            assert.deepEqual(body, finalRequest);
+          }
+          return { last_seq: body.seq };
+        }
+        if (kind === 'detach') {
+          const member = members.get('cs_first');
+          member.state = 'detached';
+          return { state: member.state, worker_id: member.worker_id, membership_epoch: member.membership_epoch };
+        }
+        assert.fail(path);
+      },
+    }),
+  };
+  const cli = async (args, status = 0, env = {}) => {
+    const output = [];
+    assert.equal(await run([...args, '--json'], { ...options, env: { ...options.env, ...env }, print: raw => output.push(raw) }), status, output.join(''));
+    assert.equal(output.length, 1);
+    assert.doesNotMatch(output[0], /worker-secret|registration_hash|registration_secret|local-user/);
+    return JSON.parse(output[0]);
+  };
+  const attach = sid => ['attach', '--space', 'space', '--name', '协作 Cafe\u0301', '--cwd', f.cwd, '--session', sid];
+  const cmd = (name, ...args) => [name, ...args, '--session', 'cs_first'];
+  const readBinding = async sid => JSON.parse(await readFile(bindingPath(sid), 'utf8'));
+  assert.equal((await cli(['inbox'], 1)).error, 'session_required');
+  assert.equal((await cli(attach('cs_first'), 1, { CONNIE_SERVER: 'https://evil.invalid' })).status, 403);
+  assert.equal(daemonCalls.filter(call => call.path.endsWith('/approvals')).length, 0);
+  await cli(attach('cs_first'), 1);
+  const pending = await readBinding('cs_first');
+  assert.equal(pending.state, 'pending_attach');
+  assert.equal((await lstat(bindingPath('cs_first'))).mode & 0o777, 0o600);
+  assert.equal((await lstat(join(f.root, 'sessions', instance, 'cs_first'))).mode & 0o777, 0o700);
+  await f.reopen();
+  await f.daemon.cycle();
+  ipc = await mockUserClient(f.daemon, runDir);
+  const [first, repeated] = await Promise.all([cli(attach('cs_first')), cli(attach('cs_first'))]);
+  const second = await cli(attach('cs_second'));
+  assert.equal(first.worker_id, repeated.worker_id);
+  assert.notEqual(first.worker_id, second.worker_id);
+  assert.equal(first.display_name, '协作 Café');
+  assert.equal(first.router_state, 'unavailable');
+  assert.notEqual((await readBinding('cs_first')).credential.token, (await readBinding('cs_second')).credential.token);
+  assert.equal((await cli(cmd('inbox'))).items[0].data.task_id, 'task-a');
+  assert.deepEqual((await cli(['inbox'], 0, { CONNIE_COLLAB_BINDING: bindingPath('cs_second') })).items, []);
+  assert.equal((await cli(attach('cs_first').map(item => item === '协作 Cafe\u0301' ? 'invalid\nname' : item), 1)).error, 'invalid_display_name');
+  await chmod(bindingPath('cs_second'), 0o644);
+  await cli(['inbox', '--session', 'cs_second'], 1);
+  await chmod(bindingPath('cs_second'), 0o600);
+  const otherPath = bindingPath('cs_second') + '.safe';
+  await writeFile(otherPath, JSON.stringify(await readBinding('cs_second')), { mode: 0o600 });
+  await rm(bindingPath('cs_second'));
+  await symlink(otherPath, bindingPath('cs_second'));
+  await cli(['inbox', '--session', 'cs_second'], 1);
+
+  await cli(cmd('claim', 'task-a'), 1);
+  assert.equal((await readBinding('cs_first')).pending.operation, 'claim');
+  const claim = await cli(cmd('claim', 'task-a'));
+  assert.equal(claim.claim_id, 'claim-a');
+  assert.equal((await cli(cmd('ask-router', '需要确认'))).work_id, 'question-a');
+  assert.equal((await cli(cmd('report', 'progress', '--task', 'task-a', '--summary', 'working'))).last_seq, 1);
+  epoch = 'epoch-2';
+  const final = cmd('report', 'result', '--task', 'task-a', '--outcome', 'succeeded', '--summary', 'done');
+  await cli(final, 1);
+  assert.equal((await readBinding('cs_first')).pending.body.seq, 2);
+  assert.equal((await cli(final)).last_seq, 2);
+  assert.equal((await cli(final)).last_seq, 2);
+  assert.equal((await cli(cmd('detach'))).state, 'detached');
+  assert.equal((await cli(cmd('detach'))).state, 'detached');
+  assert.equal((await readBinding('cs_first')).registration_secret, undefined);
+  assert.equal((await readBinding('cs_first')).credential, undefined);
+  await cli(attach('cs_first'));
+  assert.equal((await readBinding('cs_first')).membership_epoch, 2);
+  assert.notEqual((await readBinding('cs_first')).registration_secret, pending.registration_secret);
+  assert.deepEqual(f.workerStarts, []);
+  assert.deepEqual(f.installed, []);
+  assert.ok(wireCalls.some(call => call.path.includes('/reports')));
 });

@@ -106,3 +106,12 @@
 - `TestCollabWorkWatermarkSkipsConsumedSpawnAndKeepsLateApproval` 覆盖跨过旧水位仍可重试的审批和已消费 spawn 的过滤。`TestCollabWorkbenchRedactsRegisteredLongSubpath` 覆盖 11 段凭证。
 - 能力探测覆盖 `0.165.0` 下限和较新预发布版。停止态 doctor 用例覆盖仅 Router 登录时报告 Worker 降级。
 - 真实 L2 的 `server-only-restart` 分支核对代次、宿主和启动次数，实机结果待独立验收。
+
+## 已有会话自主协作
+
+| 入口 | 预期行为 | 证据 |
+| --- | --- | --- |
+| 同目录两个逻辑会话加入 | 各有成员凭据、`0600` 绑定和独立收件箱。越权和危险绑定文件被拒绝。 | [Node 协作测试](../../../local/collab.test.mjs) |
+| Router 派活、自主认领、提问、答复与汇报 | 通过目录核准后才能认领。认领先持久化。通知按成员代次读取。结果带自报依据，未记录原生停止。 | [Go 生命周期测试](../../../server/collab_cooperative_test.go)，[HTTP L1](../../../tests/integration/http-l1.mjs) |
+| 退出、同会话再加入、Server 重启 | 旧代次无法恢复权限。同 claim 的报告可用稳定请求重放。有在途时保持退出中。 | [Go 生命周期测试](../../../server/collab_cooperative_test.go)，[Node 协作测试](../../../local/collab.test.mjs) |
+| 工作台列表和详情 | 优先显示会话名，有模式标签和自报说明。公开数据不含登记摘要、成员代次或私密文件值。 | [工作台测试](../../../web/workbench.test.mjs)，[协作契约测试](../../../tests/integration/contract-test.mjs) |

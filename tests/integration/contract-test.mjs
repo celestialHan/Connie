@@ -185,7 +185,7 @@ test('collab-v1 fixture, role routes and HTTP fallback', () => {
   assert.equal(fixture.spawn.state, 'pending');
   assert.equal(fixture.spawn.launch_state, 'not_started');
   const paths = contract['x-http'].map(operation => operation.method + ' ' + operation.path);
-  assert.equal(paths.length, 47);
+  assert.equal(paths.length, 53);
   assert.equal(new Set(paths).size, paths.length);
   for (const operation of contract['x-http']) {
     assert.ok(operation.path.startsWith('/v1/collab/'));
@@ -235,4 +235,24 @@ test('collab-v1 instance-bound spawn grant and expired ticket view', () => {
   assert.equal(matches({ ...sample.launch, grant_outcome: 'claimed' }, contract.$defs.launch_record, contract), false);
   assert.equal(sample.approved_spawn.state, 'approved');
   assert.equal(sample.approved_spawn.ticket_state, 'expired');
+});
+
+test('cooperative member and self-report fixtures preserve the proof boundary', () => {
+  const contract = json('../../contracts/collab-v1.schema.json');
+  const { cooperative_member: member, cooperative_report: report } = fixtures('collab-v1');
+  const defs = contract.$defs;
+  assert.ok(matches(member, defs.cooperative_member, contract));
+  assert.ok(matches(report, defs.cooperative_report, contract));
+  for (const field of ['attach_proof', 'verified', 'turn_id']) {
+    assert.equal(matches({ ...report, evidence: { ...report.evidence, [field]: 'forged' } }, defs.cooperative_report, contract), false);
+  }
+  const bad = { ...member, capabilities: { ...member.capabilities, exclusive_turn: true } };
+  assert.equal(matches(bad, defs.cooperative_member, contract), false);
+  const token = { request_id: 'issue', role: 'worker', attach_mode: 'cooperative', space_id: member.space_id,
+    session_id: member.session_id, membership_epoch: member.membership_epoch, registration_hash: 'a'.repeat(64) };
+  assert.ok(matches(token, defs.issue_token, contract));
+  assert.equal(matches({ ...token, task_id: 'task-a' }, defs.issue_token, contract), false);
+  assert.equal(matches({ ...token, attach_proof_hash: 'a'.repeat(64) }, defs.issue_token, contract), false);
+  assert.equal(matches({ request_id: 'attach', session_id: 'native', tool: 'codex', cwd: '/workspace/project',
+    capabilities: { bind_existing: true, input_busy: true, exclusive_turn: true } }, defs.attach, contract), false);
 });

@@ -3,7 +3,7 @@ import { hash, notReady, route, scopedPath } from './daemon-control.mjs';
 export const attachmentCapabilities = Object.freeze({ bind_existing: true, input_busy: true, exclusive_turn: true });
 
 export async function currentSession(bridge, expected, scope) {
-  if (expected.tool !== 'codex') throw notReady();
+  if (expected.tool !== 'codex' || expected.attach_mode === 'cooperative') throw notReady();
   const proof = await bridge.inspect(expected.session_id);
   if (!proof || proof.identity_verified !== true || proof.authorized !== true ||
       proof.session_id !== expected.session_id || !proof.session_id ||
@@ -27,7 +27,8 @@ export async function attachWorker(control, bridge, expected, scope, requestId) 
   const credential = await control.role('worker', fields);
   const worker = await control.asRole(credential, route('spaces', expected.space_id, 'attachments'), {
     tool: 'codex', session_id: expected.session_id, cwd: proof.cwd,
-    capabilities: attachmentCapabilities, attach_proof: proof.attach_proof,
+    capabilities: attachmentCapabilities, ...(expected.display_name && { display_name: expected.display_name }),
+    attach_proof: proof.attach_proof,
   }, 201, requestId);
   if (worker?.space_id !== expected.space_id || worker?.session_id !== expected.session_id ||
       worker?.daemon_id !== control.daemonId || worker?.cwd !== proof.cwd || !worker?.worker_id) throw notReady();

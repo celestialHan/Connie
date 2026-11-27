@@ -202,7 +202,7 @@ export class Store {
 }
 
 // The collaboration journal is independent from the F1 NativeBinding.
-const collabTables = ['CollabRouter', 'CollabWorker', 'CollabQueue', 'CollabLaunch', 'CollabOutbox', 'CollabInbox', 'CollabHost'];
+const collabTables = ['CollabRouter', 'CollabWorker', 'CollabQueue', 'CollabLaunch', 'CollabOutbox', 'CollabInbox', 'CollabHost', 'CollabRegistration'];
 
 export class CollabStore {
   constructor(path) {

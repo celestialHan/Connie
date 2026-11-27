@@ -13,14 +13,24 @@ const defs = {
   'daemon start': ['user'], 'daemon stop': ['user'], 'daemon status': ['user'], 'skill install': ['user'],
   'approvals list': ['user'], 'approvals approve': ['user', 'binding-hash', '@spawn'],
   'approvals reject': ['user', 'binding-hash', '@spawn'],
-  'collab start': ['worker', 'goal'], attach: ['worker', 'space'], detach: ['worker'],
-  report: ['worker', 'seq', 'summary', 'evidence', '@kind'], 'artifact add': ['worker', '@file'],
-  'ask-router': ['worker', '@text'], context: ['worker', 'watch?'],
+  'collab start': ['worker', 'goal'], attach: ['worker', 'space', 'name', 'cwd', 'session', 'mode'], detach: ['worker', 'session'],
+  inbox: ['worker', 'session', 'ack'], claim: ['worker', 'session', '@task'],
+  report: ['worker', 'seq', 'summary', 'evidence', 'session', 'task', 'outcome', '@kind'], 'artifact add': ['worker', '@file'],
+  'ask-router': ['worker', 'session', '@text'], context: ['worker', 'session', 'watch?'],
   'space view': ['router'], 'workers list': ['router'], 'collab log': ['router'], 'artifacts list': ['router'],
   dispatch: ['router', 'worker', 'instruction'], steer: ['router', 'task', 'instruction'],
   cancel: ['router', 'task', 'reason'], 'decision request': ['router', 'question'],
   reply: ['router', 'message', 'text'],
   'collab finish': ['router', 'summary'], 'worker spawn': ['router', 'role', 'cwd', 'tool', 'reason'],
+};
+const cooperativeHelp = {
+  attach: 'connie attach --space ID [--name NAME] [--cwd DIRECTORY] [--session CS_ID] [--json]',
+  inbox: 'connie inbox --session CS_ID [--ack ITEM_ID] [--json]',
+  claim: 'connie claim TASK_ID --session CS_ID [--json]',
+  report: 'connie report progress|blocked|result --task TASK_ID --session CS_ID [--summary TEXT] [--outcome succeeded|failed|cancelled] [--json]',
+  'ask-router': 'connie ask-router TEXT --session CS_ID [--json]',
+  context: 'connie context --session CS_ID [--watch] [--json]',
+  detach: 'connie detach --session CS_ID [--json]',
 };
 const fail = (status = 400, code = 'invalid_request') => new HttpError(status, code);
 const denied = () => fail(403, 'unauthorized');
@@ -51,7 +61,7 @@ function sanitized(value, secrets) {
   }
   if (Array.isArray(value)) return value.map(item => sanitized(item, secrets));
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value)
-    .filter(([name]) => name === 'ticket_state' || !/token|bearer|authorization|proof|ticket/i.test(name))
+    .filter(([name]) => name === 'ticket_state' || !/token|bearer|authorization|proof|ticket|registration_hash|registration_secret/i.test(name))
     .map(([name, item]) => [name, sanitized(item, secrets)]));
   return value;
 }
@@ -81,6 +91,7 @@ class CLI {
     this.command = command;
     this.stage = command.name;
     this.meta = {};
+    this.cooperativeSecrets = new Set();
     this.id = options.id ?? randomUUID;
     this.state = new DeviceState(command.role === 'user'
       ? this.env.CONNIE_HOME ?? join(homedir(), '.connie')
@@ -348,7 +359,7 @@ class CLI {
 
   emit(value) {
     const secrets = [...new Set([this.token, this.userToken, this.env.CONNIE_USER_TOKEN,
-      this.env.CONNIE_WORKER_TOKEN, this.env.CONNIE_ROUTER_TOKEN, this.privateProof, this.previousToken])];
+      this.env.CONNIE_WORKER_TOKEN, this.env.CONNIE_ROUTER_TOKEN, this.privateProof, this.previousToken, ...this.cooperativeSecrets])];
     const output = sanitized(value, secrets);
     (this.options.print ?? console.log)(JSON.stringify(output, null, this.options.json ? 0 : 2));
   }
@@ -357,17 +368,44 @@ class CLI {
 export async function run(argv, options = {}) {
   let cli;
   try {
+    const help = argv.filter(value => value !== '--json');
+    if (help.length === 1 && ['--help', '-h', 'help'].includes(help[0]) ||
+        help.length === 2 && Object.hasOwn(cooperativeHelp, help[0]) && ['--help', '-h'].includes(help[1])) {
+      const commands = help.length === 1 ? Object.values(cooperativeHelp) : [cooperativeHelp[help[0]]];
+      const instructions = 'Save the cooperative attach session_id and pass it to follow-up commands. An existing controlled provider keeps the controlled attach path.';
+      (options.print ?? console.log)(argv.includes('--json') ? JSON.stringify({ commands, instructions }) : [...commands, '', instructions].join('\n'));
+      return 0;
+    }
     const command = parse(argv);
     cli = new CLI({ ...options, json: argv.includes('--json') }, command);
-    await cli.setup();
-    const result = await cli[command.role + 'Command']();
+    const { name, values } = command;
+    const bound = values.session !== undefined || cli.env.CONNIE_COLLAB_SESSION !== undefined ||
+      cli.env.CONNIE_COLLAB_BINDING !== undefined;
+    const controlled = Boolean(options.session || cli.env.CONNIE_SESSION_PROVIDER || cli.env.CONNIE_SESSION ||
+      cli.env.CONNIE_WORKER_TOKEN);
+    if (values.mode !== undefined && !['cooperative', 'controlled'].includes(values.mode)) throw fail();
+    const cooperative = name === 'attach'
+      ? values.mode === 'cooperative' || values.mode !== 'controlled' && (bound || !controlled)
+      : ['claim', 'inbox'].includes(name) || ['detach', 'context', 'report', 'ask-router'].includes(name) && (bound || !controlled);
+    if (!cooperative && (values.session || values.outcome || values.task && name === 'report' ||
+        name === 'attach' && (values.name || values.cwd))) throw fail();
+    let result;
+    if (cooperative) {
+      const { cooperativeCommand } = await import('./cooperative-session.mjs');
+      result = await cooperativeCommand(cli);
+    } else {
+      await cli.setup();
+      result = await cli[command.role + 'Command']();
+    }
     if (result !== undefined) cli.emit({ state: 'accepted', next: 'status', ...cli.meta, ...result });
     return 0;
   } catch (error) {
     const status = error?.status ?? (error instanceof SyntaxError || error instanceof TypeError ? 400 : 503);
     const names = { 400: 'invalid_request', 401: 'unauthorized', 403: 'unauthorized', 404: 'not_found',
       409: 'not_ready', 410: 'expired', 503: 'unavailable' };
-    const result = { ...cli?.meta, error: names[status] ?? 'operation_failed', status, stage: cli?.stage ?? 'arguments' };
+    const publicErrors = ['session_required', 'invalid_session', 'invalid_display_name', 'instance_unavailable',
+      'cooperative_unavailable', 'binding_conflict', 'request_conflict', 'pending_operation', 'capability_unavailable'];
+    const result = { ...cli?.meta, error: publicErrors.includes(error?.code) ? error.code : names[status] ?? 'operation_failed', status, stage: cli?.stage ?? 'arguments' };
     if (cli) cli.emit(result);
     else (options.print ?? console.log)(JSON.stringify(result));
     return 1;

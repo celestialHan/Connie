@@ -70,7 +70,7 @@ export class DaemonControl {
       for (const [other, entry] of this.#credentials) {
         if (other !== key && entry.token === credential.token) throw denied();
       }
-      this.#credentials.set(key, credential);
+      if (fields.attach_mode !== 'cooperative') this.#credentials.set(key, credential);
     }
     return credential;
   }
@@ -104,7 +104,8 @@ export function userControlHandler(handle) {
       result = await handle(authorization[1], await readControl(req));
     } catch (error) {
       status = [400, 403, 409].includes(error?.status) ? error.status : 503;
-      result = { code: { 400: 'invalid_request', 403: 'unauthorized', 409: 'not_ready', 503: 'unavailable' }[status] };
+      const publicCodes = ['invalid_display_name', 'binding_conflict', 'capability_unavailable', 'request_conflict'];
+    result = { code: publicCodes.includes(error?.code) ? error.code : { 400: 'invalid_request', 403: 'unauthorized', 409: 'not_ready', 503: 'unavailable' }[status] };
     }
     res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(result));

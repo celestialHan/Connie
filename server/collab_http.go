@@ -25,6 +25,12 @@ var collabRoutes = []collabRoute{
 	{"POST", "spaces", "worker", 201},
 	{"GET", "spaces", "user", 200},
 	{"GET", "spaces/:space", "worker router user", 200},
+	{"POST", "spaces/:space/cooperative-registrations", "daemon", 200},
+	{"POST", "spaces/:space/cooperative-membership", "daemon", 200},
+	{"POST", "spaces/:space/tasks/:task/cooperative-prepare", "daemon", 200},
+	{"GET", "spaces/:space/workers/:worker/inbox", "worker", 200},
+	{"POST", "spaces/:space/workers/:worker/inbox/:item/ack", "worker", 200},
+	{"POST", "spaces/:space/workers/:worker/claims", "worker", 200},
 	{"POST", "spaces/:space/attachments", "worker", 201},
 	{"POST", "spaces/:space/workers/:worker/detach", "worker", 202},
 	{"POST", "spaces/:space/wake", "worker", 202},
@@ -212,6 +218,16 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 			return err
 		}
 		c.result = result
+		if c.auth["attach_mode"] == cooperative {
+			w, err := collabGet(c.tx, workers, str(c.auth, "subject"))
+			if err != nil {
+				return err
+			}
+			if w["state"] != "detached" {
+				w["last_seen_at"] = c.now
+				return collabSave(c.tx, workers, str(w, "worker_id"), w)
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -277,7 +293,7 @@ func (c *collabCall) decodeRequest(r *http.Request) error {
 		}
 		if len(query) != 0 {
 			if len(query) != 1 || len(query["after"]) != 1 ||
-				!strings.HasSuffix(c.route.path, "/log") && !strings.HasSuffix(c.route.path, "/work") {
+				!strings.HasSuffix(c.route.path, "/log") && !strings.HasSuffix(c.route.path, "/work") && !strings.HasSuffix(c.route.path, "/inbox") {
 				return invalid
 			}
 			c.after, err = strconv.ParseInt(query.Get("after"), 10, 64)
@@ -351,6 +367,16 @@ func firstCollabID(values ...string) string {
 
 func (c *collabCall) logOperation() string {
 	switch c.route.path {
+	case "spaces/:space/cooperative-registrations":
+		return "cooperative_register"
+	case "spaces/:space/cooperative-membership":
+		return "cooperative_status"
+	case "spaces/:space/tasks/:task/cooperative-prepare":
+		return "cooperative_prepare"
+	case "spaces/:space/workers/:worker/claims":
+		return "cooperative_claim"
+	case "spaces/:space/workers/:worker/inbox":
+		return "cooperative_inbox"
 	case "claims":
 		return "claim"
 	case "spawns/:spawn/consume":

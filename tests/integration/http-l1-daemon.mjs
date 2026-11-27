@@ -94,6 +94,7 @@ export function daemonRPC(command) { return rpc(child, command); }
 export function interruptDaemon() { child?.kill('SIGTERM'); }
 
 async function daemonProcess() {
+  process.umask(0o077);
   const [{ runDir, userBearerHash, server, request_id }] = await once(process, 'message');
   const config = JSON.parse(await readFile(join(runDir, 'host.json'), 'utf8'));
   const record = kind => writeFile(join(runDir, 'actions.ndjson'), JSON.stringify({ kind }) + '\n', { flag: 'a' });
@@ -165,10 +166,10 @@ async function daemonProcess() {
       return { launch_id: spec.launch_id, session_id: 'mock-spawn', visible: true, intervenable: true };
     },
   };
-  const daemon = new CollabDaemon({ db: join(runDir, 'daemon.db'), server, daemonId: 'daemon', controlToken: config.control,
+  const daemon = new CollabDaemon({ db: join(runDir, 'daemon.db'), server, daemonId: config.daemonId, controlToken: config.control,
     bridge, router, visibleHost });
   try {
-    const ready = await daemon.startUserControl({ runDir, userBearerHash });
+    const ready = await daemon.startUserControl({ runDir: join(runDir, 'run'), userBearerHash });
     process.send({ request_id, connectionFile: ready.connectionFile });
   } catch (error) {
     console.error('HTTP L1 Daemon readiness failed:', error.code ?? error.status ?? error.name);

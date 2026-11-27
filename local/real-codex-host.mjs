@@ -300,7 +300,7 @@ export class RealHost {
     if (receipt) return receipt.session_id === id && receipt.verified ? receipt : undefined;
     if (session.queue.length >= 32) return unsupported;
     const itemText = JSON.stringify({ kind: item.kind, message_id: item.message_id, delivery_id: item.work_id,
-      task_id: item.task_id, item_id: item.item_id, reply_to: item.reply_to, text: item.text ?? item.instruction ??
+      task_id: item.task_id, item_id: item.item_id ?? (item.kind === 'question' ? item.work_id : undefined), reply_to: item.reply_to, text: item.text ?? item.instruction ??
         (item.kind === 'wake' ? 'Read the collaboration log and current space goal. Coordinate the requested work.' : undefined) });
     this.save('delivery:' + item.work_id, { session_id: id, work_id: item.work_id, state: 'dispatching' });
     session.queue.push({ id: item.work_id, text: itemText });
@@ -376,13 +376,14 @@ export class RealHost {
   inspectWorker(id) {
     const s = this.sessions.get(id);
     if (s?.role !== 'worker' || s.closed || !s.socket || s.socket.destroyed || !s.thread) return;
-    return { session_id: id, cwd: s.cwd, lease: s.lease, attach_proof: s.proof, identity_verified: true,
+    return { session_id: id, attach_mode: 'controlled', cwd: s.cwd, lease: s.lease, attach_proof: s.proof, identity_verified: true,
       authorized: true, visible: true, intervenable: true, exclusive: true,
       input_busy: s.mode !== 'delegate' || Boolean(s.reservation || s.pending),
       user_turn: Boolean(s.active) };
   }
 
   async startWorkerTurn(id, lease, task) {
+    if (task.execution_mode === 'cooperative') throw notReady();
     const s = this.get(id, 'worker');
     await scopedPath(s.cwd, task.scope, this.workspaceScope);
     if (s.lease !== lease || s.mode !== 'delegate' || s.reservation !== task.task_id ||
