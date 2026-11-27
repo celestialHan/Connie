@@ -7,40 +7,40 @@
       "type": "object",
       "properties": {
         "spawn_id": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },
         "space_id": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },
         "daemon_id": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },
         "role": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },
         "cwd": {
-          "$ref": "common.schema.json#/$defs/path"
+          "$ref": "urn:connie:collab:v1:common#/$defs/path"
         },
         "tool": {
-          "$ref": "common.schema.json#/$defs/tool"
+          "$ref": "urn:connie:collab:v1:common#/$defs/tool"
         },
         "reason": {
-          "$ref": "common.schema.json#/$defs/text"
+          "$ref": "urn:connie:collab:v1:common#/$defs/text"
         },
         "state": {
-          "$ref": "common.schema.json#/$defs/spawn_state"
+          "$ref": "urn:connie:collab:v1:common#/$defs/spawn_state"
         },
         "expires_at": {
-          "$ref": "common.schema.json#/$defs/millis"
+          "$ref": "urn:connie:collab:v1:common#/$defs/millis"
         },
         "binding_hash": {
-          "$ref": "common.schema.json#/$defs/hash"
+          "$ref": "urn:connie:collab:v1:common#/$defs/hash"
         },
         "launch_state": {
-          "$ref": "common.schema.json#/$defs/launch_state"
+          "$ref": "urn:connie:collab:v1:common#/$defs/launch_state"
         },
         "worker_id": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },
         "ticket_state": {
           "enum": [
@@ -69,19 +69,19 @@
       "type": "object",
       "properties": {
         "request_id": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },
         "role": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },
         "cwd": {
-          "$ref": "common.schema.json#/$defs/path"
+          "$ref": "urn:connie:collab:v1:common#/$defs/path"
         },
         "tool": {
-          "$ref": "common.schema.json#/$defs/tool"
+          "$ref": "urn:connie:collab:v1:common#/$defs/tool"
         },
         "reason": {
-          "$ref": "common.schema.json#/$defs/text"
+          "$ref": "urn:connie:collab:v1:common#/$defs/text"
         }
       },
       "required": [
@@ -97,7 +97,7 @@
       "type": "object",
       "properties": {
         "request_id": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },
         "decision": {
           "type": "string",
@@ -107,7 +107,7 @@
           ]
         },
         "binding_hash": {
-          "$ref": "common.schema.json#/$defs/hash"
+          "$ref": "urn:connie:collab:v1:common#/$defs/hash"
         }
       },
       "required": [
@@ -121,10 +121,10 @@
       "type": "object",
       "properties": {
         "request_id": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },
         "text": {
-          "$ref": "common.schema.json#/$defs/text"
+          "$ref": "urn:connie:collab:v1:common#/$defs/text"
         }
       },
       "required": [
@@ -137,10 +137,10 @@
       "type": "object",
       "properties": {
         "request_id": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },
         "question": {
-          "$ref": "common.schema.json#/$defs/text"
+          "$ref": "urn:connie:collab:v1:common#/$defs/text"
         }
       },
       "required": [
@@ -158,13 +158,13 @@
       ],
       "properties": {
         "spawn_id": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },
         "state": {
           "const": "pending"
         },
         "expires_at": {
-          "$ref": "common.schema.json#/$defs/millis"
+          "$ref": "urn:connie:collab:v1:common#/$defs/millis"
         }
       },
       "additionalProperties": false
@@ -180,16 +180,16 @@
       ],
       "properties": {
         "spawn_id": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },
         "claim_id": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },
         "launch_id": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },
         "launch_state": {
-          "$ref": "common.schema.json#/$defs/launch_state"
+          "$ref": "urn:connie:collab:v1:common#/$defs/launch_state"
         },
         "grant_outcome": {
           "enum": [
@@ -220,19 +220,19 @@
       "type": "object",
       "properties": {
         "request_id": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },
         "claim_id": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },
         "approval_ticket": {
-          "$ref": "common.schema.json#/$defs/text"
+          "$ref": "urn:connie:collab:v1:common#/$defs/text"
         },
         "binding_hash": {
-          "$ref": "common.schema.json#/$defs/hash"
+          "$ref": "urn:connie:collab:v1:common#/$defs/hash"
         },
         "daemon_instance_id": {
-          "$ref": "common.schema.json#/$defs/id"
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
         }
       },
       "required": [

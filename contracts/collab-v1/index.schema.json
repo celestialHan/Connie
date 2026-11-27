@@ -5,40 +5,40 @@
   "type": "object",
   "properties": {
     "space": {
-      "$ref": "space.schema.json#/$defs/space"
+      "$ref": "urn:connie:collab:v1:space#/$defs/space"
     },
     "worker": {
-      "$ref": "space.schema.json#/$defs/worker"
+      "$ref": "urn:connie:collab:v1:space#/$defs/worker"
     },
     "task": {
-      "$ref": "task.schema.json#/$defs/task"
+      "$ref": "urn:connie:collab:v1:task#/$defs/task"
     },
     "spawn": {
-      "$ref": "approval.schema.json#/$defs/spawn"
+      "$ref": "urn:connie:collab:v1:approval#/$defs/spawn"
     },
     "capabilities": {
-      "$ref": "common.schema.json#/$defs/capabilities"
+      "$ref": "urn:connie:collab:v1:common#/$defs/capabilities"
     },
     "wake": {
-      "$ref": "common.schema.json#/$defs/wake_unavailable"
+      "$ref": "urn:connie:collab:v1:common#/$defs/wake_unavailable"
     },
     "forbidden": {
-      "$ref": "common.schema.json#/$defs/forbidden"
+      "$ref": "urn:connie:collab:v1:common#/$defs/forbidden"
     },
     "consume": {
-      "$ref": "approval.schema.json#/$defs/consume"
+      "$ref": "urn:connie:collab:v1:approval#/$defs/consume"
     },
     "launch": {
-      "$ref": "approval.schema.json#/$defs/launch_record"
+      "$ref": "urn:connie:collab:v1:approval#/$defs/launch_record"
     },
     "approved_spawn": {
-      "$ref": "approval.schema.json#/$defs/spawn"
+      "$ref": "urn:connie:collab:v1:approval#/$defs/spawn"
     },
     "cooperative_member": {
-      "$ref": "space.schema.json#/$defs/cooperative_member"
+      "$ref": "urn:connie:collab:v1:space#/$defs/cooperative_member"
     },
     "cooperative_report": {
-      "$ref": "task.schema.json#/$defs/cooperative_report"
+      "$ref": "urn:connie:collab:v1:task#/$defs/cooperative_report"
     }
   },
   "required": [
@@ -63,10 +63,10 @@
       ],
       "status": 201,
       "request": {
-        "$ref": "space.schema.json#/$defs/create_space"
+        "$ref": "urn:connie:collab:v1:space#/$defs/create_space"
       },
       "response": {
-        "$ref": "space.schema.json#/$defs/space"
+        "$ref": "urn:connie:collab:v1:space#/$defs/space"
       }
     },
     {
@@ -77,7 +77,7 @@
       ],
       "status": 200,
       "response": {
-        "$ref": "workbench.schema.json#/$defs/user_spaces_view"
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_spaces_view"
       }
     },
     {
@@ -90,11 +90,11 @@
       ],
       "status": 200,
       "response": {
-        "$ref": "space.schema.json#/$defs/space_view"
+        "$ref": "urn:connie:collab:v1:space#/$defs/space_view"
       },
       "responseByRole": {
         "user": {
-          "$ref": "workbench.schema.json#/$defs/user_space_view"
+          "$ref": "urn:connie:collab:v1:workbench#/$defs/user_space_view"
         }
       }
     },
@@ -106,10 +106,10 @@
       ],
       "status": 201,
       "request": {
-        "$ref": "space.schema.json#/$defs/attach"
+        "$ref": "urn:connie:collab:v1:space#/$defs/attach"
       },
       "response": {
-        "$ref": "space.schema.json#/$defs/worker"
+        "$ref": "urn:connie:collab:v1:space#/$defs/worker"
       }
     },
     {
@@ -120,15 +120,15 @@
       ],
       "status": 202,
       "request": {
-        "$ref": "common.schema.json#/$defs/request_only"
+        "$ref": "urn:connie:collab:v1:common#/$defs/request_only"
       },
       "response": {
         "oneOf": [
           {
-            "$ref": "space.schema.json#/$defs/worker"
+            "$ref": "urn:connie:collab:v1:space#/$defs/worker"
           },
           {
-            "$ref": "space.schema.json#/$defs/cooperative_detach"
+            "$ref": "urn:connie:collab:v1:space#/$defs/cooperative_detach"
           }
         ]
       }
@@ -141,10 +141,10 @@
       ],
       "status": 202,
       "request": {
-        "$ref": "common.schema.json#/$defs/request_only"
+        "$ref": "urn:connie:collab:v1:common#/$defs/request_only"
       },
       "response": {
-        "$ref": "common.schema.json#/$defs/notice"
+        "$ref": "urn:connie:collab:v1:common#/$defs/notice"
       }
     },
     {
@@ -156,11 +156,11 @@
       ],
       "status": 200,
       "response": {
-        "$ref": "space.schema.json#/$defs/workers_view"
+        "$ref": "urn:connie:collab:v1:space#/$defs/workers_view"
       },
       "responseByRole": {
         "user": {
-          "$ref": "workbench.schema.json#/$defs/user_workers_view"
+          "$ref": "urn:connie:collab:v1:workbench#/$defs/user_workers_view"
         }
       }
     },
@@ -174,7 +174,7 @@
       "status": 200,
       "responseByRole": {
         "user": {
-          "$ref": "workbench.schema.json#/$defs/user_log_view"
+          "$ref": "urn:connie:collab:v1:workbench#/$defs/user_log_view"
         }
       }
     },
@@ -188,7 +188,7 @@
       "status": 200,
       "responseByRole": {
         "user": {
-          "$ref": "workbench.schema.json#/$defs/user_artifacts_view"
+          "$ref": "urn:connie:collab:v1:workbench#/$defs/user_artifacts_view"
         }
       }
     },
@@ -200,7 +200,7 @@
       ],
       "status": 200,
       "response": {
-        "$ref": "workbench.schema.json#/$defs/user_tasks_view"
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_tasks_view"
       }
     },
     {
@@ -211,7 +211,7 @@
       ],
       "status": 200,
       "response": {
-        "$ref": "workbench.schema.json#/$defs/user_task_view"
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_task_view"
       }
     },
     {
@@ -222,10 +222,10 @@
       ],
       "status": 202,
       "request": {
-        "$ref": "workbench.schema.json#/$defs/user_text"
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_text"
       },
       "response": {
-        "$ref": "workbench.schema.json#/$defs/user_message"
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_message"
       }
     },
     {
@@ -236,10 +236,10 @@
       ],
       "status": 202,
       "request": {
-        "$ref": "workbench.schema.json#/$defs/user_text"
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_text"
       },
       "response": {
-        "$ref": "workbench.schema.json#/$defs/user_reply"
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_reply"
       }
     },
     {
@@ -250,10 +250,10 @@
       ],
       "status": 202,
       "request": {
-        "$ref": "task.schema.json#/$defs/dispatch"
+        "$ref": "urn:connie:collab:v1:task#/$defs/dispatch"
       },
       "response": {
-        "$ref": "task.schema.json#/$defs/accepted_task"
+        "$ref": "urn:connie:collab:v1:task#/$defs/accepted_task"
       }
     },
     {
@@ -264,10 +264,10 @@
       ],
       "status": 202,
       "request": {
-        "$ref": "task.schema.json#/$defs/steer"
+        "$ref": "urn:connie:collab:v1:task#/$defs/steer"
       },
       "response": {
-        "$ref": "common.schema.json#/$defs/notice"
+        "$ref": "urn:connie:collab:v1:common#/$defs/notice"
       }
     },
     {
@@ -278,10 +278,10 @@
       ],
       "status": 202,
       "request": {
-        "$ref": "task.schema.json#/$defs/cancel"
+        "$ref": "urn:connie:collab:v1:task#/$defs/cancel"
       },
       "response": {
-        "$ref": "common.schema.json#/$defs/notice"
+        "$ref": "urn:connie:collab:v1:common#/$defs/notice"
       }
     },
     {
@@ -292,17 +292,17 @@
       ],
       "status": 200,
       "request": {
-        "$ref": "task.schema.json#/$defs/report"
+        "$ref": "urn:connie:collab:v1:task#/$defs/report"
       },
       "response": {
-        "$ref": "common.schema.json#/$defs/watermark"
+        "$ref": "urn:connie:collab:v1:common#/$defs/watermark"
       },
       "requestByMode": {
         "controlled": {
-          "$ref": "task.schema.json#/$defs/report"
+          "$ref": "urn:connie:collab:v1:task#/$defs/report"
         },
         "cooperative": {
-          "$ref": "task.schema.json#/$defs/cooperative_report"
+          "$ref": "urn:connie:collab:v1:task#/$defs/cooperative_report"
         }
       }
     },
@@ -314,7 +314,7 @@
       ],
       "status": 201,
       "request": {
-        "$ref": "task.schema.json#/$defs/artifact"
+        "$ref": "urn:connie:collab:v1:task#/$defs/artifact"
       }
     },
     {
@@ -334,10 +334,10 @@
       ],
       "status": 202,
       "request": {
-        "$ref": "approval.schema.json#/$defs/question"
+        "$ref": "urn:connie:collab:v1:approval#/$defs/question"
       },
       "response": {
-        "$ref": "common.schema.json#/$defs/notice"
+        "$ref": "urn:connie:collab:v1:common#/$defs/notice"
       }
     },
     {
@@ -348,10 +348,10 @@
       ],
       "status": 202,
       "request": {
-        "$ref": "approval.schema.json#/$defs/decision"
+        "$ref": "urn:connie:collab:v1:approval#/$defs/decision"
       },
       "response": {
-        "$ref": "common.schema.json#/$defs/notice"
+        "$ref": "urn:connie:collab:v1:common#/$defs/notice"
       }
     },
     {
@@ -362,10 +362,10 @@
       ],
       "status": 200,
       "request": {
-        "$ref": "space.schema.json#/$defs/finish"
+        "$ref": "urn:connie:collab:v1:space#/$defs/finish"
       },
       "response": {
-        "$ref": "space.schema.json#/$defs/space"
+        "$ref": "urn:connie:collab:v1:space#/$defs/space"
       }
     },
     {
@@ -376,10 +376,10 @@
       ],
       "status": 202,
       "request": {
-        "$ref": "approval.schema.json#/$defs/request_spawn"
+        "$ref": "urn:connie:collab:v1:approval#/$defs/request_spawn"
       },
       "response": {
-        "$ref": "approval.schema.json#/$defs/pending_spawn"
+        "$ref": "urn:connie:collab:v1:approval#/$defs/pending_spawn"
       }
     },
     {
@@ -392,7 +392,7 @@
       ],
       "status": 200,
       "response": {
-        "$ref": "approval.schema.json#/$defs/spawn"
+        "$ref": "urn:connie:collab:v1:approval#/$defs/spawn"
       }
     },
     {
@@ -403,7 +403,7 @@
       ],
       "status": 200,
       "response": {
-        "$ref": "approval.schema.json#/$defs/approvals_view"
+        "$ref": "urn:connie:collab:v1:approval#/$defs/approvals_view"
       }
     },
     {
@@ -414,10 +414,10 @@
       ],
       "status": 200,
       "request": {
-        "$ref": "approval.schema.json#/$defs/approval"
+        "$ref": "urn:connie:collab:v1:approval#/$defs/approval"
       },
       "response": {
-        "$ref": "approval.schema.json#/$defs/spawn"
+        "$ref": "urn:connie:collab:v1:approval#/$defs/spawn"
       }
     },
     {
@@ -428,10 +428,10 @@
       ],
       "status": 200,
       "request": {
-        "$ref": "common.schema.json#/$defs/declare_capabilities"
+        "$ref": "urn:connie:collab:v1:common#/$defs/declare_capabilities"
       },
       "response": {
-        "$ref": "common.schema.json#/$defs/capabilities"
+        "$ref": "urn:connie:collab:v1:common#/$defs/capabilities"
       }
     },
     {
@@ -444,16 +444,16 @@
       "response": {
         "oneOf": [
           {
-            "$ref": "task.schema.json#/$defs/work"
+            "$ref": "urn:connie:collab:v1:task#/$defs/work"
           },
           {
-            "$ref": "workbench.schema.json#/$defs/work_chunk"
+            "$ref": "urn:connie:collab:v1:workbench#/$defs/work_chunk"
           }
         ]
       },
       "query": {
         "after": {
-          "$ref": "common.schema.json#/$defs/millis"
+          "$ref": "urn:connie:collab:v1:common#/$defs/millis"
         },
         "cursor": {
           "type": "string",
@@ -474,13 +474,13 @@
       ],
       "status": 200,
       "request": {
-        "$ref": "workbench.schema.json#/$defs/delivery_receipt"
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/delivery_receipt"
       },
       "response": {
         "type": "object",
         "properties": {
           "work_id": {
-            "$ref": "common.schema.json#/$defs/id"
+            "$ref": "urn:connie:collab:v1:common#/$defs/id"
           }
         },
         "required": [
@@ -497,10 +497,10 @@
       ],
       "status": 202,
       "request": {
-        "$ref": "workbench.schema.json#/$defs/user_text"
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_text"
       },
       "response": {
-        "$ref": "workbench.schema.json#/$defs/user_reply"
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_reply"
       }
     },
     {
@@ -511,10 +511,10 @@
       ],
       "status": 200,
       "request": {
-        "$ref": "task.schema.json#/$defs/claim"
+        "$ref": "urn:connie:collab:v1:task#/$defs/claim"
       },
       "response": {
-        "$ref": "task.schema.json#/$defs/claim_record"
+        "$ref": "urn:connie:collab:v1:task#/$defs/claim_record"
       }
     },
     {
@@ -525,10 +525,10 @@
       ],
       "status": 200,
       "request": {
-        "$ref": "task.schema.json#/$defs/claim_event"
+        "$ref": "urn:connie:collab:v1:task#/$defs/claim_event"
       },
       "response": {
-        "$ref": "common.schema.json#/$defs/watermark"
+        "$ref": "urn:connie:collab:v1:common#/$defs/watermark"
       }
     },
     {
@@ -539,10 +539,10 @@
       ],
       "status": 200,
       "request": {
-        "$ref": "approval.schema.json#/$defs/consume"
+        "$ref": "urn:connie:collab:v1:approval#/$defs/consume"
       },
       "response": {
-        "$ref": "approval.schema.json#/$defs/launch_record"
+        "$ref": "urn:connie:collab:v1:approval#/$defs/launch_record"
       }
     },
     {
@@ -553,10 +553,10 @@
       ],
       "status": 200,
       "request": {
-        "$ref": "space.schema.json#/$defs/issue_token"
+        "$ref": "urn:connie:collab:v1:space#/$defs/issue_token"
       },
       "response": {
-        "$ref": "space.schema.json#/$defs/issued_token"
+        "$ref": "urn:connie:collab:v1:space#/$defs/issued_token"
       }
     },
     {
@@ -570,7 +570,7 @@
       ],
       "status": 409,
       "response": {
-        "$ref": "common.schema.json#/$defs/wake_unavailable"
+        "$ref": "urn:connie:collab:v1:common#/$defs/wake_unavailable"
       }
     },
     {
@@ -581,7 +581,7 @@
       ],
       "status": 200,
       "response": {
-        "$ref": "workbench.schema.json#/$defs/user_spaces_view"
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_spaces_view"
       }
     },
     {
@@ -592,7 +592,7 @@
       ],
       "status": 200,
       "response": {
-        "$ref": "workbench.schema.json#/$defs/user_space_view"
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_space_view"
       }
     },
     {
@@ -603,7 +603,7 @@
       ],
       "status": 200,
       "response": {
-        "$ref": "workbench.schema.json#/$defs/user_workers_view"
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_workers_view"
       }
     },
     {
@@ -614,7 +614,7 @@
       ],
       "status": 200,
       "response": {
-        "$ref": "workbench.schema.json#/$defs/user_log_view"
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_log_view"
       }
     },
     {
@@ -625,7 +625,7 @@
       ],
       "status": 200,
       "response": {
-        "$ref": "workbench.schema.json#/$defs/user_artifacts_view"
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_artifacts_view"
       }
     },
     {
@@ -636,7 +636,7 @@
       ],
       "status": 200,
       "response": {
-        "$ref": "workbench.schema.json#/$defs/user_tasks_view"
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_tasks_view"
       }
     },
     {
@@ -647,7 +647,7 @@
       ],
       "status": 200,
       "response": {
-        "$ref": "workbench.schema.json#/$defs/user_task_view"
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_task_view"
       }
     },
     {
@@ -658,10 +658,10 @@
       ],
       "status": 202,
       "request": {
-        "$ref": "workbench.schema.json#/$defs/user_text"
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_text"
       },
       "response": {
-        "$ref": "workbench.schema.json#/$defs/user_message"
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_message"
       }
     },
     {
@@ -672,10 +672,10 @@
       ],
       "status": 202,
       "request": {
-        "$ref": "workbench.schema.json#/$defs/user_text"
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_text"
       },
       "response": {
-        "$ref": "workbench.schema.json#/$defs/user_reply"
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_reply"
       }
     },
     {
@@ -686,7 +686,7 @@
       ],
       "status": 200,
       "response": {
-        "$ref": "approval.schema.json#/$defs/spawn"
+        "$ref": "urn:connie:collab:v1:approval#/$defs/spawn"
       }
     },
     {
@@ -697,7 +697,7 @@
       ],
       "status": 200,
       "response": {
-        "$ref": "approval.schema.json#/$defs/approvals_view"
+        "$ref": "urn:connie:collab:v1:approval#/$defs/approvals_view"
       }
     },
     {
@@ -708,10 +708,10 @@
       ],
       "status": 200,
       "request": {
-        "$ref": "approval.schema.json#/$defs/approval"
+        "$ref": "urn:connie:collab:v1:approval#/$defs/approval"
       },
       "response": {
-        "$ref": "approval.schema.json#/$defs/spawn"
+        "$ref": "urn:connie:collab:v1:approval#/$defs/spawn"
       }
     },
     {
@@ -722,10 +722,10 @@
       ],
       "status": 200,
       "request": {
-        "$ref": "space.schema.json#/$defs/cooperative_register"
+        "$ref": "urn:connie:collab:v1:space#/$defs/cooperative_register"
       },
       "response": {
-        "$ref": "space.schema.json#/$defs/cooperative_member"
+        "$ref": "urn:connie:collab:v1:space#/$defs/cooperative_member"
       }
     },
     {
@@ -736,10 +736,10 @@
       ],
       "status": 200,
       "request": {
-        "$ref": "space.schema.json#/$defs/cooperative_membership"
+        "$ref": "urn:connie:collab:v1:space#/$defs/cooperative_membership"
       },
       "response": {
-        "$ref": "space.schema.json#/$defs/cooperative_member"
+        "$ref": "urn:connie:collab:v1:space#/$defs/cooperative_member"
       }
     },
     {
@@ -750,10 +750,10 @@
       ],
       "status": 200,
       "request": {
-        "$ref": "space.schema.json#/$defs/cooperative_prepare"
+        "$ref": "urn:connie:collab:v1:space#/$defs/cooperative_prepare"
       },
       "response": {
-        "$ref": "space.schema.json#/$defs/cooperative_prepared"
+        "$ref": "urn:connie:collab:v1:space#/$defs/cooperative_prepared"
       }
     },
     {
@@ -764,7 +764,7 @@
       ],
       "status": 200,
       "response": {
-        "$ref": "task.schema.json#/$defs/cooperative_inbox"
+        "$ref": "urn:connie:collab:v1:task#/$defs/cooperative_inbox"
       }
     },
     {
@@ -775,10 +775,10 @@
       ],
       "status": 200,
       "request": {
-        "$ref": "common.schema.json#/$defs/request_only"
+        "$ref": "urn:connie:collab:v1:common#/$defs/request_only"
       },
       "response": {
-        "$ref": "task.schema.json#/$defs/cooperative_ack"
+        "$ref": "urn:connie:collab:v1:task#/$defs/cooperative_ack"
       }
     },
     {
@@ -789,10 +789,10 @@
       ],
       "status": 200,
       "request": {
-        "$ref": "task.schema.json#/$defs/cooperative_claim"
+        "$ref": "urn:connie:collab:v1:task#/$defs/cooperative_claim"
       },
       "response": {
-        "$ref": "task.schema.json#/$defs/cooperative_claimed"
+        "$ref": "urn:connie:collab:v1:task#/$defs/cooperative_claimed"
       }
     }
   ]
