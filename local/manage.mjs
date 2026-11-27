@@ -360,6 +360,7 @@ class Instance {
       const reply = await this.daemonControl('status');
       if (reply?.state !== 'running' || reply.daemon_id !== this.identity.daemon_id || !owned(entry)) return false;
       this.result.host_mode = reply.host_mode ?? 'unknown';
+      if (reply.cooperative_attach_v1 === true) this.result.cooperative_attach_v1 = true;
       if (reply.host) this.result.host = reply.host;
       return true;
     } catch { return false; }

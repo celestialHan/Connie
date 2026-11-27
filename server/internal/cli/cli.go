@@ -22,8 +22,7 @@ const help = `Usage: connie <command> [options]
   version, server [run]
   up, stop, status, logs, doctor
   login, session open, skill install, approvals
-  daemon, collab, attach, detach, context, report, ask-router
-  inbox, claim (requires cooperative support)
+  daemon, collab, attach, detach, context, report, ask-router, inbox, claim
   space view, workers list, worker spawn, dispatch, steer, cancel, reply
   decision request, artifact add, artifacts list
 
@@ -31,7 +30,7 @@ Local commands use the development transition runtime.
 Pass --daemon-runtime=node --legacy-root /absolute/trusted/package.
 `
 
-var localCommands = strings.Fields("up stop status logs doctor login session skill approvals daemon collab attach detach context report ask-router space workers worker dispatch steer cancel reply decision artifact artifacts")
+var localCommands = strings.Fields("up stop status logs doctor login session skill approvals daemon collab attach detach context report ask-router inbox claim space workers worker dispatch steer cancel reply decision artifact artifacts")
 
 func Run(args []string) int {
 	if len(args) > 0 && args[0] == "--json" {
@@ -65,8 +64,6 @@ func Run(args []string) int {
 			return 0
 		}
 		return failure(command, rest, "invalid_options", 2)
-	case "inbox", "claim":
-		return failure(command, rest, "cooperative_unavailable", 3)
 	}
 	if !slices.Contains(localCommands, command) {
 		return failure(command, rest, "unknown_command", 2)

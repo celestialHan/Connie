@@ -33,10 +33,23 @@ CREATE TABLE IF NOT EXISTS collab_artifact(
  task_id TEXT NOT NULL, id TEXT NOT NULL, metadata TEXT NOT NULL, bytes BLOB,
  PRIMARY KEY(task_id,id)
 );
+CREATE TABLE IF NOT EXISTS collab_retained_registration(
+ daemon_id TEXT NOT NULL, session_id TEXT NOT NULL, registration_hash TEXT NOT NULL,
+ PRIMARY KEY(daemon_id,session_id,registration_hash));
+CREATE INDEX IF NOT EXISTS collab_cooperative_inbox ON collab_event(
+ space_id,json_extract(data,'$.cooperative_worker_id'),json_extract(data,'$.membership_epoch'),cursor
+) WHERE json_extract(data,'$.cooperative_worker_id') IS NOT NULL;
+CREATE INDEX IF NOT EXISTS collab_worker_tasks ON collab_task(
+ json_extract(data,'$.space_id'),json_extract(data,'$.worker_id'),json_extract(data,'$.state'));
+UPDATE collab_worker SET data=json_set(data,'$.attach_mode','controlled','$.identity_source','host_verified',
+ '$.display_name','Codex · '||substr(id,1,8),'$.membership_epoch',1,
+ '$.capabilities.self_pull',json('false'),'$.capabilities.self_report',json('true'))
+ WHERE json_extract(data,'$.attach_mode') IS NULL AND json_extract(data,'$.capabilities.exclusive_turn')=1
+ AND json_extract(data,'$.capabilities.input_busy')=1 AND json_extract(data,'$.capabilities.bind_existing')=1;
 UPDATE collab_claim SET data=CASE WHEN json_extract(data,'$.kind')='wake' THEN
  json_set(data,'$.state','unknown','$.router_epoch',COALESCE(json_extract(data,'$.router_epoch'),0)+1)
  ELSE json_set(data,'$.state','unknown') END
- WHERE json_extract(data,'$.state') IN ('claimed','started')
+ WHERE COALESCE(json_extract(data,'$.execution_mode'),'controlled')!='cooperative' AND json_extract(data,'$.state') IN ('claimed','started')
  AND (json_extract(data,'$.kind') IN ('task','wake') OR EXISTS(
  SELECT 1 FROM collab_spawn s WHERE s.id=json_extract(collab_claim.data,'$.spawn_id')
  AND json_extract(s.data,'$.launch_state')='claimed'));

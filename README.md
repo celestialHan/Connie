@@ -55,3 +55,21 @@ HOME="$CONNIE_HOME/worker-home" CODEX_HOME="$CONNIE_HOME/worker-home" codex logi
 回到运行安装器的终端，执行 `connie stop` 和 `connie up`。
 
 Return to the installation terminal and run `connie stop` and `connie up`.
+
+### 让已有会话加入 / Join from an existing session
+
+Connie 在本机运行时，从已有会话加入指定空间。保存返回的 `session_id`，用于后续命令。会话在已授权目录内主动领取任务，工作台标记成员模式和会话自报结果。
+
+With Connie running locally, join a space from an existing session. Save the returned `session_id` for follow-up commands. The session claims tasks within its authorized directory, and the workbench identifies the member mode and self-reported results.
+
+```sh
+connie attach --space SPACE_ID --name "Review session" --json
+connie inbox --session CS_ID --json
+connie claim TASK_ID --session CS_ID --json
+connie report result --task TASK_ID --session CS_ID --outcome succeeded --summary "Review complete"
+connie detach --session CS_ID --json
+```
+
+目录选择、提问和汇报进度见[自主协作协议](docs/design-docs/protocol.md#已有会话自主协作)。
+
+See the [cooperative protocol](docs/design-docs/protocol.md#已有会话自主协作) for selecting a directory, asking questions, and reporting progress.

@@ -221,3 +221,7 @@ Server 保存协作会话、挂载关系、任务、授权、认领与结果。D
 Worker 的 `bridge.reconcile(sessionId, taskId, claimId)` 返回匹配的已验证 session、task、claim 和 turn 以及原生状态。Router 的 `router.host.inspect(claimId)` 返回已核验的 claim、session、归属及运行状态。存活宿主可通过启动接口提供的 `refresh` 回调按需取得短时凭据。 `router.host.refreshCredential(sessionId, binding)` 与 `bridge.refreshCredential(sessionId, turnId, binding)` 可在对账完成后接收更新的凭据及相同范围的刷新回调。
 
 阶段 2B 的显性 Worker 使用 Connie 终端输入桥和真实 Codex app-server。受管窗口提供人工回合、委派、接管及显式发起空间。现有普通 TUI 会话缺少控制证明，当前接口不挂载。终端离线或无可接管终端时保留明确降级。用户在分配给 Connie 的两个 Codex 配置中分别登录。双方通过受限的动态工具调用角色 CLI，由宿主提供对应短时绑定。
+
+## Router 对自主成员派单
+
+`workers list` 提供 `display_name`、`attach_mode` 和能力。Router 以成员 ID 派单。自主任务在认领前显示等待领取，Router 通过 `reply --message QUESTION_ID --text TEXT` 答复自主成员。失联保持执行责任。未领取任务可撤销，已领取任务发送取消请求并等待自报。批准新建受控 Worker 的流程继续使用原票据和宿主核验。

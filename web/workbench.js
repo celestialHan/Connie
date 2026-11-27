@@ -84,8 +84,19 @@ export function requestGate() {
 }
 
 const spaceFields = ['space_id', 'project_id', 'goal', 'state', 'summary'];
-const taskFields = ['task_id', 'space_id', 'worker_id', 'instruction', 'state', 'queued', 'cancel_requested', 'result_received', 'execution_stopped', 'result_conflict'];
-const workerFields = ['session_name', 'display_name', 'worker_id', 'space_id', 'tool', 'state', 'activity_state'];
+const taskFields = ['task_id', 'space_id', 'worker_id', 'instruction', 'state', 'queued', 'cancel_requested', 'result_received', 'execution_stopped', 'result_conflict', 'execution_mode', 'completion_basis', 'self_reported_finished'];
+const workerFields = ['session_name', 'display_name', 'worker_id', 'space_id', 'tool', 'state', 'activity_state', 'attach_mode', 'last_seen_at'];
+export const memberMode = worker => {
+  if (worker.attach_mode === 'controlled') return '受控 · controlled';
+  if (worker.attach_mode === 'cooperative') return '自主协作 · cooperative';
+  return '模式未知';
+};
+export const completionNote = task => {
+  if (task.completion_basis === 'self_report' && task.self_reported_finished) return '已结束（会话自报）';
+  if (task.result_received && !task.execution_stopped) return '已收到结果摘要，等待执行停止证据。';
+  if (task.execution_stopped && !task.result_received) return '执行已停止，等待结果摘要。';
+};
+
 const artifactFields = ['artifact_id', 'task_id', 'hash', 'size', 'type', 'published'];
 const spawnFields = ['spawn_id', 'space_id', 'daemon_id', 'role', 'cwd', 'tool', 'reason', 'state', 'expires_at', 'binding_hash', 'launch_state', 'worker_id', 'ticket_state'];
 const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'space_id', 'created_at', 'text', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id', 'delivery_id', 'delivery_state', 'delivery_reason'];
@@ -528,7 +539,7 @@ function startWorkbench() {
     const taskID = data.task_id ?? data.task?.task_id;
     const workerID = data.worker_id ?? data.task?.worker_id ??
       (taskID && activeTasks().find(task => task.task_id === taskID)?.worker_id);
-    const delivery = ({ queued: '等待宿主接收', delivered: '已送入会话', unsupported: '宿主不支持此操作',
+    const delivery = ({ queued: event.kind === 'reply' && !data.delivery_id ? '等待成员确认' : '等待宿主接收', read: '成员已确认接收', delivered: '已送入会话', unsupported: '宿主不支持此操作',
       failed: '投递失败', unknown: '投递结果待核实', answered: '已收到回复' })[data.delivery_state];
     const reason = ({ host_unavailable: '宿主缺少投递能力', host_rejected: '宿主拒绝投递',
       host_unconfirmed: '宿主未返回可验证回执', target_stopped: '目标任务已停止' })[data.delivery_reason];
@@ -589,14 +600,14 @@ function startWorkbench() {
   function tasksView() {
     const item = view.task?.value;
     const detail = item?.task;
+    const note = detail && completionNote(detail);
     const content = make('section', { class: 'stack' }, make('div', {}, back(returnRoute(route, []))),
       detail ? card(make('div', { class: 'row spread' }, make('h2', {}, '任务详情'), badge(detail.state)),
         text(detail.instruction),
         facts([['任务', detail.task_id, true], ['成员', nameOf(detail.worker_id)], ['排队', detail.queued ? '等待领取' : undefined],
           ['取消请求', detail.cancel_requested ? '已请求' : undefined]]),
         detail.result_conflict && text('结果摘要与执行停止证据的终态不一致。', 'muted'),
-        detail.result_received && !detail.execution_stopped && text('已收到结果摘要，等待执行停止证据。', 'muted'),
-        detail.execution_stopped && !detail.result_received && text('执行已停止，等待结果摘要。', 'muted'),
+        note && text(note, 'muted'),
         item.result?.summary && text(item.result.summary),
         make('h3', {}, '关联产物'),
         item.artifacts.length ? make('div', { class: 'row' }, item.artifacts.map(a => artifactLink(a.artifact_id, a.task_id))) : text('暂无关联产物。', 'muted'))
@@ -612,12 +623,17 @@ function startWorkbench() {
       activeTasks().some(task => task.worker_id === selected.worker_id && task.task_id === e.data.task_id));
     const content = make('section', { class: 'stack' }, make('div', {}, back(returnRoute(route, []))),
       selected ? [card(make('div', { class: 'row spread' }, make('h2', { class: 'prose' }, memberName(selected)), badge(selected.activity_state)),
-        facts([['Worker ID', selected.worker_id, true], ['工具', selected.tool], ['挂载状态', stateLabels[selected.state] ?? '未知']]),
+        facts([['Worker ID', selected.worker_id, true], ['模式', memberMode(selected)], ['工具', selected.tool],
+          ['挂载状态', stateLabels[selected.state] ?? '未知'],
+          ['最近 CLI 交互', Number.isFinite(selected.last_seen_at) ? date(selected.last_seen_at) : undefined]]),
+        selected.attach_mode === 'cooperative' && text('通过 CLI 自主领取任务。远程输入和强制中断不可用。', 'muted'),
         selected.activity_state === 'unknown' && text('暂无实时活动证据。', 'muted')),
       make('h2', {}, '工作动态 · 只读'), events.length ? events.map(e => eventCard(e, false)) : failure(view.log, '暂无可关联的成员动态。')]
         : view.workers.state === 'ready' ? notice('missing') : failure(view.workers));
     return masterDetail('workers', '成员', worker => worker.worker_id, content, worker => [
       text(memberName(worker), 'list-label member-name'), badge(worker.activity_state),
+      text(memberMode(worker) + (list('workers').filter(member => memberName(member) === memberName(worker)).length > 1
+        ? ' · ' + worker.worker_id.slice(0, 8) : ''), 'muted'),
     ]);
   }
   const activeTasks = () => view.overview?.value?.tasks ?? [];

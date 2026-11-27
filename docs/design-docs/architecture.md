@@ -146,3 +146,7 @@ sequenceDiagram
 真实宿主把 Worker 原生停止证据与待补报摘要写入本地 SQLite，协调器负责恢复报告所需的任务凭据。回环工作台写入要求同源 Origin 与 JSON，并拒绝跨站 Fetch Metadata 和观察 cookie。
 
 Stage A 的 Go CLI 为本机管理和协作显式选择过渡 Node 运行时。过渡短命令不从环境加载会话 provider，受控会话仍受 Daemon 认证 IPC 和 proof 约束。详见[本机冷启动和发布](cold-start.md)。
+
+## 已有会话的自主协作
+
+已有会话经本机私有 Unix socket 请求 Daemon 登记，随后使用限定于成员或任务的 Worker 凭据访问 Server。Server 区分 `controlled` 与 `cooperative`，并用成员代次限制两种模式下的成员和任务凭据。前者的受控宿主链路核验 proof、占用、排他、lease 和原生停止证据。后者使用逻辑会话 ID、自主收件箱、任务认领和自报结果。Server 从受控 Daemon 工作页排除自主任务和认领，工作台按证据来源投影。见[自主协作协议](protocol.md#已有会话自主协作)。

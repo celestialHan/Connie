@@ -17,6 +17,7 @@ var (
 	wrongMethod        = &responseError{405, "method_not_allowed", "method not allowed"}
 	hashConflict       = &responseError{409, "hash_conflict", "immutable hash differs"}
 	conflict           = &responseError{409, "conflict", "inconsistent replay, sequence, or transition"}
+	requestConflict    = &responseError{409, "request_conflict", "request ID already used with different content"}
 	resultConflict     = &responseError{409, "result_conflict", "a different result was already committed"}
 	eventConflict      = &responseError{409, "event_conflict", "a different event was already committed"}
 	sequenceGap        = &responseError{409, "sequence_gap", "an earlier event has not been committed"}

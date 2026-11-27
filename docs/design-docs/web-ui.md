@@ -105,7 +105,7 @@ flowchart LR
 | --- | --- | --- |
 | 项目与概览 | `GET /v1/collab/workbench/spaces`、`GET S` | 当前源站、真实空间与任务摘要 |
 | 会话流 | `GET S/log?after=0` | 公开事件字段，浏览器刷新重读 |
-| 消息与待确认回复 | `POST S/messages`、`POST S/inbox/:item/replies` | 幂等保存事件，尚无宿主投递或执行恢复 |
+| 消息与待确认回复 | `POST S/messages`、`POST S/inbox/:item/replies` | 幂等保存事件。自主成员 ACK 用户回复后，会话流显示「成员已确认接收」 |
 | 任务列表与详情 | `GET S/tasks`、`GET S/tasks/:task` | 状态、结果摘要及产物引用 |
 | 成员与动态 | `GET S/workers`、`GET S/log` | 挂载状态、可关联只读事件，实时活动证据缺失时为未知 |
 | 资料库 | `GET S/artifacts` | 元数据与发布状态，下载禁用 |

@@ -46,7 +46,7 @@ try {
     }),
   });
   await daemon.cycle();
-  writeJSON(join(home, 'daemon.json'), { server: origin, connectionFile: channel.connectionFile });
+  writeJSON(join(home, 'daemon.json'), { server: origin, daemon_id: identity.daemon_id, cooperative_attach_v1: daemon.cooperativeAttachAvailable, connectionFile: channel.connectionFile });
   log({ event: 'daemon.ready' });
   await daemon.run(shutdown.signal);
 } catch {

@@ -36,6 +36,9 @@ func (c *collabCall) readWorkCursor(cursor string) (collabWorkPosition, error) {
 }
 
 func (c *collabCall) eligibleWork(item Object) (bool, error) {
+	if has(item, "cooperative_worker_id") {
+		return false, nil
+	}
 	space, err := collabGet(c.tx, spaces, str(item, "space_id"))
 	if err != nil {
 		return false, err
@@ -139,6 +142,7 @@ func (c *collabCall) work() (Object, error) {
 		rows, err := collabRows(c.tx, `SELECT cl.data FROM collab_claim cl
     JOIN collab_space s ON s.id=json_extract(cl.data,'$.space_id')
     WHERE cl.id>? AND json_extract(cl.data,'$.daemon_id')=? AND json_extract(s.data,'$.owner_id')=?
+    AND COALESCE(json_extract(cl.data,'$.execution_mode'),'controlled')!='cooperative'
     AND json_extract(cl.data,'$.state') NOT IN ('completed','failed') ORDER BY cl.id LIMIT ?`,
 			pos.Claim, c.auth["daemon_id"], c.auth["owner_id"], limit+1)
 		if err != nil {

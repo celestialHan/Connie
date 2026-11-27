@@ -69,7 +69,7 @@ export class Transport {
           }
           resolve({ buffer, headers: response.headers });
         } catch (error) {
-          reject(response.statusCode === 401 || response.statusCode === 403
+          reject([401, 403].includes(response.statusCode) && !(error instanceof HttpError)
             ? new HttpError(response.statusCode, 'unauthorized') : error);
           response.destroy();
         }

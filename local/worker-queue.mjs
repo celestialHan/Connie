@@ -28,6 +28,7 @@ export class WorkerQueue {
   }
 
   async userInput(worker, text, id) {
+    if (worker.attach_mode === 'cooperative') throw notReady();
     if (typeof text !== 'string' || !text) throw denied();
     const existing = this.store.get('CollabQueue', id);
     if (existing) {
@@ -39,6 +40,7 @@ export class WorkerQueue {
   }
 
   async reconcileInput(worker) {
+    if (worker.attach_mode === 'cooperative') throw notReady();
     for (const row of this.store.workerQueue('Reconcile', worker.worker_id)) {
       this.store.save('CollabQueue', row.id, { ...row, state: 'unknown' });
       let receipt;
@@ -58,6 +60,7 @@ export class WorkerQueue {
   }
 
   async drain(worker) {
+    if (worker.attach_mode === 'cooperative') throw notReady();
     if (this.active(worker.worker_id) || this.uncertainInput(worker.worker_id)) return;
     for (const row of this.store.workerQueue('Drain', worker.worker_id)) {
       if (this.active(worker.worker_id)) return;

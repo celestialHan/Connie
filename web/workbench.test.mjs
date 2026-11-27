@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { approvalMachine, approvalPhase, createAPI, listState, loadView, memberName, parseRoute, requestGate, returnRoute, routeHash } from './workbench.js';
+import { approvalMachine, approvalPhase, completionNote, createAPI, memberMode, memberName, listState, loadView, parseRoute, requestGate, returnRoute, routeHash } from './workbench.js';
 
 const serverId = 'http://127.0.0.1:8080';
 const projects = [{ project_id: 'space-a' }, { project_id: 'space-b' }];
@@ -246,8 +246,10 @@ test('member headings use the session name with a safe legacy fallback', () => {
 test('members, tasks, events and approvals render names as text beside intact badges', async () => {
   const workerID = 'ab'.repeat(32);
   const name = '<img src=x onerror=alert(1)>' + '长会话'.repeat(30);
-  const task = { task_id: 'task-a', worker_id: workerID, instruction: 'review' };
-  const worker = { worker_id: workerID, session_name: name, activity_state: 'unknown' };
+  const task = { task_id: 'task-a', worker_id: workerID, instruction: 'review', execution_mode: 'cooperative',
+    completion_basis: 'self_report', self_reported_finished: true, result_received: true };
+  const worker = { worker_id: workerID, session_name: name, activity_state: 'unknown',
+    attach_mode: 'cooperative', state: 'attached', last_seen_at: 5 };
   const space = { space_id: 'space-a', project_id: 'space-a', goal: 'project' };
   const paths = {
     '/spaces': { items: [space] },
@@ -255,7 +257,10 @@ test('members, tasks, events and approvals render names as text beside intact ba
     '/spaces/space-a/workers': { workers: [worker] },
     '/spaces/space-a/tasks': { items: [task] },
     '/spaces/space-a/tasks/task-a': { task, artifacts: [] },
-    '/spaces/space-a/log?after=0': { items: [{ cursor: 1, seq: 1, kind: 'progress', data: { task_id: task.task_id } }] },
+    '/spaces/space-a/log?after=0': { items: [
+      { cursor: 1, seq: 1, kind: 'progress', data: { task_id: task.task_id } },
+      { cursor: 2, seq: 1, kind: 'reply', data: { reply_id: 'reply-a', text: '用户回复', delivery_state: 'queued' } },
+    ] },
     '/approvals': { items: [{ spawn_id: 'spawn-a', space_id: space.space_id, worker_id: workerID, state: 'pending' }] },
   };
 
@@ -317,11 +322,15 @@ test('members, tasks, events and approvals render names as text beside intact ba
     assert.ok(classIs(label, 'list-label') && classIs(label, 'member-name') && !classIs(label, 'mono'));
     assert.ok(classIs(badge, 'badge'));
     assert.equal(badge.textContent, '未知');
+    assert.equal(row.children[2].textContent, '自主协作 · cooperative');
+    assert.ok(members.some(element => element.tag === 'dd' && element.textContent === '自主协作 · cooperative'));
     assert.ok(members.some(element => element.tag === 'h2' && element.textContent === name));
     assert.ok(members.some(element => element.tag === 'dd' && classIs(element, 'mono') && element.textContent === workerID));
 
     const tasks = await show({ tab: 'router', view: 'tasks', item: task.task_id });
     assert.ok(tasks.some(element => element.tag === 'dd' && element.textContent === name));
+    assert.ok(get('main').textContent.includes('已结束（会话自报）'));
+    assert.ok(!get('main').textContent.includes('等待执行停止证据'));
     assert.ok(!get('main').textContent.includes(workerID));
 
     const timeline = await show({ tab: 'router' });
@@ -330,6 +339,12 @@ test('members, tasks, events and approvals render names as text beside intact ba
       assert.ok([...card.walk()].some(element => element.tag === 'dd' && element.textContent === name));
     }
     assert.ok(!get('main').textContent.includes(workerID));
+
+    const replyBadge = elements => elements.find(element => classIs(element, 'entry') &&
+      element.textContent.includes('用户回复')).children.find(element => classIs(element, 'badge'));
+    assert.equal(replyBadge(timeline).textContent, '等待成员确认');
+    paths['/spaces/space-a/log?after=0'].items[1].data.delivery_state = 'read';
+    assert.equal(replyBadge(await show({ tab: 'router' })).textContent, '成员已确认接收');
 
     delete worker.session_name;
     const legacy = await show({ tab: 'members' });
@@ -348,4 +363,28 @@ test('members, tasks, events and approvals render names as text beside intact ba
   assert.match(css, /\.member-name\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/);
   const source = readFileSync(new URL('./workbench.js', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /\b(?:innerHTML|outerHTML|insertAdjacentHTML)\b/);
+});
+
+test('member cards show display names and modes while self-reports keep their own completion basis', async () => {
+  const display_name = '<img src=x onerror=alert(1)> 项目';
+  const api = createAPI(async path => response(path.endsWith('/workers') ? { workers: [
+    { worker_id: 'coop-a', display_name, attach_mode: 'cooperative', last_seen_at: 5,
+      registration_hash: 'private', activity_state: 'unknown' },
+    { worker_id: 'ab'.repeat(29) + '123456', attach_mode: 'controlled' },
+    { worker_id: 'old-public-id' },
+  ] } : { task: { task_id: 'task', state: 'succeeded', result_received: true,
+    execution_mode: 'cooperative', completion_basis: 'self_report', self_reported_finished: true,
+    membership_epoch: 4 }, result: { summary: 'checked' }, artifacts: [] }));
+  const workers = (await api.workers('space-a')).value;
+  assert.equal(memberName(workers[0]), display_name);
+  assert.equal(memberMode(workers[0]), '自主协作 · cooperative');
+  assert.equal(memberName(workers[1]), '成员 #123456');
+  assert.equal(memberMode(workers[1]), '受控 · controlled');
+  assert.equal(memberMode(workers[2]), '模式未知');
+  assert.equal(workers[0].registration_hash, undefined);
+  assert.equal(workers[0].last_seen_at, 5);
+  const task = (await api.task('space-a', 'task')).value.task;
+  assert.equal(task.membership_epoch, undefined);
+  assert.equal(completionNote(task), '已结束（会话自报）');
+  assert.match(completionNote({ result_received: true }), /等待执行停止证据/);
 });

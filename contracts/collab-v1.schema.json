@@ -144,6 +144,9 @@
         },
         "steer_supported": {
           "$ref": "#/$defs/bool"
+        },
+        "cooperative_attach_v1": {
+          "const": true
         }
       },
       "required": [
@@ -176,6 +179,12 @@
           "$ref": "#/$defs/bool"
         },
         "http_fallback": {
+          "$ref": "#/$defs/bool"
+        },
+        "self_pull": {
+          "$ref": "#/$defs/bool"
+        },
+        "self_report": {
           "$ref": "#/$defs/bool"
         }
       },
@@ -257,6 +266,27 @@
         },
         "capabilities": {
           "$ref": "#/$defs/attachment_capabilities"
+        },
+        "attach_mode": {
+          "$ref": "#/$defs/attach_mode"
+        },
+        "display_name": {
+          "$ref": "#/$defs/display_name"
+        },
+        "last_seen_at": {
+          "$ref": "#/$defs/millis"
+        },
+        "membership_epoch": {
+          "$ref": "#/$defs/membership_epoch"
+        },
+        "identity_source": {
+          "enum": [
+            "host_verified",
+            "local_registration"
+          ]
+        },
+        "execution_eligible": {
+          "$ref": "#/$defs/bool"
         }
       },
       "required": [
@@ -269,7 +299,40 @@
         "state",
         "capabilities"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "attach_mode"
+            ],
+            "properties": {
+              "attach_mode": {
+                "const": "cooperative"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "display_name",
+              "membership_epoch",
+              "identity_source",
+              "execution_eligible"
+            ],
+            "properties": {
+              "identity_source": {
+                "const": "local_registration"
+              },
+              "session_id": {
+                "$ref": "#/$defs/logical_session"
+              },
+              "capabilities": {
+                "$ref": "#/$defs/cooperative_capabilities"
+              }
+            }
+          }
+        }
+      ]
     },
     "task": {
       "type": "object",
@@ -323,6 +386,21 @@
         },
         "result_conflict": {
           "$ref": "#/$defs/bool"
+        },
+        "execution_mode": {
+          "$ref": "#/$defs/attach_mode"
+        },
+        "completion_basis": {
+          "const": "self_report"
+        },
+        "self_reported_finished": {
+          "const": true
+        },
+        "membership_epoch": {
+          "$ref": "#/$defs/membership_epoch"
+        },
+        "execution_checked_until": {
+          "$ref": "#/$defs/millis"
         }
       },
       "required": [
@@ -439,6 +517,12 @@
         },
         "attach_proof": {
           "$ref": "#/$defs/text"
+        },
+        "display_name": {
+          "$ref": "#/$defs/display_name"
+        },
+        "attach_mode": {
+          "const": "controlled"
         }
       },
       "required": [
@@ -854,6 +938,7 @@
               "$ref": "#/$defs/path"
             },
             "session_name": { "$ref": "#/$defs/member_label" },
+            "membership_epoch": { "$ref": "#/$defs/membership_epoch" },
             "attach_proof_hash": {
               "$ref": "#/$defs/hash"
             },
@@ -872,8 +957,17 @@
             "cwd"
           ],
           "anyOf": [
-            { "required": ["attach_proof_hash"] },
-            { "required": ["task_id", "claim_id"] }
+            {
+              "required": [
+                "attach_proof_hash"
+              ]
+            },
+            {
+              "required": [
+                "task_id",
+                "claim_id"
+              ]
+            }
           ],
           "additionalProperties": false
         },
@@ -903,6 +997,56 @@
             "claim_id"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "role": {
+              "const": "worker"
+            },
+            "attach_mode": {
+              "const": "cooperative"
+            },
+            "space_id": {
+              "$ref": "#/$defs/id"
+            },
+            "session_id": {
+              "$ref": "#/$defs/logical_session"
+            },
+            "registration_hash": {
+              "$ref": "#/$defs/hash"
+            },
+            "membership_epoch": {
+              "$ref": "#/$defs/membership_epoch"
+            },
+            "task_id": {
+              "$ref": "#/$defs/id"
+            },
+            "claim_id": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "required": [
+            "request_id",
+            "role",
+            "attach_mode",
+            "space_id",
+            "session_id",
+            "registration_hash",
+            "membership_epoch"
+          ],
+          "additionalProperties": false,
+          "dependentRequired": {
+            "task_id": [
+              "claim_id"
+            ],
+            "claim_id": [
+              "task_id"
+            ]
+          }
         }
       ]
     },
@@ -1009,6 +1153,9 @@
         },
         "expires_at": {
           "$ref": "#/$defs/millis"
+        },
+        "server_epoch": {
+          "$ref": "#/$defs/id"
         }
       },
       "required": [
@@ -1139,6 +1286,9 @@
         },
         "state": {
           "const": "accepted"
+        },
+        "delivery_state": {
+          "const": "waiting_for_claim"
         }
       },
       "additionalProperties": false
@@ -1343,6 +1493,15 @@
         },
         "result_conflict": {
           "$ref": "#/$defs/bool"
+        },
+        "execution_mode": {
+          "$ref": "#/$defs/attach_mode"
+        },
+        "completion_basis": {
+          "const": "self_report"
+        },
+        "self_reported_finished": {
+          "const": true
         }
       },
       "required": [
@@ -1382,6 +1541,12 @@
           "enum": [
             "unknown"
           ]
+        },
+        "attach_mode": {
+          "$ref": "#/$defs/attach_mode"
+        },
+        "last_seen_at": {
+          "$ref": "#/$defs/millis"
         }
       },
       "required": [
@@ -1718,6 +1883,7 @@
     "delivery_state": {
       "enum": [
         "queued",
+        "read",
         "delivered",
         "unsupported",
         "failed",
@@ -1768,6 +1934,501 @@
         "delivery_state"
       ],
       "additionalProperties": false
+    },
+    "attach_mode": {
+      "enum": [
+        "controlled",
+        "cooperative"
+      ]
+    },
+    "display_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[\\p{L}\\p{N}\\p{M}_.·()-](?:[\\p{L}\\p{N}\\p{M}_.·() -]*[\\p{L}\\p{N}\\p{M}_.·()-])?$(?![\\s\\S])",
+      "description": "Canonical display name. Implementations normalize to NFC and trim ASCII spaces before validating the normalized value (at most 64 code points and 256 UTF-8 bytes)."
+    },
+    "membership_epoch": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "logical_session": {
+      "type": "string",
+      "pattern": "^cs_[A-Za-z0-9_-]{1,80}$(?![\\s\\S])"
+    },
+    "cooperative_capabilities": {
+      "type": "object",
+      "properties": {
+        "bind_existing": {
+          "const": false
+        },
+        "input_busy": {
+          "const": false
+        },
+        "exclusive_turn": {
+          "const": false
+        },
+        "steer_supported": {
+          "const": false
+        },
+        "self_pull": {
+          "const": true
+        },
+        "self_report": {
+          "const": true
+        }
+      },
+      "required": [
+        "bind_existing",
+        "input_busy",
+        "exclusive_turn",
+        "steer_supported",
+        "self_pull",
+        "self_report"
+      ],
+      "additionalProperties": false
+    },
+    "cooperative_register": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "session_id": {
+          "$ref": "#/$defs/logical_session"
+        },
+        "registration_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "cwd": {
+          "$ref": "#/$defs/path"
+        },
+        "display_name": {
+          "$ref": "#/$defs/display_name"
+        }
+      },
+      "required": [
+        "request_id",
+        "session_id",
+        "registration_hash",
+        "cwd",
+        "display_name"
+      ],
+      "additionalProperties": false
+    },
+    "cooperative_membership": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "session_id": {
+          "$ref": "#/$defs/logical_session"
+        },
+        "registration_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "membership_epoch": {
+          "$ref": "#/$defs/membership_epoch"
+        }
+      },
+      "required": [
+        "request_id",
+        "session_id",
+        "registration_hash",
+        "membership_epoch"
+      ],
+      "additionalProperties": false
+    },
+    "cooperative_prepare": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "session_id": {
+          "$ref": "#/$defs/logical_session"
+        },
+        "registration_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "membership_epoch": {
+          "$ref": "#/$defs/membership_epoch"
+        },
+        "cwd": {
+          "$ref": "#/$defs/path"
+        }
+      },
+      "required": [
+        "request_id",
+        "session_id",
+        "registration_hash",
+        "membership_epoch"
+      ],
+      "additionalProperties": false
+    },
+    "cooperative_prepared": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "scope": {
+              "$ref": "#/$defs/scope"
+            },
+            "grant": {
+              "$ref": "#/$defs/scope"
+            },
+            "cwd": {
+              "$ref": "#/$defs/path"
+            }
+          },
+          "required": [
+            "scope",
+            "grant",
+            "cwd"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "const": "verified"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "cooperative_member": {
+      "type": "object",
+      "properties": {
+        "worker_id": {
+          "$ref": "#/$defs/id"
+        },
+        "space_id": {
+          "$ref": "#/$defs/id"
+        },
+        "session_id": {
+          "$ref": "#/$defs/logical_session"
+        },
+        "cwd": {
+          "$ref": "#/$defs/path"
+        },
+        "display_name": {
+          "$ref": "#/$defs/display_name"
+        },
+        "attach_mode": {
+          "const": "cooperative"
+        },
+        "membership_epoch": {
+          "$ref": "#/$defs/membership_epoch"
+        },
+        "state": {
+          "enum": [
+            "attached",
+            "detaching",
+            "detached"
+          ]
+        },
+        "execution_eligible": {
+          "$ref": "#/$defs/bool"
+        },
+        "identity_source": {
+          "const": "local_registration"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/cooperative_capabilities"
+        },
+        "router_state": {
+          "enum": [
+            "available",
+            "unavailable"
+          ]
+        }
+      },
+      "required": [
+        "worker_id",
+        "space_id",
+        "session_id",
+        "cwd",
+        "display_name",
+        "attach_mode",
+        "membership_epoch",
+        "state",
+        "execution_eligible",
+        "identity_source",
+        "capabilities",
+        "router_state"
+      ],
+      "additionalProperties": false
+    },
+    "cooperative_claim": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "request_id",
+        "task_id"
+      ],
+      "additionalProperties": false
+    },
+    "cooperative_claimed": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "$ref": "#/$defs/id"
+        },
+        "claim_id": {
+          "$ref": "#/$defs/id"
+        },
+        "session_id": {
+          "$ref": "#/$defs/logical_session"
+        },
+        "state": {
+          "enum": [
+            "running",
+            "unknown"
+          ]
+        },
+        "execution_mode": {
+          "const": "cooperative"
+        },
+        "membership_epoch": {
+          "$ref": "#/$defs/membership_epoch"
+        },
+        "instruction": {
+          "$ref": "#/$defs/text"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "cancel_requested": {
+          "$ref": "#/$defs/bool"
+        }
+      },
+      "required": [
+        "task_id",
+        "claim_id",
+        "session_id",
+        "state",
+        "execution_mode",
+        "membership_epoch",
+        "instruction",
+        "scope",
+        "cancel_requested"
+      ],
+      "additionalProperties": false
+    },
+    "cooperative_ack": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "const": "read"
+        },
+        "item_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "state",
+        "item_id"
+      ],
+      "additionalProperties": false
+    },
+    "cooperative_detach": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "enum": [
+            "detaching",
+            "detached"
+          ]
+        },
+        "worker_id": {
+          "$ref": "#/$defs/id"
+        },
+        "membership_epoch": {
+          "$ref": "#/$defs/membership_epoch"
+        }
+      },
+      "required": [
+        "state",
+        "worker_id",
+        "membership_epoch"
+      ],
+      "additionalProperties": false
+    },
+    "self_report_evidence": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "const": "self_report"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
+        },
+        "claim_id": {
+          "$ref": "#/$defs/id"
+        },
+        "session_id": {
+          "$ref": "#/$defs/logical_session"
+        },
+        "membership_epoch": {
+          "$ref": "#/$defs/membership_epoch"
+        },
+        "state": {
+          "enum": [
+            "succeeded",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "work_finished": {
+          "const": true
+        }
+      },
+      "required": [
+        "source",
+        "task_id",
+        "claim_id",
+        "session_id",
+        "membership_epoch",
+        "state",
+        "work_finished"
+      ],
+      "additionalProperties": false
+    },
+    "cooperative_report": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "seq": {
+          "$ref": "#/$defs/seq"
+        },
+        "kind": {
+          "enum": [
+            "progress",
+            "blocked",
+            "result"
+          ]
+        },
+        "evidence": {
+          "$ref": "#/$defs/self_report_evidence"
+        },
+        "summary": {
+          "$ref": "#/$defs/text"
+        },
+        "artifact_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        }
+      },
+      "required": [
+        "request_id",
+        "seq",
+        "kind"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "result"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "evidence"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "evidence"
+          ]
+        }
+      }
+    },
+    "cooperative_inbox": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "cursor": {
+                "$ref": "#/$defs/seq"
+              },
+              "kind": {
+                "enum": [
+                  "task",
+                  "reply",
+                  "cancel"
+                ]
+              },
+              "data": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "cursor",
+              "kind",
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "cursor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "has_more": {
+          "$ref": "#/$defs/bool"
+        }
+      },
+      "required": [
+        "items",
+        "cursor",
+        "has_more"
+      ],
+      "additionalProperties": false
+    },
+    "cooperative_error": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "enum": [
+            "invalid_display_name",
+            "binding_conflict",
+            "request_conflict",
+            "capability_unavailable"
+          ]
+        },
+        "message": {
+          "$ref": "#/$defs/text"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "additionalProperties": false
     }
   },
   "type": "object",
@@ -1801,6 +2462,12 @@
     },
     "approved_spawn": {
       "$ref": "#/$defs/spawn"
+    },
+    "cooperative_member": {
+      "$ref": "#/$defs/cooperative_member"
+    },
+    "cooperative_report": {
+      "$ref": "#/$defs/cooperative_report"
     }
   },
   "required": [
@@ -1885,7 +2552,14 @@
         "$ref": "#/$defs/request_only"
       },
       "response": {
-        "$ref": "#/$defs/worker"
+        "oneOf": [
+          {
+            "$ref": "#/$defs/worker"
+          },
+          {
+            "$ref": "#/$defs/cooperative_detach"
+          }
+        ]
       }
     },
     {
@@ -2051,6 +2725,14 @@
       },
       "response": {
         "$ref": "#/$defs/watermark"
+      },
+      "requestByMode": {
+        "controlled": {
+          "$ref": "#/$defs/report"
+        },
+        "cooperative": {
+          "$ref": "#/$defs/cooperative_report"
+        }
       }
     },
     {
@@ -2459,6 +3141,87 @@
       },
       "response": {
         "$ref": "#/$defs/spawn"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/cooperative-registrations",
+      "roles": [
+        "daemon"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "#/$defs/cooperative_register"
+      },
+      "response": {
+        "$ref": "#/$defs/cooperative_member"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/cooperative-membership",
+      "roles": [
+        "daemon"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "#/$defs/cooperative_membership"
+      },
+      "response": {
+        "$ref": "#/$defs/cooperative_member"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/tasks/{task_id}/cooperative-prepare",
+      "roles": [
+        "daemon"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "#/$defs/cooperative_prepare"
+      },
+      "response": {
+        "$ref": "#/$defs/cooperative_prepared"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/spaces/{space_id}/workers/{worker_id}/inbox",
+      "roles": [
+        "worker"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "#/$defs/cooperative_inbox"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/workers/{worker_id}/inbox/{item_id}/ack",
+      "roles": [
+        "worker"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "#/$defs/request_only"
+      },
+      "response": {
+        "$ref": "#/$defs/cooperative_ack"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/workers/{worker_id}/claims",
+      "roles": [
+        "worker"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "#/$defs/cooperative_claim"
+      },
+      "response": {
+        "$ref": "#/$defs/cooperative_claimed"
       }
     }
   ]
