@@ -9,7 +9,7 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 - 按本次改动目录补读对应设计依据：
   - 改 `server/` 或 `local/`：[架构](docs/design-docs/architecture.md)、[存储](docs/design-docs/storage.md)、[协议](docs/design-docs/protocol.md)、[恢复](docs/design-docs/recovery.md)、[日志](docs/design-docs/logging.md)、[决策约束](docs/design-docs/decisions.md)、[Router 与本地协同基线](docs/design-docs/router-local-collab.md)。
   - 改 `web/`：[工作台说明](docs/design-docs/web-ui.md)、[页面说明](web/README.md)、[产品设计](docs/PRODUCT_DESIGN.md)、[服务端观察说明](server/OBSERVER.md)。
-  - 改 `contracts/`：[决策约束](docs/design-docs/decisions.md)、[F1 协议](docs/design-docs/contract-notes.md)、[F1 模拟传输](docs/design-docs/transport.md)，并对照 [协同模式](contracts/collab-v1.schema.json)、[任务信封模式](contracts/v1.schema.json) 或 [观察契约](contracts/observer-v1.md) 与 [观察响应模式](contracts/observer-v1.schema.json)。
+  - 改 `contracts/`：[决策约束](docs/design-docs/decisions.md)、[F1 协议](docs/design-docs/contract-notes.md)、[F1 模拟传输](docs/design-docs/transport.md)，并对照 [协同模式](contracts/collab-v1/index.schema.json) 与 [任务信封模式](contracts/v1.schema.json)。
   - 改接口、测试或质量规则：[质量规范](docs/testing/README.md)、[组件接口用例](docs/testing/interface-cases/cases.md)。
 - 维护原则：当目录职责、边界约束或验证流程变化时，在同一变更中同步更新本页；不要在本页堆砌历史流水账、依赖版本清单或重复规则。更多设计入口见 [设计索引](docs/design-docs/index.md)。
 
@@ -20,7 +20,7 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 | `server/` | Go 服务端，负责 HTTP 接口、鉴权、空间/成员/任务/审批状态机与 SQLite 持久化。保持零 CGO 跨平台可编译；不破坏冻结观察面接口。 |
 | `local/` | 本地 CLI、守护进程与 Codex 宿主适配，负责本机启动、协作指令与结果回传。（架构演进方向：CLI 与守护进程逐步向 Go 单二进制收敛，过渡期内改动仍须保持契约一致。） |
 | `web/` | 前端工作台（`/workbench/`）与只读观察页（`/observe/`）的静态 JS/CSS/HTML 资源、Go 嵌入挂载与前端单测。前端继续采用 JS 技术栈；`/observe/` 及其静态文件为冻结面，非明确授权不得修改。 |
-| `contracts/` | 跨组件共享的版本化 JSON Schema、观察契约与规范化哈希实现。任何字段增删须同步服务端、本地端、前端及契约测试。 |
+| `contracts/` | 跨组件共享的版本化 JSON Schema 与规范化哈希实现。协作契约按业务模块拆分在 `contracts/collab-v1/`。任何字段增删须同步服务端、本地端、前端及契约测试。 |
 | `skills/` | 随项目分发的代理技能模板，说明外部 Agent 如何通过 Connie CLI 协作。 |
 | `docs/` | 全部设计说明与质量规范：`docs/design-docs/` 放协议与设计，`docs/testing/` 放测试与验收规范。 |
 | `scripts/` | 启动、安装、发行构建与校验和清单脚本。 |
@@ -62,7 +62,7 @@ scripts/install.sh "$archive" "$(awk 'NR == 1 {print $1}' "$archive.sha256")"
 
 ## 协议、状态与安全边界
 
-- **冻结面保护**：`/observe/`（含 `web/app.js`、`web/index.html`、`contracts/observer-v1.*`）为只读冻结观察面，无明确要求禁止改动。
+- **冻结面保护**：`/observe/`（含 `web/app.js`、`web/index.html`）为只读冻结观察面，无明确要求禁止改动。
 - **契约与哈希严格一致**：严格拒绝非法 UTF-8、重复键和非规范整数；`content_hash` / `binding_hash` 必须通过 `tests/fixtures/contracts/hash-vectors.json` 跨端向量校验。
 - **SQLite 原子性与幂等**：写操作、确认审批消费、状态流转与事件序号单调递增须在事务内原子提交；重放不得产生重复执行或状态回滚；审批过期按 `now >= expires_at` 判定，原绑定不可静默延长。
 - **证据诚实原则**：受控执行状态与终态必须有真实宿主证据，不得用进程退出或无依据自报伪装受控证据；未验证或证据不足时保守落入 `unknown`，禁止自动重试启动。
