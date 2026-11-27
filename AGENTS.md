@@ -5,7 +5,7 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 ## 适用范围与阅读顺序
 
 - 每项任务开始前先读本页，不要假设工具会自动加载仓库指令。
-- 动手前按顺序通读核心基线：[产品设计](docs/PRODUCT_DESIGN.md)、[开发规则](docs/DEVELOPMENT.md)、[技术债记录](docs/exec-plans/tech-debt-tracker.md)。
+- 动手前按顺序通读核心基线：[产品设计](docs/PRODUCT_DESIGN.md)和[开发规则](docs/DEVELOPMENT.md)。
 - 按本次改动目录补读对应设计依据：
   - 改 `server/` 或 `local/`：[架构](docs/design-docs/architecture.md)、[存储](docs/design-docs/storage.md)、[协议](docs/design-docs/protocol.md)、[恢复](docs/design-docs/recovery.md)、[日志](docs/design-docs/logging.md)、[决策约束](docs/design-docs/decisions.md)、[Router 与本地协同基线](docs/design-docs/router-local-collab.md)。
   - 改 `web/`：[工作台说明](docs/design-docs/web-ui.md)、[页面说明](web/README.md)、[产品设计](docs/PRODUCT_DESIGN.md)、[服务端观察说明](server/OBSERVER.md)。
@@ -22,7 +22,7 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 | `web/` | 前端工作台（`/workbench/`）与只读观察页（`/observe/`）的静态 JS/CSS/HTML 资源、Go 嵌入挂载与前端单测。前端继续采用 JS 技术栈；`/observe/` 及其静态文件为冻结面，非明确授权不得修改。 |
 | `contracts/` | 跨组件共享的版本化 JSON Schema、观察契约与规范化哈希实现。任何字段增删须同步服务端、本地端、前端及契约测试。 |
 | `skills/` | 随项目分发的代理技能模板，说明外部 Agent 如何通过 Connie CLI 协作。 |
-| `docs/` | 全部设计说明、开发规则、执行计划、过程记录与质量规范：`docs/design-docs/` 放协议与设计，`docs/exec-plans/` 放执行计划与技术债，`docs/testing/` 放测试与验收规范。 |
+| `docs/` | 全部设计说明、开发规则与质量规范：`docs/design-docs/` 放协议与设计，`docs/testing/` 放测试与验收规范。 |
 | `scripts/` | 启动、安装、发行构建与校验和清单脚本。 |
 | `tests/` | 跨组件验证与共享测试数据：`tests/integration/` 放契约、HTTP L1、冷启动与真实宿主集成测试；`tests/fixtures/` 放合成样例与标准哈希向量。 |
 

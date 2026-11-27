@@ -42,9 +42,9 @@ GitHub Release 工作流定义见下文。远程平台规则与必过检查仍�
 
 | 变更 | 写回位置 |
 | --- | --- |
-| 产品闭环、生产接入、运行验证 | [产品设计](PRODUCT_DESIGN.md)、[仓库说明](../README.md)、[架构](design-docs/architecture.md)，接入或验证欠项记入[技术债](exec-plans/tech-debt-tracker.md)。影响交互时，同时更新[产品设计](PRODUCT_DESIGN.md)。 |
+| 产品闭环、生产接入、运行验证 | [产品设计](PRODUCT_DESIGN.md)、[仓库说明](../README.md)、[架构](design-docs/architecture.md)。影响交互时，同时更新[产品设计](PRODUCT_DESIGN.md)。接入或验证欠项写回受影响的设计页与[质量规范](testing/README.md)。 |
 | Go 或 Node 数据、持久化与重放 | [架构](design-docs/architecture.md)、[存储](design-docs/storage.md)、[恢复](design-docs/recovery.md)和[决策约束](design-docs/decisions.md)。影响协议时同时执行契约行。 |
-| 持久化或迁移 | 同步上行，并更新[存储](design-docs/storage.md)、相关组件说明和[技术债](exec-plans/tech-debt-tracker.md)。涉及观察迁移时更新[服务端观察说明](../server/OBSERVER.md)。 |
+| 持久化或迁移 | 同步上行，并更新[存储](design-docs/storage.md)和相关组件说明。涉及观察迁移时更新[服务端观察说明](../server/OBSERVER.md)。 |
 | 组件边界或技术决策 | 同步[架构](design-docs/architecture.md)、[决策约束](design-docs/decisions.md)和[设计索引](design-docs/index.md)。 |
 | Web 观察交互与服务状态 | [产品设计](PRODUCT_DESIGN.md)、[页面说明](../web/README.md)、[服务端观察说明](../server/OBSERVER.md)。影响观察契约时同时更新[观察契约](../contracts/observer-v1.md)和[响应模式](../contracts/observer-v1.schema.json)。影响来源隔离时同时更新[架构](design-docs/architecture.md)和[决策约束](design-docs/decisions.md)。 |
 | 契约、HTTP 传输或跨端语义 | [协议](design-docs/protocol.md)、[恢复](design-docs/recovery.md)、[决策约束](design-docs/decisions.md)、[架构](design-docs/architecture.md)、[F1 协议](design-docs/contract-notes.md)、[F1 模拟传输](design-docs/transport.md)，按影响更新[任务信封模式](../contracts/v1.schema.json)或[观察契约](../contracts/observer-v1.md)及[响应模式](../contracts/observer-v1.schema.json)。影响交互时，同时更新[产品设计](PRODUCT_DESIGN.md)。 |
@@ -53,15 +53,15 @@ GitHub Release 工作流定义见下文。远程平台规则与必过检查仍�
 | 对外用法或验证表述 | 同步[仓库说明](../README.md)中的中文和英文。 |
 | 公开入口、阅读链或文档路径 | 核对[任务入口](../AGENTS.md)、[仓库导航](../README.md)和[设计索引](design-docs/index.md)，更新每处受影响的链接及锚点。 |
 | 测试、CI 或评审规则 | [开发规则](DEVELOPMENT.md)，同步[质量规范](testing/README.md)和[组件接口用例](testing/interface-cases/cases.md)。影响运行说明或验证记录时同步[仓库说明](../README.md)。仓库说明中的运行与验证表述已同步。 |
-| 实施状态、风险或遗留事项 | [当前计划](exec-plans/completed/context-system-20261124.md)和[技术债](exec-plans/tech-debt-tracker.md)。 |
+| 实施状态、风险或遗留事项 | 在受影响的设计页和[质量规范](testing/README.md)中更新验证状态与未决项。 |
 
-## 独立验收后才归档计划
+## 独立验收后再更新验证状态
 
-实施者在活动计划中记录范围、证据、风险、阻塞和验收条件。完成自查后标记「已实施、待独立验收」。独立测试人员记录验收结果。验收通过并获准归档后，维护者将计划移到 `docs/exec-plans/completed/` 并更新入口链接。归档和合并分别授权。
+实施者在相关设计页或质量规范中记录范围、证据、风险、阻塞和验收条件。完成自查后标明「已实施、待独立验收」。独立测试人员记录验收结果。验收通过后，维护者更新对应设计页与质量规范中的验证状态。归档过程记录与合并分别授权，不另建执行计划目录。
 
 ## 经验以证据和适用条件为准
 
-变更作者负责写记录，先查现有计划、技术债和开发规则。发现重复记录时更新原条目。来源变化时，将原记录标为失效或已替代，并写明原因。每条经验或测试、lint 候选都须记录证据、状态、适用条件，以及复核负责人或复核触发条件。变更作者按风险和可复现性登记测试或 lint 候选。测试人员独立核查，维护者据此更新规则。本次只登记候选。候选为检查文档相对链接和锚点，以及核对两套默认脚本的文档覆盖清单。新增的静态候选覆盖未处理的 Go 错误、动态拼接 SQL、动态执行与子进程，以及库模块顶层副作用。检测范围和例外见[质量规范](testing/README.md)。候选均尚未实施。本轮未新增测试或 lint 实现，也未改测试脚本。
+变更作者负责写记录，先查现有设计页、质量规范和开发规则。发现重复记录时更新原条目。来源变化时，将原记录标为失效或已替代，并写明原因。每条经验或测试、lint 候选都须记录证据、状态、适用条件，以及复核负责人或复核触发条件。变更作者按风险和可复现性登记测试或 lint 候选。测试人员独立核查，维护者据此更新规则。本次只登记候选。候选为检查文档相对链接和锚点，以及核对两套默认脚本的文档覆盖清单。新增的静态候选覆盖未处理的 Go 错误、动态拼接 SQL、动态执行与子进程，以及库模块顶层副作用。检测范围和例外见[质量规范](testing/README.md)。候选均尚未实施。本轮未新增测试或 lint 实现，也未改测试脚本。
 
 脚本、评审规则、证据或归档流程变化时，维护者更新本页。
 
