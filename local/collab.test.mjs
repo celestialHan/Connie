@@ -936,6 +936,7 @@ test('cooperative CLI isolates private bindings and replays durable requests acr
   let transientRequest;
   const wireCalls = [], daemonCalls = [];
   let epoch = 'epoch-1', lostAttach = true, lostClaim = true, lostFinal = true;
+  let denyRenewal = false, replayError, inboxItems, nextID = 0;
   const tokenFor = (session, task) => 'worker-secret-' + session + '-' + (task ?? 'member') + '-' + epoch;
   let f;
   f = await fixture(t, undefined, {
@@ -998,12 +999,14 @@ test('cooperative CLI isolates private bindings and replays durable requests acr
   let claimRequest, finalRequest;
   const options = {
     env: { CONNIE_HOME: f.root },
+    id: () => 'req-' + ++nextID,
     // This sandbox blocks Unix listeners. Real discovery still verifies the private files.
     inspectSocket: path => {
       assert.equal(path, socketPath);
       return { isSocket: () => true, mode: 0o700, uid: process.getuid() };
     },
     control: async (_connection, token, command) => {
+      if (denyRenewal && command.op === 'renew_cooperative') throw new HttpError(403, 'forbidden');
       const reply = await ipc(token, command);
       if (command.op === 'attach_cooperative' && lostAttach) {
         lostAttach = false;
@@ -1021,6 +1024,12 @@ test('cooperative CLI isolates private bindings and replays durable requests acr
         }
         if (path.includes('/inbox?')) {
           const after = Number(new URL(path, server).searchParams.get('after'));
+          if (inboxItems) {
+            const remaining = inboxItems.filter(item => item.cursor > after);
+            const size = remaining[0]?.kind === 'reply' ? 20 : after < 10 ? 30 : 50;
+            const items = remaining.slice(0, size);
+            return { items, cursor: items.at(-1)?.cursor ?? after, has_more: remaining.length > items.length };
+          }
           const items = token === tokenFor('cs_first') && after < 2 ?
             [{ cursor: after + 1, kind: 'task', data: { work_id: ['item-a', 'item-b'][after], task_id: 'task-a' } }] : [];
           return { items, cursor: items[0]?.cursor ?? after, has_more: false };
@@ -1039,6 +1048,7 @@ test('cooperative CLI isolates private bindings and replays durable requests acr
         if (kind === 'questions') {
           assert.equal(token, tokenFor('cs_first'));
           if (body.text === 'oversize') throw new HttpError(413, 'too_large');
+          if (body.text === 'replay' && replayError) throw replayError;
           if (body.text === 'reject-once') {
             if (!transientRequest) {
               transientRequest = body;
@@ -1117,18 +1127,99 @@ test('cooperative CLI isolates private bindings and replays durable requests acr
   await symlink(otherPath, bindingPath('cs_second'));
   await cli(['inbox', '--session', 'cs_second'], 1);
 
+  const expireCredential = async () => {
+    const binding = await readBinding('cs_first');
+    binding.credential.expires_at = 0;
+    await writeFile(bindingPath('cs_first'), JSON.stringify(binding));
+  };
+  await t.test('failed preflight renewal leaves no pending write and ACK can proceed', async () => {
+    await expireCredential();
+    denyRenewal = true;
+    const before = wireCalls.length;
+    assert.equal((await cli(cmd('ask-router', 'not sent'), 1)).status, 403);
+    assert.equal(wireCalls.length, before);
+    assert.equal((await readBinding('cs_first')).pending, undefined);
+    denyRenewal = false;
+    assert.equal((await cli(cmd('inbox', '--ack', 'item-b'))).state, 'read');
+  });
+  await t.test('unknown writes keep their request ID across renewal and HTTP auth failures', async () => {
+    const replay = cmd('ask-router', 'replay');
+    replayError = Error('socket closed before reply');
+    await cli(replay, 1);
+    const original = (await readBinding('cs_first')).pending;
+    assert.equal(original.request_id, wireCalls.at(-1).body.request_id);
+    await expireCredential();
+    denyRenewal = true;
+    const before = wireCalls.length;
+    assert.equal((await cli(replay, 1)).status, 403);
+    assert.equal(wireCalls.length, before);
+    assert.deepEqual((await readBinding('cs_first')).pending, original);
+    denyRenewal = false;
+    for (const status of [401, 403]) {
+      replayError = new HttpError(status, 'unauthorized');
+      assert.equal((await cli(replay, 1)).status, status);
+      assert.equal(wireCalls.at(-1).body.request_id, original.request_id);
+      assert.deepEqual((await readBinding('cs_first')).pending, original);
+    }
+    replayError = undefined;
+    assert.equal((await cli(replay)).work_id, 'question-a');
+    assert.equal(wireCalls.at(-1).body.request_id, original.request_id);
+    assert.equal((await readBinding('cs_first')).pending, undefined);
+  });
+
   await cli(cmd('claim', 'task-a'), 1);
   assert.equal((await readBinding('cs_first')).pending.operation, 'claim');
   const claim = await cli(cmd('claim', 'task-a'));
   assert.equal(claim.claim_id, 'claim-a');
   assert.equal((await cli(cmd('ask-router', 'oversize'), 1)).error, 'too_large');
   assert.equal((await readBinding('cs_first')).pending, undefined);
-  await cli(cmd('inbox', '--ack', 'item-b'));
   assert.deepEqual(await inboxIDs(), ['item-a']);
   assert.equal((await readBinding('cs_first')).inbox_cursor, 0);
   await cli(cmd('inbox', '--ack', 'item-a'));
   assert.equal((await readBinding('cs_first')).inbox_cursor, 2);
   assert.deepEqual(await inboxIDs(), []);
+  await t.test('inbox stops at 50 unacknowledged items and resumes after ACK', async () => {
+    inboxItems = Array.from({ length: 65 }, (_, i) => ({
+      cursor: i + 3, kind: 'task', data: { work_id: 'backlog-' + i },
+    }));
+    assert.equal((await cli(cmd('inbox'))).items.length, 30);
+    const full = await cli(cmd('inbox'));
+    assert.deepEqual(full.items, inboxItems.slice(0, 50));
+    assert.equal(full.cursor, 52);
+    assert.equal(full.has_more, true);
+    const before = wireCalls.length;
+    assert.deepEqual(await cli(cmd('inbox')), { ...full, replayed: true });
+    assert.equal(wireCalls.length, before);
+    assert.equal((await readBinding('cs_first')).inbox_cursor, 2);
+    await cli(cmd('inbox', '--ack', 'backlog-0'));
+    const next = await cli(cmd('inbox'));
+    assert.deepEqual(next.items, inboxItems.slice(1, 51));
+    assert.equal(next.cursor, 53);
+    assert.equal(next.has_more, true);
+    inboxItems = undefined;
+  });
+  await t.test('inbox caps UTF-8 cache bytes and resumes from the last retained cursor', async () => {
+    const session = 'cs_large';
+    const inbox = (...args) => cli(['inbox', '--session', session, ...args]);
+    await cli(attach(session));
+    inboxItems = Array.from({ length: 45 }, (_, i) => ({
+      cursor: i + 3, kind: 'reply', data: { work_id: 'large-' + i, text: '回'.repeat(3_000) },
+    }));
+    assert.equal((await inbox()).items.length, 20);
+    const full = await inbox();
+    assert.ok(full.items.length > 20 && full.items.length < 40);
+    assert.deepEqual(full.items, inboxItems.slice(0, full.items.length));
+    assert.equal(full.has_more, true);
+    assert.ok(Buffer.byteLength(JSON.stringify((await readBinding(session)).inbox_page.items)) <= 256 * 1024);
+    const before = wireCalls.length;
+    assert.deepEqual(await inbox(), { ...full, replayed: true });
+    assert.equal(wireCalls.length, before);
+    await inbox('--ack', 'large-0');
+    const next = await inbox();
+    assert.deepEqual(next.items, inboxItems.slice(1, full.items.length + 1));
+    assert.equal(new URL(wireCalls.at(-1).path, server).searchParams.get('after'), String(full.cursor));
+    inboxItems = undefined;
+  });
   assert.equal((await cli(cmd('ask-router', '需要确认'))).work_id, 'question-a');
   assert.equal((await cli(cmd('ask-router', 'reject-once'), 1)).status, 429);
   assert.equal((await cli(cmd('ask-router', 'different'), 1)).error, 'pending_operation');

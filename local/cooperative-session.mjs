@@ -10,6 +10,8 @@ import { HttpError } from './http.mjs';
 
 const fail = (status, code) => { throw new HttpError(status, code); };
 const value = input => input || fail(400, 'invalid_request');
+const inboxItemLimit = 50;
+const inboxByteLimit = 256 * 1024;
 
 function discover(env, inspectSocket = inspect) {
   const home = resolve(env.CONNIE_HOME ?? join(env.HOME ?? homedir(), '.connie'));
@@ -140,7 +142,7 @@ export async function cooperativeCommand(cli) {
     const worker = base + '/workers/' + encodeURIComponent(b.worker_id);
     const taskPath = task => base + '/tasks/' + encodeURIComponent(task);
 
-    async function request(method, path, payload, httpStatus, claim, rejected) {
+    async function request(method, path, preparePayload, httpStatus, claim, rejected) {
       const holder = claim ?? b;
       async function refresh() {
         const response = await command('renew_cooperative', claim && { task_id: claim.task_id, claim_id: claim.claim_id });
@@ -149,6 +151,7 @@ export async function cooperativeCommand(cli) {
         save(b);
       }
       if (!(holder.credential?.expires_at > Date.now() + 60_000)) await refresh();
+      const payload = preparePayload?.();
       const send = () => cli.transport(holder.credential.token).json(method, path, payload, { status: httpStatus });
       try {
         return await send();
@@ -171,11 +174,16 @@ export async function cooperativeCommand(cli) {
       const previous = b.pending;
       if (previous && (previous.operation !== operation || previous.path !== path ||
           JSON.stringify(previous.body) !== JSON.stringify(body))) fail(409, 'pending_operation');
-      b.pending ??= { operation, path, body, request_id: cli.id() };
-      save(b);
-      return request('POST', path, { ...body, request_id: b.pending.request_id }, statusCode, claim, error => {
+      return request('POST', path, () => {
+        if (!previous) {
+          b.pending = { operation, path, body, request_id: cli.id() };
+          save(b);
+        }
+        return { ...body, request_id: b.pending.request_id };
+      }, statusCode, claim, error => {
+        // Authentication can fail before the server checks whether this request already committed.
         if (error instanceof HttpError && error.status >= 400 && error.status < 500 &&
-            ![408, 429].includes(error.status) && error.code !== 'request_conflict') {
+            ![401, 403, 408, 429].includes(error.status) && error.code !== 'request_conflict') {
           delete b.pending;
           save(b);
         }
@@ -191,7 +199,9 @@ export async function cooperativeCommand(cli) {
         const path = worker + '/inbox/' + encodeURIComponent(values.ack) + '/ack';
         const ack = await write('ack', path, {}, 200);
         if (b.inbox_page) {
-          b.inbox_page.items = b.inbox_page.items.filter(item => item.data.work_id !== values.ack);
+          const items = b.inbox_page.items.filter(item => item.data.work_id !== values.ack);
+          if (items.length < b.inbox_page.items.length) delete b.inbox_page.blocked;
+          b.inbox_page.items = items;
           if (!b.inbox_page.items.length) {
             b.inbox_cursor = b.inbox_page.cursor;
             delete b.inbox_page;
@@ -199,14 +209,32 @@ export async function cooperativeCommand(cli) {
         }
         return committed(ack);
       }
-      const cached = b.inbox_page;
+      const { blocked, ...storedPage } = b.inbox_page ?? {};
+      const cached = b.inbox_page && storedPage;
+      const items = [...(cached?.items ?? [])];
+      let bytes = Buffer.byteLength(JSON.stringify(items));
+      if (cached && (blocked || items.length >= inboxItemLimit || bytes >= inboxByteLimit)) {
+        return { ...cached, replayed: true };
+      }
       const after = Math.max(b.inbox_cursor, cached?.cursor ?? 0);
       const page = await request('GET', worker + '/inbox?after=' + after, undefined, 200);
       if (!page.items?.length) return cached ? { ...cached, has_more: page.has_more, replayed: true } : page;
-      b.inbox_page = { ...page, items: [...(cached?.items ?? []), ...page.items] };
+      let accepted = 0;
+      for (const item of page.items) {
+        const itemBytes = Buffer.byteLength(JSON.stringify(item)) + Number(items.length > 0);
+        if (items.length >= inboxItemLimit || bytes + itemBytes > inboxByteLimit) break;
+        items.push(item);
+        bytes += itemBytes;
+        accepted++;
+      }
+      const truncated = accepted < page.items.length;
+      // Advance only through deliveries that fit so the next pull can recover the rest.
+      const result = { items, cursor: page.items[accepted - 1]?.cursor ?? after,
+        has_more: truncated || page.has_more };
+      b.inbox_page = { ...result, ...(truncated && { blocked: true }) };
       // Keep the recovery cursor until all cached deliveries have been acknowledged.
       save(b);
-      return b.inbox_page;
+      return !accepted && cached ? { ...result, replayed: true } : result;
     }
     if (name === 'inbox') return inbox();
     if (name === 'context') return { ...await request('GET', base, undefined, 200), inbox: await inbox() };
