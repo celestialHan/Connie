@@ -114,3 +114,5 @@ CONNIE_HOME=/absolute/private-l2-state CONNIE_L2_SMOKE=1 npm run test:l2:real --
 ## 已有会话自主协作验证
 
 Go 协作用例覆盖成员代次、受控门禁、任务认领和自报。Node 协作用例注入私有 IPC 与 HTTP 传输，检查同目录双会话、绑定权限、路径边界与断线恢复。工作台用例核对模式、名称、安全文本和自报投影。跨进程场景通过 `CONNIE_TEST_LOOPBACK=1 node tests/integration/http-l1.mjs` 检查真实 Go HTTP 和私有 Unix socket，执行宿主使用 mock。真实桌面 Skill 加载、普通终端和浏览器另行验收。
+
+Stage A 可用 `CONNIE_BIN=/absolute/connie` 指定候选。将它与 `CONNIE_TEST_LOOPBACK=1` 一并传给 HTTP L1 或冷启动测试入口。HTTP L1 未指定二进制时离线构建 `./server/cmd/connie`。冷启动候选使用过渡 Node Daemon，默认从测试所在源码树加载 Node 文件和锁定依赖，也可用 `CONNIE_RELEASE_DIR` 指定含同版本过渡入口的安装目录。

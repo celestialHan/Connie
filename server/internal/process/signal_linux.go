@@ -1,19 +1,21 @@
-package main
+package process
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
 )
 
-func signalManaged(value string) int {
+func SignalManaged(value string) int {
 	fields := strings.Split(value, ",")
-	if len(fields) != 4 {
+	if len(fields) != 4 && len(fields) != 5 {
 		return 5
 	}
 	pid, err := strconv.Atoi(fields[0])
@@ -48,13 +50,17 @@ func signalManaged(value string) int {
 		hex.EncodeToString(hash[:]) != fields[2] {
 		return 5
 	}
+	if len(fields) == 5 && (fields[4] == "" ||
+		!slices.ContainsFunc(bytes.Split(cmd, []byte{0}), func(arg []byte) bool { return string(arg) == fields[4] })) {
+		return 5
+	}
 	if err := unix.PidfdSendSignal(fd, signal, nil, 0); err != nil && !errors.Is(err, unix.ESRCH) {
 		return 5
 	}
 	return 0
 }
 
-func checkPidfd() int {
+func CheckPidfd() int {
 	fd, err := unix.PidfdOpen(os.Getpid(), 0)
 	if err != nil {
 		return 3

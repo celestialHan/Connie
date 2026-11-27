@@ -41,7 +41,7 @@ const key = value => {
   return value;
 };
 
-function parse(argv) {
+function parse(argv, transition = false) {
   const args = argv.filter(value => value !== '--json');
   const name = Object.hasOwn(defs, args[0] + ' ' + args[1]) ? args.splice(0, 2).join(' ') : args.shift();
   if (!Object.hasOwn(defs, name)) throw fail();
@@ -288,7 +288,7 @@ class CLI {
   }
 
   async workerCommand() {
-    if (!this.options.session && this.env.CONNIE_SESSION_PROVIDER) {
+    if (!this.options.transitionBinary && !this.options.session && this.env.CONNIE_SESSION_PROVIDER) {
       const provider = await this.hostModule(this.env.CONNIE_SESSION_PROVIDER);
       this.session = provider.session;
     }
@@ -367,6 +367,7 @@ class CLI {
 
 export async function run(argv, options = {}) {
   let cli;
+  const runtime = options.transitionBinary ? { runtime: 'node-transition' } : {};
   try {
     const help = argv.filter(value => value !== '--json');
     if (help.length === 1 && ['--help', '-h', 'help'].includes(help[0]) ||
@@ -376,7 +377,7 @@ export async function run(argv, options = {}) {
       (options.print ?? console.log)(argv.includes('--json') ? JSON.stringify({ commands, instructions }) : [...commands, '', instructions].join('\n'));
       return 0;
     }
-    const command = parse(argv);
+    const command = parse(argv, Boolean(options.transitionBinary));
     cli = new CLI({ ...options, json: argv.includes('--json') }, command);
     const { name, values } = command;
     const bound = values.session !== undefined || cli.env.CONNIE_COLLAB_SESSION !== undefined ||
@@ -405,7 +406,7 @@ export async function run(argv, options = {}) {
       409: 'not_ready', 410: 'expired', 413: 'too_large', 503: 'unavailable' };
     const publicErrors = ['session_required', 'invalid_session', 'invalid_display_name', 'instance_unavailable',
       'cooperative_unavailable', 'binding_conflict', 'request_conflict', 'pending_operation', 'capability_unavailable'];
-    const result = { ...cli?.meta, error: publicErrors.includes(error?.code) ? error.code : names[status] ?? 'operation_failed', status, stage: cli?.stage ?? 'arguments' };
+    const result = { ...cli?.meta, ...runtime, error: publicErrors.includes(error?.code) ? error.code : names[status] ?? 'operation_failed', status, stage: cli?.stage ?? 'arguments' };
     if (cli) cli.emit(result);
     else (options.print ?? console.log)(JSON.stringify(result));
     return 1;

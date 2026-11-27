@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -49,7 +49,7 @@ async function harness() {
     timeout: 75_000, killSignal: 'SIGKILL',
   };
   const serverDB = join(root, 'server.db');
-  const binary = join(root, 'connie-server');
+  const binary = process.env.CONNIE_BIN ? resolve(process.env.CONNIE_BIN) : join(root, 'connie');
   const config = join(root, 'config.json');
   const host = join(root, 'host.mjs');
   const rootPath = '/v1/collab';
@@ -89,7 +89,7 @@ async function harness() {
       return reply.body;
     }
     async function launchServer() {
-      server = spawn(binary, ['-listen', '127.0.0.1:' + port, '-db', serverDB,
+      server = spawn(binary, ['server', 'run', '-listen', '127.0.0.1:' + port, '-db', serverDB,
         '-artifacts', join(root, 'artifacts'), '-config', config], { stdio: ['ignore', 'ignore', 'pipe'] });
       const proc = server;
       let spawnError;
@@ -108,8 +108,10 @@ async function harness() {
       }
       throw new Error('Go healthz readiness timeout');
     }
-    phase('offline Go build');
-    await execute('go', ['build', '-mod=readonly', '-o', binary, './server/cmd/connie-server'], go);
+    if (!process.env.CONNIE_BIN) {
+      phase('offline Go build');
+      await execute('go', ['build', '-mod=readonly', '-o', binary, './server/cmd/connie'], go);
+    }
     phase('Go Server');
     port = await loopbackPort();
     interrupted.signal.throwIfAborted();

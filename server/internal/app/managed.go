@@ -1,18 +1,21 @@
-package main
+package app
 
 import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"regexp"
-	"syscall"
 
 	"connie/server"
+	"connie/server/internal/localstore"
+	"connie/server/internal/privatefs"
+	"connie/server/internal/process"
 )
 
 var challengePattern = regexp.MustCompile("^[a-f0-9]{64}$")
@@ -65,9 +68,26 @@ func managementUtility(args []string) (bool, int) {
 	}
 	switch args[0] {
 	case "--check-pidfd":
-		return true, checkPidfd()
+		return true, process.CheckPidfd()
 	case "--signal-managed":
-		return true, signalManaged(args[1])
+		return true, process.SignalManaged(args[1])
+	case "--check-sqlite":
+		err := localstore.Check(args[1])
+		switch {
+		case err == nil:
+			return true, 0
+		case errors.Is(err, localstore.ErrLocked):
+			return true, 4
+		case errors.Is(err, localstore.ErrDamaged):
+			return true, 5
+		default:
+			return true, 3
+		}
+	case "--probe-sqlite-write":
+		if localstore.ProbeWrite(args[1]) != nil {
+			return true, 3
+		}
+		return true, 0
 	case "--check-config":
 		raw, err := os.ReadFile(args[1])
 		if err == nil {
@@ -78,19 +98,14 @@ func managementUtility(args []string) (bool, int) {
 		}
 		return true, 0
 	case "--hold-lock":
-		fd, err := syscall.Open(args[1], syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK|syscall.O_WRONLY, 0600)
+		lock, err := privatefs.Lock(args[1], true)
+		if errors.Is(err, privatefs.ErrLocked) {
+			return true, 4
+		}
 		if err != nil {
 			return true, 3
 		}
-		defer syscall.Close(fd)
-		var info syscall.Stat_t
-		if syscall.Fstat(fd, &info) != nil || info.Mode&syscall.S_IFMT != syscall.S_IFREG ||
-			info.Uid != uint32(os.Getuid()) || info.Nlink != 1 || syscall.Fchmod(fd, 0600) != nil {
-			return true, 3
-		}
-		if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-			return true, 4
-		}
+		defer lock.Close()
 		fmt.Fprintln(os.Stdout, "locked")
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		return true, 0

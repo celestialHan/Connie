@@ -20,7 +20,7 @@ const hex = /^[0-9a-f]{64}$/;
 const random = () => randomBytes(32).toString('hex');
 const commandOptions = {
   up: { mock: 'boolean', 'router-backend': 'string', port: 'string', 'no-open': 'boolean', foreground: 'boolean', 'force-skill': 'boolean', 'no-skill-sync': 'boolean' },
-  status: {}, stop: {}, doctor: {},
+  status: {}, stop: { component: 'string' }, doctor: {},
   logs: { component: 'string', tail: 'string', follow: 'boolean' },
 };
 const origin = port => 'http://127.0.0.1:' + port;
@@ -127,11 +127,12 @@ function conflict(port) {
 }
 
 class Instance {
-  constructor(env, result) {
+  constructor(env, result, transitionBinary) {
     this.env = env;
     this.childEnv = cleanEnvironment(env);
     this.home = resolve(env.CONNIE_HOME ?? join(env.HOME ?? homedir(), '.connie'));
-    this.binary = join(root, 'bin', 'connie-server');
+    this.binary = transitionBinary ?? join(root, 'bin', 'connie-server');
+    this.transition = Boolean(transitionBinary);
     this.result = result;
     for (const name of ['config', 'data', 'logs', 'run', 'router-home']) this[name] = join(this.home, name);
     this.manifestFile = join(this.run, 'instance.json');
@@ -200,7 +201,8 @@ class Instance {
     if (!result) fail(3, 'Node ' + process.versions.node + ' cannot use node:sqlite. Check command -v node and install Node 24.');
     try {
       const info = inspect(this.binary);
-      if (!info?.isFile() || !(info.mode & 0o111) || !execFileSyncSafe(this.binary, ['--help'], this.childEnv)) throw Error();
+      const args = this.transition ? ['server', '--help'] : ['--help'];
+      if (!info?.isFile() || !(info.mode & 0o111) || !execFileSyncSafe(this.binary, args, this.childEnv)) throw Error();
     } catch { fail(3, 'Cannot execute bin/connie-server. Install the complete release for ' + process.platform + '/' + process.arch + ' and check executable permissions.'); }
     if (process.platform === 'linux' && !execFileSyncSafe(this.binary, ['--check-pidfd', 'self'], this.childEnv)) {
       fail(3, 'Linux pidfd is unavailable. Use a kernel and sandbox that support pidfd_open and pidfd_send_signal.');
@@ -213,6 +215,23 @@ class Instance {
   }
 
   async sqlite() {
+    if (this.transition) {
+      const base = inspect(this.data) ? this.data : inspect(this.home) ? this.home : dirname(this.home);
+      if (!execFileSyncSafe(this.binary, ['--probe-sqlite-write', base], this.childEnv)) {
+        fail(3, 'Cannot create and write a temporary SQLite database. Check CONNIE_HOME permissions and disk space.');
+      }
+      for (const [name, path] of [['Server', this.serverDB], ['Daemon', this.daemonDB]]) {
+        try {
+          if (inspect(path)) execFileSync(this.binary, ['--check-sqlite', path], {
+            env: this.childEnv, timeout: 5500, stdio: 'ignore',
+          });
+        } catch (error) {
+          const reason = error.status === 4 ? 'locked' : error.status === 5 ? 'damaged' : 'unavailable';
+          fail(3, name + ' database is ' + reason + '.');
+        }
+      }
+      return;
+    }
     const { checkSQLite, checkSQLiteWrite } = await import('./sqlite-health.mjs');
     let temporary;
     try {
@@ -437,7 +456,7 @@ class Instance {
     const server = name === 'server';
     const key = server ? random() : undefined;
     const generation = random();
-    const args = server ? ['--managed-generation', generation, '--listen', '127.0.0.1:' + this.manifest.port, '--db', this.serverDB,
+    const args = server ? [...(this.transition ? ['server'] : []), '--managed-generation', generation, '--listen', '127.0.0.1:' + this.manifest.port, '--db', this.serverDB,
       '--artifacts', this.artifacts, '--config', this.configFile] : [daemonEntry, this.home, origin(this.manifest.port), generation, this.mode, this.backend];
     const path = join(this.logs, name + '.log');
     const previous = join(this.logs, name + '.log.1');
@@ -447,7 +466,9 @@ class Instance {
       closeSync(privateFile(path, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND, true));
       child = spawn(server ? this.binary : process.execPath, args, {
         detached: true, env: { ...this.childEnv,
-          ...(key ? { CONNIE_MANAGED_INSTANCE: key, CONNIE_MANAGED_LOG: path, CONNIE_HOST_MODE: this.mode } : {}) },
+          ...(key ? { CONNIE_MANAGED_INSTANCE: key, CONNIE_MANAGED_LOG: path, CONNIE_HOST_MODE: this.mode } : {}),
+          ...(!server && this.transition && this.env.CONNIE_SESSION_PROVIDER ?
+            { CONNIE_SESSION_PROVIDER: this.env.CONNIE_SESSION_PROVIDER } : {}) },
         stdio: ['pipe', 'ignore', 'ignore'],
       });
       child.stdin.on('error', () => {});
@@ -470,9 +491,10 @@ class Instance {
       if (!owned(record)) return;
       if (process.platform === 'linux') {
         const result = execFileSyncSafe(this.binary, ['--signal-managed',
-          [record.pid, record.start, record.command, signal].join(',')], this.childEnv);
+          [record.pid, record.start, record.command, signal, ...(this.transition ? [record.generation] : [])].join(',')], this.childEnv);
         if (!result && owned(record)) fail(5, 'Could not safely signal the managed ' + name + '.');
       } else {
+        if (this.transition) fail(5, 'Authenticated shutdown is required on Darwin.');
         // Darwin POSIX signals address numeric PIDs. The ownership check narrows
         // but cannot eliminate reuse between ps and kill on the fallback path.
         try { process.kill(record.pid, signal); }
@@ -490,13 +512,19 @@ class Instance {
     }
   }
 
-  async stop() {
+  async stop(component = 'all') {
     this.identity = this.read(this.identityFile);
-    await this.terminate('daemon');
-    await this.terminate('server');
-    this.clearChannel();
-    rmSync(join(this.run, 'worker.sock'), { force: true });
-    rmSync(this.manifestFile, { force: true });
+    if (component !== 'server') {
+      await this.terminate('daemon');
+      this.clearChannel();
+      rmSync(join(this.run, 'worker.sock'), { force: true });
+      if (this.manifest) delete this.manifest.daemon;
+    }
+    if (component !== 'daemon') {
+      await this.terminate('server');
+      if (this.manifest) delete this.manifest.server;
+    }
+    saveManifest(this);
     this.result.state = 'stopped';
   }
 }
@@ -506,7 +534,12 @@ function execFileSyncSafe(file, args, env) {
   catch { return false; }
 }
 
-async function runUp(instance, values, result, signal, foreground) {
+function saveManifest({ manifest, manifestFile }) {
+  if (manifest?.server || manifest?.daemon) writeJSON(manifestFile, manifest);
+  else rmSync(manifestFile, { force: true });
+}
+
+export async function runUp(instance, values, result, signal, foreground) {
   let release = await instance.lock();
   try {
     instance.load();
@@ -533,7 +566,9 @@ async function runUp(instance, values, result, signal, foreground) {
     }
     await instance.optional({ sync: true, force: values['force-skill'], skip: values['no-skill-sync'] });
     signal.throwIfAborted();
-    if (!reuseServer || !old.host_mode) {
+    const keepDaemon = old?.port === port && !old.server && old.host_mode === instance.mode &&
+      old.backend === instance.backend && await instance.daemonReady();
+    if ((!reuseServer || !old.host_mode) && !keepDaemon) {
       await instance.terminate('daemon');
       await instance.terminate('server');
       instance.clearChannel();
@@ -572,8 +607,7 @@ async function runUp(instance, values, result, signal, foreground) {
         delete instance.manifest[name];
       }
       if (started.includes('daemon')) instance.clearChannel();
-      if (instance.manifest.server) writeJSON(instance.manifestFile, instance.manifest);
-      else rmSync(instance.manifestFile, { force: true });
+      saveManifest(instance);
       throw error;
     }
   } finally {
@@ -701,12 +735,19 @@ export async function manage(command, args, env, options = {}) {
   const result = { schema_version: 1, command, state: 'error', checks: [], warnings: [], errors: [] };
   const json = args.some(arg => arg === '--json' || arg.startsWith('--json='));
   const output = options.stdout ?? process.stdout;
-  const emit = item => output.write((json ? JSON.stringify(item) :
-    [item.command + ' ' + (item.state ?? item.event), item.url, item.component, item.host_mode && 'host_mode ' + item.host_mode,
-      item.host && JSON.stringify(item.host), item.codex && JSON.stringify(item.codex), item.worker_codex && JSON.stringify(item.worker_codex),
+  const emit = value => {
+    const item = options.transitionBinary ? { ...value, runtime: 'node-transition' } : value;
+    const text = () => [
+      item.command + ' ' + (item.state ?? item.event), item.runtime && 'runtime=' + item.runtime,
+      item.url, item.component, item.host_mode && 'host_mode ' + item.host_mode,
+      item.host && JSON.stringify(item.host), item.codex && JSON.stringify(item.codex),
+      item.worker_codex && JSON.stringify(item.worker_codex),
       ...(item.entries ?? []).map(entry => JSON.stringify(entry)),
       ...(item.checks ?? []).map(check => check.name + ' ' + check.state + (check.pid ? ' pid ' + check.pid : '')),
-      ...(item.warnings ?? []), ...(item.errors ?? [])].filter(Boolean).join('\n')) + '\n');
+      ...(item.warnings ?? []), ...(item.errors ?? []),
+    ].filter(Boolean).join('\n');
+    return output.write((json ? JSON.stringify(item) : text()) + '\n');
+  };
   let code = 0;
   let stream = false;
   let reported = false;
@@ -717,7 +758,7 @@ export async function manage(command, args, env, options = {}) {
   const signal = options.signal ? AbortSignal.any([options.signal, abort.signal]) : abort.signal;
   try {
     const values = argumentsFor(command, args);
-    const instance = new Instance(env, result);
+    const instance = new Instance(env, result, options.transitionBinary);
     const exists = !!inspect(instance.home);
     if (['up', 'doctor'].includes(command)) {
       instance.runtime();
@@ -733,7 +774,7 @@ export async function manage(command, args, env, options = {}) {
     } else if (command === 'stop') {
       if (inspect(instance.run)) {
         const release = await instance.lock();
-        try { instance.load(); await instance.stop(); }
+        try { instance.load(); await instance.stop(values.component); }
         finally { await release(); }
       } else result.state = 'stopped';
     } else {

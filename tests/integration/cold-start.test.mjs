@@ -7,12 +7,15 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
 
 const exec = promisify(execFile);
 const release = process.env.CONNIE_RELEASE_DIR;
-const skip = !release && 'Set CONNIE_RELEASE_DIR to the installed candidate version directory.';
+const candidate = process.env.CONNIE_BIN ? resolve(process.env.CONNIE_BIN) : undefined;
+const legacyRoot = release ? resolve(release) : fileURLToPath(new URL('../..', import.meta.url));
+const skip = !release && !candidate && 'Set CONNIE_RELEASE_DIR or CONNIE_BIN to the candidate.';
 const secret = 'SYNTHETIC-SECRET-D5-91';
 const hash = value => createHash('sha256').update(value).digest('hex');
 
@@ -43,8 +46,10 @@ async function fixture(t, { copyRelease = false } = {}) {
   const home = join(root, 'home');
   const path = join(root, 'path');
   const state = join(root, 'state');
-  const bin = copyRelease ? join(root, 'release') : resolve(release);
-  const command = join(bin, 'connie');
+  const bin = copyRelease ? join(root, 'release') : await realpath(legacyRoot);
+  const command = candidate ?? join(bin, 'connie');
+  const commandArgs = args => candidate ?
+    [args[0], '--daemon-runtime=node', '--legacy-root', bin, ...args.slice(1)] : args;
   const env = { HOME: home, CONNIE_HOME: state, PATH: path };
   const opts = { env, cwd: root, timeout: 30_000, killSignal: 'SIGKILL' };
   t.after(async () => {
@@ -52,31 +57,43 @@ async function fixture(t, { copyRelease = false } = {}) {
       const started = await lstat(join(state, 'run')).catch(error => {
         if (error.code !== 'ENOENT') throw error;
       });
-      if (started) await exec(command, ['stop', '--json'], opts);
+      if (started) await exec(command, commandArgs(['stop', '--json']), opts);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
   });
   await Promise.all([mkdir(home, { mode: 0o700 }), mkdir(path, { mode: 0o700 })]);
   await symlink(process.execPath, join(path, 'node'));
-  if (copyRelease) await cp(resolve(release), bin, { recursive: true });
+  if (copyRelease && release) await cp(legacyRoot, bin, { recursive: true });
+  else if (copyRelease) {
+    await mkdir(bin, { mode: 0o700 });
+    for (const name of ['local', 'skills', 'contracts', 'node_modules']) {
+      await cp(join(legacyRoot, name), join(bin, name), { recursive: true, dereference: true });
+    }
+  }
   const call = async (args, status = 0) => {
+    const output = join(root, randomUUID() + '.json');
+    await writeFile(output, '', { mode: 0o600, flag: 'wx' });
     let raw;
     try {
-      raw = { ...await exec('/bin/sh', ['-c', 'umask 000; exec "$@"', 'connie-test', command, ...args, '--json'], opts), code: 0 };
+      raw = { ...await exec('/bin/sh', ['-c', 'output=$1; shift; umask 000; exec "$@" > "$output"',
+        'connie-test', output, command, ...commandArgs(args), '--json'], opts), code: 0 };
     } catch (error) {
       raw = error;
     }
-    assert.equal(raw.code, status, JSON.stringify({ args, stdout: raw.stdout, stderr: raw.stderr, signal: raw.signal }));
+    const stdout = await readFile(output, 'utf8');
+    await rm(output);
+    assert.equal(raw.code, status, JSON.stringify({ args, stdout, stderr: raw.stderr, signal: raw.signal }));
     assert.equal(raw.stderr, '');
-    assert(!raw.stdout.includes(secret));
-    const result = JSON.parse(raw.stdout);
+    assert(!stdout.includes(secret));
+    const result = JSON.parse(stdout);
     assert.equal(result.command, args[0]);
     assert.equal(result.schema_version, 1);
+    if (candidate && args[0] !== 'logs') assert.equal(result.runtime, 'node-transition');
     for (const field of ['checks', 'warnings', 'errors']) assert(Array.isArray(result[field]));
     return result;
   };
-  return { root, home, state, path, bin, command, env, opts, call,
+  return { root, home, state, path, bin, command, commandArgs, env, opts, call,
     identity: async () => JSON.parse(await readFile(join(state, 'config', 'identity.json'), 'utf8')) };
 }
 
@@ -103,6 +120,11 @@ function client(port) {
     return response.json();
   };
 }
+
+test('candidate uses the isolated Stage A transition entry', { skip: !candidate }, async t => {
+  const f = await fixture(t);
+  assert.equal((await f.call(['status'], 6)).state, 'stopped');
+});
 
 test('U2/U3/U4, D5, S1/S3 and P1: isolated install, signing, reentry and stop', { skip }, async t => {
   const f = await fixture(t);
@@ -183,6 +205,7 @@ test('D1: missing locked dependency and non-executable server are hard failures'
   try {
     for (const command of ['doctor', 'up']) assert.match((await f.call([command], 3)).errors.join(' '), /pino/);
   } finally { await rename(pino + '.missing', pino); }
+  if (candidate) return; // Only the legacy launcher starts a separate Server executable.
   const binary = join(f.bin, 'bin', 'connie-server');
   await chmod(binary, 0o600);
   try {
@@ -280,12 +303,12 @@ test('U4/P1: concurrent up gives one instance; foreground SIGTERM releases it', 
   const f = await fixture(t);
   const port = await openPort(t);
   const args = ['up', '--port', String(port), '--no-open', '--json'];
-  const calls = await Promise.allSettled([exec(f.command, args, f.opts), exec(f.command, args, f.opts)]);
+  const calls = await Promise.allSettled([exec(f.command, f.commandArgs(args), f.opts), exec(f.command, f.commandArgs(args), f.opts)]);
   assert(calls.some(call => call.status === 'fulfilled'));
   for (const call of calls) if (call.status === 'rejected') assert.equal(call.reason.code, 4);
   await f.call(['status']);
   await f.call(['stop']);
-  const foreground = spawn(f.command, [...args, '--foreground'], f.opts);
+  const foreground = spawn(f.command, f.commandArgs([...args, '--foreground']), f.opts);
   const closed = new Promise(resolve => foreground.once('close', (code, signal) => resolve([code, signal])));
   try {
     await once(foreground, 'spawn');
@@ -309,7 +332,7 @@ test('U3: opener receives a token-free URL, and a hanging opener is bounded', { 
   const port = await openPort(t);
   f.env.DISPLAY = ':99';
   await executable(join(f.path, 'xdg-open'), 'printf "%s\\n" "$1" > "$HOME/opened"\nwhile :; do :; done');
-  const { stdout, stderr } = await exec(f.command, ['up', '--port', String(port)], f.opts);
+  const { stdout, stderr } = await exec(f.command, f.commandArgs(['up', '--port', String(port)]), f.opts);
   assert.equal(stderr, '');
   assert.match(stdout, /Could not open a browser/);
   assert.equal((await readFile(join(f.home, 'opened'), 'utf8')).trim(), 'http://127.0.0.1:' + port + '/workbench/');
