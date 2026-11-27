@@ -130,7 +130,7 @@ sequenceDiagram
 
 ## 核心契约先固定语义，再冻结接口形状
 
-角色约束已接入 CLI 与 `/v1/collab`。HTTP 路径与状态枚举见 [协作契约](../../contracts/collab-v1.schema.json)。现行 `/v1/poll` 保留。
+角色约束已接入 CLI 与 `/v1/collab`。HTTP 路径与状态枚举见 [协作契约](../../contracts/collab-v1/index.schema.json)。现行 `/v1/poll` 保留。
 
 ### 按角色划分的 CLI 与 Token 硬隔离
 

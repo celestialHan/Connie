@@ -19,7 +19,7 @@
 | `POST /v1/artifacts/manifest` | 执行端先提交清单。落库成功返回 204。 |
 | `PUT /v1/artifacts/{task_id}/{artifact_id}` | 执行端提交 `application/octet-stream` 字节。验证和发布成功返回 204。 |
 | `GET /v1/artifacts/{task_id}/{artifact_id}` | 执行端读取已发布字节。200 返回已保存的媒体类型和长度。 |
-| `/observe/v1` 及其子路由 | 独立观察策略和会话。观察 cookie 不能用于业务或 fixture 路由。详见[观察接口](../../contracts/observer-v1.md)及[观察说明](../../server/OBSERVER.md)。 |
+| `/observe/v1` 及其子路由 | 独立观察策略和会话。观察 cookie 不能用于业务或 fixture 路由。详见[观察说明](../../server/OBSERVER.md)。 |
 
 执行端 Bearer 不能调用 fixture 入口。关闭模拟时 fixture 返回 404，已保存的合成任务也不可经执行接口访问。JSON 信封上限 1 MiB，ID 或引用上限 1 KiB。轮询返回有序批次，daemon 整批接收后处理启动资格。细节见[传输说明](transport.md)。
 
@@ -53,7 +53,7 @@
 
 ## Router 协作协议
 
-`/v1/collab` 提供空间、Worker、任务、认领、审批、回执和制品接口。Daemon 通过 HTTP 拉取，声明 `ws_wakeup=false` 和 `http_fallback=true`。用户、Worker 和 Router 各用对应的短时凭据或用户登记。协作越权返回 403，原 `/v1/poll` 的鉴权和传输保留。接口见 [协作契约](../../contracts/collab-v1.schema.json)，验收状态见 [执行计划](../exec-plans/router-local-mvp.md)。
+`/v1/collab` 提供空间、Worker、任务、认领、审批、回执和制品接口。Daemon 通过 HTTP 拉取，声明 `ws_wakeup=false` 和 `http_fallback=true`。用户、Worker 和 Router 各用对应的短时凭据或用户登记。协作越权返回 403，原 `/v1/poll` 的鉴权和传输保留。接口见 [协作契约](../../contracts/collab-v1/index.schema.json)，验收状态见 [执行计划](../exec-plans/router-local-mvp.md)。
 
 浏览器的 `/v1/collab/workbench` 命名空间仅允许 `user` 角色。绑定回环地址的监听器对回环 Host、缺少 Authorization 头且匹配工作台路由的请求使用 `local-user`。显式 Authorization 和其他协作路由沿用 Bearer 鉴权。观察 cookie 一律拒绝。工作台 POST 要求 JSON 和与回环访问地址同源的 Origin，拒绝缺失 Origin 以及 `Sec-Fetch-Site: cross-site`。资源读取和写入按 owner 校验，列表按 owner 过滤。用户自由文本在响应投影时脱敏。
 
@@ -79,4 +79,4 @@ Worker 创建、会话和任务短时凭据均绑定签发时的 `server_epoch`�
 
 自主结果要求 `source=self_report`、任务、claim、逻辑会话、成员代次、终态与 `work_finished=true`。首个结果关闭该执行责任并通知 Router。工作台投影 `completion_basis=self_report` 和 `self_reported_finished=true`。受控任务保留原来的摘要与停止证据通道。
 
-cooperative steer 返回 409 `capability_unavailable`。活跃绑定冲突返回 409 `binding_conflict`，重用请求 ID 改写内容返回 409 `request_conflict`，显示名无效返回 400 `invalid_display_name`。详细字段见[协作模式](../../contracts/collab-v1.schema.json)。所有路径以 `/v1/collab` 为前缀。
+cooperative steer 返回 409 `capability_unavailable`。活跃绑定冲突返回 409 `binding_conflict`，重用请求 ID 改写内容返回 409 `request_conflict`，显示名无效返回 400 `invalid_display_name`。详细字段见[协作模式](../../contracts/collab-v1/index.schema.json)。所有路径以 `/v1/collab` 为前缀。

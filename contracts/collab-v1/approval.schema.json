@@ -1,0 +1,248 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:connie:collab:v1:approval",
+  "title": "Connie collaboration v1 approvals",
+  "$defs": {
+    "spawn": {
+      "type": "object",
+      "properties": {
+        "spawn_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "space_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "daemon_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "role": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "cwd": {
+          "$ref": "common.schema.json#/$defs/path"
+        },
+        "tool": {
+          "$ref": "common.schema.json#/$defs/tool"
+        },
+        "reason": {
+          "$ref": "common.schema.json#/$defs/text"
+        },
+        "state": {
+          "$ref": "common.schema.json#/$defs/spawn_state"
+        },
+        "expires_at": {
+          "$ref": "common.schema.json#/$defs/millis"
+        },
+        "binding_hash": {
+          "$ref": "common.schema.json#/$defs/hash"
+        },
+        "launch_state": {
+          "$ref": "common.schema.json#/$defs/launch_state"
+        },
+        "worker_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "ticket_state": {
+          "enum": [
+            "available",
+            "expired",
+            "consumed"
+          ]
+        }
+      },
+      "required": [
+        "spawn_id",
+        "space_id",
+        "daemon_id",
+        "role",
+        "cwd",
+        "tool",
+        "reason",
+        "state",
+        "expires_at",
+        "binding_hash",
+        "launch_state"
+      ],
+      "additionalProperties": false
+    },
+    "request_spawn": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "role": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "cwd": {
+          "$ref": "common.schema.json#/$defs/path"
+        },
+        "tool": {
+          "$ref": "common.schema.json#/$defs/tool"
+        },
+        "reason": {
+          "$ref": "common.schema.json#/$defs/text"
+        }
+      },
+      "required": [
+        "request_id",
+        "role",
+        "cwd",
+        "tool",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "approval": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "decision": {
+          "type": "string",
+          "enum": [
+            "approve",
+            "reject"
+          ]
+        },
+        "binding_hash": {
+          "$ref": "common.schema.json#/$defs/hash"
+        }
+      },
+      "required": [
+        "request_id",
+        "decision",
+        "binding_hash"
+      ],
+      "additionalProperties": false
+    },
+    "question": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "text": {
+          "$ref": "common.schema.json#/$defs/text"
+        }
+      },
+      "required": [
+        "request_id",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "decision": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "question": {
+          "$ref": "common.schema.json#/$defs/text"
+        }
+      },
+      "required": [
+        "request_id",
+        "question"
+      ],
+      "additionalProperties": false
+    },
+    "pending_spawn": {
+      "type": "object",
+      "required": [
+        "spawn_id",
+        "state",
+        "expires_at"
+      ],
+      "properties": {
+        "spawn_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "state": {
+          "const": "pending"
+        },
+        "expires_at": {
+          "$ref": "common.schema.json#/$defs/millis"
+        }
+      },
+      "additionalProperties": false
+    },
+    "launch_record": {
+      "type": "object",
+      "required": [
+        "spawn_id",
+        "claim_id",
+        "launch_id",
+        "launch_state",
+        "grant_outcome"
+      ],
+      "properties": {
+        "spawn_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "claim_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "launch_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "launch_state": {
+          "$ref": "common.schema.json#/$defs/launch_state"
+        },
+        "grant_outcome": {
+          "enum": [
+            "granted",
+            "already_consumed",
+            "unknown"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "approvals_view": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/spawn"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "consume": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "claim_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "approval_ticket": {
+          "$ref": "common.schema.json#/$defs/text"
+        },
+        "binding_hash": {
+          "$ref": "common.schema.json#/$defs/hash"
+        },
+        "daemon_instance_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        }
+      },
+      "required": [
+        "request_id",
+        "claim_id",
+        "approval_ticket",
+        "binding_hash",
+        "daemon_instance_id"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

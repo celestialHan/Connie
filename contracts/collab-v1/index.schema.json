@@ -1,0 +1,799 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:connie:collab:v1",
+  "title": "Connie collaboration v1",
+  "type": "object",
+  "properties": {
+    "space": {
+      "$ref": "space.schema.json#/$defs/space"
+    },
+    "worker": {
+      "$ref": "space.schema.json#/$defs/worker"
+    },
+    "task": {
+      "$ref": "task.schema.json#/$defs/task"
+    },
+    "spawn": {
+      "$ref": "approval.schema.json#/$defs/spawn"
+    },
+    "capabilities": {
+      "$ref": "common.schema.json#/$defs/capabilities"
+    },
+    "wake": {
+      "$ref": "common.schema.json#/$defs/wake_unavailable"
+    },
+    "forbidden": {
+      "$ref": "common.schema.json#/$defs/forbidden"
+    },
+    "consume": {
+      "$ref": "approval.schema.json#/$defs/consume"
+    },
+    "launch": {
+      "$ref": "approval.schema.json#/$defs/launch_record"
+    },
+    "approved_spawn": {
+      "$ref": "approval.schema.json#/$defs/spawn"
+    },
+    "cooperative_member": {
+      "$ref": "space.schema.json#/$defs/cooperative_member"
+    },
+    "cooperative_report": {
+      "$ref": "task.schema.json#/$defs/cooperative_report"
+    }
+  },
+  "required": [
+    "space",
+    "worker",
+    "task",
+    "spawn",
+    "capabilities",
+    "wake",
+    "forbidden",
+    "consume",
+    "launch",
+    "approved_spawn"
+  ],
+  "additionalProperties": false,
+  "x-http": [
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces",
+      "roles": [
+        "worker"
+      ],
+      "status": 201,
+      "request": {
+        "$ref": "space.schema.json#/$defs/create_space"
+      },
+      "response": {
+        "$ref": "space.schema.json#/$defs/space"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/spaces",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "workbench.schema.json#/$defs/user_spaces_view"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/spaces/{space_id}",
+      "roles": [
+        "worker",
+        "router",
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "space.schema.json#/$defs/space_view"
+      },
+      "responseByRole": {
+        "user": {
+          "$ref": "workbench.schema.json#/$defs/user_space_view"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/attachments",
+      "roles": [
+        "worker"
+      ],
+      "status": 201,
+      "request": {
+        "$ref": "space.schema.json#/$defs/attach"
+      },
+      "response": {
+        "$ref": "space.schema.json#/$defs/worker"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/workers/{worker_id}/detach",
+      "roles": [
+        "worker"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "common.schema.json#/$defs/request_only"
+      },
+      "response": {
+        "oneOf": [
+          {
+            "$ref": "space.schema.json#/$defs/worker"
+          },
+          {
+            "$ref": "space.schema.json#/$defs/cooperative_detach"
+          }
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/wake",
+      "roles": [
+        "worker"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "common.schema.json#/$defs/request_only"
+      },
+      "response": {
+        "$ref": "common.schema.json#/$defs/notice"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/spaces/{space_id}/workers",
+      "roles": [
+        "router",
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "space.schema.json#/$defs/workers_view"
+      },
+      "responseByRole": {
+        "user": {
+          "$ref": "workbench.schema.json#/$defs/user_workers_view"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/spaces/{space_id}/log",
+      "roles": [
+        "router",
+        "user"
+      ],
+      "status": 200,
+      "responseByRole": {
+        "user": {
+          "$ref": "workbench.schema.json#/$defs/user_log_view"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/spaces/{space_id}/artifacts",
+      "roles": [
+        "router",
+        "user"
+      ],
+      "status": 200,
+      "responseByRole": {
+        "user": {
+          "$ref": "workbench.schema.json#/$defs/user_artifacts_view"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/spaces/{space_id}/tasks",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "workbench.schema.json#/$defs/user_tasks_view"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/spaces/{space_id}/tasks/{task_id}",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "workbench.schema.json#/$defs/user_task_view"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/messages",
+      "roles": [
+        "user"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "workbench.schema.json#/$defs/user_text"
+      },
+      "response": {
+        "$ref": "workbench.schema.json#/$defs/user_message"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/inbox/{item_id}/replies",
+      "roles": [
+        "user"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "workbench.schema.json#/$defs/user_text"
+      },
+      "response": {
+        "$ref": "workbench.schema.json#/$defs/user_reply"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/tasks",
+      "roles": [
+        "router"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "task.schema.json#/$defs/dispatch"
+      },
+      "response": {
+        "$ref": "task.schema.json#/$defs/accepted_task"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/tasks/{task_id}/steer",
+      "roles": [
+        "router"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "task.schema.json#/$defs/steer"
+      },
+      "response": {
+        "$ref": "common.schema.json#/$defs/notice"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/tasks/{task_id}/cancel",
+      "roles": [
+        "router"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "task.schema.json#/$defs/cancel"
+      },
+      "response": {
+        "$ref": "common.schema.json#/$defs/notice"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/tasks/{task_id}/reports",
+      "roles": [
+        "worker"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "task.schema.json#/$defs/report"
+      },
+      "response": {
+        "$ref": "common.schema.json#/$defs/watermark"
+      },
+      "requestByMode": {
+        "controlled": {
+          "$ref": "task.schema.json#/$defs/report"
+        },
+        "cooperative": {
+          "$ref": "task.schema.json#/$defs/cooperative_report"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/tasks/{task_id}/artifacts",
+      "roles": [
+        "worker"
+      ],
+      "status": 201,
+      "request": {
+        "$ref": "task.schema.json#/$defs/artifact"
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/collab/spaces/{space_id}/tasks/{task_id}/artifacts/{artifact_id}",
+      "roles": [
+        "worker"
+      ],
+      "status": 204,
+      "contentType": "application/octet-stream"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/questions",
+      "roles": [
+        "worker"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "approval.schema.json#/$defs/question"
+      },
+      "response": {
+        "$ref": "common.schema.json#/$defs/notice"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/decisions",
+      "roles": [
+        "router"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "approval.schema.json#/$defs/decision"
+      },
+      "response": {
+        "$ref": "common.schema.json#/$defs/notice"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/finish",
+      "roles": [
+        "router"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "space.schema.json#/$defs/finish"
+      },
+      "response": {
+        "$ref": "space.schema.json#/$defs/space"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/spawns",
+      "roles": [
+        "router"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "approval.schema.json#/$defs/request_spawn"
+      },
+      "response": {
+        "$ref": "approval.schema.json#/$defs/pending_spawn"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/spaces/{space_id}/spawns/{spawn_id}",
+      "roles": [
+        "worker",
+        "router",
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "approval.schema.json#/$defs/spawn"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/approvals",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "approval.schema.json#/$defs/approvals_view"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/approvals/{spawn_id}",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "approval.schema.json#/$defs/approval"
+      },
+      "response": {
+        "$ref": "approval.schema.json#/$defs/spawn"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/daemons/{daemon_id}/capabilities",
+      "roles": [
+        "daemon"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "common.schema.json#/$defs/declare_capabilities"
+      },
+      "response": {
+        "$ref": "common.schema.json#/$defs/capabilities"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/daemons/{daemon_id}/work",
+      "roles": [
+        "daemon"
+      ],
+      "status": 200,
+      "response": {
+        "oneOf": [
+          {
+            "$ref": "task.schema.json#/$defs/work"
+          },
+          {
+            "$ref": "workbench.schema.json#/$defs/work_chunk"
+          }
+        ]
+      },
+      "query": {
+        "after": {
+          "$ref": "common.schema.json#/$defs/millis"
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/daemons/{daemon_id}/receipts",
+      "roles": [
+        "daemon"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "workbench.schema.json#/$defs/delivery_receipt"
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "work_id": {
+            "$ref": "common.schema.json#/$defs/id"
+          }
+        },
+        "required": [
+          "work_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/messages/{item_id}/replies",
+      "roles": [
+        "router"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "workbench.schema.json#/$defs/user_text"
+      },
+      "response": {
+        "$ref": "workbench.schema.json#/$defs/user_reply"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/claims",
+      "roles": [
+        "daemon"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "task.schema.json#/$defs/claim"
+      },
+      "response": {
+        "$ref": "task.schema.json#/$defs/claim_record"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/claims/{claim_id}/events",
+      "roles": [
+        "daemon"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "task.schema.json#/$defs/claim_event"
+      },
+      "response": {
+        "$ref": "common.schema.json#/$defs/watermark"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spawns/{spawn_id}/consume",
+      "roles": [
+        "daemon"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "approval.schema.json#/$defs/consume"
+      },
+      "response": {
+        "$ref": "approval.schema.json#/$defs/launch_record"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/tokens",
+      "roles": [
+        "daemon"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "space.schema.json#/$defs/issue_token"
+      },
+      "response": {
+        "$ref": "space.schema.json#/$defs/issued_token"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/wake",
+      "roles": [
+        "worker",
+        "router",
+        "user",
+        "daemon"
+      ],
+      "status": 409,
+      "response": {
+        "$ref": "common.schema.json#/$defs/wake_unavailable"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/workbench/spaces",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "workbench.schema.json#/$defs/user_spaces_view"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/workbench/spaces/{space_id}",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "workbench.schema.json#/$defs/user_space_view"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/workbench/spaces/{space_id}/workers",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "workbench.schema.json#/$defs/user_workers_view"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/workbench/spaces/{space_id}/log",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "workbench.schema.json#/$defs/user_log_view"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/workbench/spaces/{space_id}/artifacts",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "workbench.schema.json#/$defs/user_artifacts_view"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/workbench/spaces/{space_id}/tasks",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "workbench.schema.json#/$defs/user_tasks_view"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/workbench/spaces/{space_id}/tasks/{task_id}",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "workbench.schema.json#/$defs/user_task_view"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/workbench/spaces/{space_id}/messages",
+      "roles": [
+        "user"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "workbench.schema.json#/$defs/user_text"
+      },
+      "response": {
+        "$ref": "workbench.schema.json#/$defs/user_message"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/workbench/spaces/{space_id}/inbox/{item_id}/replies",
+      "roles": [
+        "user"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "workbench.schema.json#/$defs/user_text"
+      },
+      "response": {
+        "$ref": "workbench.schema.json#/$defs/user_reply"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/workbench/spaces/{space_id}/spawns/{spawn_id}",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "approval.schema.json#/$defs/spawn"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/workbench/approvals",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "approval.schema.json#/$defs/approvals_view"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/workbench/approvals/{spawn_id}",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "approval.schema.json#/$defs/approval"
+      },
+      "response": {
+        "$ref": "approval.schema.json#/$defs/spawn"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/cooperative-registrations",
+      "roles": [
+        "daemon"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "space.schema.json#/$defs/cooperative_register"
+      },
+      "response": {
+        "$ref": "space.schema.json#/$defs/cooperative_member"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/cooperative-membership",
+      "roles": [
+        "daemon"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "space.schema.json#/$defs/cooperative_membership"
+      },
+      "response": {
+        "$ref": "space.schema.json#/$defs/cooperative_member"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/tasks/{task_id}/cooperative-prepare",
+      "roles": [
+        "daemon"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "space.schema.json#/$defs/cooperative_prepare"
+      },
+      "response": {
+        "$ref": "space.schema.json#/$defs/cooperative_prepared"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/spaces/{space_id}/workers/{worker_id}/inbox",
+      "roles": [
+        "worker"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "task.schema.json#/$defs/cooperative_inbox"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/workers/{worker_id}/inbox/{item_id}/ack",
+      "roles": [
+        "worker"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "common.schema.json#/$defs/request_only"
+      },
+      "response": {
+        "$ref": "task.schema.json#/$defs/cooperative_ack"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/workers/{worker_id}/claims",
+      "roles": [
+        "worker"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "task.schema.json#/$defs/cooperative_claim"
+      },
+      "response": {
+        "$ref": "task.schema.json#/$defs/cooperative_claimed"
+      }
+    }
+  ]
+}

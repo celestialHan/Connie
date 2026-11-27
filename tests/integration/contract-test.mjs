@@ -7,6 +7,50 @@ import {
 
 const json = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
 const schema = json('../../contracts/v1.schema.json');
+const collabModuleFiles = [
+  'common.schema.json', 'space.schema.json', 'task.schema.json',
+  'approval.schema.json', 'workbench.schema.json', 'index.schema.json',
+];
+const collabModules = new WeakMap();
+
+function loadCollabModules() {
+  const modules = new Map();
+  for (const file of collabModuleFiles) {
+    modules.set(file, json(`../../contracts/collab-v1/${file}`));
+  }
+  return modules;
+}
+
+function loadCollabContract() {
+  const modules = loadCollabModules();
+  const $defs = {};
+  for (const [file, doc] of modules) {
+    if (file === 'index.schema.json') continue;
+    Object.assign($defs, doc.$defs);
+  }
+  const contract = { ...modules.get('index.schema.json'), $defs };
+  collabModules.set(contract, modules);
+  return contract;
+}
+
+function resolveRef(ref, root) {
+  const hash = ref.indexOf('#');
+  assert.ok(hash >= 0, `invalid $ref ${ref}`);
+  const doc = ref.slice(0, hash);
+  const pointer = ref.slice(hash + 1);
+  assert.match(pointer, /^\/\$defs\/\w+$/);
+  const name = pointer.slice('/$defs/'.length);
+  if (!doc) {
+    const def = root.$defs?.[name];
+    assert.ok(def, `unresolved $ref ${ref}`);
+    return def;
+  }
+  assert.match(doc, /^[a-z]+\.schema\.json$/);
+  const def = collabModules.get(root)?.get(doc)?.$defs?.[name];
+  assert.ok(def, `unresolved $ref ${ref}`);
+  return def;
+}
+
 const fixtures = (name) => json(`../fixtures/contracts/${name}.json`);
 const cases = fixtures('messages');
 const valid = cases.filter(({ valid }) => valid).map(({ message }) => message);
@@ -25,8 +69,7 @@ function matches(value, rule, root = schema) {
   for (const key of Object.keys(rule)) assert.ok(keywords.has(key), key);
   const check = (subrule) => matches(value, subrule, root);
   if (rule.$ref) {
-    assert.match(rule.$ref, /^#\/\$defs\/\w+$/);
-    if (!check(root.$defs[rule.$ref.split('/').at(-1)])) return false;
+    if (!check(resolveRef(rule.$ref, root))) return false;
   }
   const object = value !== null && typeof value === 'object' && !Array.isArray(value);
   const kinds = { object, boolean: typeof value === 'boolean', array: Array.isArray(value), string: typeof value === 'string', integer: Number.isSafeInteger(value) };
@@ -176,8 +219,56 @@ test('停止请求和 interrupt 回执不改变执行状态，终态按匹配的
   assert.equal(byType('result', 3).evidence, 'start_revoked');
 });
 
+
+test('collab-v1 modules are valid JSON and every $ref resolves', () => {
+  const modules = loadCollabModules();
+  assert.deepEqual([...modules.keys()], collabModuleFiles);
+  const seen = new Set();
+  const walk = (value, refs) => {
+    if (value == null || typeof value !== 'object') return;
+    if (Array.isArray(value)) {
+      for (const item of value) walk(item, refs);
+      return;
+    }
+    for (const [key, child] of Object.entries(value)) {
+      if (key === '$ref' && typeof child === 'string') refs.push(child);
+      else walk(child, refs);
+    }
+  };
+  for (const [file, doc] of modules) {
+    assert.equal(doc.$schema, 'https://json-schema.org/draft/2020-12/schema');
+    const refs = [];
+    walk(doc, refs);
+    assert.ok(refs.length);
+    for (const ref of refs) {
+      const hash = ref.indexOf('#');
+      assert.ok(hash >= 0, ref);
+      const target = ref.slice(0, hash);
+      const pointer = ref.slice(hash + 1);
+      assert.match(pointer, /^\/\$defs\/\w+$/);
+      const name = pointer.slice('/$defs/'.length);
+      if (!target) {
+        assert.ok(file !== 'index.schema.json', ref);
+        assert.ok(doc.$defs[name], `${file} ${ref}`);
+      } else {
+        assert.match(target, /^[a-z]+\.schema\.json$/);
+        assert.ok(modules.get(target)?.$defs?.[name], `${file} ${ref}`);
+      }
+    }
+    if (file === 'index.schema.json') {
+      assert.equal(doc.$defs, undefined);
+      continue;
+    }
+    for (const name of Object.keys(doc.$defs)) {
+      assert.equal(seen.has(name), false, name);
+      seen.add(name);
+    }
+  }
+  assert.equal(seen.size, 90);
+});
+
 test('collab-v1 fixture, role routes and HTTP fallback', () => {
-  const contract = json('../../contracts/collab-v1.schema.json');
+  const contract = loadCollabContract();
   const fixture = fixtures('collab-v1');
   assert.ok(matches(fixture, contract, contract));
   assert.equal(fixture.wake.ws_wakeup, false);
@@ -202,7 +293,7 @@ test('collab-v1 fixture, role routes and HTTP fallback', () => {
 });
 
 test('collab-v1 declares all workbench routes with user-only roles', () => {
-  const contract = json('../../contracts/collab-v1.schema.json');
+  const contract = loadCollabContract();
   const prefix = '/v1/collab/workbench';
   const routes = contract['x-http'].filter(route => route.path.startsWith(prefix + '/'));
   const space = '/spaces/{space_id}';
@@ -224,7 +315,7 @@ test('collab-v1 declares all workbench routes with user-only roles', () => {
 });
 
 test('collab-v1 instance-bound spawn grant and expired ticket view', () => {
-  const contract = json('../../contracts/collab-v1.schema.json');
+  const contract = loadCollabContract();
   const sample = fixtures('collab-v1');
   const { daemon_instance_id, ...missingInstance } = sample.consume;
   assert.ok(daemon_instance_id);
@@ -238,7 +329,7 @@ test('collab-v1 instance-bound spawn grant and expired ticket view', () => {
 });
 
 test('cooperative member and self-report fixtures preserve the proof boundary', () => {
-  const contract = json('../../contracts/collab-v1.schema.json');
+  const contract = loadCollabContract();
   const { cooperative_member: member, cooperative_report: report } = fixtures('collab-v1');
   const defs = contract.$defs;
   assert.ok(matches(member, defs.cooperative_member, contract));

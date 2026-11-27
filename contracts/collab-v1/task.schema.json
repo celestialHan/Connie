@@ -1,0 +1,623 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:connie:collab:v1:task",
+  "title": "Connie collaboration v1 tasks",
+  "$defs": {
+    "task": {
+      "type": "object",
+      "properties": {
+        "host_mode": {
+          "enum": [
+            "real",
+            "mock",
+            "unknown"
+          ]
+        },
+        "task_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "space_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "worker_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "title": {
+          "$ref": "space.schema.json#/$defs/member_label"
+        },
+        "instruction": {
+          "$ref": "common.schema.json#/$defs/text"
+        },
+        "scope": {
+          "$ref": "common.schema.json#/$defs/scope"
+        },
+        "state": {
+          "$ref": "common.schema.json#/$defs/task_state"
+        },
+        "claim_id": {
+          "type": "string"
+        },
+        "queued": {
+          "$ref": "common.schema.json#/$defs/bool"
+        },
+        "cancel_requested": {
+          "$ref": "common.schema.json#/$defs/bool"
+        },
+        "session_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "turn_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "revoked_before_start": {
+          "$ref": "common.schema.json#/$defs/bool"
+        },
+        "result": {
+          "type": "object"
+        },
+        "result_received": {
+          "$ref": "common.schema.json#/$defs/bool"
+        },
+        "execution_stopped": {
+          "$ref": "common.schema.json#/$defs/bool"
+        },
+        "result_conflict": {
+          "$ref": "common.schema.json#/$defs/bool"
+        },
+        "execution_mode": {
+          "$ref": "common.schema.json#/$defs/attach_mode"
+        },
+        "completion_basis": {
+          "const": "self_report"
+        },
+        "self_reported_finished": {
+          "const": true
+        },
+        "membership_epoch": {
+          "$ref": "common.schema.json#/$defs/membership_epoch"
+        },
+        "execution_checked_until": {
+          "$ref": "common.schema.json#/$defs/millis"
+        }
+      },
+      "required": [
+        "task_id",
+        "space_id",
+        "worker_id",
+        "instruction",
+        "scope",
+        "state",
+        "claim_id"
+      ],
+      "additionalProperties": false
+    },
+    "dispatch": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "worker_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "title": {
+          "$ref": "space.schema.json#/$defs/member_label"
+        },
+        "instruction": {
+          "$ref": "common.schema.json#/$defs/text"
+        },
+        "scope": {
+          "$ref": "common.schema.json#/$defs/scope"
+        }
+      },
+      "required": [
+        "request_id",
+        "worker_id",
+        "instruction",
+        "scope"
+      ],
+      "additionalProperties": false
+    },
+    "steer": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "instruction": {
+          "$ref": "common.schema.json#/$defs/text"
+        }
+      },
+      "required": [
+        "request_id",
+        "instruction"
+      ],
+      "additionalProperties": false
+    },
+    "cancel": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "reason": {
+          "$ref": "common.schema.json#/$defs/text"
+        }
+      },
+      "required": [
+        "request_id",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "report": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "seq": {
+          "$ref": "common.schema.json#/$defs/seq"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "progress",
+            "result",
+            "blocked"
+          ]
+        },
+        "evidence": {
+          "type": "object"
+        },
+        "summary": {
+          "$ref": "common.schema.json#/$defs/text"
+        },
+        "artifact_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/id"
+          }
+        }
+      },
+      "required": [
+        "request_id",
+        "seq",
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "artifact": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "artifact_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "hash": {
+          "$ref": "common.schema.json#/$defs/hash"
+        },
+        "size": {
+          "$ref": "common.schema.json#/$defs/size"
+        },
+        "type": {
+          "$ref": "common.schema.json#/$defs/text"
+        }
+      },
+      "required": [
+        "request_id",
+        "artifact_id",
+        "hash",
+        "size",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "claim": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "work_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "daemon_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "session_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "input_busy": {
+          "$ref": "common.schema.json#/$defs/bool"
+        },
+        "exclusive_turn": {
+          "$ref": "common.schema.json#/$defs/bool"
+        },
+        "revoked_before_start": {
+          "$ref": "common.schema.json#/$defs/bool"
+        }
+      },
+      "required": [
+        "request_id",
+        "work_id",
+        "daemon_id"
+      ],
+      "additionalProperties": false
+    },
+    "claim_event": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "seq": {
+          "$ref": "common.schema.json#/$defs/seq"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "started",
+            "bound",
+            "stopped",
+            "unknown",
+            "failed",
+            "resumed",
+            "cancel_ack",
+            "reconcile"
+          ]
+        },
+        "evidence": {
+          "description": "A Router stopped event requires verified=true and the original claim_id and session_id. A verified reconcile of an unknown Router closes its old claim only after unknown tasks have been resolved.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "request_id",
+        "seq",
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "work": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "next_cursor": {
+          "$ref": "common.schema.json#/$defs/millis"
+        },
+        "claims": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "server_epoch": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "next_page_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "has_more": {
+          "$ref": "common.schema.json#/$defs/bool"
+        },
+        "checkpoint_after": {
+          "$ref": "common.schema.json#/$defs/millis"
+        },
+        "scan_complete": {
+          "$ref": "common.schema.json#/$defs/bool"
+        }
+      },
+      "required": [
+        "items",
+        "next_cursor",
+        "claims",
+        "server_epoch",
+        "next_page_cursor",
+        "has_more",
+        "checkpoint_after",
+        "scan_complete"
+      ],
+      "additionalProperties": false
+    },
+    "accepted_task": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "state"
+      ],
+      "properties": {
+        "task_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "state": {
+          "const": "accepted"
+        },
+        "delivery_state": {
+          "const": "waiting_for_claim"
+        }
+      },
+      "additionalProperties": false
+    },
+    "claim_record": {
+      "type": "object",
+      "required": [
+        "claim_id",
+        "work_id",
+        "kind",
+        "space_id",
+        "daemon_id",
+        "scope",
+        "state"
+      ],
+      "properties": {
+        "claim_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "work_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "kind": {
+          "enum": [
+            "wake",
+            "task",
+            "spawn"
+          ]
+        },
+        "space_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "daemon_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "scope": {
+          "$ref": "common.schema.json#/$defs/scope"
+        },
+        "session_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "state": {
+          "enum": [
+            "claimed",
+            "started",
+            "unknown",
+            "completed",
+            "failed"
+          ]
+        },
+        "daemon_instance_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        }
+      }
+    },
+    "cooperative_claim": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        }
+      },
+      "required": [
+        "request_id",
+        "task_id"
+      ],
+      "additionalProperties": false
+    },
+    "cooperative_claimed": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "claim_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "session_id": {
+          "$ref": "common.schema.json#/$defs/logical_session"
+        },
+        "state": {
+          "enum": [
+            "running",
+            "unknown"
+          ]
+        },
+        "execution_mode": {
+          "const": "cooperative"
+        },
+        "membership_epoch": {
+          "$ref": "common.schema.json#/$defs/membership_epoch"
+        },
+        "instruction": {
+          "$ref": "common.schema.json#/$defs/text"
+        },
+        "scope": {
+          "$ref": "common.schema.json#/$defs/scope"
+        },
+        "cancel_requested": {
+          "$ref": "common.schema.json#/$defs/bool"
+        }
+      },
+      "required": [
+        "task_id",
+        "claim_id",
+        "session_id",
+        "state",
+        "execution_mode",
+        "membership_epoch",
+        "instruction",
+        "scope",
+        "cancel_requested"
+      ],
+      "additionalProperties": false
+    },
+    "cooperative_ack": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "const": "read"
+        },
+        "item_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        }
+      },
+      "required": [
+        "state",
+        "item_id"
+      ],
+      "additionalProperties": false
+    },
+    "self_report_evidence": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "const": "self_report"
+        },
+        "task_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "claim_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "session_id": {
+          "$ref": "common.schema.json#/$defs/logical_session"
+        },
+        "membership_epoch": {
+          "$ref": "common.schema.json#/$defs/membership_epoch"
+        },
+        "state": {
+          "enum": [
+            "succeeded",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "work_finished": {
+          "const": true
+        }
+      },
+      "required": [
+        "source",
+        "task_id",
+        "claim_id",
+        "session_id",
+        "membership_epoch",
+        "state",
+        "work_finished"
+      ],
+      "additionalProperties": false
+    },
+    "cooperative_report": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "seq": {
+          "$ref": "common.schema.json#/$defs/seq"
+        },
+        "kind": {
+          "enum": [
+            "progress",
+            "blocked",
+            "result"
+          ]
+        },
+        "evidence": {
+          "$ref": "#/$defs/self_report_evidence"
+        },
+        "summary": {
+          "$ref": "common.schema.json#/$defs/text"
+        },
+        "artifact_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/id"
+          }
+        }
+      },
+      "required": [
+        "request_id",
+        "seq",
+        "kind"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "result"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "evidence"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "evidence"
+          ]
+        }
+      }
+    },
+    "cooperative_inbox": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "cursor": {
+                "$ref": "common.schema.json#/$defs/seq"
+              },
+              "kind": {
+                "enum": [
+                  "task",
+                  "reply",
+                  "cancel"
+                ]
+              },
+              "data": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "cursor",
+              "kind",
+              "data"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "cursor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "has_more": {
+          "$ref": "common.schema.json#/$defs/bool"
+        }
+      },
+      "required": [
+        "items",
+        "cursor",
+        "has_more"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

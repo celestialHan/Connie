@@ -67,7 +67,7 @@
 
 ### 契约、集成与工作台
 
-- `contracts/collab-v1.schema.json`
+- `contracts/collab-v1/`
 - `tests/fixtures/contracts/collab-v1.json`
 - `tests/integration/contract-test.mjs`
 - `tests/integration/http-l1-daemon.mjs`

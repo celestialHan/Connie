@@ -1,0 +1,519 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:connie:collab:v1:workbench",
+  "title": "Connie collaboration v1 workbench",
+  "$defs": {
+    "user_space": {
+      "type": "object",
+      "properties": {
+        "space_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "goal": {
+          "$ref": "common.schema.json#/$defs/text"
+        },
+        "state": {
+          "$ref": "common.schema.json#/$defs/space_state"
+        },
+        "summary": {
+          "$ref": "common.schema.json#/$defs/text"
+        },
+        "project_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        }
+      },
+      "required": [
+        "space_id",
+        "goal",
+        "state",
+        "project_id"
+      ],
+      "additionalProperties": false
+    },
+    "user_task": {
+      "type": "object",
+      "properties": {
+        "host_mode": {
+          "enum": [
+            "real",
+            "mock",
+            "unknown"
+          ]
+        },
+        "task_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "space_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "worker_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "instruction": {
+          "$ref": "common.schema.json#/$defs/text"
+        },
+        "state": {
+          "$ref": "common.schema.json#/$defs/task_state"
+        },
+        "queued": {
+          "$ref": "common.schema.json#/$defs/bool"
+        },
+        "cancel_requested": {
+          "$ref": "common.schema.json#/$defs/bool"
+        },
+        "result_received": {
+          "$ref": "common.schema.json#/$defs/bool"
+        },
+        "execution_stopped": {
+          "$ref": "common.schema.json#/$defs/bool"
+        },
+        "result_conflict": {
+          "$ref": "common.schema.json#/$defs/bool"
+        },
+        "execution_mode": {
+          "$ref": "common.schema.json#/$defs/attach_mode"
+        },
+        "completion_basis": {
+          "const": "self_report"
+        },
+        "self_reported_finished": {
+          "const": true
+        }
+      },
+      "required": [
+        "task_id",
+        "space_id",
+        "worker_id",
+        "instruction",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "user_worker": {
+      "type": "object",
+      "properties": {
+        "session_name": {
+          "$ref": "space.schema.json#/$defs/member_label"
+        },
+        "display_name": {
+          "$ref": "space.schema.json#/$defs/member_label"
+        },
+        "worker_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "space_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "tool": {
+          "$ref": "common.schema.json#/$defs/tool"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "attached",
+            "detaching",
+            "detached",
+            "unknown"
+          ]
+        },
+        "activity_state": {
+          "type": "string",
+          "enum": [
+            "unknown"
+          ]
+        },
+        "attach_mode": {
+          "$ref": "common.schema.json#/$defs/attach_mode"
+        },
+        "last_seen_at": {
+          "$ref": "common.schema.json#/$defs/millis"
+        }
+      },
+      "required": [
+        "worker_id",
+        "space_id",
+        "tool",
+        "state",
+        "activity_state"
+      ],
+      "additionalProperties": false
+    },
+    "user_artifact": {
+      "type": "object",
+      "properties": {
+        "artifact_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "hash": {
+          "$ref": "common.schema.json#/$defs/hash"
+        },
+        "size": {
+          "$ref": "common.schema.json#/$defs/size"
+        },
+        "type": {
+          "$ref": "common.schema.json#/$defs/text"
+        },
+        "task_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "published": {
+          "$ref": "common.schema.json#/$defs/bool"
+        }
+      },
+      "required": [
+        "artifact_id",
+        "hash",
+        "size",
+        "type",
+        "task_id",
+        "published"
+      ],
+      "additionalProperties": false
+    },
+    "user_task_result": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "$ref": "common.schema.json#/$defs/text"
+        },
+        "artifact_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/id"
+          }
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "user_spaces_view": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/user_space"
+          }
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "user_space_view": {
+      "type": "object",
+      "properties": {
+        "space": {
+          "$ref": "#/$defs/user_space"
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/user_task"
+          }
+        }
+      },
+      "required": [
+        "space",
+        "tasks"
+      ],
+      "additionalProperties": false
+    },
+    "user_tasks_view": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/user_task"
+          }
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "user_task_view": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "$ref": "#/$defs/user_task"
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/user_artifact"
+          }
+        },
+        "result": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/user_task_result"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "task",
+        "artifacts",
+        "result"
+      ],
+      "additionalProperties": false
+    },
+    "user_workers_view": {
+      "type": "object",
+      "properties": {
+        "workers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/user_worker"
+          }
+        }
+      },
+      "required": [
+        "workers"
+      ],
+      "additionalProperties": false
+    },
+    "user_artifacts_view": {
+      "type": "object",
+      "properties": {
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/user_artifact"
+          }
+        }
+      },
+      "required": [
+        "artifacts"
+      ],
+      "additionalProperties": false
+    },
+    "user_log_entry": {
+      "type": "object",
+      "properties": {
+        "cursor": {
+          "$ref": "common.schema.json#/$defs/seq"
+        },
+        "kind": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "seq": {
+          "$ref": "common.schema.json#/$defs/seq"
+        },
+        "data": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "cursor",
+        "kind",
+        "seq",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "user_log_view": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/user_log_entry"
+          }
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "user_text": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "text": {
+          "$ref": "common.schema.json#/$defs/text"
+        }
+      },
+      "required": [
+        "request_id",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "user_message": {
+      "type": "object",
+      "properties": {
+        "message_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "space_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "message"
+          ]
+        },
+        "text": {
+          "$ref": "common.schema.json#/$defs/text"
+        },
+        "created_at": {
+          "$ref": "common.schema.json#/$defs/millis"
+        },
+        "delivery_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "delivery_state": {
+          "$ref": "#/$defs/delivery_state"
+        }
+      },
+      "required": [
+        "message_id",
+        "space_id",
+        "kind",
+        "text",
+        "created_at"
+      ],
+      "additionalProperties": false
+    },
+    "user_reply": {
+      "type": "object",
+      "properties": {
+        "reply_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "item_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "space_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "reply"
+          ]
+        },
+        "text": {
+          "$ref": "common.schema.json#/$defs/text"
+        },
+        "created_at": {
+          "$ref": "common.schema.json#/$defs/millis"
+        },
+        "delivery_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "delivery_state": {
+          "$ref": "#/$defs/delivery_state"
+        }
+      },
+      "required": [
+        "reply_id",
+        "item_id",
+        "space_id",
+        "kind",
+        "text",
+        "created_at"
+      ],
+      "additionalProperties": false
+    },
+    "work_chunk": {
+      "type": "object",
+      "properties": {
+        "chunk": {
+          "type": "string",
+          "contentEncoding": "base64"
+        },
+        "digest": {
+          "$ref": "common.schema.json#/$defs/hash"
+        },
+        "length": {
+          "$ref": "common.schema.json#/$defs/size"
+        },
+        "next_page_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "server_epoch": {
+          "$ref": "common.schema.json#/$defs/id"
+        }
+      },
+      "required": [
+        "chunk",
+        "digest",
+        "length",
+        "next_page_cursor",
+        "server_epoch"
+      ],
+      "additionalProperties": false
+    },
+    "delivery_state": {
+      "enum": [
+        "queued",
+        "read",
+        "delivered",
+        "unsupported",
+        "failed",
+        "unknown"
+      ]
+    },
+    "delivery_receipt": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "work_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "delivery_state": {
+          "enum": [
+            "delivered",
+            "unsupported",
+            "failed",
+            "unknown"
+          ]
+        },
+        "delivery_reason": {
+          "enum": [
+            "host_unavailable",
+            "host_rejected",
+            "host_unconfirmed",
+            "target_stopped"
+          ]
+        },
+        "receipt_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "session_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "turn_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "claim_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        }
+      },
+      "required": [
+        "request_id",
+        "work_id",
+        "delivery_state"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

@@ -46,8 +46,8 @@ GitHub Release 工作流定义见下文。远程平台规则与必过检查仍�
 | Go 或 Node 数据、持久化与重放 | [架构](design-docs/architecture.md)、[存储](design-docs/storage.md)、[恢复](design-docs/recovery.md)和[决策约束](design-docs/decisions.md)。影响协议时同时执行契约行。 |
 | 持久化或迁移 | 同步上行，并更新[存储](design-docs/storage.md)、相关组件说明和[技术债](exec-plans/tech-debt-tracker.md)。涉及观察迁移时更新[服务端观察说明](../server/OBSERVER.md)。 |
 | 组件边界或技术决策 | 同步[架构](design-docs/architecture.md)、[决策约束](design-docs/decisions.md)和[设计索引](design-docs/index.md)。 |
-| Web 观察交互与服务状态 | [产品设计](PRODUCT_DESIGN.md)、[页面说明](../web/README.md)、[服务端观察说明](../server/OBSERVER.md)。影响观察契约时同时更新[观察契约](../contracts/observer-v1.md)和[响应模式](../contracts/observer-v1.schema.json)。影响来源隔离时同时更新[架构](design-docs/architecture.md)和[决策约束](design-docs/decisions.md)。 |
-| 契约、HTTP 传输或跨端语义 | [协议](design-docs/protocol.md)、[恢复](design-docs/recovery.md)、[决策约束](design-docs/decisions.md)、[架构](design-docs/architecture.md)、[F1 协议](design-docs/contract-notes.md)、[F1 模拟传输](design-docs/transport.md)，按影响更新[任务信封模式](../contracts/v1.schema.json)或[观察契约](../contracts/observer-v1.md)及[响应模式](../contracts/observer-v1.schema.json)。影响交互时，同时更新[产品设计](PRODUCT_DESIGN.md)。 |
+| Web 观察交互与服务状态 | [产品设计](PRODUCT_DESIGN.md)、[页面说明](../web/README.md)、[服务端观察说明](../server/OBSERVER.md)。影响来源隔离时同时更新[架构](design-docs/architecture.md)和[决策约束](design-docs/decisions.md)。 |
+| 契约、HTTP 传输或跨端语义 | [协议](design-docs/protocol.md)、[恢复](design-docs/recovery.md)、[决策约束](design-docs/decisions.md)、[架构](design-docs/architecture.md)、[F1 协议](design-docs/contract-notes.md)、[F1 模拟传输](design-docs/transport.md)，按影响更新[任务信封模式](../contracts/v1.schema.json)或[协作契约](../contracts/collab-v1/index.schema.json)。影响交互时，同时更新[产品设计](PRODUCT_DESIGN.md)。 |
 | 日志字段、事件、脱敏、缓冲、退出或收集责任 | 变更作者更新[日志设计](design-docs/logging.md)及受影响的 [Server 日志说明](../server/LOGGING.md)、[Local 日志说明](../local/LOGGING.md)。安全或可观测性边界变化时同步[架构](design-docs/architecture.md)。 |
 | 设计来源、版本取代或证据边界 | 变更作者更新[来源矩阵](design-docs/source-map.md)、[设计索引](design-docs/index.md)和对应设计页，记录迁入、未迁入及原因。 |
 | 对外用法或验证表述 | 同步[仓库说明](../README.md)中的中文和英文。 |
