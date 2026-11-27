@@ -5,10 +5,10 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 ## 适用范围与阅读顺序
 
 - 每项任务开始前先读本页，不要假设工具会自动加载仓库指令。
-- 动手前按顺序通读核心基线：[产品目标与现状](docs/PRODUCT_SENSE.md)、[开发规则](docs/DEVELOPMENT.md)、[技术债记录](docs/exec-plans/tech-debt-tracker.md)。
+- 动手前按顺序通读核心基线：[产品设计](docs/PRODUCT_DESIGN.md)、[开发规则](docs/DEVELOPMENT.md)、[技术债记录](docs/exec-plans/tech-debt-tracker.md)。
 - 按本次改动目录补读对应设计依据：
   - 改 `server/` 或 `local/`：[架构](docs/design-docs/architecture.md)、[存储](docs/design-docs/storage.md)、[协议](docs/design-docs/protocol.md)、[恢复](docs/design-docs/recovery.md)、[日志](docs/design-docs/logging.md)、[决策约束](docs/design-docs/decisions.md)、[Router 与本地协同基线](docs/design-docs/router-local-collab.md)。
-  - 改 `web/`：[工作台说明](docs/design-docs/web-ui.md)、[页面说明](web/README.md)、[观察页设计](docs/DESIGN.md)、[服务端观察说明](server/OBSERVER.md)。
+  - 改 `web/`：[工作台说明](docs/design-docs/web-ui.md)、[页面说明](web/README.md)、[产品设计](docs/PRODUCT_DESIGN.md)、[服务端观察说明](server/OBSERVER.md)。
   - 改 `contracts/`：[决策约束](docs/design-docs/decisions.md)、[F1 协议](docs/design-docs/contract-notes.md)、[F1 模拟传输](docs/design-docs/transport.md)，并对照 [协同模式](contracts/collab-v1.schema.json)、[任务信封模式](contracts/v1.schema.json) 或 [观察契约](contracts/observer-v1.md) 与 [观察响应模式](contracts/observer-v1.schema.json)。
   - 改接口、测试或质量规则：[质量规范](docs/testing/README.md)、[组件接口用例](docs/testing/interface-cases/cases.md)。
 - 维护原则：当目录职责、边界约束或验证流程变化时，在同一变更中同步更新本页；不要在本页堆砌历史流水账、依赖版本清单或重复规则。更多设计入口见 [设计索引](docs/design-docs/index.md)。
