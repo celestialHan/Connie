@@ -266,6 +266,9 @@ test('members, tasks, events and approvals render names as text beside intact ba
       { cursor: 6, kind: 'wake', data: { instruction: '等待唤醒' } },
       { cursor: 7, kind: 'reply', data: { work_id: 'reply-c', item_id: 'question-a', text: '请复查', worker_id: workerID } },
       { cursor: 8, kind: 'decision', data: { work_id: 'decision-a', question: '确认范围？' } },
+      { cursor: 9, kind: 'blocked', data: { task_id: task.task_id, summary: '等待确认访问权限' } },
+      { cursor: 10, kind: 'failed', data: { task_id: task.task_id, reason: '任务执行失败' } },
+      { cursor: 11, kind: 'wake', data: { instruction: '请求重新检查', delivery_state: 'failed', delivery_reason: 'host_rejected' } },
     ] },
     '/approvals': { items: [{ spawn_id: 'spawn-a', space_id: space.space_id, worker_id: workerID, state: 'pending',
       binding_hash: 'cd'.repeat(32), cwd: '/fixture/project', tool: 'codex', reason: '检查结果', expires_at: 1000 }] },
@@ -419,9 +422,26 @@ test('members, tasks, events and approvals render names as text beside intact ba
       assert.ok(entryWith('需要复查吗？').textContent.includes('已回复'));
       assert.ok([...entryWith('确认范围？').walk()].some(element => element.tag === 'textarea'));
     });
+    await t.test('blocked, failed and delivery failure entries show their details by default', () => {
+      for (const [body, title] of [
+        ['等待确认访问权限', '任务受阻'],
+        ['任务执行失败', '失败记录'],
+        ['请求重新检查', 'Router 唤醒请求'],
+      ]) {
+        const entry = entryWith(body);
+        assert.ok(classIs(entry, 'chat-agent') && classIs(entry, 'chat-bubble') && !classIs(entry, 'chat-system'));
+        assert.ok(entry.children.some(element => element.textContent === title));
+        assert.ok(entry.children.some(element => element.tag === 'p' && element.textContent === body));
+      }
+      const taskLink = entryWith('等待确认访问权限').children.find(element => element.tag === 'a' && element.textContent === '查看任务');
+      assert.equal(taskLink?.attributes.href, routeHash({ ...base, tab: 'router', view: 'tasks', item: task.task_id }));
+      const delivery = entryWith('请求重新检查').children;
+      assert.ok(delivery.some(element => classIs(element, 'badge') && element.textContent === '投递失败'));
+      assert.ok(delivery.some(element => element.tag === 'p' && element.textContent === '宿主拒绝投递'));
+    });
     await t.test('wake and member activity use collapsed system notices with accessible details', () => {
       const activity = timeline.find(element => classIs(element, 'chat-system') && element.textContent.includes('任务进展'));
-      for (const entry of [entryWith('Router 唤醒请求'), activity]) {
+      for (const entry of [entryWith('等待唤醒'), activity]) {
         assert.ok(classIs(entry, 'chat-system') && !classIs(entry, 'chat-bubble') && !classIs(entry, 'card'));
         const [details] = entry.children;
         assert.equal(details.tag, 'details');

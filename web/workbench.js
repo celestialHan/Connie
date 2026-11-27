@@ -640,8 +640,10 @@ function startWorkbench() {
         timeline.length ? timeline.map(e => {
           // Router replies reference a user message or use a work item without a user reply ID.
           const routerReply = e.kind === 'reply' && (messageIDs.has(e.data.item_id) || (e.data.work_id && !e.data.reply_id));
-          const role = e.kind === 'message' || (e.kind === 'reply' && !routerReply) ? 'user' :
-            routerReply || ['question', 'decision', 'result'].includes(e.kind) ? 'agent' : 'system';
+          const userEvent = e.kind === 'message' || (e.kind === 'reply' && !routerReply);
+          const agentEvent = routerReply || ['question', 'decision', 'result', 'blocked', 'failed'].includes(e.kind) ||
+            e.data.delivery_state === 'failed';
+          const role = userEvent ? 'user' : agentEvent ? 'agent' : 'system';
           return eventCard(e, writable, replied, role);
         }) :
           failure(view.log, events.length ? '暂无其他会话记录。' : '暂无会话记录。')),
