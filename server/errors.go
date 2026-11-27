@@ -17,6 +17,7 @@ var (
 	wrongMethod        = &responseError{405, "method_not_allowed", "method not allowed"}
 	hashConflict       = &responseError{409, "hash_conflict", "immutable hash differs"}
 	conflict           = &responseError{409, "conflict", "inconsistent replay, sequence, or transition"}
+	taskCancelPending  = &responseError{409, "task_cancel_pending", "task cancelled before start"}
 	requestConflict    = &responseError{409, "request_conflict", "request ID already used with different content"}
 	resultConflict     = &responseError{409, "result_conflict", "a different result was already committed"}
 	eventConflict      = &responseError{409, "event_conflict", "a different event was already committed"}
@@ -28,3 +29,6 @@ var (
 	invalidHash        = &responseError{422, "invalid_hash", "digest or byte length differs"}
 	unavailable        = &responseError{503, "unavailable", "storage is unavailable"}
 )
+
+// Keep the public 403 response while distinguishing a renewable cooperative credential.
+var staleCooperativeCredential = classifiedFailure{error: forbidden, reason: "credential_stale"}

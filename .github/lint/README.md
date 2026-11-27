@@ -15,7 +15,7 @@
 
 ## 目录与文件
 
-- 仓库顶层允许八个业务目录 `contracts/`、`docs/`、`local/`、`scripts/`、`server/`、`skills/`、`tests/`、`web/`，以及 `.github/`。根目录允许的常规文件是 `.dockerignore`、`.gitignore`、`AGENTS.md`、`Dockerfile`、`README.md`、`compose.yaml`、`config.example.json`、`go.mod`、`go.sum`、`package-lock.json`、`package.json`。`.git` 另行允许为目录或常规文件，以兼容 Git worktree。
+- 仓库顶层允许七个业务目录 `contracts/`、`docs/`、`scripts/`、`server/`、`skills/`、`tests/`、`web/`，以及 `.github/`。根目录允许的常规文件是 `.dockerignore`、`.gitignore`、`AGENTS.md`、`Dockerfile`、`README.md`、`compose.yaml`、`config.example.json`、`go.mod`、`go.sum`、`package-lock.json`、`package.json`。`.git` 另行允许为目录或常规文件，以兼容 Git worktree。
 - 受管范围包括 `.github/` 及其 `lint/`、`workflows/`，`contracts/` 及其 `collab-v1/`，`docs/` 及其 `design-docs/`，以及 `tests/` 下的 `integration/`、`fixtures/`、`fixtures/contracts/` 和 `fixtures/observer/`。每个受管目录的直接子项按白名单核对。
 - `local_ignored_dirs` 允许根目录存在本地配置、依赖、缓存和产物目录。Git 索引检查禁止跟踪名单中的路径或其子项，包括显式列出的 `server/.gocache/`。
 - `local_ignored_files` 按文件名模式允许根目录存在本地常规文件，例如 `mock.json`、SQLite 数据库及其伴随文件、`*.tmp`。Git 索引检查禁止跟踪根目录中匹配这些模式的文件。
@@ -53,12 +53,12 @@ Biome 在仓库范围内检查 `.js`、`.mjs`、`.css` 和 `.json`，依据配�
 
 Lychee 从仓库根目录扫描 Markdown，包含隐藏目录中的 Markdown，并排除 `.git`、`.agents`、`.aws` 和 `.codex` 路径。配置排除私有地址，并将片段检查设为 `anchor-only`。`docs-contracts` 使用 `--offline` 检查本地链接和锚点。`external-links` 复用同一配置并允许访问外部链接。
 
-`docs-contracts` 将 `contracts/` 下所有 `*.schema.json` 交给 `JSON.parse` 检查语法。随后运行 [Node 契约测试](../../tests/integration/contract-test.mjs)检查 Schema 引用、样例和哈希向量等，再运行 `./server` 的 `TestFrozenHashVectors`、`TestFrozenMessageShapes`、`TestStrictRawJSON` 与 `TestFixtureAuthorizationAndGate`，覆盖服务端的哈希、消息结构、严格 JSON 解析与授权门禁。
+`docs-contracts` 将 `contracts/` 下所有 `*.schema.json` 交给 `JSON.parse` 检查语法。随后运行 [Node 契约测试](../../tests/integration/contract-test.mjs)检查 Schema 引用、样例和哈希向量，并通过[测试用规范化哈希实现](../../tests/integration/canonical-hash.mjs)计算摘要，再运行 `./server` 的 `TestFrozenHashVectors`、`TestFrozenMessageShapes`、`TestStrictRawJSON` 与 `TestFixtureAuthorizationAndGate`，覆盖服务端的哈希、消息结构、严格 JSON 解析与授权门禁。
 
 ## 安全与工作流
 
 - Gitleaks 使用默认规则扫描当前工作区（`dir`）和本地 Git 所有引用可达的提交历史（`git --log-opts=--all`）。CI 为此获取完整历史。两次扫描均启用 `--redact=100`，在输出中遮盖发现的凭据。目录扫描配置排除 Git 元数据及指定的依赖和缓存目录。
-- `gitleaks.ignore` 仅豁免一条历史误报。该指纹对应旧版 `tests/integration/cold-start.test.mjs` 中用于测试脱敏的 fixture，按提交、路径、规则和行号定位。
+- `gitleaks.ignore` 仅豁免一条历史误报。该指纹对应历史冷启动测试中用于验证脱敏的样例，按提交、路径、规则和行号定位。
 - actionlint 检查 `.github/workflows/*.yml`，包括 lint 和 release 工作流，校验工作流结构、表达式和任务引用等。
 - 工具锁文件记录版本、发布标签及 Linux amd64 资产的文件名、下载 URL 和 SHA-256。[CI 安装脚本](../../scripts/lint/install-tools.sh)通过 HTTPS 下载并在解包或安装前校验 SHA-256。`lint.sh` 在运行时比对 `PATH` 中工具的 `--version` 输出与锁定版本。
 

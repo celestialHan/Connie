@@ -1,6 +1,6 @@
 # Connie F1 公共协议
 
-按 2026-11-23 技术评审完成小修，F1 契约冻结。冻结仅覆盖契约。当前目录是独立草稿，尚无本地 HEAD。Server 侧预期使用 Go，本地 CLI/daemon 使用 Node.js JavaScript。首版会话映射依据 Codex app-server 默认协议的离线能力报告，按线程串行。
+F1 契约冻结。Go Server 提供 F1 HTTP 接口。受管 Go CLI 与 Daemon 走独立的协作协议，见[协议](protocol.md)。
 
 ## 线格式
 

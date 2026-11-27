@@ -7,7 +7,7 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 - 每项任务开始前先读本页，不要假设工具会自动加载仓库指令。
 - 动手前按顺序通读核心基线：本页与[产品设计](docs/PRODUCT_DESIGN.md)。
 - 按本次改动目录补读对应设计依据：
-  - 改 `server/` 或 `local/`：[架构](docs/design-docs/architecture.md)、[存储](docs/design-docs/storage.md)、[协议](docs/design-docs/protocol.md)、[恢复](docs/design-docs/recovery.md)、[日志](docs/design-docs/logging.md)、[决策约束](docs/design-docs/decisions.md)、[Router 与本地协同基线](docs/design-docs/router-local-collab.md)。
+  - 改 `server/`：[架构](docs/design-docs/architecture.md)、[存储](docs/design-docs/storage.md)、[协议](docs/design-docs/protocol.md)、[恢复](docs/design-docs/recovery.md)、[日志](docs/design-docs/logging.md)、[决策约束](docs/design-docs/decisions.md)、[Router 与本地协同基线](docs/design-docs/router-local-collab.md)。
   - 改 `web/`：[工作台说明](docs/design-docs/web-ui.md)、[页面说明](web/README.md)、[产品设计](docs/PRODUCT_DESIGN.md)、[服务端观察说明](server/OBSERVER.md)。
   - 改 `contracts/`：[决策约束](docs/design-docs/decisions.md)、[F1 协议](docs/design-docs/contract-notes.md)、[F1 模拟传输](docs/design-docs/transport.md)，并对照 [协同模式](contracts/collab-v1/index.schema.json) 与 [任务信封模式](contracts/v1.schema.json)。
 - 维护原则：当目录职责、边界约束或验证流程变化时，在同一变更中同步更新本页；不要在本页堆砌历史流水账、依赖版本清单或重复规则。更多设计入口见 [设计索引](docs/design-docs/index.md)。
@@ -16,8 +16,7 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 
 | 目录 | 用途、职责与硬约束 |
 | --- | --- |
-| `server/` | Go 服务端，负责 HTTP 接口、鉴权、空间/成员/任务/审批状态机与 SQLite 持久化。保持零 CGO 跨平台可编译；不破坏冻结观察面接口。 |
-| `local/` | 本地 CLI、守护进程与 Codex 宿主适配，负责本机启动、协作指令与结果回传。（架构演进方向：CLI 与守护进程逐步向 Go 单二进制收敛，过渡期内改动仍须保持契约一致。） |
+| `server/` | Go 单二进制，包含本地 CLI、Daemon、Codex 宿主适配与服务端。服务端负责 HTTP 接口、鉴权、空间/成员/任务/审批状态机与 SQLite 持久化。保持零 CGO 跨平台可编译；不破坏冻结观察面接口。 |
 | `web/` | 前端工作台（`/workbench/`）与只读观察页（`/observe/`）的静态 JS/CSS/HTML 资源、Go 嵌入挂载与前端单测。前端继续采用 JS 技术栈；`/observe/` 及其静态文件为冻结面，非明确授权不得修改。 |
 | `contracts/` | 跨组件共享的版本化 JSON Schema 与规范化哈希实现。协作契约按业务模块拆分在 `contracts/collab-v1/`。任何字段增删须同步服务端、本地端、前端及契约测试。 |
 | `skills/` | 随项目分发的代理技能模板，说明外部 Agent 如何通过 Connie CLI 协作。 |
@@ -25,7 +24,7 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 | `scripts/` | 启动、安装、发行构建与校验和清单脚本。 |
 | `tests/` | 跨组件验证与共享测试数据：`tests/integration/` 放契约、HTTP L1、冷启动与真实宿主集成测试；`tests/fixtures/` 放合成样例与标准哈希向量。 |
 
-- **测试就近原则**：Go 单元测试（`*_test.go`）和模块内单测（`local/*.test.mjs`、`web/*.test.mjs`）就近放在各自源码目录；跨模块集成测试与共享样例统一放在 `tests/`。
+- **测试就近原则**：Go 单元测试（`*_test.go`）和模块内单测（`web/*.test.mjs`）就近放在各自源码目录；跨模块集成测试与共享样例统一放在 `tests/`。
 - **根目录整洁约束**：[目录白名单](.github/lint/repository.json)规定顶层及受管子目录的准入项。**禁止在根目录放置协议说明、设计笔记、研发上下文或过程文档**，统一归档到 `docs/` 对应目录。
 
 ## 开发与验证
@@ -38,26 +37,24 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 
 | 改动范围 | 推荐检查命令 |
 | --- | --- |
-| Go 服务端（`server/`） | `npm run test:go`（等同 `go test -race -mod=readonly -v ./server/...`） |
-| 本地端与契约（`local/`、`contracts/`） | `npm test` |
+| Go 服务端（`server/`） | `npm run test:go`（覆盖全部 Go 包和黑盒测试） |
+| 契约、工作台和安装器 | `npm test` |
 | 工作台前端（`web/`） | `node --check web/workbench.js && node --test --test-isolation=none web/workbench.test.mjs` |
-| 跨进程 HTTP 联调 | `CONNIE_TEST_LOOPBACK=1 npm run test:l1:http` |
-| 冷启动安装包验证 | `CONNIE_RELEASE_DIR=<发行目录> node --test tests/integration/cold-start.test.mjs` |
+| 无 Node 黑盒生命周期 | `go test -mod=readonly -v ./tests/integration` |
 | 纯文档改动 | 校验改动与引用范围内的相对链接有效，并运行 `git diff --check`（汇报时明确说明未运行代码测试） |
 
 ## 从源码构建与发布
 
-从仓库根目录运行。需要 Node.js 24、Go 1.26.0 或兼容的更新版本。Windows 打包还需要 Python 3。先填充依赖缓存，打包脚本随后离线运行。
+从仓库根目录运行。构建需要 Go 1.26.0 或兼容的更新版本。先填充 Go 依赖缓存，打包脚本随后离线运行。Node.js 24 用于 JS 测试。
 
 ```sh
-npm ci --ignore-scripts
 go mod download
 scripts/build-release.sh darwin/arm64 dev ./tmp/releases
 archive=./tmp/releases/connie-dev-darwin-arm64.tar.gz
 scripts/install.sh "$archive" "$(awk 'NR == 1 {print $1}' "$archive.sha256")"
 ```
 
-[发布工作流](.github/workflows/release.yml)在推送 `v*` 标签后运行，也支持手动提供版本。目标为 Darwin、Linux 和 Windows 各自的 `amd64` 与 `arm64`：Darwin 和 Linux 使用 `.tar.gz`，Windows 使用包含对应 Linux 运行时及 `connie.cmd` 的 WSL 2 安装 ZIP。工作流上传所有归档、逐包 `.sha256` 和汇总 `SHA256SUMS.txt`。
+[发布工作流](.github/workflows/release.yml)在推送 `v*` 标签后运行，也支持手动提供版本。目标为 Darwin 和 Linux 各自的 `amd64` 与 `arm64`，资产采用 `.tar.gz`。Windows 安装器在 WSL 2 内选择对应 Linux 归档。工作流上传所有归档、逐包 `.sha256` 和汇总 `SHA256SUMS.txt`。
 
 安装器默认读取 GitHub 的 `releases/latest/download`。`CONNIE_VERSION` 可指定标签并改读 `releases/download/<tag>`；`CONNIE_REPO` 可切换 GitHub 仓库；`CONNIE_RELEASE_BASE_URL` 可指定直接包含归档及 `SHA256SUMS.txt` 的 HTTPS 下载目录；测试可设置 `CONNIE_ALLOW_INSECURE_LOOPBACK=1` 允许回环 HTTP。
 

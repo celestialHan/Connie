@@ -91,6 +91,9 @@ func (c *collabCall) authenticate() error {
 	}
 	if has(c.auth, "expires_at") && num(c.auth, "expires_at") <= c.now ||
 		str(c.auth, "role") == "worker" && str(c.auth, "server_epoch") != c.s.serverEpoch {
+		if c.auth["attach_mode"] == cooperative {
+			return staleCooperativeCredential
+		}
 		return forbidden
 	}
 	if c.auth["attach_mode"] == cooperative {
@@ -370,6 +373,11 @@ func (c *collabCall) execute() (Object, error) {
 				return nil, forbidden
 			}
 			return c.publicSpawn(sp), nil
+		}
+		if c.route.path == "claims" {
+			if err := c.checkTaskClaimStart(out); err != nil {
+				return nil, err
+			}
 		}
 		return out, nil
 	}
@@ -1301,6 +1309,22 @@ func (c *collabCall) control() (Object, error) {
 	return nil, notFound
 }
 
+// Claim replay preserves the original binding, but cannot grant a first start
+// after the task has been cancelled.
+func (c *collabCall) checkTaskClaimStart(cl Object) error {
+	if str(cl, "kind") != "task" || str(cl, "state") != "claimed" {
+		return nil
+	}
+	task, err := collabGet(c.tx, tasks, str(cl, "task_id"))
+	if err != nil {
+		return err
+	}
+	if task["cancel_requested"] == true && str(task, "turn_id") == "" {
+		return taskCancelPending
+	}
+	return nil
+}
+
 func (c *collabCall) claim() (Object, error) {
 	b := c.body
 	daemon := str(c.auth, "daemon_id")
@@ -1330,6 +1354,9 @@ func (c *collabCall) claim() (Object, error) {
 	if err == nil {
 		if !c.controlsClaim(prior) {
 			return nil, conflict
+		}
+		if err := c.checkTaskClaimStart(prior); err != nil {
+			return nil, err
 		}
 		return publicClaim(prior), nil
 	}
@@ -1551,6 +1578,17 @@ func (c *collabCall) taskClaimEvent(cl Object, kind string, e Object) error {
 		return forbidden
 	}
 	switch kind {
+	case "failed":
+		if e["not_started"] != true || has(e, "turn_id") || str(t, "turn_id") != "" ||
+			!enum("claimed", "unknown")(cl["state"]) || !enum("accepted", "unknown")(t["state"]) {
+			return conflict
+		}
+		state := "failed"
+		if t["cancel_requested"] == true {
+			state = "cancelled"
+			t["revoked_before_start"] = true
+		}
+		t["state"], cl["state"] = state, "completed"
 	case "started":
 		if str(t, "state") == "unknown" && str(cl, "state") == "unknown" && str(t, "turn_id") == "" && id(e["turn_id"]) {
 			// An initial start acknowledgement can arrive after a restart.
@@ -1837,6 +1875,11 @@ func (c *collabCall) publicSpawn(sp Object) Object {
 	return out
 }
 
+// CollabSpawnBinding implements the approval binding used by Server and Daemon.
+func CollabSpawnBinding(spawn, space, daemon, role, cwd, tool, reason string, expires int64) string {
+	return collabDigest(jsonBytes([]any{spawn, space, daemon, role, cwd, tool, reason, expires}))
+}
+
 func (c *collabCall) requestSpawn() (Object, error) {
 	b := c.body
 	if str(b, "tool") == "claude_code" {
@@ -1856,7 +1899,7 @@ func (c *collabCall) requestSpawn() (Object, error) {
 	deadline := c.now + collabTTL.Milliseconds()
 	sp := Object{"spawn_id": key, "space_id": c.space["space_id"], "daemon_id": c.space["daemon_id"], "role": b["role"],
 		"cwd": cwd, "tool": b["tool"], "reason": b["reason"], "state": "pending", "expires_at": deadline, "launch_state": "not_started"}
-	sp["binding_hash"] = collabDigest(jsonBytes([]any{key, sp["space_id"], sp["daemon_id"], b["role"], cwd, b["tool"], b["reason"], deadline}))
+	sp["binding_hash"] = CollabSpawnBinding(key, str(sp, "space_id"), str(sp, "daemon_id"), str(b, "role"), cwd, str(b, "tool"), str(b, "reason"), deadline)
 	if err := collabSave(c.tx, spawns, key, sp); err != nil {
 		return nil, err
 	}

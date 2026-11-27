@@ -8,9 +8,13 @@ Connie coordinates local Codex sessions for developers and operators. The Router
 
 ## 安装 / Install
 
-运行需要支持 `node:sqlite` 和 `import.meta.main` 的 Node.js（推荐 Node.js 24）。远程安装器会在下载前校验这两项能力。使用真实 Worker 时，还需要 Codex CLI `0.165.0` 或更高版本及所需能力。
+Connie 以一个原生 Go 可执行文件发行，支持 macOS 和 Linux 的 amd64 与 arm64。CLI、Server、Daemon、Web 工作台和协作 Skill 都由 `connie` 提供。真实宿主需要各自登录的 Codex 配置，以及具备所需能力的 Codex CLI `0.165.0` 或更高版本。
 
-Connie requires Node.js with `node:sqlite` and `import.meta.main`. The remote installers check both before downloading. Node.js 24 is recommended. Real Workers also require Codex CLI `0.165.0` or later with the required capabilities.
+Connie ships as one native Go executable for macOS and Linux on amd64 and arm64. The `connie` binary provides the CLI, server, daemon, embedded web workbench, and collaboration skill. Real hosting requires separate authenticated Codex profiles and Codex CLI `0.165.0` or later with the required capabilities.
+
+使用 `CGO_ENABLED=0 go build -mod=readonly -trimpath -o /tmp/connie ./server/cmd/connie` 从源码构建。`connie up` 使用同一可执行文件启动两个进程。仅重启 Server 时，CLI 与 Daemon 按需续签自主协作凭据。详见[运行说明](docs/design-docs/go-stage-b.md)。
+
+Build from source with `CGO_ENABLED=0 go build -mod=readonly -trimpath -o /tmp/connie ./server/cmd/connie`. The `connie up` command starts two processes from that executable. After a server-only restart, the CLI and daemon renew cooperative credentials on demand. See the [runtime notes](docs/design-docs/go-stage-b.md).
 
 ### macOS / Linux
 
@@ -24,17 +28,17 @@ Run the PATH command printed by the installer, then run `connie up`.
 
 ### Windows
 
-需要默认 WSL 2 Linux 发行版。在该发行版的登录 shell PATH 上安装对应架构的 Linux Node.js。使用真实 Worker 时，也在该发行版内安装 Codex CLI。
+需要默认 WSL 2 Linux 发行版。PowerShell 安装器在该发行版内安装原生 Linux 二进制。使用真实 Worker 时，也在该发行版内安装 Codex CLI。
 
-Set up a default WSL 2 Linux distribution and install Linux Node.js for your architecture on its login shell PATH. Install Codex CLI in the same distribution for real Workers.
+Set up a default WSL 2 Linux distribution. The PowerShell installer installs the native Linux binary there. Install Codex CLI in the same distribution for real Workers.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/celestialHan/Connie/main/scripts/install.ps1 | iex"
 ```
 
-打开新终端并运行 `connie up`。
+运行 `wsl`，在 Linux shell 内执行安装器输出的 PATH 命令，再运行 `connie up`。
 
-Open a new terminal and run `connie up`.
+Run `wsl`, apply the PATH command printed by the installer in the Linux shell, then run `connie up`.
 
 ### Router / Worker 登录 / Sign-in
 
@@ -52,9 +56,9 @@ HOME="$CONNIE_HOME/router-home" CODEX_HOME="$CONNIE_HOME/router-home" codex logi
 HOME="$CONNIE_HOME/worker-home" CODEX_HOME="$CONNIE_HOME/worker-home" codex login
 ```
 
-回到运行安装器的终端，执行 `connie stop` 和 `connie up`。
+在安装 Connie 的 shell 中，执行 `connie stop` 和 `connie up`。
 
-Return to the installation terminal and run `connie stop` and `connie up`.
+In the shell where you installed Connie, run `connie stop` and `connie up`.
 
 ### 让已有会话加入 / Join from an existing session
 

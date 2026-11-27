@@ -13,3 +13,5 @@
 !web/workbench.html
 !web/workbench.css
 !web/workbench.js
+!skills/
+!skills/**
