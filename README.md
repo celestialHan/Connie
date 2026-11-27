@@ -6,10 +6,6 @@ Connie 是面向开发者和运维人员的本地 Codex 协同工具。Router �
 
 Connie coordinates local Codex sessions for developers and operators. The Router delegates tasks to Workers that run on your machine. The web workbench lets you approve Worker launches, track progress, and review results.
 
-工作台自动同步，正常间隔为 2 秒。启动审批可在卡片中回查。
-
-The workbench syncs automatically every two seconds under normal conditions. You can check a launch request from its approval card.
-
 ## 安装 / Install
 
 运行需要支持 `node:sqlite` 和 `import.meta.main` 的 Node.js（推荐 Node.js 24）。远程安装器会在下载前校验这两项能力。使用真实 Worker 时，还需要 Codex CLI `0.165.0` 或更高版本及所需能力。
