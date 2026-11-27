@@ -1540,6 +1540,43 @@ func TestCollabWorkbenchRedactsRegisteredLongSubpath(t *testing.T) {
 	}
 }
 
+func TestCollabWorkbenchRedactsCredentialPunctuationAndLongUnmatchedText(t *testing.T) {
+	l := newCollabL1(t)
+	for _, registration := range l.config.collab {
+		registration["bearer_segments"] = json.Number("1")
+	}
+	for _, secret := range []string{"aa/bb/cc", "aa/bb/cc/dd"} {
+		l.config.collab[collabDigest([]byte(secret))] = Object{
+			"role": "user", "subject": "other",
+			"bearer_segments": json.Number(fmt.Sprint(1 + strings.Count(secret, "/"))),
+		}
+	}
+	l.setup()
+	path := strings.Repeat("nonmatch/", 80) + "leaf.txt"
+	text := path + ` 凭证 aa/bb/cc. (aa/bb/cc/dd,) ["aa/bb/cc!"] 'aa/bb/cc?'; aa/bb/cc:`
+	want := path + ` 凭证 [redacted]. ([redacted],) ["[redacted]!"] '[redacted]?'; [redacted]:`
+	l.write(l.space+"/messages", "user-a", "punctuated-path", Object{"text": text}, 202)
+	raw := string(jsonBytes(l.call("GET", "/workbench"+l.space+"/log", "user-a", nil, 200)))
+	if !strings.Contains(raw, strings.Trim(string(jsonBytes(want)), `"`)) {
+		t.Fatal("projection lost punctuation, modified the unrelated path, or exposed a credential")
+	}
+}
+
+func BenchmarkCollabRedactLongUnmatchedPath(b *testing.B) {
+	registry := map[string]Object{collabDigest([]byte("aa/bb/cc")): {"role": "user"}}
+	for _, count := range []int{64, 256, 1024} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			path := strings.Repeat("nonmatch/", count) + "leaf"
+			b.ReportAllocs()
+			for b.Loop() {
+				if redactBootstrapBearer(path, registry, []int{3}, false) != path {
+					b.Fatal("unrelated path modified")
+				}
+			}
+		})
+	}
+}
+
 func TestCollabRecoveredResultReissuesReportOnlyCredentialAfterRestart(t *testing.T) {
 	l := newCollabL1(t)
 	l.setup()

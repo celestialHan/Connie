@@ -256,8 +256,8 @@ class Instance {
       writeJSON(this.configFile, {
         mock: false, fixture_bearer: 'disabled', executors: [], mock_sources: [], artifact_media_types: ['text/plain'],
         collab_credentials: [
-          { bearer_hash: digest(identity.user), role: 'user', subject: 'local-user' },
-          { bearer_hash: digest(identity.control), role: 'daemon', subject: 'local-controller', owner_id: 'local-user',
+          { bearer_hash: digest(identity.user), bearer_segments: 1, role: 'user', subject: 'local-user' },
+          { bearer_hash: digest(identity.control), bearer_segments: 1, role: 'daemon', subject: 'local-controller', owner_id: 'local-user',
             daemon_id: identity.daemon_id, scope: { directories: [this.work], actions: ['edit'] } },
         ],
       });

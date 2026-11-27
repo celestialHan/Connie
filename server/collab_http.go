@@ -176,7 +176,6 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 	if decodeErr == nil {
 		decodeErr = c.decodeRequest(r)
 	}
-	var response json.RawMessage
 	var rejection error
 	err := s.transact(r.Context(), func(tx *sql.Tx) error {
 		c.tx, c.now = tx, s.now().UnixMilli()
@@ -212,13 +211,7 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 		if err != nil {
 			return err
 		}
-		if str(c.auth, "role") == "user" {
-			if err := c.redactUserResponse(result); err != nil {
-				return err
-			}
-		}
 		c.result = result
-		response = jsonBytes(result)
 		return nil
 	})
 	if err != nil {
@@ -231,7 +224,12 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 		w.WriteHeader(status)
 		return nil
 	}
-	writeJSON(w, status, response)
+	if str(c.auth, "role") == "user" {
+		if err := c.redactUserResponse(r.Context(), c.result); err != nil {
+			return err
+		}
+	}
+	writeJSON(w, status, json.RawMessage(jsonBytes(c.result)))
 	return nil
 }
 

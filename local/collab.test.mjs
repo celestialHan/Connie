@@ -759,6 +759,45 @@ test('Daemon delivers each work page before fetching the next and replays a fail
   assert.deepEqual(h.receipts.map(receipt => receipt.work_id), records.map(item => item.work_id));
 });
 
+test('a multi-page work scan skips historical records and checks outbox state by claim', async t => {
+  const h = await fixture(t, undefined, { hostTick: async () => {} });
+  const store = h.daemon.store;
+  const pages = 5;
+  store.transaction(() => {
+    for (let i = 0; i < 100; i++) {
+      const id = 'history-' + i;
+      for (const table of ['CollabQueue', 'CollabRouter', 'CollabLaunch']) {
+        store.save(table, id, { id, state: 'completed', session_id: id });
+      }
+      store.save('CollabOutbox', id, { id, claim_id: id, state: 'quarantined', payload: { kind: 'reconcile' } });
+    }
+    for (let i = 0; i < pages; i++) {
+      const id = 'current-' + i;
+      store.save('CollabQueue', id, { id, state: 'unknown', claim_id: id });
+      store.save('CollabOutbox', id, { id, claim_id: id, next_attempt_at: Number.MAX_SAFE_INTEGER,
+        payload: { kind: 'reconcile' } });
+    }
+  });
+  const rows = store.rows.bind(store);
+  store.rows = table => {
+    assert.ok(!['CollabQueue', 'CollabRouter', 'CollabLaunch', 'CollabOutbox'].includes(table), table);
+    return rows(table);
+  };
+  let seen = 0;
+  h.setPages(() => {
+    const id = 'current-' + seen++;
+    return {
+      items: [], claims: [{ claim_id: id, task_id: id, kind: 'task', state: 'unknown', daemon_id: 'daemon' }],
+      server_epoch: 'test-epoch', next_cursor: seen, has_more: seen < pages, next_page_cursor: String(seen),
+    };
+  });
+  await h.daemon.cycle();
+  assert.equal(seen, pages);
+  assert.equal(store.get('CollabOutbox', 'cursor').cursor, pages);
+  assert.equal(store.get('CollabOutbox', 'current-4').payload.kind, 'reconcile');
+  assert.equal(store.get('CollabQueue', 'current-4').state, 'unknown');
+});
+
 test('managed shutdown requires the local user verifier and does not depend on Server reachability', async t => {
   const f = await fixture(t);
   let handle;

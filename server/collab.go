@@ -65,7 +65,7 @@ func narrower(scope, grant Object) bool {
 
 func collabRegistration(v any) bool {
 	return shape(v, map[string]rule{"bearer_hash": hash, "role": enum("user", "daemon"), "subject": id}, map[string]rule{
-		"daemon_id": id, "owner_id": id, "scope": collabScope, "expires_at": integer(1, 1<<62),
+		"daemon_id": id, "owner_id": id, "scope": collabScope, "expires_at": integer(1, 1<<62), "bearer_segments": integer(1, 1<<31),
 	}) && (str(v.(Object), "role") == "user" || id(v.(Object)["daemon_id"]) && id(v.(Object)["owner_id"]) && collabScope(v.(Object)["scope"]))
 }
 

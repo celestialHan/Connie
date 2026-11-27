@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -196,79 +197,30 @@ func (c *collabCall) userMessage() (Object, error) {
 
 // Redact only the outgoing user projection. Stored events and role responses
 // retain their original content, and binding hashes and identifiers are untouched.
-func (c *collabCall) redactUserResponse(result Object) error {
-	cache := map[string]bool{}
-	var lookupErr error
-	known := func(candidate string) bool {
-		digest := collabDigest([]byte(candidate))
-		if value, ok := cache[digest]; ok {
-			return value
+func (c *collabCall) redactUserResponse(ctx context.Context, result Object) error {
+	registry := c.s.config.collab
+	var lengths []int
+	legacy := false
+	for _, registration := range registry {
+		var count int
+		if has(registration, "bearer_segments") {
+			count = int(num(registration, "bearer_segments"))
 		}
-		found := c.s.config.collab[digest] != nil
-		if !found && lookupErr == nil && len(candidate) == 64 && collabIssuedToken.MatchString(candidate) {
-			lookupErr = c.tx.QueryRow("SELECT EXISTS(SELECT 1 FROM collab_token WHERE id=?)", digest).Scan(&found)
+		legacy = legacy || count == 0
+		if count > 1 && !slices.Contains(lengths, count) {
+			lengths = append(lengths, count)
 		}
-		cache[digest] = found
-		return found
 	}
+	issued := map[string]bool{}
 	redact := func(value string) string {
 		value = collabBearerText.ReplaceAllString(value, "[redacted]")
-		value = collabIssuedToken.ReplaceAllStringFunc(value, func(candidate string) string {
-			if known(candidate) {
-				return "[redacted]"
-			}
-			return candidate
+		value = collabBearerCandidate.ReplaceAllStringFunc(value, func(candidate string) string {
+			return redactBootstrapBearer(candidate, registry, lengths, legacy)
 		})
-		return collabBearerCandidate.ReplaceAllStringFunc(value, func(candidate string) string {
-			// A registered bearer can itself contain slashes. Check the full
-			// candidate before treating slashes as path separators.
-			if known(candidate) {
-				return "[redacted]"
-			}
-			parts := strings.Split(candidate, "/")
-			type span struct{ start, end int }
-			var matches []span
-			// Extend each prefix hash in place. Only retain registered matches.
-			for start, part := range parts[:len(parts)-1] {
-				h := sha256.New()
-				_, _ = h.Write([]byte(part))
-				for end := start + 1; end < len(parts); end++ {
-					_, _ = h.Write([]byte{'/'})
-					_, _ = h.Write([]byte(parts[end]))
-					var sum [sha256.Size]byte
-					if c.s.config.collab[hex.EncodeToString(h.Sum(sum[:0]))] != nil {
-						matches = append(matches, span{start, end + 1})
-					}
-				}
-			}
-			slices.SortStableFunc(matches, func(a, b span) int { return (b.end - b.start) - (a.end - a.start) })
-			matched := make([]bool, len(parts))
-			for _, match := range matches {
-				if slices.Contains(matched[match.start:match.end], true) {
-					continue
-				}
-				parts[match.start] = "[redacted]"
-				for i := match.start; i < match.end; i++ {
-					matched[i] = true
-				}
-			}
-			out := parts[:0]
-			for i, part := range parts {
-				if matched[i] {
-					if part == "[redacted]" {
-						out = append(out, part)
-					}
-					continue
-				}
-				if part != "" && known(part) {
-					part = "[redacted]"
-				} else if trimmed := strings.Trim(part, "."); trimmed != part && trimmed != "" && known(trimmed) {
-					part = strings.Replace(part, trimmed, "[redacted]", 1)
-				}
-				out = append(out, part)
-			}
-			return strings.Join(out, "/")
-		})
+		for _, candidate := range collabIssuedToken.FindAllString(value, -1) {
+			issued[collabDigest([]byte(candidate))] = false
+		}
+		return value
 	}
 	var visit func(any)
 	visit = func(value any) {
@@ -295,7 +247,143 @@ func (c *collabCall) redactUserResponse(result Object) error {
 		}
 	}
 	visit(result)
-	return lookupErr
+	if len(issued) == 0 {
+		return nil
+	}
+	digests := make([]string, 0, len(issued))
+	for digest := range issued {
+		digests = append(digests, digest)
+	}
+	// Probe only the candidate digests, using the token table's primary key.
+	rows, err := c.s.db.QueryContext(ctx, `SELECT token.id FROM json_each(?) AS candidate
+		CROSS JOIN collab_token AS token ON token.id = candidate.value`, string(jsonBytes(digests)))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var digest string
+		if err := rows.Scan(&digest); err != nil {
+			return err
+		}
+		issued[digest] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	redact = func(value string) string {
+		return collabIssuedToken.ReplaceAllStringFunc(value, func(candidate string) string {
+			if issued[collabDigest([]byte(candidate))] {
+				return "[redacted]"
+			}
+			return candidate
+		})
+	}
+	visit(result)
+	return nil
+}
+
+func redactBootstrapBearer(candidate string, registry map[string]Object, lengths []int, legacy bool) string {
+	knownDigest := func(digest []byte) bool {
+		var encoded [sha256.Size * 2]byte
+		hex.Encode(encoded[:], digest)
+		return registry[string(encoded[:])] != nil
+	}
+	known := func(value string) bool {
+		digest := sha256.Sum256([]byte(value))
+		return knownDigest(digest[:])
+	}
+	if len(registry) == 0 {
+		return candidate
+	}
+	if known(candidate) {
+		return "[redacted]"
+	}
+	type span struct{ start, end, segments int }
+	var matches []span
+	// Store the byte offset of each segment so each registered span can
+	// be checked directly without joining or hashing intervening prefixes.
+	offsets := []int{0}
+	for i := range len(candidate) {
+		if candidate[i] == '/' {
+			offsets = append(offsets, i+1)
+		}
+	}
+	offsets = append(offsets, len(candidate)+1)
+	for i, start := range offsets[:len(offsets)-1] {
+		check := func(end, segments int) {
+			value := candidate[start:end]
+			if known(value) {
+				matches = append(matches, span{start, end, segments})
+				return
+			}
+			// Other sentence punctuation is already outside the bearer regex.
+			trimmed := strings.Trim(value, ".")
+			if trimmed != value && trimmed != "" && known(trimmed) {
+				left := len(value) - len(strings.TrimLeft(value, "."))
+				matches = append(matches, span{start + left, start + left + len(trimmed), segments})
+			}
+		}
+		end := offsets[i+1] - 1
+		if end > start {
+			check(end, 1)
+		}
+		if legacy {
+			// Digest-only legacy registrations have no segment metadata.
+			// Extend prefix hashes in memory after the business transaction.
+			left := len(candidate[start:end]) - len(strings.TrimLeft(candidate[start:end], "."))
+			h, trimmed := sha256.New(), sha256.New()
+			_, _ = h.Write([]byte(candidate[start:end]))
+			_, _ = trimmed.Write([]byte(candidate[start+left : end]))
+			for j, next := range offsets[i+2:] {
+				segment := candidate[end : next-1]
+				prefix := strings.TrimRight(segment, ".")
+				_, _ = trimmed.Write([]byte(prefix))
+				_, _ = h.Write([]byte(segment))
+				end = next - 1
+				var sum [sha256.Size]byte
+				if knownDigest(h.Sum(sum[:0])) {
+					matches = append(matches, span{start, end, j + 2})
+				} else if (left > 0 || len(prefix) != len(segment)) && knownDigest(trimmed.Sum(sum[:0])) {
+					matches = append(matches, span{start + left, end - len(segment) + len(prefix), j + 2})
+				}
+				_, _ = trimmed.Write([]byte(segment[len(prefix):]))
+			}
+			continue
+		}
+		for _, count := range lengths {
+			if count < len(offsets)-i {
+				end := offsets[i+count] - 1
+				check(end, count)
+			}
+		}
+	}
+	if len(matches) == 0 {
+		return candidate
+	}
+	slices.SortStableFunc(matches, func(a, b span) int { return b.segments - a.segments })
+	covered := make([]bool, len(candidate))
+	for _, match := range matches {
+		if slices.Contains(covered[match.start:match.end], true) {
+			continue
+		}
+		for i := match.start; i < match.end; i++ {
+			covered[i] = true
+		}
+	}
+	var out strings.Builder
+	for i := 0; i < len(candidate); {
+		if !covered[i] {
+			out.WriteByte(candidate[i])
+			i++
+			continue
+		}
+		out.WriteString("[redacted]")
+		for i < len(candidate) && covered[i] {
+			i++
+		}
+	}
+	return out.String()
 }
 
 func (c *collabCall) prepareDelivery(data Object, key, target string) {

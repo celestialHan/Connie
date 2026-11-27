@@ -48,3 +48,5 @@ Outbox 按 claim 保持序号顺序。暂时错误分开退避，确定冲突与
 受管启动优先使用已认证的管理控制通道停止实例。[本机冷启动](cold-start.md)描述 Darwin 数值 PID 降级边界。业务恢复以 `CollabHost` 中已保存的会话和终态为证据。Daemon 活着时可核对同一原生进程并刷新凭据。Daemon 崩溃且缺少精确证据时保留 `unknown`。已确认停止的 Router 可按同一原生线程显式续接。
 
 真实 Worker 原生终态和待补报摘要先落盘到 `CollabHost`。Daemon 重启从 SQLite 恢复待补报记录，核对本地 task、claim、session 与 turn，重签任务报告凭据，以原请求 ID 补报。收到 ACK 后才推进为 `accepted`。
+
+阶段 2B 的逐页对账按认领标识检查待发回执，并只读取待重签的运行记录。仍在退避的回执保持同一认领或投递的顺序。真实 L2 单端重启检查要求原 Worker 认领存在新 Server 代次签发的 `spaces/:space/tasks/:task/reports` 凭证。

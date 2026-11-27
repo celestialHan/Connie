@@ -15,7 +15,6 @@ const exec = promisify(execFile);
 const cli = fileURLToPath(new URL('../local/cli.mjs', import.meta.url));
 const print = value => console.log(JSON.stringify(value));
 const signal = new AbortController();
-for (const name of ['SIGINT', 'SIGTERM']) process.once(name, () => signal.abort());
 const report = (state, reason) => print({ level: 'L2', state, reason });
 const skip = reason => { report('skipped', reason); process.exitCode = 77; };
 
@@ -55,17 +54,20 @@ function workerEvidence(home, taskId) {
   });
 }
 
-function restartEvidence(home, claimId, epoch) {
-  return readDB(home, 'server', db => db.prepare(`SELECT
+export function restartEvidence(db, claimId, epoch) {
+  return db.prepare(`SELECT
     (SELECT count(*) FROM collab_event WHERE stream=? AND kind='started') AS starts,
     (SELECT count(*) FROM collab_event WHERE stream=? AND kind='reconcile'
       AND json_extract(data,'$.evidence.state')='running'
       AND json_extract(data,'$.evidence.server_epoch')=?) AS reconciled,
     (SELECT count(*) FROM collab_token WHERE json_extract(data,'$.claim_id')=?
       AND json_extract(data,'$.role')='worker' AND json_extract(data,'$.server_epoch')=?
-      AND EXISTS (SELECT 1 FROM json_each(data,'$.commands') WHERE value='spaces/:space/tasks/:task')) AS credentials`)
-    .get('claim:' + claimId, 'claim:' + claimId, epoch, claimId, epoch));
+      AND EXISTS (SELECT 1 FROM json_each(data,'$.commands') WHERE value='spaces/:space/tasks/:task/reports')) AS credentials`)
+    .get('claim:' + claimId, 'claim:' + claimId, epoch, claimId, epoch);
 }
+
+const readRestartEvidence = (home, claimId, epoch) =>
+  readDB(home, 'server', db => restartEvidence(db, claimId, epoch));
 
 function routerEvidence(home, spaceId) {
   return readDB(home, 'daemon', db => {
@@ -156,22 +158,22 @@ async function main() {
       }, 'in_flight_native_worker_required', 180000, 100);
       const routerBefore = routerEvidence(home, space.space_id);
       if (!routerBefore?.host_pid || routerBefore.state !== 'running' ||
-          restartEvidence(home, routerBefore.claim_id, beforeEpoch).starts !== 1) {
+          readRestartEvidence(home, routerBefore.claim_id, beforeEpoch).starts !== 1) {
         throw Error('initial_router_start_evidence_missing');
       }
-      const initial = restartEvidence(home, before.claim_id, beforeEpoch);
+      const initial = readRestartEvidence(home, before.claim_id, beforeEpoch);
       if (initial.starts !== 1) throw Error('initial_worker_start_evidence_missing');
       const processes = await restartServerForL2({ ...process.env, CONNIE_HOME: home }, manifest, signal.signal);
       const afterEpoch = await epoch();
       if (!afterEpoch || afterEpoch === beforeEpoch || processes.daemon !== manifest.daemon.pid ||
           processes.server === manifest.server.pid) throw Error('server_only_restart_identity_mismatch');
       await until(() => {
-        const evidence = restartEvidence(home, before.claim_id, afterEpoch);
+        const evidence = readRestartEvidence(home, before.claim_id, afterEpoch);
         if (evidence.starts !== initial.starts || !sameWorker(before, workerEvidence(home, before.task_id))) {
           throw Error('worker_restarted');
         }
         const routerAfter = routerEvidence(home, space.space_id);
-        const routerClaim = restartEvidence(home, routerBefore.claim_id, afterEpoch);
+        const routerClaim = readRestartEvidence(home, routerBefore.claim_id, afterEpoch);
         if (routerClaim.starts !== 1 || ['claim_id', 'session_id', 'thread', 'host_pid', 'host_instance_id'].some(field =>
           routerAfter?.[field] !== routerBefore[field])) throw Error('router_restarted');
         return evidence.reconciled && evidence.credentials && routerClaim.reconciled;
@@ -196,7 +198,7 @@ async function main() {
     }, 'worker_report_ack_timeout', 15000, 100);
     if (!native?.verified || native.state !== 'succeeded' || !native.turn_id || !native.native_thread_id) throw Error('worker_native_terminal_evidence_missing');
     if (restarted && (!sameWorker(restarted.before, native) ||
-        restartEvidence(home, native.claim_id, restarted.afterEpoch).starts !== 1)) throw Error('worker_restart_terminal_mismatch');
+        readRestartEvidence(home, native.claim_id, restarted.afterEpoch).starts !== 1)) throw Error('worker_restart_terminal_mismatch');
     print({ level: 'L2', state: 'passed', ...(restarted && { case: 'server-only-restart',
       old_server_epoch: restarted.beforeEpoch, server_epoch: restarted.afterEpoch,
       old_server_pid: manifest.server.pid, server_pid: restarted.processes.server, daemon_pid: restarted.processes.daemon,
@@ -210,7 +212,10 @@ async function main() {
   }
 }
 
-main().catch(error => {
-  report('failed', /^[a-z0-9_]+$/.test(error.message) ? error.message : 'unexpected_error');
-  process.exitCode = 1;
-});
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  for (const name of ['SIGINT', 'SIGTERM']) process.once(name, () => signal.abort());
+  main().catch(error => {
+    report('failed', /^[a-z0-9_]+$/.test(error.message) ? error.message : 'unexpected_error');
+    process.exitCode = 1;
+  });
+}

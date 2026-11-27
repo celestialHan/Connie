@@ -298,7 +298,7 @@ export class CollabDaemon {
 
   routerStopped(claimId, evidence) {
     return this.#serial(async () => {
-      const row = this.store.rows('CollabRouter').find(record => record.claim_id === claimId);
+      const row = this.store.routerByClaim(claimId);
       const proof = await this.router.host.inspect?.(claimId);
       if (proof?.owned !== true || proof?.verified !== true || proof.state !== 'stopped' ||
           proof.claim_id !== claimId || proof.session_id !== row?.session_id || !row || !row.session_id || row.state === 'completed' || evidence?.session_id !== row.session_id ||
@@ -325,7 +325,7 @@ export class CollabDaemon {
         }
         await this.#scan(false, true);
       } else await this.#initialize(true);
-      for (const row of this.store.rows('CollabQueue')) {
+      for (const row of this.store.pendingQueueActions()) {
         if (row.release_pending) await this.#release(row.id);
         if (row.state === 'running' && row.cancel_requested && !row.interrupt_sent) await this.#cancel(row);
       }
@@ -362,11 +362,8 @@ export class CollabDaemon {
     let cursor, epoch, checkpoint;
     const unmatched = new Map();
     for (const table of ['CollabQueue', 'CollabRouter', 'CollabLaunch']) {
-      for (const row of this.store.rows(table)) {
-        if (!row.release_pending && (row.state === 'claiming' ||
-            this.hostTick && table === 'CollabRouter' && row.state !== 'completed' && row.session_id)) {
-          unmatched.set(table + ':' + row.id, { table, row });
-        }
+      for (const row of this.store.recoverable(table, this.hostTick)) {
+        unmatched.set(table + ':' + row.id, { table, row });
       }
     }
     await this.#flush();
@@ -578,14 +575,14 @@ export class CollabDaemon {
     const prior = this.store.get('CollabRouter', item.space_id);
     if (prior?.work_id === item.work_id || prior && prior.state !== 'completed') return;
     if (prior?.session_id && prior.session_id !== item.session_id) throw denied();
-    if (this.store.rows('CollabRouter').filter(row => row.state !== 'completed').length >= this.maxActive) return;
+    if (this.store.activeRouterCount() >= this.maxActive) return;
     const claim = await this.#claim(item, {}, 'wake:' + item.work_id);
     if (claim.state !== 'claimed' || claim.session_id !== item.session_id) throw notReady();
     let row = { id: item.space_id, work_id: item.work_id, claim_id: claim.claim_id, session_id: claim.session_id, state: 'starting' };
     const reserved = this.store.transaction(() => {
       const current = this.store.get('CollabRouter', row.id);
       if (current?.work_id === row.work_id || current && current.state !== 'completed') return false;
-      if (this.store.rows('CollabRouter').filter(record => record.state !== 'completed').length >= this.maxActive) return false;
+      if (this.store.activeRouterCount() >= this.maxActive) return false;
       this.store.save('CollabRouter', row.id, row);
       return true;
     });
@@ -832,8 +829,7 @@ export class CollabDaemon {
   async #flush() {
     const blocked = new Set();
     let attemptsLeft = 24;
-    for (const row of this.store.rows('CollabOutbox')) {
-      if (!row.payload || row.state === 'quarantined') continue;
+    for (const row of this.store.readyOutbox(this.now())) {
       const key = row.claim_id ?? row.work_id;
       if (blocked.has(key)) continue;
       if (row.next_attempt_at > this.now()) { blocked.add(key); continue; }
@@ -872,8 +868,7 @@ export class CollabDaemon {
         unmatched.delete(table + ':' + id);
         if (row.release_pending || ['completed', 'skipped', ...terminal].includes(row.state) || row.kind === 'input' ||
             !initial && !this.hostTick && claim.state !== 'unknown') continue;
-        if (this.store.rows('CollabOutbox').some(out => out.claim_id === claim.claim_id &&
-            out.state !== 'quarantined' && out.payload?.kind === 'reconcile')) continue;
+        if (this.store.hasOutboxClaim(claim.claim_id, 'reconcile')) continue;
         await this.#recoverClaim(table, { ...row, claim_id: claim.claim_id, launch_id: row.launch_id ?? claim.launch_id }, claim);
       } else if (initial) {
         // Preserve a lost claim response without starting an unverified execution.
@@ -894,10 +889,9 @@ export class CollabDaemon {
   }
 
   async #refreshPendingCredentials() {
-    const pending = new Set(this.store.rows('CollabOutbox').filter(row => row.state !== 'quarantined').map(row => row.claim_id));
     for (const table of ['CollabQueue', 'CollabRouter']) {
-      for (const row of this.store.rows(table)) {
-        if (!row.credential_pending || row.state !== 'running' || pending.has(row.claim_id)) continue;
+      for (const row of this.store.credentialRows(table)) {
+        if (this.store.hasOutboxClaim(row.claim_id)) continue;
         const role = table === 'CollabRouter' ? 'router' : 'worker';
         let fields = { space_id: row.id, claim_id: row.claim_id };
         try {

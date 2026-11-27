@@ -10,9 +10,7 @@ export class WorkerQueue {
   }
 
   active(workerId) {
-    return this.store.rows('CollabQueue').find(row =>
-      row.kind === 'task' && row.worker_id === workerId &&
-      (row.release_pending || ['claiming', 'starting', 'running', 'unknown'].includes(row.state)));
+    return this.store.workerQueue('Active', workerId)[0];
   }
 
   async reserve(worker, task) {
@@ -26,8 +24,7 @@ export class WorkerQueue {
   }
 
   uncertainInput(workerId) {
-    return this.store.rows('CollabQueue').some(row => row.kind === 'input' && row.worker_id === workerId &&
-      ['dispatching', 'unknown'].includes(row.state));
+    return this.store.workerQueue('Reconcile', workerId).some(row => row.state !== undefined);
   }
 
   async userInput(worker, text, id) {
@@ -42,9 +39,7 @@ export class WorkerQueue {
   }
 
   async reconcileInput(worker) {
-    for (const row of this.store.rows('CollabQueue')) {
-      if (row.kind !== 'input' || row.worker_id !== worker.worker_id ||
-          !['dispatching', 'unknown', undefined].includes(row.state)) continue;
+    for (const row of this.store.workerQueue('Reconcile', worker.worker_id)) {
       this.store.save('CollabQueue', row.id, { ...row, state: 'unknown' });
       let receipt;
       try { receipt = await this.bridge.reconcileInput?.(worker.session_id, row.id); }
@@ -64,8 +59,7 @@ export class WorkerQueue {
 
   async drain(worker) {
     if (this.active(worker.worker_id) || this.uncertainInput(worker.worker_id)) return;
-    for (const row of this.store.rows('CollabQueue')) {
-      if (row.kind !== 'input' || row.worker_id !== worker.worker_id || row.state !== 'pending') continue;
+    for (const row of this.store.workerQueue('Drain', worker.worker_id)) {
       if (this.active(worker.worker_id)) return;
       const proof = await currentSession(this.bridge, worker, worker.scope);
       if (proof.input_busy || proof.user_turn) return;
