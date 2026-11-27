@@ -1,51 +1,78 @@
-# 从任务入口找到仓库依据
+# 仓库开发指南
 
-每项任务开始时主动读取本页。不要假定工具会自动加载它。
+Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服务端维护空间、任务、审批与事件状态，本地端负责 CLI、守护进程与 Codex 宿主执行，Web 工作台用于审批、跟踪进度与审阅结果。本指南适用于所有在本仓库工作的编码代理与维护者。
 
-## 先读产品、开发规则和工作记录
+## 适用范围与阅读顺序
 
-1. [产品目标与现状](docs/PRODUCT_SENSE.md)
-2. [开发规则](docs/DEVELOPMENT.md)
-3. [文档实施计划](docs/exec-plans/completed/context-system-20261124.md)
-4. [技术债记录](docs/exec-plans/tech-debt-tracker.md)
+- 每项任务开始前先读本页，不要假设工具会自动加载仓库指令。
+- 动手前按顺序通读核心基线：[产品目标与现状](docs/PRODUCT_SENSE.md)、[开发规则](docs/DEVELOPMENT.md)、[技术债记录](docs/exec-plans/tech-debt-tracker.md)。
+- 按本次改动目录补读对应设计依据：
+  - 改 `server/` 或 `local/`：[架构](docs/design-docs/architecture.md)、[存储](docs/design-docs/storage.md)、[协议](docs/design-docs/protocol.md)、[恢复](docs/design-docs/recovery.md)、[日志](docs/design-docs/logging.md)、[决策约束](docs/design-docs/decisions.md)、[Router 与本地协同基线](docs/design-docs/router-local-collab.md)。
+  - 改 `web/`：[工作台说明](docs/design-docs/web-ui.md)、[页面说明](web/README.md)、[观察页设计](docs/DESIGN.md)、[服务端观察说明](server/OBSERVER.md)。
+  - 改 `contracts/`：[决策约束](docs/design-docs/decisions.md)、[F1 协议](docs/design-docs/contract-notes.md)、[F1 模拟传输](docs/design-docs/transport.md)，并对照 [协同模式](contracts/collab-v1.schema.json)、[任务信封模式](contracts/v1.schema.json) 或 [观察契约](contracts/observer-v1.md) 与 [观察响应模式](contracts/observer-v1.schema.json)。
+  - 改接口、测试或质量规则：[质量规范](docs/testing/README.md)、[组件接口用例](docs/testing/interface-cases/cases.md)。
+- 维护原则：当目录职责、边界约束或验证流程变化时，在同一变更中同步更新本页；不要在本页堆砌历史流水账、依赖版本清单或重复规则。更多设计入口见 [设计索引](docs/design-docs/index.md)。
 
-## 按改动目录补读依据
+## 目录结构与职责边界
 
-| 改动范围 | 阅读入口 |
+| 目录 | 用途、职责与硬约束 |
 | --- | --- |
-| `server/` 或 `local/` | [架构](docs/design-docs/architecture.md)、[存储](docs/design-docs/storage.md)、[协议](docs/design-docs/protocol.md)、[恢复](docs/design-docs/recovery.md)、[日志](docs/design-docs/logging.md)、[决策约束](docs/design-docs/decisions.md)、[Router 与本地协同基线](docs/design-docs/router-local-collab.md) |
-| `web/` | [观察页设计](docs/DESIGN.md)、[页面说明](web/README.md)、[服务端观察说明](server/OBSERVER.md) |
-| 契约 | [决策约束](docs/design-docs/decisions.md)、[F1 模拟传输](docs/design-docs/transport.md)、[F1 协议](docs/design-docs/contract-notes.md)，按范围读 [任务信封模式](contracts/v1.schema.json) 或 [观察契约](contracts/observer-v1.md)及[响应模式](contracts/observer-v1.schema.json) |
+| `server/` | Go 服务端，负责 HTTP 接口、鉴权、空间/成员/任务/审批状态机与 SQLite 持久化。保持零 CGO 跨平台可编译；不破坏冻结观察面接口。 |
+| `local/` | 本地 CLI、守护进程与 Codex 宿主适配，负责本机启动、协作指令与结果回传。（架构演进方向：CLI 与守护进程逐步向 Go 单二进制收敛，过渡期内改动仍须保持契约一致。） |
+| `web/` | 前端工作台（`/workbench/`）与只读观察页（`/observe/`）的静态 JS/CSS/HTML 资源、Go 嵌入挂载与前端单测。前端继续采用 JS 技术栈；`/observe/` 及其静态文件为冻结面，非明确授权不得修改。 |
+| `contracts/` | 跨组件共享的版本化 JSON Schema、观察契约与规范化哈希实现。任何字段增删须同步服务端、本地端、前端及契约测试。 |
+| `skills/` | 随项目分发的代理技能模板，说明外部 Agent 如何通过 Connie CLI 协作。 |
+| `docs/` | 全部设计说明、开发规则、执行计划、过程记录与质量规范：`docs/design-docs/` 放协议与设计，`docs/exec-plans/` 放执行计划与技术债，`docs/testing/` 放测试与验收规范。 |
+| `scripts/` | 启动、安装、发行构建与校验和清单脚本。 |
+| `tests/` | 跨组件验证与共享测试数据：`tests/integration/` 放契约、HTTP L1、冷启动与真实宿主集成测试；`tests/fixtures/` 放合成样例与标准哈希向量。 |
 
-接口、测试或质量规则变更时，先读[质量规范](docs/testing/README.md)和[组件接口用例](docs/testing/interface-cases/cases.md)。
+- **测试就近原则**：Go 单元测试（`*_test.go`）和模块内单测（`local/*.test.mjs`、`web/*.test.mjs`）就近放在各自源码目录；跨模块集成测试与共享样例统一放在 `tests/`。
+- **根目录整洁约束**：仓库根目录仅保留标准顶层文件（`README.md`、`AGENTS.md`、`Dockerfile`、`.dockerignore`、`compose.yaml`、`config.example.json`、`go.mod`、`go.sum`、`package.json`、`package-lock.json`、`.gitignore`）。**禁止在根目录放置协议说明、设计笔记、研发上下文或过程文档**，统一归档到 `docs/` 对应目录。
 
-提交评审前按[变更同步表](docs/DEVELOPMENT.md#按变更同步文档)核对写回位置。其他设计入口见[设计索引](docs/design-docs/index.md)。
+## 开发与验证
 
-## 仓库顶层目录用途与职责
+迭代时先跑最小相关检查，高风险或跨模块改动须扩大回归范围；汇报结果时如实说明实际执行了哪些命令以及哪些检查未运行。
 
-| 目录 | 用途与职责边界 |
+在仓库根目录执行：
+
+| 改动范围 | 推荐检查命令 |
 | --- | --- |
-| `server/` | Go 服务端，负责 HTTP 接口、授权、任务与协作状态和持久化。 |
-| `local/` | Node.js 本地 CLI、守护进程与宿主适配，负责本机执行、协作和结果回传。 |
-| `web/` | 观察页和工作台的静态资源、Go 嵌入与挂载，以及页面测试。 |
-| `contracts/` | 跨组件共享的版本化协议模式、观察响应契约与规范化哈希代码。 |
-| `skills/` | 随项目分发的代理技能，说明如何通过 Connie CLI 协作。 |
-| `docs/` | 产品与设计说明、开发规则、执行计划、过程记录和质量规范。 |
-| `scripts/` | 命令启动、安装、发行构建及发行清单工具。 |
-| `tests/` | `tests/integration/` 存放契约、HTTP 模拟、冷启动及真实宿主等跨组件验证。`tests/fixtures/` 存放可复用的合成样例与测试向量。 |
+| Go 服务端（`server/`） | `npm run test:go`（等同 `go test -race -mod=readonly -v ./server/...`） |
+| 本地端与契约（`local/`、`contracts/`） | `npm test` |
+| 工作台前端（`web/`） | `node --check web/workbench.js && node --test --test-isolation=none web/workbench.test.mjs` |
+| 跨进程 HTTP 联调 | `CONNIE_TEST_LOOPBACK=1 npm run test:l1:http` |
+| 冷启动安装包验证 | `CONNIE_RELEASE_DIR=<发行目录> node --test tests/integration/cold-start.test.mjs` |
+| 纯文档改动 | 校验改动与引用范围内的相对链接有效，并运行 `git diff --check`（汇报时明确说明未运行代码测试） |
 
-Go 单元测试（`*_test.go`）和模块内单测（`*.test.mjs`）就近放在各自的源码目录。
+## 协议、状态与安全边界
 
-根目录标准文件为 `README.md`、`AGENTS.md`、`Dockerfile`、`.dockerignore`、`compose.yaml`、`config.example.json`、`go.mod`、`go.sum`、`package.json`、`package-lock.json` 和 `.gitignore`。
+- **冻结面保护**：`/observe/`（含 `web/app.js`、`web/index.html`、`contracts/observer-v1.*`）为只读冻结观察面，无明确要求禁止改动。
+- **契约与哈希严格一致**：严格拒绝非法 UTF-8、重复键和非规范整数；`content_hash` / `binding_hash` 必须通过 `tests/fixtures/contracts/hash-vectors.json` 跨端向量校验。
+- **SQLite 原子性与幂等**：写操作、确认审批消费、状态流转与事件序号单调递增须在事务内原子提交；重放不得产生重复执行或状态回滚；审批过期按 `now >= expires_at` 判定，原绑定不可静默延长。
+- **证据诚实原则**：受控执行状态与终态必须有真实宿主证据，不得用进程退出或无依据自报伪装受控证据；未验证或证据不足时保守落入 `unknown`，禁止自动重试启动。
+- **凭据与路径安全**：**严禁读取、复制或外传 `~/.codex/auth.json` 等用户宿主凭据**；非回环监听与外部写操作默认保持严格门禁；对外展示名称与日志须经过凭据与敏感路径脱敏，避免泄露密钥或隐藏目录。
 
-## 按目录归档文档
+## 前端与工作台规则
 
-仓库根目录禁止放置协议说明、设计笔记、研发上下文和过程文档。协议与设计资料归档到 docs/design-docs/，执行计划与过程记录归档到 docs/exec-plans/，质量规范与验收用例归档到 docs/testing/。提交、评审和验收时按[开发规则](docs/DEVELOPMENT.md#评审核对可观察的行为)核对根目录。
+- `web/` 保持轻量原生 JS 技术栈并通过 Go `embed` 随服务端分发，不随意引入重型构建链路。
+- 全部动态内容必须使用纯 DOM 文本节点渲染，禁止使用 `innerHTML` 拼接未转义数据。
+- 工作台轮询与状态刷新必须保护用户正在输入的草稿、焦点与滚动位置，避免打断审批与交互。
+- 列表展示面向人类消费：成员与任务优先展示可读名称而非原始 64 位哈希，长名称单行省略，状态徽章固定不换行、不被挤压。
 
-## 以任务授权约束操作
+## 变更与交付规范
 
-当前入口基于[仓库说明](README.md)和[实施计划](docs/exec-plans/completed/context-system-20261124.md)。阅读和同步顺序是本次文档设计。文档独立静态复核已通过，计划已归档。测试、Git 写入和合并仍须另行授权。
+- 使用清晰、原子化的 Conventional Commits 提交（如 `feat(workbench): ...`、`fix(server): ...`、`docs: ...`）。
+- 提交与评审前逐项核对：
+  1. 根目录无新增上下文、笔记或临时文件；
+  2. 按 [变更同步表](docs/DEVELOPMENT.md#按变更同步文档) 更新受影响的契约与设计文档；
+  3. 仅在明确授权范围内执行 Git 写入、推送、发版或合并操作，不越权强推或直接合入 `main`。
+- 涉及 UI 或交互改动时，在 PR 描述中说明验证方式并尽量附实机截图或验证证据。
 
-归档计划的授权限于计划列出的文档。后续变更和验证以对应任务的授权为准。Git 检查默认只读。运行测试、监听、启动模型、暂存、提交、推送和合并均需明确授权。
+## 公开仓库写作规范
 
-入口、目录职责或授权范围变化时，维护者更新本页。
+本仓库为公开仓库。PR 标题与描述、提交信息、代码注释、测试样例、文档、截图和评论均对所有人可见，且合入 `main` 后的历史永久留存。
+
+- 只写仓库读者可通过代码、测试和公开产品行为直接验证的内容；不要写入内部讨论过程、未公开商业信息、内部主机名、私人本机绝对路径、生产日志或内部审批人信息。
+- 说明改动动机时，直接陈述代码与产品行为的效果，不要把内部指令或过程流水账搬进公开提交记录。
+- 安全修复只描述修正后的正确行为与防护边界，不在公开 PR 或 Issue 中披露未修漏洞的利用方式或暴露窗口。
+- 每次执行 `git push`、`gh pr create` 或 `gh pr edit` 前，按本节逐条复核标题、描述与提交信息。
