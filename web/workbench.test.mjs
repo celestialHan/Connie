@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { approvalMachine, approvalPhase, createAPI, listState, loadView, parseRoute, requestGate, returnRoute, routeHash } from './workbench.js';
+import { approvalMachine, approvalPhase, createAPI, listState, loadView, parseRoute, requestGate, returnRoute, routeHash, startWorkbench } from './workbench.js';
 
 const serverId = 'http://127.0.0.1:8080';
 const projects = [{ project_id: 'space-a' }, { project_id: 'space-b' }];
@@ -232,4 +232,325 @@ test('workbench preserves structured fields and the approval binding', async () 
   assert.equal(approval.spawn.spawn_id, spawn.spawn_id);
   assert.equal(approval.spawn.binding_hash, spawn.binding_hash);
   assert.equal(approval.spawn.state, 'approved');
+});
+
+// A minimal DOM that blurs a focused node when it is detached, including on moves.
+class TestNode extends EventTarget {
+  childNodes = [];
+  attributes = new Map();
+  dataset = {};
+  value = '';
+  parentNode = null;
+  scrollTop = 0;
+  clientHeight = 200;
+
+  constructor(name, doc, data = '') {
+    super();
+    this.localName = name;
+    this.nodeName = name;
+    this.ownerDocument = doc;
+    this.data = data;
+  }
+
+  get firstChild() { return this.childNodes[0] ?? null; }
+  get nextSibling() {
+    const siblings = this.parentNode?.childNodes;
+    return siblings?.[siblings.indexOf(this) + 1] ?? null;
+  }
+  get className() { return this.attributes.get('class'); }
+  get scrollHeight() { return 1000 + this.querySelectorAll('article').length * 100; }
+  get open() { return this.attributes.has('open'); }
+  set open(value) { if (value) this.setAttribute('open', ''); else this.attributes.delete('open'); }
+  get textContent() { return this.data + this.childNodes.map(node => node.textContent).join(''); }
+  set textContent(value) { this.replaceChildren(value); }
+
+  setAttribute(name, value) {
+    this.attributes.set(name, value);
+    if (name === 'data-focus') this.dataset.focus = value;
+    if (name === 'data-poll-key') this.dataset.pollKey = value;
+    if (name === 'value') this.value = value;
+  }
+
+  contains(node) {
+    return !!node && (node === this || this.childNodes.some(child => child.contains(node)));
+  }
+
+  insertBefore(node, position) {
+    node.remove();
+    const index = position ? this.childNodes.indexOf(position) : this.childNodes.length;
+    assert.ok(index >= 0);
+    this.childNodes.splice(index, 0, node);
+    node.parentNode = this;
+  }
+
+  remove() {
+    if (!this.parentNode) return;
+    if (this.contains(this.ownerDocument.activeElement)) this.ownerDocument.activeElement = null;
+    this.parentNode.childNodes.splice(this.parentNode.childNodes.indexOf(this), 1);
+    this.parentNode = null;
+  }
+
+  append(...nodes) {
+    for (const node of nodes) this.insertBefore(node instanceof TestNode ? node :
+      new TestNode('#text', this.ownerDocument, String(node)), null);
+  }
+
+  replaceChildren(...nodes) {
+    for (const node of [...this.childNodes]) node.remove();
+    this.append(...nodes);
+  }
+
+  isEqualNode(other) {
+    return this.nodeName === other.nodeName && this.data === other.data &&
+      this.attributes.size === other.attributes.size &&
+      [...this.attributes].every(([key, value]) => other.attributes.get(key) === value) &&
+      this.childNodes.length === other.childNodes.length &&
+      this.childNodes.every((node, index) => node.isEqualNode(other.childNodes[index]));
+  }
+
+  querySelectorAll(selector) {
+    return this.childNodes.flatMap(node => [
+      ...(node.localName === selector || selector === '[data-focus]' && node.dataset.focus ? [node] : []),
+      ...node.querySelectorAll(selector),
+    ]);
+  }
+
+  focus() { this.ownerDocument.activeElement = this; }
+  setSelectionRange(start, end) { [this.selectionStart, this.selectionEnd] = [start, end]; }
+  showModal() { this.open = true; }
+  close() { this.open = false; this.dispatchEvent(new Event('close')); }
+}
+
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const deferred = () => Promise.withResolvers();
+
+async function workbench(t, { fetch, hash = routeHash(base) } = {}) {
+  const doc = new EventTarget(), window = new EventTarget();
+  const ids = Object.fromEntries(['main', 'layer', 'layer-title', 'layer-content', 'server-name',
+    'project-name', 'nav', 'projects', 'menu', 'help', 'close', 'announcement'].map(id => [id, new TestNode(id, doc)]));
+  doc.createElement = name => new TestNode(name, doc);
+  doc.createElementNS = (_ns, name) => doc.createElement(name);
+  doc.getElementById = id => ids[id];
+  doc.scrollingElement = new TestNode('html', doc);
+  doc.scrollingElement.append(ids.main);
+  doc.visibilityState = 'visible';
+  const location = { origin: serverId, host: new URL(serverId).host, hash };
+  const globals = {
+    document: doc, location, history: { replaceState: (_state, _title, hash) => { location.hash = hash; } },
+    addEventListener: window.addEventListener.bind(window), removeEventListener: window.removeEventListener.bind(window),
+    matchMedia: () => new EventTarget(), scrollTo: (_x, y) => { doc.scrollingElement.scrollTop = y; },
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const prior = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => prior ? Object.defineProperty(globalThis, key, prior) : delete globalThis[key]);
+  }
+  const timers = new Map();
+  const calls = [];
+  const log = [{ cursor: 1, kind: 'question', data: { work_id: 'item-a', question: '问题' } }];
+  let timerID = 0;
+  startWorkbench({
+    setTimer: (callback, delay) => { timers.set(++timerID, { callback, delay }); return timerID; },
+    clearTimer: id => timers.delete(id),
+    fetcher: async (url, options) => {
+      const path = url.replace('/v1/collab/workbench', '');
+      calls.push({ path, options });
+      const items = {
+        '/spaces': { items: [{ project_id: 'space-a', goal: '项目 A' }, { project_id: 'space-b', goal: '项目 B' }] },
+        '/spaces/space-a': { space: { state: 'running' }, tasks: [] },
+        '/spaces/space-b': { space: { state: 'running' }, tasks: [] },
+        '/spaces/space-a/log?after=0': { items: log },
+        '/spaces/space-b/log?after=0': { items: [{ cursor: 2, kind: 'message', data: { text: '空间 B' } }] },
+        '/approvals': { items: [] },
+      };
+      return await fetch?.(path, options) ?? response(items[path] ?? {});
+    },
+  });
+  await flush();
+  return {
+    doc, window, ids, calls, log, location,
+    delays: () => [...timers.values()].map(timer => timer.delay),
+    tick: async (delay = 3000) => {
+      assert.deepEqual([...timers.values()].map(timer => timer.delay), [delay]);
+      const [id, timer] = timers.entries().next().value;
+      timers.delete(id);
+      void timer.callback();
+      await flush();
+    },
+    visibility: async hidden => {
+      doc.hidden = hidden;
+      doc.visibilityState = hidden ? 'hidden' : 'visible';
+      doc.dispatchEvent(new Event('visibilitychange'));
+      await flush();
+    },
+  };
+}
+
+test('polling is serial and pauses on visibility changes even with a slow fetch', async t => {
+  let slow;
+  const wb = await workbench(t, { fetch: path => path === '/spaces' ? slow?.promise : undefined });
+  const initial = wb.calls.length;
+  slow = deferred();
+  await wb.tick();
+  assert.equal(wb.calls.length, initial + 1);
+  assert.deepEqual(wb.delays(), []);
+  await wb.visibility(true);
+  assert.equal(wb.calls.at(-1).options.signal.aborted, true);
+  assert.deepEqual(wb.delays(), []);
+  await wb.visibility(false);
+  assert.equal(wb.calls.length, initial + 1);
+  const request = slow;
+  slow = undefined;
+  request.resolve(response({ items: projects }));
+  await flush();
+  assert.equal(wb.calls.length, initial + 5);
+  assert.deepEqual(wb.delays(), [3000]);
+  await wb.visibility(true);
+  assert.deepEqual(wb.delays(), []);
+  const count = wb.calls.length;
+  await wb.visibility(false);
+  assert.equal(wb.calls.length, count + 4);
+  assert.deepEqual(wb.delays(), [3000]);
+});
+
+test('silent updates preserve DOM, draft selection, expanded events, the dialog and scroll', async t => {
+  const { doc, ids, log, tick } = await workbench(t);
+  const main = ids.main;
+  const [area] = main.querySelectorAll('textarea');
+  const [entry] = main.querySelectorAll('article');
+  const [details] = main.querySelectorAll('details');
+  area.value = '还在编辑';
+  area.dispatchEvent(new Event('input'));
+  area.focus();
+  area.setSelectionRange(1, 3);
+  details.open = true;
+  details.dispatchEvent(new Event('toggle'));
+  doc.scrollingElement.scrollTop = 215;
+  await tick();
+  assert.equal(main.querySelectorAll('article')[0], entry);
+  log[0].data.question = '更新的问题';
+  log.unshift({ cursor: 0, kind: 'message', data: { text: '新记录' } });
+  await tick();
+  assert.match(main.textContent, /更新的问题/);
+  assert.equal(main.querySelectorAll('textarea')[0], area);
+  assert.equal(doc.activeElement, area);
+  assert.equal(area.value, '还在编辑');
+  assert.deepEqual([area.selectionStart, area.selectionEnd], [1, 3]);
+  assert.equal(main.querySelectorAll('details')[1], details);
+  assert.equal(details.open, true);
+  assert.equal(doc.scrollingElement.scrollTop, 215);
+  ids.projects.dispatchEvent(new Event('click'));
+  const layerContent = ids['layer-content'].firstChild;
+  doc.scrollingElement.scrollTop = doc.scrollingElement.scrollHeight - doc.scrollingElement.clientHeight;
+  log.push({ cursor: 2, kind: 'message', data: { text: '更新到底部' } });
+  await tick();
+  assert.equal(ids.layer.open, true);
+  assert.equal(ids['layer-content'].firstChild, layerContent);
+  assert.equal(doc.scrollingElement.scrollTop, doc.scrollingElement.scrollHeight - doc.scrollingElement.clientHeight);
+});
+
+test('a write interrupts an in-flight poll and foreground catch-up waits for the write', async t => {
+  let read, post;
+  const wb = await workbench(t, { fetch: (path, options) => {
+    if (options.method === 'POST') return post.promise;
+    if (path === '/spaces') return read?.promise;
+  } });
+  const form = wb.ids.main.querySelectorAll('form').at(-1);
+  const [area] = form.querySelectorAll('textarea');
+  area.value = '发送内容';
+  area.dispatchEvent(new Event('input'));
+  read = deferred();
+  post = deferred();
+  await wb.tick();
+  const signal = wb.calls.at(-1).options.signal;
+  form.dispatchEvent(new Event('submit', { cancelable: true }));
+  assert.equal(wb.calls.at(-1).options.method, 'POST');
+  assert.equal(signal.aborted, true);
+  const request = read;
+  read = undefined;
+  request.resolve(response({ items: projects }));
+  await wb.visibility(true);
+  const count = wb.calls.length;
+  await wb.visibility(false);
+  assert.equal(wb.calls.length, count);
+  assert.deepEqual(wb.delays(), []);
+  post.resolve(response({ message_id: 'message-a', space_id: 'space-a' }));
+  await flush();
+  assert.deepEqual(wb.delays(), [3000]);
+});
+
+test('failed polls back off to 15 seconds, preserve the view, and reset on success', async t => {
+  let fail;
+  const wb = await workbench(t, { fetch: path => path === fail ? response({}, 503) : undefined });
+  const page = wb.ids.main.firstChild;
+  for (const [path, wait, next] of [
+    ['/spaces', 3000, 6000], ['/spaces/space-a/log?after=0', 6000, 12000],
+    ['/spaces', 12000, 15000], ['/spaces', 15000, 15000],
+  ]) {
+    fail = path;
+    await wb.tick(wait);
+    assert.deepEqual(wb.delays(), [next]);
+    assert.equal(wb.ids.main.firstChild, page);
+    assert.doesNotMatch(page.textContent, /读取失败/);
+  }
+  fail = undefined;
+  await wb.tick(15000);
+  assert.deepEqual(wb.delays(), [3000]);
+});
+
+for (const event of ['beforeunload', 'pagehide']) {
+  test(event + ' clears the polling timer and listeners', async t => {
+    const wb = await workbench(t);
+    const calls = wb.calls.length;
+    assert.deepEqual(wb.delays(), [3000]);
+    wb.window.dispatchEvent(new Event(event));
+    assert.deepEqual(wb.delays(), []);
+    await wb.visibility(false);
+    wb.window.dispatchEvent(new Event('hashchange'));
+    await flush();
+    assert.equal(wb.calls.length, calls);
+    assert.deepEqual(wb.delays(), []);
+  });
+}
+
+test('poll refreshes the active task detail and drops results after switching projects', async t => {
+  let summary = '原任务详情', pending;
+  const hash = routeHash({ ...base, view: 'tasks', item: 'task-a' });
+  const wb = await workbench(t, { hash, fetch: path => {
+    if (path === '/spaces/space-a/tasks') return response({ items: [{ task_id: 'task-a', instruction: '任务 A' }] });
+    if (path === '/spaces/space-a/tasks/task-a') {
+      return pending?.promise ?? response({ task: { task_id: 'task-a' }, artifacts: [], result: { summary } });
+    }
+  } });
+  assert.match(wb.ids.main.textContent, /原任务详情/);
+  summary = '新任务详情';
+  await wb.tick();
+  assert.match(wb.ids.main.textContent, /新任务详情/);
+  pending = deferred();
+  await wb.tick();
+  wb.location.hash = routeHash({ ...base, projectId: 'space-b' });
+  wb.window.dispatchEvent(new Event('hashchange'));
+  await flush();
+  assert.match(wb.ids.main.textContent, /空间 B/);
+  pending.resolve(response({ task: { task_id: 'task-a' }, artifacts: [], result: { summary: '旧项目晚到' } }));
+  await flush();
+  assert.match(wb.ids.main.textContent, /空间 B/);
+  assert.doesNotMatch(wb.ids.main.textContent, /旧项目晚到/);
+  assert.deepEqual(wb.delays(), [3000]);
+});
+
+test('poll rereads historical approvals and displays ticket expiry before launch status', async t => {
+  let ticket_state = 'consumed';
+  const wb = await workbench(t, { fetch: path => {
+    if (path === '/spaces/space-a/log?after=0') {
+      return response({ items: [{ cursor: 1, kind: 'spawn', data: { spawn_id: 'spawn-a' } }] });
+    }
+    if (path === '/spaces/space-a/spawns/spawn-a') {
+      return response({ spawn_id: 'spawn-a', space_id: 'space-a', state: 'approved', launch_state: 'started', ticket_state });
+    }
+  } });
+  assert.match(wb.ids.main.textContent, /已启动/);
+  ticket_state = 'expired';
+  await wb.tick();
+  assert.match(wb.ids.main.textContent, /Worker 启动申请已过期/);
 });
