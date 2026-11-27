@@ -271,7 +271,7 @@ const notices = {
 };
 
 export function startWorkbench({
-  fetcher = globalThis.fetch, setTimer = globalThis.setTimeout, clearTimer = globalThis.clearTimeout,
+  fetcher = globalThis.fetch, setTimer = globalThis.setTimeout, clearTimer = globalThis.clearTimeout, now = () => performance.now(),
 } = {}) {
   const $ = id => document.getElementById(id);
   const make = (tag, attrs = {}, ...children) => {
@@ -307,12 +307,18 @@ export function startWorkbench({
       ['offline', 'unknown'].includes(state) ? icon(state, 16) : null,
     caption ?? stateLabels[state] ?? '未知');
   const date = value => Number.isFinite(value) ? new Date(value).toLocaleString('zh-CN') : '未知';
-  const routeLink = (label, destination, attrs = {}) => make('a', { href: routeHash(destination), ...attrs,
+  const routeLink = (label, destination, attrs = {}) => make('a', {
+    href: routeHash(destination), 'data-focus': routeHash(destination), ...attrs,
     on: { click: () => { if ($('layer').open) $('layer').close(); } } }, label);
   const back = destination => routeLink([icon('arrow'), destination.item ? '返回原任务' :
     destination.tab === 'router' && !destination.view ? '返回会话流' : '返回列表'], destination, { class: 'action' });
-  const refresh = () => button([icon('refresh'), '刷新'], () => void navigate({ refreshProjects: true }), { class: 'quiet' });
+  const refresh = () => button([icon('refresh'), '刷新'], () => void navigate({ refreshProjects: true }), { class: 'quiet', 'data-focus': 'refresh' });
   const main = $('main'), layer = $('layer');
+  const pollStatus = make('p', { class: 'page muted', role: 'status', hidden: true });
+  function showPollStatus(message = '') {
+    if (pollStatus.textContent !== message) pollStatus.textContent = message;
+    pollStatus.hidden = !message;
+  }
   const serverId = location.origin;
   $('server-name').textContent = location.host;
   void fetcher('/workbench/host.json', { credentials: 'omit', signal: AbortSignal.timeout(4000) })
@@ -360,8 +366,11 @@ export function startWorkbench({
   function fillLayer(mode, silent = false) {
     const content = $('layer-content');
     const update = (...nodes) => {
-      if (silent) patchChildren(content, nodes.flat());
-      else content.replaceChildren(...nodes.flat());
+      if (silent) {
+        const active = content.contains(document.activeElement) ? document.activeElement : null;
+        patchChildren(content, nodes.flat());
+        restoreFocus(content, active);
+      } else content.replaceChildren(...nodes.flat());
     };
     if (mode === 'projects') {
       update(make('h3', {}, '当前源站'), text(serverId, 'mono muted'),
@@ -374,7 +383,7 @@ export function startWorkbench({
         ...(route?.state === 'ready' ? [] : [text('请选择可访问的项目。')]));
     } else {
       update(
-        facts([['当前源站', serverId, true], ['项目读取', projects?.state === 'ready' ? '已连接' : notices[projects?.state ?? 'loading']]]),
+        facts([['当前源站', serverId, true], ['项目读取', pollStatus.textContent || (projects?.state === 'ready' ? '已连接' : notices[projects?.state ?? 'loading'])]]),
         text('批准后可回查启动状态。消息和回复保存到会话流。资料库显示元数据，下载尚未接通。'),
         text('观察页使用独立认证。'), make('a', { class: 'action', href: '/observe/' }, '打开观察页'));
     }
@@ -394,18 +403,27 @@ export function startWorkbench({
   function desktopChanged(event) {
     if (event.matches && layer.open && layer.dataset.mode === 'nav') layer.close();
   }
-  desktop.addEventListener('change', desktopChanged);
 
   let navigating = 0, writing = 0;
-  let polling, timer, stopped = false, immediate = false, delay = pollInterval;
-  const backOff = () => { delay = Math.min(delay * 2, maxPollInterval); };
+  let polling, timer, stopped = false, pageHidden = false, immediate = false;
+  let delay = pollInterval, retryAt = 0;
+  function backOff(failures = []) {
+    delay = Math.min(delay * 2, maxPollInterval);
+    retryAt = now() + delay;
+    showPollStatus(failures.some(result => result.state === 'forbidden')
+      ? '工作台访问受限，当前为上次快照，正在重试…'
+      : '自动刷新受阻，当前为上次快照，正在重试…');
+  }
   const hidden = () => document.hidden || document.visibilityState === 'hidden';
 
   function schedule() {
     clearTimer(timer);
     timer = undefined;
-    if (stopped || hidden() || polling || navigating || writing) return;
-    if (immediate) {
+    if (stopped || pageHidden || hidden() || polling || navigating || writing) return;
+    const wait = retryAt - now();
+    if (wait > 0) {
+      timer = setTimer(poll, wait);
+    } else if (immediate || retryAt) {
       immediate = false;
       void poll();
     } else {
@@ -415,7 +433,9 @@ export function startWorkbench({
 
   async function poll() {
     timer = undefined;
-    if (stopped || hidden() || polling || navigating || writing) return;
+    if (stopped || pageHidden || hidden() || polling || navigating || writing) return;
+    immediate = false;
+    retryAt = 0;
     const controller = new AbortController();
     polling = controller;
     const { signal } = controller;
@@ -426,37 +446,57 @@ export function startWorkbench({
       if (!current()) return;
       const next = found.state === 'ready' ? parseRoute(hash, serverId, found.value) : { state: found.state };
       if (found.state !== 'ready' || route?.state === 'ready' && next.state !== 'ready') {
-        backOff();
+        backOff([found]);
         return;
       }
       const loaded = next.state === 'ready' ? await loadView(api, next, signal) : undefined;
       if (!current()) return;
       // A missing addressed detail is a valid view. Other failed reads leave the previous snapshot intact.
       const failed = (key, result) => result.state !== 'ready' && !(key === 'task' && result.state === 'missing');
-      if (Object.entries(loaded ?? {}).some(([key, result]) => failed(key, result))) {
-        backOff();
+      const failures = Object.entries(loaded ?? {}).filter(([key, result]) => failed(key, result)).map(([, result]) => result);
+      if (failures.length) {
+        backOff(failures);
         return;
       }
-      const checked = await Promise.all(verificationTargets(next, loaded).map(async spawn =>
+      const checked = await Promise.all(verificationTargets(next, loaded, route?.projectId === next.projectId ? view : undefined).map(async spawn =>
         [spawn, await api.spawn(spawn.space_id, spawn.spawn_id, signal)]));
       if (!current()) return;
-      const verificationFailed = checked.some(([, result]) => !['ready', 'missing'].includes(result.state));
-      if (verificationFailed) backOff();
-      else delay = pollInterval;
+      const verificationFailures = checked.map(([, result]) => result)
+        .filter(result => !['ready', 'missing', 'expired'].includes(result.state));
+      if (verificationFailures.length) {
+        backOff(verificationFailures);
+        return;
+      }
       for (const [spawn, result] of checked) {
-        if (result.state === 'ready' || result.state === 'missing' && !approvals.read(spawn)) {
+        if (result.state === 'expired') {
+          approvals.applyVerification(spawn, { state: 'ready', value: { ...spawn, state: 'expired' } });
+        } else if (result.state === 'ready' || result.state === 'missing' && !spawn.state && !approvals.read(spawn)) {
           approvals.applyVerification(spawn, result);
         }
       }
-      projects = found;
-      route = next;
-      view = loaded;
+      renderSnapshot(found, next, loaded);
       if (next.state === 'ready' && (!hash || next.canonical)) history.replaceState(null, '', routeHash(next));
-      render(true);
+      showPollStatus();
       if (layer.open) fillLayer(layer.dataset.mode, true);
+      delay = pollInterval;
+    } catch {
+      if (!signal.aborted) backOff();
     } finally {
       polling = undefined;
       schedule();
+    }
+  }
+
+  function renderSnapshot(found, next, loaded) {
+    const previous = { projects, route, view };
+    projects = found;
+    route = next;
+    view = loaded;
+    try {
+      render(true);
+    } catch (error) {
+      ({ projects, route, view } = previous);
+      throw error;
     }
   }
 
@@ -512,11 +552,16 @@ export function startWorkbench({
     if (request.current()) render();
   }
 
-  function verificationTargets(scope, loaded) {
+  function verificationTargets(scope, loaded, previous) {
     if (scope.state !== 'ready' || scope.tab !== 'router' || scope.view === 'tasks') return [];
     const pending = new Set((loaded.approvals.value ?? []).map(spawn => spawn.spawn_id));
     const targets = new Map(approvals.forSpace(scope.projectId).filter(record => !pending.has(record.spawn.spawn_id))
       .map(record => [record.spawn.spawn_id, record.spawn]));
+    for (const spawn of previous?.approvals?.value ?? []) {
+      if (validID(spawn.spawn_id) && !pending.has(spawn.spawn_id) && !targets.has(spawn.spawn_id)) {
+        targets.set(spawn.spawn_id, spawn);
+      }
+    }
     for (const { kind, data } of loaded.log.value ?? []) {
       if (kind === 'spawn' && validID(data.spawn_id) && !pending.has(data.spawn_id) && !targets.has(data.spawn_id)) {
         targets.set(data.spawn_id, { spawn_id: data.spawn_id, space_id: scope.projectId });
@@ -669,12 +714,12 @@ export function startWorkbench({
     const dest = { ...base(), tab: route.tab, view: route.view };
     const source = view[items];
     const records = list(items);
-    return make('div', { class: 'split' + (route.item ? ' with-detail' : '') },
-      make('section', { class: 'stack list-pane', 'aria-label': title },
+    return make('div', { class: 'split' + (route.item ? ' with-detail' : ''), 'data-poll-key': 'master-detail' },
+      make('section', { class: 'stack list-pane', 'aria-label': title, 'data-poll-key': 'list-pane' },
         records.length ? records.map(item => {
           const key = itemKey(item);
           return routeLink(row(item), { ...dest, item: key }, {
-            class: 'action list-link', 'aria-current': key === route.item ? 'page' : undefined,
+            class: 'action list-link', 'data-poll-key': 'list-item:' + key, 'aria-current': key === route.item ? 'page' : undefined,
           });
         }) : failure(source, '暂无' + title + '。')),
       route.item ? content : records.length ? notice('empty', '选择一条' + title + '查看详情。') : null);
@@ -749,7 +794,8 @@ export function startWorkbench({
         if (next.localName === 'details') next.open = old.open;
         if (old.isEqualNode(next)) node = old;
         else if (next.localName !== 'form' && next.localName !== 'details' &&
-          ((key && (['timeline', 'approvals', 'conversation'].includes(key) || key.startsWith('event:'))) ||
+          ((key && (['timeline', 'approvals', 'conversation', 'master-detail', 'list-pane'].includes(key) ||
+            key.startsWith('event:') || key.startsWith('list-item:'))) ||
             !key && ['page stack section', 'stack section reading'].includes(next.className) && old.className === next.className)) {
           patchChildren(old, [...next.childNodes]);
           node = old;
@@ -780,11 +826,13 @@ export function startWorkbench({
   function render(silent = false) {
     const active = document.activeElement;
     const focusKey = active?.dataset.focus;
+    const nav = $('nav');
+    const focusScope = main.contains(active) ? main : silent && nav.contains(active) ? nav : null;
     const selection = focusKey && typeof active.setSelectionRange === 'function' ? [active.selectionStart, active.selectionEnd] : null;
     const projectName = activeProject()?.goal ?? '选择项目';
     if ($('project-name').textContent !== projectName) $('project-name').textContent = projectName;
-    if (silent) patchChildren($('nav'), navLinks());
-    else $('nav').replaceChildren(...navLinks());
+    if (silent) patchChildren(nav, navLinks());
+    else nav.replaceChildren(...navLinks());
     if (route?.state !== 'ready') {
       const state = route?.state ?? 'loading';
       const message = ({ empty: '此用户暂无项目。', unavailable: '该源站或项目不可用，请选择有权访问的项目。',
@@ -792,8 +840,8 @@ export function startWorkbench({
       const page = make('div', { class: 'page stack reading' }, make('h1', {}, '项目工作台'), notice(state, message),
         state !== 'forbidden' && state !== 'loading' && make('div', { class: 'row' },
           button('选择项目', () => showLayer('projects', $('projects'))), refresh()));
-      if (silent) patchChildren(main, [page]);
-      else main.replaceChildren(page);
+      if (silent) patchChildren(main, [pollStatus, page]);
+      else main.replaceChildren(pollStatus, page);
       return;
     }
     const conversationView = route.tab === 'router' && route.view !== 'tasks';
@@ -812,27 +860,28 @@ export function startWorkbench({
       !visibleView() ? notice('loading') : overview.state === 'forbidden' ? null :
         conversationView ? conversation() : route.tab === 'router' ? tasksView() : route.tab === 'members' ? memberView() : libraryView());
     if (silent) {
-      const controls = new Set([...page.querySelectorAll('textarea')].map(node => node.dataset.focus));
-      const editing = [...main.querySelectorAll('textarea')].some(node =>
-        (node === active || node.value) && !controls.has(node.dataset.focus));
-      if (editing) return;
       const scroll = document.scrollingElement;
       const top = scroll.scrollTop;
       const height = scroll.scrollHeight;
-      const nearBottom = height - scroll.clientHeight - top <= 48;
-      patchChildren(main, [page]);
+      const nearBottom = height > scroll.clientHeight && height - scroll.clientHeight - top <= 48;
+      patchChildren(main, [pollStatus, page]);
       const target = nearBottom && scroll.scrollHeight > height ? scroll.scrollHeight - scroll.clientHeight : top;
       if (scroll.scrollTop !== target) globalThis.scrollTo(0, target);
-      return;
+    } else {
+      main.replaceChildren(pollStatus, page);
     }
-    main.replaceChildren(page);
-    if (focusKey && !layer.open) {
-      const candidates = [...main.querySelectorAll('[data-focus]')];
-      const next = candidates.find(node => node.dataset.focus === focusKey) ??
-        candidates.find(node => focusKey.startsWith(node.dataset.focus + ':'));
-      next?.focus({ preventScroll: true });
-      if (selection) next?.setSelectionRange?.(...selection);
+    if (focusScope && (focusScope !== main || !layer.open)) {
+      restoreFocus(focusScope, active, focusKey, selection);
     }
+  }
+
+  function restoreFocus(scope, active, key = active?.dataset.focus, selection) {
+    if (!key || scope.contains(active)) return;
+    const candidates = [...scope.querySelectorAll('[data-focus]')];
+    const next = candidates.find(node => node.dataset.focus === key) ??
+      candidates.find(node => node.dataset.focus.startsWith('approval:') && key.startsWith(node.dataset.focus + ':'));
+    next?.focus({ preventScroll: true });
+    if (selection) next?.setSelectionRange?.(...selection);
   }
 
   function syncRoute() { void navigate({ focus: true }); }
@@ -845,6 +894,17 @@ export function startWorkbench({
     }
     schedule();
   }
+  function pageHiding() {
+    pageHidden = true;
+    immediate = false;
+    polling?.abort();
+    schedule();
+  }
+  function pageShowing() {
+    if (!pageHidden) return;
+    pageHidden = false;
+    visibilityChanged();
+  }
   function stop() {
     stopped = true;
     polling?.abort();
@@ -854,12 +914,27 @@ export function startWorkbench({
     desktop.removeEventListener('change', desktopChanged);
     globalThis.removeEventListener('hashchange', syncRoute);
     globalThis.removeEventListener('beforeunload', stop);
-    globalThis.removeEventListener('pagehide', stop);
+    globalThis.removeEventListener('pagehide', pageHiding);
+    globalThis.removeEventListener('pageshow', pageShowing);
+    globalThis.addEventListener('pageshow', restoreAfterUnload);
   }
-  document.addEventListener('visibilitychange', visibilityChanged);
-  globalThis.addEventListener('beforeunload', stop);
-  globalThis.addEventListener('pagehide', stop);
-  globalThis.addEventListener('hashchange', syncRoute);
+  function restoreAfterUnload(event) {
+    if (!event.persisted) return;
+    globalThis.removeEventListener('pageshow', restoreAfterUnload);
+    stopped = false;
+    pageHidden = true;
+    listen();
+    pageShowing();
+  }
+  function listen() {
+    document.addEventListener('visibilitychange', visibilityChanged);
+    desktop.addEventListener('change', desktopChanged);
+    globalThis.addEventListener('beforeunload', stop);
+    globalThis.addEventListener('pagehide', pageHiding);
+    globalThis.addEventListener('pageshow', pageShowing);
+    globalThis.addEventListener('hashchange', syncRoute);
+  }
+  listen();
   void navigate();
 }
 

@@ -258,7 +258,7 @@ class TestNode extends EventTarget {
     return siblings?.[siblings.indexOf(this) + 1] ?? null;
   }
   get className() { return this.attributes.get('class'); }
-  get scrollHeight() { return 1000 + this.querySelectorAll('article').length * 100; }
+  get scrollHeight() { return (this.baseScrollHeight ?? 1000) + this.querySelectorAll('article').length * 100; }
   get open() { return this.attributes.has('open'); }
   set open(value) { if (value) this.setAttribute('open', ''); else this.attributes.delete('open'); }
   get textContent() { return this.data + this.childNodes.map(node => node.textContent).join(''); }
@@ -348,8 +348,9 @@ async function workbench(t, { fetch, hash = routeHash(base) } = {}) {
   const timers = new Map();
   const calls = [];
   const log = [{ cursor: 1, kind: 'question', data: { work_id: 'item-a', question: '问题' } }];
-  let timerID = 0;
+  let timerID = 0, clock = 0;
   startWorkbench({
+    now: () => clock,
     setTimer: (callback, delay) => { timers.set(++timerID, { callback, delay }); return timerID; },
     clearTimer: id => timers.delete(id),
     fetcher: async (url, options) => {
@@ -369,11 +370,13 @@ async function workbench(t, { fetch, hash = routeHash(base) } = {}) {
   await flush();
   return {
     doc, window, ids, calls, log, location,
+    advance: ms => { clock += ms; },
     delays: () => [...timers.values()].map(timer => timer.delay),
     tick: async (delay = 3000) => {
       assert.deepEqual([...timers.values()].map(timer => timer.delay), [delay]);
       const [id, timer] = timers.entries().next().value;
       timers.delete(id);
+      clock += timer.delay;
       void timer.callback();
       await flush();
     },
@@ -482,7 +485,7 @@ test('a write interrupts an in-flight poll and foreground catch-up waits for the
 test('failed polls back off to 15 seconds, preserve the view, and reset on success', async t => {
   let fail;
   const wb = await workbench(t, { fetch: path => path === fail ? response({}, 503) : undefined });
-  const page = wb.ids.main.firstChild;
+  const [status, page] = wb.ids.main.childNodes;
   for (const [path, wait, next] of [
     ['/spaces', 3000, 6000], ['/spaces/space-a/log?after=0', 6000, 12000],
     ['/spaces', 12000, 15000], ['/spaces', 15000, 15000],
@@ -490,26 +493,60 @@ test('failed polls back off to 15 seconds, preserve the view, and reset on succe
     fail = path;
     await wb.tick(wait);
     assert.deepEqual(wb.delays(), [next]);
-    assert.equal(wb.ids.main.firstChild, page);
+    assert.equal(wb.ids.main.childNodes[1], page);
+    assert.match(status.textContent, /上次快照/);
     assert.doesNotMatch(page.textContent, /读取失败/);
   }
   fail = undefined;
-  await wb.tick(15000);
+  const count = wb.calls.length;
+  for (const remaining of [14000, 13000, 12000]) {
+    await wb.visibility(true);
+    assert.deepEqual(wb.delays(), []);
+    wb.advance(1000);
+    await wb.visibility(false);
+    assert.equal(wb.calls.length, count);
+    assert.deepEqual(wb.delays(), [remaining]);
+  }
+  await wb.tick(12000);
   assert.deepEqual(wb.delays(), [3000]);
+  assert.equal(status.textContent, '');
+  assert.equal(status.hidden, true);
 });
 
-for (const event of ['beforeunload', 'pagehide']) {
-  test(event + ' clears the polling timer and listeners', async t => {
+test('beforeunload clears the polling timer and listeners', async t => {
+  const wb = await workbench(t);
+  const calls = wb.calls.length;
+  assert.deepEqual(wb.delays(), [3000]);
+  wb.window.dispatchEvent(new Event('beforeunload'));
+  assert.deepEqual(wb.delays(), []);
+  await wb.visibility(false);
+  wb.window.dispatchEvent(new Event('pageshow'));
+  wb.window.dispatchEvent(new Event('hashchange'));
+  await flush();
+  assert.equal(wb.calls.length, calls);
+  assert.deepEqual(wb.delays(), []);
+});
+
+for (const unload of [false, true]) {
+  test('bfcache restoration reads immediately and keeps routing' + (unload ? ' after beforeunload' : ''), async t => {
     const wb = await workbench(t);
     const calls = wb.calls.length;
-    assert.deepEqual(wb.delays(), [3000]);
-    wb.window.dispatchEvent(new Event(event));
-    assert.deepEqual(wb.delays(), []);
+    const persisted = type => Object.assign(new Event(type), { persisted: true });
+    if (unload) wb.window.dispatchEvent(new Event('beforeunload'));
+    wb.window.dispatchEvent(persisted('pagehide'));
     await wb.visibility(false);
-    wb.window.dispatchEvent(new Event('hashchange'));
-    await flush();
     assert.equal(wb.calls.length, calls);
     assert.deepEqual(wb.delays(), []);
+    wb.log.push({ cursor: 2, kind: 'message', data: { text: '恢复后的新消息' } });
+    wb.window.dispatchEvent(persisted('pageshow'));
+    await flush();
+    assert.equal(wb.calls.length, calls + 4);
+    assert.match(wb.ids.main.textContent, /恢复后的新消息/);
+    assert.deepEqual(wb.delays(), [3000]);
+    wb.location.hash = routeHash({ ...base, projectId: 'space-b' });
+    wb.window.dispatchEvent(new Event('hashchange'));
+    await flush();
+    assert.match(wb.ids.main.textContent, /空间 B/);
   });
 }
 
@@ -553,4 +590,107 @@ test('poll rereads historical approvals and displays ticket expiry before launch
   ticket_state = 'expired';
   await wb.tick();
   assert.match(wb.ids.main.textContent, /Worker 启动申请已过期/);
+});
+
+test('removing a drafted reply refreshes the timeline and unacted approval expiry', async t => {
+  const spawn = { spawn_id: 'spawn-a', space_id: 'space-a', binding_hash: 'binding-a', state: 'pending' };
+  let expired = false;
+  const wb = await workbench(t, { fetch: path => {
+    if (path === '/approvals') return response({ items: expired ? [] : [spawn] });
+    if (path === '/spaces/space-a/spawns/spawn-a') return response({ ...spawn, ticket_state: 'expired' });
+  } });
+  const main = wb.ids.main;
+  const [reply, message] = main.querySelectorAll('textarea');
+  reply.value = '仍在编辑的回复';
+  reply.dispatchEvent(new Event('input'));
+  reply.focus();
+  const buttons = () => main.querySelectorAll('button').map(button => button.textContent);
+  assert.ok(buttons().includes('批准'));
+  assert.ok(buttons().includes('拒绝'));
+  assert.equal(wb.calls.some(call => call.path.includes('/spawns/')), false);
+
+  expired = true;
+  wb.log.splice(0, 1, { cursor: 2, kind: 'message', data: { text: '下一轮的新记录' } });
+  await wb.tick();
+  assert.deepEqual(main.querySelectorAll('textarea'), [message]);
+  assert.equal(main.contains(reply), false);
+  assert.match(main.textContent, /下一轮的新记录/);
+  assert.match(main.textContent, /Worker 启动申请已过期/);
+  assert.ok(!buttons().includes('批准') && !buttons().includes('拒绝'));
+  assert.equal(wb.calls.filter(call => call.path.endsWith('/spawns/spawn-a')).length, 1);
+  assert.ok(wb.calls.every(call => call.options.method !== 'POST'));
+});
+
+test('network and auth failures show a safe stale status until a complete poll succeeds', async t => {
+  let fail;
+  const secret = 'private-credential';
+  const wb = await workbench(t, { fetch: path => {
+    if (fail === 'network' && path.endsWith('/log?after=0')) throw new Error(secret);
+    if (fail === 401 && path === '/spaces') return response({ error: secret }, fail);
+    if (fail === 403 && path === '/approvals') return response({ error: secret }, fail);
+  } });
+  const [status, page] = wb.ids.main.childNodes;
+  const [reply] = page.querySelectorAll('textarea');
+  for (const [failure, wait, message] of [
+    ['network', 3000, /自动刷新受阻.*上次快照/],
+    [401, 6000, /访问受限.*上次快照/],
+    [403, 12000, /访问受限.*上次快照/],
+  ]) {
+    fail = failure;
+    await wb.tick(wait);
+    assert.equal(wb.ids.main.childNodes[1], page);
+    assert.equal(page.querySelectorAll('textarea')[0], reply);
+    assert.equal(status.hidden, false);
+    assert.match(status.textContent, message);
+    assert.ok(!wb.ids.main.textContent.includes(secret));
+  }
+  fail = undefined;
+  wb.log[0].data.question = '恢复后的问题';
+  await wb.tick(15000);
+  assert.equal(status.hidden, true);
+  assert.equal(status.textContent, '');
+  assert.match(wb.ids.main.textContent, /恢复后的问题/);
+});
+
+test('a timeline that initially fits in the viewport does not jump when it starts overflowing', async t => {
+  const wb = await workbench(t);
+  const scroll = wb.doc.scrollingElement;
+  scroll.baseScrollHeight = 50;
+  assert.ok(scroll.scrollHeight < scroll.clientHeight);
+  wb.log.push({ cursor: 2, kind: 'message', data: { text: '新增记录' } });
+  await wb.tick();
+  assert.ok(scroll.scrollHeight > scroll.clientHeight);
+  assert.match(wb.ids.main.textContent, /新增记录/);
+  assert.equal(scroll.scrollTop, 0);
+});
+
+test('task list status changes retain focus on the same task even when reordered', async t => {
+  const first = { task_id: 'task-a', instruction: '任务 A', state: 'running' };
+  const second = { task_id: 'task-b', instruction: '任务 B', state: 'running' };
+  let items = [first, second];
+  const wb = await workbench(t, { hash: routeHash({ ...base, view: 'tasks' }),
+    fetch: path => path === '/spaces/space-a/tasks' ? response({ items }) : undefined });
+  const [link] = wb.ids.main.querySelectorAll('a').filter(node => node.className === 'action list-link');
+  link.focus();
+  items = [second, { ...first, state: 'succeeded' }];
+  await wb.tick();
+  assert.equal(wb.doc.activeElement, link);
+  assert.equal(wb.ids.main.querySelectorAll('a').filter(node => node.className === 'action list-link')[1], link);
+  assert.match(link.textContent, /已完成/);
+});
+
+test('a silent render exception is caught and the next poll retries', async t => {
+  const wb = await workbench(t);
+  const createElement = wb.doc.createElement;
+  wb.doc.createElement = name => {
+    if (name === 'article') throw new Error('render failed');
+    return createElement(name);
+  };
+  await wb.tick();
+  assert.deepEqual(wb.delays(), [6000]);
+  assert.match(wb.ids.main.textContent, /自动刷新受阻/);
+  wb.doc.createElement = createElement;
+  await wb.tick(6000);
+  assert.deepEqual(wb.delays(), [3000]);
+  assert.doesNotMatch(wb.ids.main.textContent, /自动刷新受阻/);
 });
