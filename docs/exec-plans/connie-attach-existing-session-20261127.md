@@ -79,8 +79,7 @@
 ### 说明与 Skill
 
 - `README.md`
-- `docs/DESIGN.md`
-- `docs/PRODUCT_SENSE.md`
+- `docs/PRODUCT_DESIGN.md`
 - `docs/design-docs/architecture.md`
 - `docs/design-docs/decisions.md`
 - `docs/design-docs/index.md`

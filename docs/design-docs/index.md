@@ -10,8 +10,7 @@
 - 历史。[设计来源沿革](source-map.md)标明各版本的保留、替代与未落地内容。
 - 现行。[决策约束](decisions.md)说明幂等、未知执行、取消和来源隔离。依据见 [F1 协议](contract-notes.md)与[服务端观察说明](../../server/OBSERVER.md)。运行行为待核。
 - 历史。[按段落使用 F1 材料](decisions.md#按段落使用-f1-材料)标出草稿启动和验证措辞。依据见 [F1 模拟传输](transport.md)与 [F1 协议](contract-notes.md)。契约与实现的逐项对齐待核。
-- 现行。[观察页设计](../DESIGN.md)说明入口、来源状态和交互。依据见[页面说明](../../web/README.md)与[服务端观察说明](../../server/OBSERVER.md)。生产运行待核。
-- 现行。[产品目标与现状](../PRODUCT_SENSE.md)说明授权至结果写回的设计。模拟路径和生产断点以[仓库说明](../../README.md)为据。
+- 现行。[产品设计](../PRODUCT_DESIGN.md)说明产品定位、形态与设计原则。工作台与观察页细节见[工作台前端设计](web-ui.md)、[页面说明](../../web/README.md)与[服务端观察说明](../../server/OBSERVER.md)。
 - 现行。[开发规则](../DEVELOPMENT.md)说明评审和同步。阅读入口见[任务入口](../../AGENTS.md)，脚本以 [package.json](../../package.json) 为据。
 - 已归档。[文档实施计划](../exec-plans/completed/context-system-20261124.md)记录实施范围、基线和独立静态验收结果。
 - 现行。[技术债记录](../exec-plans/tech-debt-tracker.md)记录欠项和复核时机。来源见[仓库说明](../../README.md)、[仓库脚本](../../package.json)和上列 F1 材料。
