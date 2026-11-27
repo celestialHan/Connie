@@ -8,9 +8,9 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { runCLI } from '../local/cli.mjs';
+import { runCLI } from '../../local/cli.mjs';
 import { bounded, daemonRPC, exited, interruptDaemon, stop, stopProcess } from './http-l1-daemon.mjs';
-import { callUserControl, hash, route } from '../local/daemon-control.mjs';
+import { callUserControl, hash, route } from '../../local/daemon-control.mjs';
 
 const execute = promisify(execFile);
 

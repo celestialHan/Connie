@@ -6,13 +6,13 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { probeCodex } from '../local/codex-capabilities.mjs';
-import { inspect, readPrivate } from '../local/manage-files.mjs';
-import { Transport } from '../local/http.mjs';
-import { restartServerForL2 } from '../local/manage.mjs';
+import { probeCodex } from '../../local/codex-capabilities.mjs';
+import { inspect, readPrivate } from '../../local/manage-files.mjs';
+import { Transport } from '../../local/http.mjs';
+import { restartServerForL2 } from '../../local/manage.mjs';
 
 const exec = promisify(execFile);
-const cli = fileURLToPath(new URL('../local/cli.mjs', import.meta.url));
+const cli = fileURLToPath(new URL('../../local/cli.mjs', import.meta.url));
 const print = value => console.log(JSON.stringify(value));
 const signal = new AbortController();
 const report = (state, reason) => print({ level: 'L2', state, reason });

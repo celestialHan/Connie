@@ -10,7 +10,7 @@ import (
 
 func readFixture(t *testing.T, name string) []byte {
 	t.Helper()
-	raw, err := os.ReadFile("../fixtures/contracts/" + name)
+	raw, err := os.ReadFile("../tests/fixtures/contracts/" + name)
 	if err != nil {
 		t.Fatal(err)
 	}

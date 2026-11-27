@@ -1,7 +1,7 @@
 # Connie observer v1
 
 The [response schema](observer-v1.schema.json) is independent of the frozen
-task wire. [Synthetic examples](../fixtures/observer/) illustrate the API.
+task wire. [Synthetic examples](../tests/fixtures/observer/) illustrate the API.
 The observer reads production-tagged SQLite tasks in the fixed production scope.
 
 - `POST /observe/v1/session` accepts one JSON string property, `credential`.

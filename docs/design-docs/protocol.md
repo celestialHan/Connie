@@ -2,13 +2,13 @@
 
 ## 信封保留业务身份和执行目标
 
-现行版本为 `1`。[任务模式](../../contracts/v1.schema.json)定义 `dispatch`、`confirmation`、`cancel_request`、`status`、`result`、`artifact_manifest`、`sync` 七种信封。信封含 `version`、`type`、`message_id` 和 `payload`。业务载荷使用 `task_id`、`idempotency_key` 和 `content_hash`。Go 和 Node 拒绝不合规 JSON，按 [F1 契约备注](../../CONTRACT-NOTES.md)核对类型与规范化摘要。摘要绑定执行目标、指令、输入制品与执行约束。确认摘要另绑定任务与期限。
+现行版本为 `1`。[任务模式](../../contracts/v1.schema.json)定义 `dispatch`、`confirmation`、`cancel_request`、`status`、`result`、`artifact_manifest`、`sync` 七种信封。信封含 `version`、`type`、`message_id` 和 `payload`。业务载荷使用 `task_id`、`idempotency_key` 和 `content_hash`。Go 和 Node 拒绝不合规 JSON，按 [F1 契约备注](contract-notes.md)核对类型与规范化摘要。摘要绑定执行目标、指令、输入制品与执行约束。确认摘要另绑定任务与期限。
 
 目标由 `executor_id`、`agent_id` 和模式标识。`bind_existing` 要求指定原生线程并核对能否安全接入。`create_managed` 表达显式新建，派发不预填线程。两者都保留原始目标快照。执行回报另带实际 `threadId` 和 `turnId`。取消引用原目标，由执行端查实际映射。
 
 ## HTTP 入口按作用域返回明确回执
 
-现行接口见 [HTTP 处理器](../../server/http.go)和 [F1 模拟传输](../../TRANSPORT.md)。任务查询和轮询使用 GET，业务信封使用受限 JSON。错误返回 `code` 和 `message`。路径中的 ID 按单个段编码，服务端对分段后的值解码一次。
+现行接口见 [HTTP 处理器](../../server/http.go)和 [F1 模拟传输](transport.md)。任务查询和轮询使用 GET，业务信封使用受限 JSON。错误返回 `code` 和 `message`。路径中的 ID 按单个段编码，服务端对分段后的值解码一次。
 
 | 方法与路径 | 前置与成功含义 |
 | --- | --- |
@@ -21,7 +21,7 @@
 | `GET /v1/artifacts/{task_id}/{artifact_id}` | 执行端读取已发布字节。200 返回已保存的媒体类型和长度。 |
 | `/observe/v1` 及其子路由 | 独立观察策略和会话。观察 cookie 不能用于业务或 fixture 路由。详见[观察接口](../../contracts/observer-v1.md)及[观察说明](../../server/OBSERVER.md)。 |
 
-执行端 Bearer 不能调用 fixture 入口。关闭模拟时 fixture 返回 404，已保存的合成任务也不可经执行接口访问。JSON 信封上限 1 MiB，ID 或引用上限 1 KiB。轮询返回有序批次，daemon 整批接收后处理启动资格。细节见[传输说明](../../TRANSPORT.md)。
+执行端 Bearer 不能调用 fixture 入口。关闭模拟时 fixture 返回 404，已保存的合成任务也不可经执行接口访问。JSON 信封上限 1 MiB，ID 或引用上限 1 KiB。轮询返回有序批次，daemon 整批接收后处理启动资格。细节见[传输说明](transport.md)。
 
 | 状态码 | 当前错误代码及含义 |
 | --- | --- |

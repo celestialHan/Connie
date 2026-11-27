@@ -2,6 +2,10 @@
 
 评审者按变更范围选检查，记录执行结果和证据。在获准环境中从仓库根目录运行命令。本轮只完善规范和[接口用例](interface-cases/cases.md)。文档独立静态复核已通过，本轮未运行检查命令。开发流程见[开发规则](../DEVELOPMENT.md)。
 
+## 验收检查根目录与文档归档
+
+验收者检查工作区根目录和变更清单，确认根目录没有协议说明、设计笔记、研发上下文或过程文档。新增或迁移的此类文档须在 docs/ 对应目录，受影响的本地链接须能解析到目标。将核对结果记入验收记录。
+
 ## 组件通过构建或语法检查
 
 **规范要求通过。** Go 服务库通过包编译，服务入口通过可执行文件构建。以下命令沿用[源码指南](../../README.md)和[开发规则](../DEVELOPMENT.md)中的离线参数。执行前准备本地模块缓存和输出目录。
@@ -19,7 +23,7 @@ GOPROXY=off GOTOOLCHAIN=local GOCACHE="$PWD/.gocache" go build -mod=readonly -bu
 | --- | --- |
 | [`local/cli.mjs` 第 80–84 行](../../local/cli.mjs#L80-L84) | 禁止把 `node local/cli.mjs` 当作加载检查。直接执行会进入 CLI，合法参数可启动守护进程并打开数据库。普通导入受 `import.meta.main` 保护，仍会求值依赖。 |
 | [`local/core-smoke.mjs` 第 208–238 行](../../local/core-smoke.mjs#L208-L238) | 模块顶层读取参数并分派 `prepare` 或 `run`，失败时设置退出码。禁止导入或执行 `node local/core-smoke.mjs` 作为加载检查。`run` 设计为启动真实模型。 |
-| [`integration/http-l1.mjs`](../../integration/http-l1.mjs) | 有显式许可才构建并启动临时 Go Server 与 Node Daemon。加载检查使用 `node --check`。 |
+| [`tests/integration/http-l1.mjs`](../../tests/integration/http-l1.mjs) | 有显式许可才构建并启动临时 Go Server 与 Node Daemon。加载检查使用 `node --check`。 |
 | [`local/collab-smoke.mjs`](../../local/collab-smoke.mjs) | 默认拒绝真实 L2 执行。加载检查使用 `node --check`。 |
 | `*.test.mjs` | 通过对应测试入口评估。禁止直接执行或导入作为加载检查。现有测试可启动子进程、打开数据库或监听。 |
 | [`web/app.js` 第 3–12 行](../../web/app.js#L3-L12) | 可用 `node --check` 解析。顶层通过 `byId` 调用 `document.getElementById`。用 Node 加载该浏览器脚本不能验证其行为。 |
@@ -34,7 +38,7 @@ GOPROXY=off GOTOOLCHAIN=local GOCACHE="$PWD/.gocache" go build -mod=readonly -bu
 
 | 入口 | 实际脚本 |
 | --- | --- |
-| `npm test` | `env -u CONNIE_TEST_LOOPBACK node --test --test-isolation=none integration/contract-test.mjs local/local.test.mjs local/logging.test.mjs local/collab.test.mjs local/collab-cli.test.mjs local/app-server-adapter.test.mjs` |
+| `npm test` | `env -u CONNIE_TEST_LOOPBACK node --test --test-isolation=none tests/integration/contract-test.mjs local/local.test.mjs local/logging.test.mjs local/collab.test.mjs local/collab-cli.test.mjs local/app-server-adapter.test.mjs` |
 | `npm run test:go` | `GOPROXY=off GOTOOLCHAIN=local GOCACHE="$PWD/.gocache" go test -race -mod=readonly -v ./server/...` |
 
 `CONNIE_TEST_LOOPBACK=1 npm run test:l1:http` 独立运行双进程 L1，需允许 TCP 回环和 Unix socket。缺少许可或监听失败均退出非零。默认 Node 套件保留依赖 `pino` 的旧测试，协作 mock 子集可独立离线运行。`go test -race` 在测试运行时检测数据竞争。它不提供静态结论或覆盖率门槛。历史独立证据以[仓库说明](../../README.md)的范围为准。
@@ -49,7 +53,7 @@ GOPROXY=off GOTOOLCHAIN=local GOCACHE="$PWD/.gocache" go build -mod=readonly -bu
 
 - 查找 `server/`（含 `server/cmd/`）中未处理的 `Close`、`Commit`、`Rollback` 或 `Rename` 错误。评审要区分故意忽略的清理错误。仓库没有 errcheck。
 - 查找 `server/` 中用 `fmt.Sprintf` 或字符串拼接构造并传入数据库接口的 SQL。复核时区分固定内部片段和含动态值的拼接。
-- 查找 `local/` 和 `integration/` 的 `eval`、`new Function` 和 `child_process`。候选允许列表需审查 [`controlled-host.mjs`](../../local/controlled-host.mjs#L51-L67)、[`local.test.mjs`](../../local/local.test.mjs#L1-L5) 和 [`logging.test.mjs`](../../local/logging.test.mjs#L1-L5) 的既有子进程用途。
+- 查找 `local/` 和 `tests/integration/` 的 `eval`、`new Function` 和 `child_process`。候选允许列表需审查 [`controlled-host.mjs`](../../local/controlled-host.mjs#L51-L67)、[`local.test.mjs`](../../local/local.test.mjs#L1-L5) 和 [`logging.test.mjs`](../../local/logging.test.mjs#L1-L5) 的既有子进程用途。
 - 查找供导入的库模块顶层监听、打开数据库、调用 `process.exit` 或启动模型的路径。排除受 `import.meta.main` 保护的入口分支和测试文件。
 
 ## 组件层验收聚焦接口用例
@@ -80,7 +84,7 @@ GOPROXY=off GOTOOLCHAIN=local GOCACHE=/tmp/connie-web-mvp-gocache go test -race 
 
 ## 冷启动验收
 
-运行 `node --test --test-isolation=none local/manage.test.mjs` 验证参数、脱敏、权限、PID 和 Skill。运行 `CONNIE_RELEASE_DIR=/absolute/version-directory node --test --test-isolation=none integration/cold-start.test.mjs` 验证完整安装版本。制品测试需要回环 TCP 与 Unix socket，在独立家目录运行，命令的 `PATH` 仅含 Node 及注入的测试替身。见[当前验证记录](../exec-plans/connie-cold-start-20261126.md)。
+运行 `node --test --test-isolation=none local/manage.test.mjs` 验证参数、脱敏、权限、PID 和 Skill。运行 `CONNIE_RELEASE_DIR=/absolute/version-directory node --test --test-isolation=none tests/integration/cold-start.test.mjs` 验证完整安装版本。制品测试需要回环 TCP 与 Unix socket，在独立家目录运行，命令的 `PATH` 仅含 Node 及注入的测试替身。见[当前验证记录](../exec-plans/connie-cold-start-20261126.md)。
 
 阶段 2A 的失败注入包含单端重启、Outbox 隔离、宿主投递及超大工作扫描。进程内 Go HTTP 与 Node 宿主替身套件可分别验证协议和本地处理，跨进程组合由 `CONNIE_TEST_LOOPBACK=1 npm run test:l1:http` 验收。测试名与断言见[协作阶段 2A](interface-cases/cases.md#协作阶段-2a)。
 
@@ -96,7 +100,7 @@ for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do
 done
 ```
 
-安装本平台归档后，用 `CONNIE_RELEASE_DIR=/absolute/version-dir node --test --test-isolation=none integration/cold-start.test.mjs` 验证 `./connie`。在发行版本目录运行下述 L2 命令。先按 README 准备独立的 Connie 状态目录并分别登录两份 Codex 配置。停止该实例，启动可接管的桌面终端或已有用户客户端的 tmux 后，再运行。
+安装本平台归档后，用 `CONNIE_RELEASE_DIR=/absolute/version-dir node --test --test-isolation=none tests/integration/cold-start.test.mjs` 验证 `./connie`。在发行版本目录运行下述 L2 命令。先按 README 准备独立的 Connie 状态目录并分别登录两份 Codex 配置。停止该实例，启动可接管的桌面终端或已有用户客户端的 tmux 后，再运行。
 
 ```sh
 CONNIE_HOME=/absolute/private-l2-state CONNIE_L2_SMOKE=1 npm run test:l2:real

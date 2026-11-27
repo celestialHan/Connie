@@ -6,7 +6,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { CollabDaemon } from '../local/collab-daemon.mjs';
+import { CollabDaemon } from '../../local/collab-daemon.mjs';
 
 const self = fileURLToPath(import.meta.url);
 const caps = { bind_existing: true, input_busy: true, exclusive_turn: true, orphan_reconcile: true };

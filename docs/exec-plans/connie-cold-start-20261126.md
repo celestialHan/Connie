@@ -7,13 +7,13 @@
 | 精确命令 | 结果 |
 | --- | --- |
 | `node --test --test-isolation=none local/manage.test.mjs` | 六项通过。运行时仓库 `bin/connie-server` 放入同次构建的 Server，陈旧 PID 测试覆盖两次 stop 和清单清理。 |
-| `node --test --test-isolation=none integration/contract-test.mjs local/collab.test.mjs local/collab-cli.test.mjs local/app-server-adapter.test.mjs` | 56 项通过。 |
+| `node --test --test-isolation=none tests/integration/contract-test.mjs local/collab.test.mjs local/collab-cli.test.mjs local/app-server-adapter.test.mjs` | 56 项通过。 |
 | `npm test` | 56 项通过，两个测试文件因缺少 `pino` 无法加载。 |
 | `npm run test:go` | Server 与 Server 入口包的 race 测试通过。新增挑战签名、轮转以及任务和审批跨两次重开的断言通过。 |
 | `GOPROXY=off GOTOOLCHAIN=local GOCACHE=/tmp/connie-gocache go test -mod=readonly ./web` | 通过。 |
 | `node --test --test-isolation=none web/workbench.test.mjs` | 九项通过。 |
 | `CONNIE_TEST_LOOPBACK=1 npm run test:l1:http` | 回环监听探测退出 1，`listen EPERM: operation not permitted 127.0.0.1`。 |
-| `node --test --test-isolation=none integration/cold-start.test.mjs` | 收集十项测试，因缺少已安装制品目录全部跳过。 |
+| `node --test --test-isolation=none tests/integration/cold-start.test.mjs` | 收集十项测试，因缺少已安装制品目录全部跳过。 |
 | `GOPROXY=off GOTOOLCHAIN=local GOCACHE=/tmp/connie-gocache npm_config_cache=/tmp/connie-npm-cache scripts/build-release.sh linux/amd64 0.1.0-rc.1 /tmp/connie-releases` | 退出 1。离线 npm 缓存缺少 `thread-stream@4.2.1`，归档和 SHA256 清单均未生成。 |
 | `GOPROXY=off GOTOOLCHAIN=local GOCACHE=/tmp/connie-gocache CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o /tmp/connie-server-linux-amd64 ./server/cmd/connie-server` | 通过。ELF x86-64 静态链接。SHA256 `f8e826accfbef0799562da528c001b1ec599d2c317eac5be80ed611bdbe48011`。 |
 | `GOPROXY=off GOTOOLCHAIN=local GOCACHE=/tmp/connie-gocache GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o /tmp/connie-server-linux-arm64 ./server/cmd/connie-server` | 通过。ELF AArch64 静态链接。SHA256 `9f2d348f657ddc7aec09609fc981e30b25169c679d335ce96142becfa3a29da6`。 |
