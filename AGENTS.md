@@ -32,7 +32,7 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 
 迭代时先跑最小相关检查，高风险或跨模块改动须扩大回归范围；汇报结果时如实说明实际执行了哪些命令以及哪些检查未运行。
 
-在仓库根目录运行 `sh scripts/lint.sh all`。可将 `all` 替换为 `structure`、`go`、`web`、`docs-contracts` 或 `security-workflow` 单独验证。`external-links` 单独联网运行。规则集中在 [.github/lint/](.github/lint/)，工具版本见 [tools.lock.json](.github/lint/tools.lock.json)。本地入口使用 PATH 上的锁定版本和已缓存的 Go 依赖。
+在仓库根目录运行 `sh scripts/lint.sh all`。可将 `all` 替换为 `structure`、`go`、`web`、`docs-contracts` 或 `security-workflow` 单独验证。`external-links` 单独联网运行。规则总览见 [Lint 维护指南](.github/lint/README.md)，工具版本见 [tools.lock.json](.github/lint/tools.lock.json)。本地入口使用 PATH 上的锁定版本和已缓存的 Go 依赖。
 
 按改动范围运行对应测试。
 
