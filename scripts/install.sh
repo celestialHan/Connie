@@ -38,8 +38,26 @@ if "$remote"; then
     repo=${CONNIE_REPO:-celestialHan/Connie}
     base=${CONNIE_RELEASE_BASE_URL:-https://github.com/$repo/releases/$route}
     base=${base%/}
+    protocol=$(node -e '
+const base = process.argv[1];
+if (base.startsWith("https://")) console.log("https");
+else if (process.env.CONNIE_ALLOW_INSECURE_LOOPBACK === "1" &&
+    !/\s/.test(base) &&
+    /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]+)?(?:\/[^\\?#]*)?$/.test(base)) console.log("http");
+else process.exit(2);
+' -- "$base") || {
+        printf 'CONNIE_RELEASE_BASE_URL must use HTTPS. Only explicitly enabled loopback HTTP is allowed for tests.\n' >&2
+        exit 2
+    }
+    fetch_release_file() {
+        if [ "$protocol" = http ]; then
+            set -- --noproxy '*' "$@"
+        fi
+        curl -q -fsSL --globoff --connect-timeout 15 --max-time 300 \
+            --proto "=$protocol,https" --proto-redir '=https' "$@"
+    }
     download=$(mktemp -d "${TMPDIR:-/tmp}/connie-download-XXXXXX")
-    curl -fsSL "$base/SHA256SUMS.txt" -o "$download/SHA256SUMS.txt"
+    fetch_release_file "$base/SHA256SUMS.txt" -o "$download/SHA256SUMS.txt"
     selection=$(node -e '
 const fs = require("fs");
 const [file, release, os, arch] = process.argv.slice(1);
@@ -57,7 +75,7 @@ console.log(entries[0][1], entries[0][2]);
     checksum=${selection%% *}
     name=${selection#* }
     archive=$download/$name
-    curl -fsSL "$base/$name" -o "$archive"
+    fetch_release_file "$base/$name" -o "$archive"
 else
     archive=$1
     checksum=$2
@@ -88,11 +106,19 @@ if "$remote" && [ "$name" != "connie-$version-$os-$arch.tar.gz" ]; then
     exit 3
 fi
 target="$destination/$version"
-if [ -e "$target" ] || [ -L "$target" ]; then
-    printf 'This version is already installed. Choose another installation root.\n' >&2
-    exit 4
-fi
-if ! node -e 'require("fs").renameSync(process.argv[1], process.argv[2])' -- "$stage" "$target" >/dev/null 2>&1; then
+if [ ! -e "$target" ] && [ ! -L "$target" ] &&
+    node -e 'require("fs").renameSync(process.argv[1], process.argv[2])' -- "$stage" "$target" >/dev/null 2>&1; then
+    stage=
+elif [ -e "$target" ] || [ -L "$target" ]; then
+    # Windows may need to finish its launcher and PATH setup after WSL installed the runtime.
+    if "$remote" || [ "${CONNIE_RESUME_WSL_INSTALL:-}" != 1 ] ||
+        [ -L "$target" ] || [ ! -d "$target" ] || [ ! -x "$target/connie" ] ||
+        ! cmp -s "$stage/SHA256SUMS" "$target/SHA256SUMS" ||
+        ! node "$stage/release-manifest.mjs" verify "$target" >/dev/null 2>&1; then
+        printf 'This version is already installed. Choose another installation root.\n' >&2
+        exit 4
+    fi
+else
     printf 'Cannot install this version in the requested directory. Check permissions and concurrent installs.\n' >&2
     exit 4
 fi

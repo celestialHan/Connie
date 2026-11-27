@@ -84,7 +84,7 @@ GOPROXY=off GOTOOLCHAIN=local GOCACHE=/tmp/connie-web-mvp-gocache go test -race 
 
 ## 冷启动验收
 
-运行 `node --test tests/integration/install-script.test.mjs` 验证归档选择、SHA-256 拒绝、两种本地安装参数及发布资产契约。GitHub CI 使用本地 HTTP 服务。非 CI 沙箱拒绝回环监听时，测试通过 curl 的 `file://` 传输验证安装器。Windows PowerShell 与启动器纳入静态契约检查，Windows/WSL 冷启动需在对应宿主验收。
+运行 `node --test tests/integration/install-script.test.mjs` 验证归档选择、SHA-256 拒绝、两种本地安装参数、WSL 续装校验及发布资产契约。GitHub CI 用显式测试开关访问本地 HTTP 服务。非 CI 沙箱拒绝回环监听时用 curl 替身提供合成下载。Shell 和可用的 PowerShell 分别验证远程地址拒绝规则，Windows/WSL 冷启动和启动器需在对应宿主验收。
 
 运行 `node --test --test-isolation=none local/manage.test.mjs` 验证参数、脱敏、权限、PID 和 Skill。运行 `CONNIE_RELEASE_DIR=/absolute/version-directory node --test --test-isolation=none tests/integration/cold-start.test.mjs` 验证完整安装版本。制品测试需要回环 TCP 与 Unix socket，在独立家目录运行，命令的 `PATH` 仅含 Node 及注入的测试替身。见[当前验证记录](../exec-plans/connie-cold-start-20261126.md)。
 

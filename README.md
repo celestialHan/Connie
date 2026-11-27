@@ -8,9 +8,9 @@ Connie coordinates local Codex sessions for developers and operators. The Router
 
 ## 安装 / Install
 
-运行需要支持 `node:sqlite` 的 Node.js（推荐 Node.js 24）。使用真实 Worker 时，还需要 Codex CLI `0.165.0` 或更高版本及所需能力。
+运行需要支持 `node:sqlite` 和 `import.meta.main` 的 Node.js（推荐 Node.js 24）。远程安装器会在下载前校验这两项能力。使用真实 Worker 时，还需要 Codex CLI `0.165.0` 或更高版本及所需能力。
 
-Connie requires Node.js with `node:sqlite` support. Node.js 24 is recommended. Real Workers also require Codex CLI `0.165.0` or later with the required capabilities.
+Connie requires Node.js with `node:sqlite` and `import.meta.main`. The remote installers check both before downloading. Node.js 24 is recommended. Real Workers also require Codex CLI `0.165.0` or later with the required capabilities.
 
 ### macOS / Linux
 

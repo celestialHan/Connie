@@ -79,4 +79,6 @@ scripts/install.sh "$archive" "$(awk 'NR == 1 {print $1}' "$archive.sha256")"
 
 [发布工作流](../.github/workflows/release.yml)在推送 `v*` 标签后运行，也支持手动提供版本。省略版本时使用选中的标签，分支上默认用 `v0.1.0`。正式包名包含完整标签。目标为 Darwin、Linux 和 Windows 各自的 `amd64` 与 `arm64`。Darwin 和 Linux 使用 `.tar.gz`，Windows 使用包含对应 Linux 运行时及 `connie.cmd` 的 WSL 2 安装 ZIP。工作流上传所有归档、逐包 `.sha256` 和汇总 `SHA256SUMS.txt`。
 
-两个安装器默认读取 GitHub 的 `releases/latest/download`，设置 `CONNIE_VERSION` 后读取 `releases/download/<tag>`。`CONNIE_REPO` 可切换 GitHub 仓库。`CONNIE_RELEASE_BASE_URL` 可指定直接包含归档及 `SHA256SUMS.txt` 的下载目录。Windows 将运行时安装在默认 WSL 发行版的用户目录，Windows 启动器位于 `%LOCALAPPDATA%\Connie\bin\<tag>`。
+发布按最终标签互斥。同标签重跑会覆盖资产、更新发布说明并发布中断留下的草稿。
+
+两个安装器默认读取 GitHub 的 `releases/latest/download`，设置 `CONNIE_VERSION` 后读取 `releases/download/<tag>`。`CONNIE_REPO` 可切换 GitHub 仓库。`CONNIE_RELEASE_BASE_URL` 可指定直接包含归档及 `SHA256SUMS.txt` 的 HTTPS 下载目录。测试可设置 `CONNIE_ALLOW_INSECURE_LOOPBACK=1` 允许回环 HTTP。Windows 将运行时安装在默认 WSL 发行版的用户目录，Windows 启动器位于 `%LOCALAPPDATA%\Connie\bin\<tag>`。支持续装的发行包经重新校验确认 WSL 目录与包内清单一致后，可重试写入启动器和用户 Path。

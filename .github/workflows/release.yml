@@ -13,6 +13,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref_type == 'tag' && github.ref_name || inputs.version || 'v0.1.0' }}
+  cancel-in-progress: false
+
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -44,6 +48,7 @@ jobs:
             echo "Use a release tag starting with v." >&2
             exit 2
           fi
+          git check-ref-format "refs/tags/$version"
           if git show-ref --verify --quiet "refs/tags/$version" &&
              [[ "$(git rev-parse "refs/tags/$version^{commit}")" != "$GITHUB_SHA" ]]; then
             echo "Tag $version points to a different commit." >&2
@@ -71,8 +76,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          VERSION: ${{ steps.version.outputs.tag }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
           cd "$RUNNER_TEMP/connie-release"
-          gh release create "$VERSION" ./*.tar.gz ./*.zip ./*.sha256 SHA256SUMS.txt \
-            --target "$GITHUB_SHA" --generate-notes
+          if gh release view "$TAG" >/dev/null; then
+            gh release upload "$TAG" ./*.tar.gz ./*.zip ./*.sha256 SHA256SUMS.txt --clobber
+            gh api --method POST "repos/$GH_REPO/releases/generate-notes" \
+              -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" --jq .body > "$RUNNER_TEMP/connie-release-notes.md"
+            gh release edit "$TAG" --notes-file "$RUNNER_TEMP/connie-release-notes.md" --draft=false
+          else
+            gh release create "$TAG" ./*.tar.gz ./*.zip ./*.sha256 SHA256SUMS.txt \
+              --target "$GITHUB_SHA" --generate-notes
+          fi

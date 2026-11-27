@@ -7,7 +7,7 @@ import { access, chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, wri
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { test } from 'node:test';
 
@@ -78,17 +78,32 @@ async function mockRelease(t, f, { tampered = false } = {}) {
     }
   });
   const ready = once(server, 'listening');
+  f.env.CONNIE_ALLOW_INSECURE_LOOPBACK = '1';
   server.listen(0, '127.0.0.1');
   try {
     await ready;
   } catch (error) {
     if (error.code !== 'EPERM' || process.env.CI) throw error;
-    t.diagnostic('Loopback listen denied by the sandbox. Exercising the installer with curl file:// instead.');
+    t.diagnostic('Loopback listen denied by the sandbox. Using a fixture curl command for the two downloads.');
     const files = join(f.root, 'download');
     await mkdir(files);
     await writeFile(join(files, 'SHA256SUMS.txt'), sums);
     await writeFile(join(files, asset), bytes);
-    f.env.CONNIE_RELEASE_BASE_URL = pathToFileURL(files).href + '/';
+    const tools = join(f.root, 'tools');
+    await mkdir(tools);
+    await writeFile(join(tools, 'curl'), `#!/bin/sh
+set -eu
+while [ "$#" -gt 3 ]; do shift; done
+case "$1" in
+  http://127.0.0.1:12345/download/SHA256SUMS.txt|http://127.0.0.1:12345/download/${asset}) ;;
+  *) exit 2 ;;
+esac
+[ "$2" = -o ]
+cp "$CONNIE_TEST_DOWNLOADS/\${1##*/}" "$3"
+`, { mode: 0o755 });
+    f.env.PATH = tools + ':' + f.env.PATH;
+    f.env.CONNIE_TEST_DOWNLOADS = files;
+    f.env.CONNIE_RELEASE_BASE_URL = 'http://127.0.0.1:12345/download/';
     return;
   }
   t.after(() => new Promise((resolve, reject) => {
@@ -150,6 +165,58 @@ test('local archive installs with both the original default and explicit install
   }
 });
 
+const rejectedBases = [
+  [undefined, 'http://127.0.0.1:12345/download'],
+  [undefined, 'http://localhost/download'],
+  [undefined, 'http://[::1]:12345/download'],
+  [undefined, 'http://example.invalid/download'],
+  ['1', 'http://example.invalid/download'],
+  ['1', 'http://127.0.0.1.example.invalid/download'],
+  ['1', 'http://localhost@example.invalid/download'],
+  ['1', 'http://127.1/download'],
+  [undefined, 'file:///tmp/releases'],
+  ['1', 'file:///tmp/releases'],
+];
+
+test('shell installer rejects insecure release bases before downloading', async () => {
+  for (const [allow, base] of rejectedBases) {
+    const env = { ...process.env, CONNIE_VERSION: version, CONNIE_RELEASE_BASE_URL: base,
+      CONNIE_ALLOW_INSECURE_LOOPBACK: allow, PATH: dirname(process.execPath) + ':' + process.env.PATH };
+    const result = await pipeInstaller(env);
+    assert.equal(result.code, 2, base);
+    assert.match(result.stderr, /CONNIE_RELEASE_BASE_URL must use HTTPS/, base);
+  }
+});
+
+test('PowerShell installer rejects insecure release bases before invoking WSL', async t => {
+  const powershell = process.platform === 'win32' ? 'powershell.exe' : 'pwsh';
+  try {
+    await exec(powershell, ['-NoProfile', '-Command', 'exit 0']);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    t.skip('PowerShell is unavailable');
+    return;
+  }
+  for (const [allow, base] of rejectedBases) {
+    const env = { ...process.env, CONNIE_VERSION: version, CONNIE_RELEASE_BASE_URL: base,
+      CONNIE_ALLOW_INSECURE_LOOPBACK: allow };
+    await assert.rejects(exec(powershell, ['-NoProfile', '-File', join(repo, 'scripts/install.ps1')], { env }),
+      error => error.code === 1 && /CONNIE_RELEASE_BASE_URL must use HTTPS/.test(error.stderr), base);
+  }
+});
+
+test('WSL retry reuses only a matching, verified installation', async t => {
+  const f = await fixture(t);
+  const args = [installer, f.archive, f.hash];
+  const env = { ...f.env, CONNIE_RESUME_WSL_INSTALL: '1' };
+  const { stdout } = await exec('sh', args, { env });
+  assert.equal((await exec('sh', args, { env })).stdout, stdout);
+  await assert.rejects(exec('sh', args, { env: { ...env, CONNIE_RESUME_WSL_INSTALL: '0' } }), { code: 4 });
+  await writeFile(stdout.trim(), 'changed');
+  await assert.rejects(exec('sh', args, { env }), { code: 4 });
+  assert.equal(await readFile(stdout.trim(), 'utf8'), 'changed');
+});
+
 test('workflow and installers agree on targets, asset names, checksums and GitHub routes', async () => {
   const [workflow, builder, shell, powershell, cmd, manifest] = await Promise.all(
     ['.github/workflows/release.yml', 'scripts/build-release.sh', 'scripts/install.sh', 'scripts/install.ps1',
@@ -169,7 +236,7 @@ test('workflow and installers agree on targets, asset names, checksums and GitHu
   assert.match(manifest, /digest\(path\) \+ '  ' \+ path/);
   assert.match(workflow, /cat \.\/\*\.sha256 > SHA256SUMS\.txt/);
   assert.match(workflow, /GH_REPO: \$\{\{ github.repository \}\}/);
-  assert.match(workflow, /gh release create "\$VERSION" \.\/\*\.tar\.gz \.\/\*\.zip \.\/\*\.sha256 SHA256SUMS\.txt/);
+  assert.match(workflow, /gh release create "\$TAG" \.\/\*\.tar\.gz \.\/\*\.zip \.\/\*\.sha256 SHA256SUMS\.txt/);
   for (const script of [shell, powershell]) {
     for (const value of ['https://github.com/$repo/releases/$route', 'latest/download', 'download/$release',
       'SHA256SUMS.txt', 'CONNIE_VERSION', 'CONNIE_REPO', 'CONNIE_RELEASE_BASE_URL']) {
