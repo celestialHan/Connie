@@ -8,7 +8,7 @@
 
 ## 组件通过构建或语法检查
 
-**规范要求通过。** Go 服务库通过包编译，服务入口通过可执行文件构建。以下命令沿用[源码指南](../../README.md)和[开发规则](../DEVELOPMENT.md)中的离线参数。执行前准备本地模块缓存和输出目录。
+**规范要求通过。** Go 服务库通过包编译，服务入口通过可执行文件构建。以下命令沿用[源码打包说明](../DEVELOPMENT.md#从源码构建发行包)和[开发规则](../DEVELOPMENT.md)中的离线参数。执行前准备本地模块缓存和输出目录。
 
 ```sh
 GOPROXY=off GOTOOLCHAIN=local GOCACHE="$PWD/.gocache" go build -mod=readonly ./server/...
@@ -47,7 +47,7 @@ GOPROXY=off GOTOOLCHAIN=local GOCACHE="$PWD/.gocache" go build -mod=readonly -bu
 
 **规范要求通过。** 应用现有命令时须满足其实际约束。Go 构建和 Go 测试使用 `-mod=readonly`，禁止命令自动修改 `go.mod`。`GOPROXY=off` 和 `GOTOOLCHAIN=local` 限制模块下载和工具链选择。Go 测试未禁用 vet，执行 `npm run test:go` 时会运行工具链默认的 vet 检查子集。
 
-**本轮未执行/既有证据。** 未运行构建、测试或 vet。默认 vet 子集来自 Go 工具链。仓库无 `.github/`、ESLint、golangci-lint、Staticcheck 配置或仓库内检查脚本。当前 `git diff --check` 和人工评审用于文档过程自查。
+**本轮未执行/既有证据。** 未运行构建、测试或 vet。默认 vet 子集来自 Go 工具链。已新增 GitHub Release 工作流。仓库无 ESLint、golangci-lint、Staticcheck 配置或仓库内检查脚本。当前 `git diff --check` 和人工评审用于文档过程自查。
 
 下列候选均**尚未实施**。维护者在单独的静态检查任务中按风险和可复现性复核。候选进入规则前，需要确定工具、例外和检查范围。欠项见[技术债](../exec-plans/tech-debt-tracker.md)。
 
@@ -83,6 +83,8 @@ GOPROXY=off GOTOOLCHAIN=local GOCACHE=/tmp/connie-web-mvp-gocache go test -race 
 焦点、动效、辅助技术或真实 Codex 执行。
 
 ## 冷启动验收
+
+运行 `node --test tests/integration/install-script.test.mjs` 验证归档选择、SHA-256 拒绝、两种本地安装参数及发布资产契约。GitHub CI 使用本地 HTTP 服务。非 CI 沙箱拒绝回环监听时，测试通过 curl 的 `file://` 传输验证安装器。Windows PowerShell 与启动器纳入静态契约检查，Windows/WSL 冷启动需在对应宿主验收。
 
 运行 `node --test --test-isolation=none local/manage.test.mjs` 验证参数、脱敏、权限、PID 和 Skill。运行 `CONNIE_RELEASE_DIR=/absolute/version-directory node --test --test-isolation=none tests/integration/cold-start.test.mjs` 验证完整安装版本。制品测试需要回环 TCP 与 Unix socket，在独立家目录运行，命令的 `PATH` 仅含 Node 及注入的测试替身。见[当前验证记录](../exec-plans/connie-cold-start-20261126.md)。
 

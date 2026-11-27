@@ -80,6 +80,17 @@
 
 [管理命令测试](../../../local/manage.test.mjs)覆盖 JSON 结构、参数退出码、陈旧 PID、安全日志及 Skill。完整制品验收由[隔离安装套件](../../../tests/integration/cold-start.test.mjs)覆盖。Server 的挑战签名、日志轮转和跨两次重开的任务与审批独立在 Go 层检查。
 
+## GitHub Release 安装
+
+| 前置与入口 | 可观察结果 |
+| --- | --- |
+| 经标准输入运行 Shell 安装器，清单中有当前平台归档及其他平台归档 | 选择唯一匹配项，校验归档及内部清单，安装可执行入口并输出 PATH 命令。 |
+| 下载内容与指定版本的清单摘要不同 | 拒绝安装并清理下载目录。 |
+| 传入本地归档和预期 SHA-256 | 保留可选安装根目录和标准输出中的启动器路径。 |
+| 比对打包脚本、工作流与 Windows 安装入口 | 六个目标、归档格式、清单格式和 URL 路由一致。 |
+
+证据见[安装器测试](../../../tests/integration/install-script.test.mjs)。
+
 ## 协作阶段 2A
 
 - Go `TestCollabCompletionChannels` 覆盖两种完成顺序、HTTP 并发、原样重放和终态分歧。Node Outbox 用例覆盖同空间和其他空间继续提交及暂时错误独立退避。
