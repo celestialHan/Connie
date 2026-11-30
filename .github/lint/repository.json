@@ -73,7 +73,7 @@
     },
     "docs": {
       "dirs": ["engineering", "product-design", "technical-design"],
-      "files": ["Agents.md"]
+      "files": ["AGENTS.md"]
     },
     "docs/engineering": {
       "dirs": [],
@@ -86,7 +86,7 @@
     "docs/technical-design": {
       "dirs": [],
       "files": [
-        "Agents.md",
+        "AGENTS.md",
         "architecture.md",
         "storage.md",
         "decisions.md"

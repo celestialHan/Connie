@@ -1,7 +1,0 @@
-# Connie 文档
-
-- `engineering/` 收录研发规范，见[日志规范](engineering/logging.md)。
-- `product-design/` 收录产品交互设计，见[产品设计](product-design/PRODUCT_DESIGN.md)与[工作台设计](product-design/web-ui.md)。
-- `technical-design/` 收录技术设计，见[技术设计目录](technical-design/Agents.md)。
-
-`docs/` 根目录只保留 `Agents.md`。编码 Agent 的入口仍是仓库根目录的 [AGENTS.md](../AGENTS.md)。
