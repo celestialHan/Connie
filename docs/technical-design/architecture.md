@@ -2,7 +2,7 @@
 
 ## 授权、进度和结果必须能对应到同一任务
 
-[产品设计](../product-design/PRODUCT_DESIGN.md)要求用户知道谁获准执行、任务是否结束、结果回到哪里。Server 管理授权来源、派发和结果视图。Go Daemon 管理本地启动和执行证据。执行 Agent 承担实际工作。两端以任务标识、内容摘要和连续事件水位对账。用户看到完成前，Server 必须收到与该执行匹配的证据。
+[产品设计](../product-design/product-design.md)要求用户知道谁获准执行、任务是否结束、结果回到哪里。Server 管理授权来源、派发和结果视图。Go Daemon 管理本地启动和执行证据。执行 Agent 承担实际工作。两端以任务标识、内容摘要和连续事件水位对账。用户看到完成前，Server 必须收到与该执行匹配的证据。
 
 **目标层。** 同一套 Connie 支持个人和团队两种部署目标。个人 Server 连接所有者自己电脑上的一个或多个 Agent。共享 Server 连接不同团队成员的 Agent，供成员协作。两种部署的差别在权限和数据共享边界。共享 Server 权限模型尚未实现。当前运行证据限于本地回环合成链路。
 
@@ -40,7 +40,7 @@ flowchart LR
 | Go Server | 按来源和登记授权接纳任务。模拟 Router 保留原目标。Server 保存确认、派发资格、连续事件和回复记录。 | [启动入口](../../server/cmd/connie/main.go)、[HTTP 路由](../../server/http.go)、[任务逻辑](../../server/task.go) |
 | Go Daemon | 分页轮询协作工作，持久化工作和认领，调用宿主并补报原始事件。 | [CLI](../../server/internal/cli/cli.go)、[Daemon](../../server/internal/daemon/daemon.go) |
 | 宿主适配器 | 显式 mock 生成合成证据。真实宿主使用私有 stdio RPC 或显式选用的 Router exec。 | [宿主实现](../../server/internal/host/host.go)、[任务协议](#信封保留业务身份和执行目标) |
-| 观察界面 | 同源读取独立观察接口。启用需要可信宿主注入策略。观察只查询生产来源；当前可执行文件未注入策略。 | [产品设计](../product-design/PRODUCT_DESIGN.md)、[页面说明](../../web/README.md)、[观察服务](../../server/OBSERVER.md) |
+| 观察界面 | 同源读取独立观察接口。启用需要可信宿主注入策略。观察只查询生产来源；当前可执行文件未注入策略。 | [产品设计](../product-design/product-design.md)、[页面说明](../../web/README.md)、[观察服务](../../server/OBSERVER.md) |
 
 **部署边界。** Connie 技术设计 v0.12 给出开发机协调、用户电脑执行的拓扑，替代 v0.11 的同机假设。v0.12 的主控 Agent 负责协调，执行 Agent 负责本地操作。当前模拟 Router 只是 Server 内透传。即使两端同机安装，协议也只交换信封和制品字节。双方不共享数据库或文件路径，也不做跨库事务。
 
@@ -113,7 +113,7 @@ erDiagram
 
 `/v1/collab/workbench` 仅允许 `user` 角色。回环监听器对使用回环 Host、匹配工作台路由且未提供 Authorization 的请求使用 `local-user`。显式 Authorization 和其他协作路由沿用 Bearer 鉴权。工作台拒绝观察 cookie，POST 要求 JSON 和同源 Origin，并拒绝 `Sec-Fetch-Site: cross-site`。资源按 owner 校验，列表按 owner 过滤，自由文本在响应投影时脱敏。
 
-用户态成员列表保留 `worker_id`，同时返回当前同值的 `session_name` 和 `display_name`。名称依次采用安全的显式会话名、已绑定角色、未终态任务标题、工具名与安全目录尾段、成员 ID 短后缀。响应省略完整目录及原生会话 ID。见[工作台接口映射](../product-design/web-ui.md#用户态接口映射)。
+用户态成员列表保留 `worker_id`，同时返回当前同值的 `session_name` 和 `display_name`。名称依次采用安全的显式会话名、已绑定角色、未终态任务标题、工具名与安全目录尾段、成员 ID 短后缀。响应省略完整目录及原生会话 ID。
 
 Worker 创建、会话和任务短时凭据绑定 `server_epoch`，会话和任务凭据还受 `membership_epoch` 限制。成员重新挂载后旧代次凭据失效。受管 Daemon 声明 `host_mode`，Server 存入认领与执行事实，旧记录投影为 `unknown`。
 
@@ -197,9 +197,9 @@ CLI 原子保存拉取位置及未确认收件项，缓存最多 50 条或 256 K
 
 ## 按实际改动进入对应设计
 
-1. 接入执行 Agent 时，从 [产品设计](../product-design/PRODUCT_DESIGN.md)确认职责。从 [任务协议](#信封保留业务身份和执行目标)检查执行端登记、目标模式、消息和适配器证据，从 [存储](storage.md)确认记录所有权。新真实适配器需验证隔离、原生标识和可查询证据。实现时先用合成配置登记执行端和 Agent，匹配目标、范围和输入，再核对有据的运行、终态和制品回报。接入真实适配器需另外确定受信能力证据、排他和断线核对方式。
+1. 接入执行 Agent 时，从 [产品设计](../product-design/product-design.md)确认职责。从 [任务协议](#信封保留业务身份和执行目标)检查执行端登记、目标模式、消息和适配器证据，从 [存储](storage.md)确认记录所有权。新真实适配器需验证隔离、原生标识和可查询证据。实现时先用合成配置登记执行端和 Agent，匹配目标、范围和输入，再核对有据的运行、终态和制品回报。接入真实适配器需另外确定受信能力证据、排他和断线核对方式。
 2. 改恢复时，先读[恢复](#协作恢复)的提交边界和禁止重启规则，再查[存储](storage.md)的事务与[任务协议](#信封保留业务身份和执行目标)的水位。既有断言见 [server_test.go](../../server/server_test.go) 与 [Daemon 恢复测试](../../server/internal/daemon/recovery_test.go)。
-3. 查技术约束时读[协作协议](#router-协作协议)与[任务信封模式](../../contracts/v1.schema.json)。观察相关改动读[产品设计](../product-design/PRODUCT_DESIGN.md)及[观察服务](../../server/OBSERVER.md)。评审使用[仓库开发指南](../../AGENTS.md)。
+3. 查技术约束时读[协作协议](#router-协作协议)与[任务信封模式](../../contracts/v1.schema.json)。观察相关改动读[产品设计](../product-design/product-design.md)及[观察服务](../../server/OBSERVER.md)。评审使用[仓库开发指南](../../AGENTS.md)。
 
 生产飞书、观察策略接入、两机传输、真实 app-server 协议和原生制品均有独立边界。原生制品按设计保持 `not_connected`。受控冒烟设计为启动一次真实 Codex 模型轮次，现有记录未在获准宿主机执行。架构或证据变化时更新本页及相关专题。
 
