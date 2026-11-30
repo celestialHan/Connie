@@ -6,9 +6,11 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 
 每项任务开始前先读本页。仓库根目录的 `AGENTS.md` 是编码 Agent 的入口，不要假设工具会自动加载，也不要把本页搬进 `docs/`。`docs/` 根目录只保留[文档分类](docs/AGENTS.md)这一页。动手前先读[产品设计](docs/product-design/PRODUCT_DESIGN.md)，再按改动范围从该入口查阅相关说明。
 
-- **研发规范（`docs/engineering/`）**：涉及日志时查阅[日志规范](docs/engineering/logging.md)。
+- **研发规范（`docs/engineering/`）**：见[代码审查规范](docs/engineering/code-review.md)。
 - **产品交互设计（`docs/product-design/`）**：以[产品设计](docs/product-design/PRODUCT_DESIGN.md)为基线，改动 `web/` 时补读[工作台设计](docs/product-design/web-ui.md)。
 - **技术设计（`docs/technical-design/`）**：从[技术设计目录](docs/technical-design/AGENTS.md)按需查阅。改动 `server/` 或 `contracts/` 时，查阅[架构](docs/technical-design/architecture.md)中的组件职责、协作协议、执行与恢复及本机运行说明，并对照[协作契约](contracts/collab-v1/index.schema.json)和[任务信封模式](contracts/v1.schema.json)。
+
+如果任务是评审这个仓库的 PR，必须严格按照[代码审查规范](docs/engineering/code-review.md)执行。
 
 目录职责、文档分类、边界约束或验证流程变化时，在同一变更中更新本页，保持阅读指引简明。
 
@@ -20,7 +22,7 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 | `web/` | 前端工作台（`/workbench/`）与只读观察页（`/observe/`）的静态 JS/CSS/HTML 资源、Go 嵌入挂载与前端单测。前端继续采用 JS 技术栈；`/observe/` 及其静态文件为冻结面，非明确授权不得修改。 |
 | `contracts/` | 跨组件共享的版本化 JSON Schema 与规范化哈希实现。协作契约按业务模块拆分在 `contracts/collab-v1/`。任何字段增删须同步服务端、本地端、前端及契约测试。 |
 | `skills/` | 随项目分发的代理技能模板，说明外部 Agent 如何通过 Connie CLI 协作。 |
-| `docs/` | `engineering/` 收录研发规范（含日志），`product-design/` 收录产品交互设计，`technical-design/` 收录架构与存储设计；主要技术决策记在 [decisions.md](docs/technical-design/decisions.md)。分类见 [AGENTS.md](docs/AGENTS.md)。 |
+| `docs/` | `engineering/` 收录研发规范与[代码审查规范](docs/engineering/code-review.md)，`product-design/` 收录产品交互设计，`technical-design/` 收录架构与存储设计；主要技术决策记在 [decisions.md](docs/technical-design/decisions.md)。分类见 [AGENTS.md](docs/AGENTS.md)。 |
 | `scripts/` | 启动、安装、发行构建与校验和清单脚本。 |
 | `tests/` | 跨组件验证与共享测试数据：`tests/integration/` 放契约、HTTP L1、冷启动与真实宿主集成测试；`tests/fixtures/` 放合成样例与标准哈希向量。 |
 
