@@ -54,7 +54,7 @@ Daemon 的 `CollabRegistration` 持久化登记摘要、空间、逻辑会话和
 
 ## 本机协作状态
 
-Go Daemon 复用现有 `Collab*` 严格表、JSON 字段和独占 session 索引，以单连接启用 WAL、FULL 和 5 秒 busy timeout。`CollabOutbox/cursor` 同时保存完整 checkpoint 和已落盘页的续页游标。新增本机 session、claim 恢复、ACK 与诊断记录，详见[协作恢复](architecture.md#协作恢复)与[日志规范](../engineering/logging.md)。
+Go Daemon 复用现有 `Collab*` 严格表、JSON 字段和独占 session 索引，以单连接启用 WAL、FULL 和 5 秒 busy timeout。`CollabOutbox/cursor` 同时保存完整 checkpoint 和已落盘页的续页游标。新增本机 session、claim 恢复、ACK 与诊断记录，详见[协作恢复](architecture.md#协作恢复)与[日志规范](../engineering/AGENTS.md#日志规范)。
 
 受控 Worker 的认领请求与宿主启动在 `CollabQueue` 使用不同持久状态。Go 在 `CollabHost` 保存允许无摘要的停止事实，核对出站 ACK 后确认释放同一 claim 的 Worker 预留。
 

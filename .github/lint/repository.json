@@ -77,7 +77,7 @@
     },
     "docs/engineering": {
       "dirs": [],
-      "files": ["logging.md"]
+      "files": ["AGENTS.md"]
     },
     "docs/product-design": {
       "dirs": [],
