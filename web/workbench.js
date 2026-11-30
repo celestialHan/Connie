@@ -1,6 +1,7 @@
 const tabs = ['router', 'members', 'library'];
 const labels = { router: 'Router 视角', members: '成员', library: '资料库' };
 const validID = value => typeof value === 'string' && value !== '.' && value !== '..' &&
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: Reject literal control characters in IDs.
   value.length > 0 && new TextEncoder().encode(value).length <= 1024 && !/[\u0000-\u001f\u007f]/u.test(value);
 const esc = encodeURIComponent;
 function artifactParts(value) {
@@ -460,7 +461,8 @@ export function startWorkbench({
     clearTimer(timer);
     resumePending = false;
     if (!poll) stopApprovalReads();
-    const request = viewRequest = reads.begin();
+    const request = reads.begin();
+    viewRequest = request;
     if (poll) pollRequest = request;
     try {
       const failed = await syncView(request, poll, focus);
@@ -537,7 +539,8 @@ export function startWorkbench({
         ...(sameView ? previousView?.approvals?.value ?? [] : []).map(spawn => [spawn.spawn_id, spawn]),
         ...approvals.forSpace(scope.projectId).map(({ spawn }) => [spawn.spawn_id, spawn]),
       ]);
-      const check = approvalScope ??= approvalReads.begin();
+      approvalScope ??= approvalReads.begin();
+      const check = approvalScope;
       for (const spawn of known.values()) {
         if (pending.has(spawn.spawn_id) || !approvals.needsCheck(spawn)) continue;
         const prior = approvals.read(spawn);

@@ -263,7 +263,7 @@ func (i *Instance) Status(ctx context.Context) (map[string]any, error) {
 		result["state"] = "unhealthy"
 	}
 	if i.serverRequest(ctx, false) != nil {
-		return result, nil
+		return result, nil //nolint:nilerr // Server probe failure is represented by the status state.
 	}
 	identity, err := daemon.ReadIdentity(i.Home)
 	if err != nil {
@@ -271,7 +271,7 @@ func (i *Instance) Status(ctx context.Context) (map[string]any, error) {
 	}
 	status, err := i.DaemonStatus(ctx, identity.User)
 	if err != nil || status["ready"] != true {
-		return result, nil
+		return result, nil //nolint:nilerr // Daemon probe failure leaves the instance unhealthy.
 	}
 	result["host"], result["state"] = status["host"], "running"
 	if c, ok := status["host"].(map[string]any); ok && c["state"] == "degraded" {

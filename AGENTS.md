@@ -25,13 +25,15 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 | `tests/` | 跨组件验证与共享测试数据：`tests/integration/` 放契约、HTTP L1、冷启动与真实宿主集成测试；`tests/fixtures/` 放合成样例与标准哈希向量。 |
 
 - **测试就近原则**：Go 单元测试（`*_test.go`）和模块内单测（`web/*.test.mjs`）就近放在各自源码目录；跨模块集成测试与共享样例统一放在 `tests/`。
-- **根目录整洁约束**：仓库根目录仅保留标准顶层文件（`README.md`、`AGENTS.md`、`Dockerfile`、`.dockerignore`、`compose.yaml`、`config.example.json`、`go.mod`、`go.sum`、`package.json`、`package-lock.json`、`.gitignore`）。**禁止在根目录放置协议说明、设计笔记、研发上下文或过程文档**，统一归档到 `docs/` 对应目录。
+- **根目录整洁约束**：[目录白名单](.github/lint/repository.json)规定顶层及受管子目录的准入项。**禁止在根目录放置协议说明、设计笔记、研发上下文或过程文档**，统一归档到 `docs/` 对应目录。
 
 ## 开发与验证
 
 迭代时先跑最小相关检查，高风险或跨模块改动须扩大回归范围；汇报结果时如实说明实际执行了哪些命令以及哪些检查未运行。
 
-在仓库根目录执行：
+在仓库根目录运行 `sh scripts/lint.sh all`。可将 `all` 替换为 `structure`、`go`、`web`、`docs-contracts` 或 `security-workflow` 单独验证。`external-links` 单独联网运行。规则总览见 [Lint 维护指南](.github/lint/README.md)，工具版本见 [tools.lock.json](.github/lint/tools.lock.json)。本地入口使用 PATH 上的锁定版本和已缓存的 Go 依赖。
+
+按改动范围运行对应测试。
 
 | 改动范围 | 推荐检查命令 |
 | --- | --- |
@@ -58,7 +60,7 @@ scripts/install.sh "$archive" "$(awk 'NR == 1 {print $1}' "$archive.sha256")"
 
 ## 协议、状态与安全边界
 
-- **冻结面保护**：`/observe/`（含 `web/app.js`、`web/index.html`）为只读冻结观察面，无明确要求禁止改动。
+- **冻结面保护**：`/observe/`（`web/index.html`、`web/app.js`、`web/app.css`）为只读冻结观察面，无明确要求禁止改动。这三个文件豁免 Biome 检查。
 - **契约与哈希严格一致**：严格拒绝非法 UTF-8、重复键和非规范整数；`content_hash` / `binding_hash` 必须通过 `tests/fixtures/contracts/hash-vectors.json` 跨端向量校验。
 - **SQLite 原子性与幂等**：写操作、确认审批消费、状态流转与事件序号单调递增须在事务内原子提交；重放不得产生重复执行或状态回滚；审批过期按 `now >= expires_at` 判定，原绑定不可静默延长。
 - **证据诚实原则**：受控执行状态与终态必须有真实宿主证据，不得用进程退出或无依据自报伪装受控证据；未验证或证据不足时保守落入 `unknown`，禁止自动重试启动。

@@ -1,0 +1,14 @@
+version: "2"
+linters:
+  default: none
+  enable:
+    - govet
+    - ineffassign
+    - unused
+    - bodyclose
+    - nilerr
+    - nolintlint
+    - copyloopvar
+formatters:
+  enable:
+    - gofmt

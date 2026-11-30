@@ -1,0 +1,166 @@
+{
+  "local_ignored_dirs": [
+    ".agents",
+    ".aws",
+    ".codex",
+    ".gocache",
+    "local-artifacts",
+    "node_modules",
+    "server-artifacts",
+    "server/.gocache",
+    "tmp",
+    "vendor"
+  ],
+  "local_ignored_files": [
+    "mock.json",
+    "*.sqlite",
+    "*.sqlite-*",
+    "*.sqlite3",
+    "*.sqlite3-*",
+    "*.tmp",
+    "server.db",
+    "server.db-*",
+    "local.db",
+    "local.db-*"
+  ],
+  "managed": {
+    ".github": {
+      "dirs": [
+        "lint",
+        "workflows"
+      ],
+      "files": []
+    },
+    ".github/lint": {
+      "dirs": [],
+      "files": [
+        "biome.json",
+        "gitleaks.ignore",
+        "gitleaks.toml",
+        "golangci.yml",
+        "lychee.toml",
+        "no-raw-html.grit",
+        "README.md",
+        "repository.json",
+        "tools.lock.json"
+      ]
+    },
+    ".github/workflows": {
+      "dirs": [],
+      "files": [
+        "lint.yml",
+        "release.yml"
+      ]
+    },
+    "contracts": {
+      "dirs": [
+        "collab-v1"
+      ],
+      "files": [
+        "v1.schema.json"
+      ]
+    },
+    "contracts/collab-v1": {
+      "dirs": [],
+      "files": [
+        "approval.schema.json",
+        "common.schema.json",
+        "index.schema.json",
+        "space.schema.json",
+        "task.schema.json",
+        "workbench.schema.json"
+      ]
+    },
+    "docs": {
+      "dirs": [
+        "design-docs"
+      ],
+      "files": [
+        "PRODUCT_DESIGN.md"
+      ]
+    },
+    "docs/design-docs": {
+      "dirs": [],
+      "files": [
+        "architecture.md",
+        "cold-start.md",
+        "contract-notes.md",
+        "decisions.md",
+        "go-stage-b.md",
+        "index.md",
+        "logging.md",
+        "protocol.md",
+        "recovery.md",
+        "router-local-collab.md",
+        "source-map.md",
+        "storage.md",
+        "transport.md",
+        "web-ui.md"
+      ]
+    },
+    "tests": {
+      "dirs": [
+        "fixtures",
+        "integration"
+      ],
+      "files": []
+    },
+    "tests/fixtures": {
+      "dirs": [
+        "contracts",
+        "observer"
+      ],
+      "files": []
+    },
+    "tests/fixtures/contracts": {
+      "dirs": [],
+      "files": [
+        "collab-v1.json",
+        "hash-vectors.json",
+        "messages.json"
+      ]
+    },
+    "tests/fixtures/observer": {
+      "dirs": [],
+      "files": [
+        "README.md",
+        "disconnected-list.json",
+        "events-page.json"
+      ]
+    },
+    "tests/integration": {
+      "dirs": [],
+      "files": [
+        "canonical-hash.mjs",
+        "contract-test.mjs",
+        "install-script.test.mjs",
+        "lifecycle_test.go"
+      ]
+    }
+  },
+  "root": {
+    "dirs": [
+      ".github",
+      "contracts",
+      "docs",
+      "scripts",
+      "server",
+      "skills",
+      "tests",
+      "web"
+    ],
+    "files": [
+      ".dockerignore",
+      ".gitignore",
+      "AGENTS.md",
+      "Dockerfile",
+      "README.md",
+      "compose.yaml",
+      "config.example.json",
+      "go.mod",
+      "go.sum",
+      "package-lock.json",
+      "package.json"
+    ]
+  }
+}

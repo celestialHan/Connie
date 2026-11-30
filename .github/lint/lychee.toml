@@ -1,0 +1,5 @@
+exclude_all_private = true
+include_fragments = "anchor-only"
+extensions = ["md"]
+hidden = true
+exclude_path = ['(?:^|/)(?:\.git|\.agents|\.aws|\.codex)(?:/|$)']

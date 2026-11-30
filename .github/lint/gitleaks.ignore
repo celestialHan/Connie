@@ -1,0 +1,2 @@
+# Historical cold-start test fixture used to exercise redaction.
+37cdeb268473313adf653c0e311cbcba902baa0b:integration/cold-start.test.mjs:generic-api-key:16

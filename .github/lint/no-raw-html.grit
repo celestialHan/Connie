@@ -1,0 +1,19 @@
+language js
+
+$sink where {
+  $sink <: or {
+    JsStaticMemberAssignment(member = $name) where {
+      $name <: r"^(?:innerHTML|outerHTML)$"
+    },
+    JsComputedMemberAssignment(member = $key) where {
+      $key <: or { `"innerHTML"`, `"outerHTML"` }
+    },
+    `$object.insertAdjacentHTML($...)`,
+    `$object["insertAdjacentHTML"]($...)`,
+    `document.write($...)`,
+    `document.writeln($...)`,
+    `window.document.write($...)`,
+    `window.document.writeln($...)`
+  },
+  register_diagnostic(span = $sink, message = "Use DOM nodes and textContent instead of raw HTML sinks.", severity = "error")
+}

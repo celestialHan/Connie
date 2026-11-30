@@ -1,0 +1,54 @@
+# Connie 代码检查
+
+本地和 CI 用同一条命令：`sh scripts/lint.sh all`
+
+工具版本锁在 [tools.lock.json](tools.lock.json)。每次 PR 或推到 `main` 跑前五项；外链检查要联网，所以只在每周一或手动时跑。
+
+## 目录结构
+
+引擎：`scripts/lint/` 里自写的小 Go 程序。规则在 [repository.json](repository.json)。
+
+根目录只允许 `contracts/`、`docs/`、`scripts/`、`server/`、`skills/`、`tests/`、`web/` 和 `.github/`。根上能放哪些文件也写死了。符号链接不能冒充这些目录或文件。本地缓存和数据库可以存在，但不能被 git 跟踪。
+
+本地：`sh scripts/lint.sh structure`
+
+## Go
+
+引擎：golangci-lint 2.15.0，配置在 [golangci.yml](golangci.yml)。默认规则全关，检查主模块和 `scripts/lint`，只开这些：
+
+- govet：常见可疑写法
+- ineffassign、unused：赋值或声明了却不用
+- bodyclose：HTTP 响应没关
+- nilerr：发现错误却返回空
+- nolintlint：`//nolint` 是否写对
+- copyloopvar：多余的循环变量拷贝
+- gofmt：格式
+
+本地：`sh scripts/lint.sh go`
+
+## 前端
+
+引擎：Biome 2.6.9，配置在 [biome.json](biome.json)；另有一条 GritQL 规则 [no-raw-html.grit](no-raw-html.grit)。
+
+- 开推荐规则，该用 `const` 的不能用 `var`
+- 禁止 `innerHTML`、`outerHTML`、`insertAdjacentHTML`、`document.write` / `writeln`
+- 观察页三个冻结文件不查，工作台要查
+
+本地：`sh scripts/lint.sh web`
+
+## 文档和契约
+
+引擎：lychee 0.24.2，配置在 [lychee.toml](lychee.toml)。再检查契约 JSON，并跑原有契约测试。
+
+PR 上只离线检查 Markdown 本地链接和锚点。外链单独每周一或手动跑：`sh scripts/lint.sh external-links`。
+
+本地：`sh scripts/lint.sh docs-contracts`
+
+## 安全和 CI 配置
+
+- gitleaks 8.30.1，配置在 [gitleaks.toml](gitleaks.toml)：扫工作区和提交历史，防止把密钥提交进去。只有一条以前测试用的假密钥在 [gitleaks.ignore](gitleaks.ignore) 里放过。
+- actionlint 1.7.12：检查 `.github/workflows/` 里的配置。
+
+本地：`sh scripts/lint.sh security-workflow`
+
+要改规则或白名单，编辑对应配置后跑同一条命令即可。

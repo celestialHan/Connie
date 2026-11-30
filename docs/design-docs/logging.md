@@ -21,7 +21,7 @@
 | 执行、取消和回报 | `status.accepted`、`result.accepted`、`sync.accepted`、`sync.rejected`。首次回复和重放分别看 `reply.sent`、`reply.unknown`、`reply.replay_suppressed`。模拟 `reply.sent` 对应已保存的模拟回执。 |
 | 制品 | `artifact_manifest.accepted`、`artifact_upload.accepted`、`artifact_download.accepted` 和 `artifact_download.failed`。失败原因含 `artifact_hash_mismatch`、`artifact_size_mismatch`、`artifact_size_limit`、`artifact_quota_exceeded`。上传的 `published` 区分新发布和重用已验证副本。 |
 
-INFO 用于里程碑，WARN 用于拒绝、可恢复失败或未决状态，ERROR 用于服务或操作失败。锁定业务状态时，应先查事务与事件。SQLite 成功日志只在对应阶段成功后输出。阶段清单和使用示例见 [Server 日志说明](../../server/LOGGING.md#L3-L31)。
+INFO 用于里程碑，WARN 用于拒绝、可恢复失败或未决状态，ERROR 用于服务或操作失败。锁定业务状态时，应先查事务与事件。SQLite 成功日志只在对应阶段成功后输出。阶段清单和使用示例见 [Server 日志说明](../../server/LOGGING.md)。
 
 ## 以相同的原字节关联两端日志
 
