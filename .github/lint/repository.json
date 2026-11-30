@@ -88,6 +88,8 @@
       "files": [
         "AGENTS.md",
         "architecture.md",
+        "daemon.md",
+        "server.md",
         "storage.md",
         "decisions.md"
       ]
