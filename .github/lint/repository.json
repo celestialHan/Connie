@@ -72,8 +72,12 @@
       ]
     },
     "docs": {
-      "dirs": ["product-design", "technical-design"],
+      "dirs": ["engineering", "product-design", "technical-design"],
       "files": ["Agents.md"]
+    },
+    "docs/engineering": {
+      "dirs": [],
+      "files": []
     },
     "docs/product-design": {
       "dirs": [],
