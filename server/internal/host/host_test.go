@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -247,6 +248,32 @@ func TestWorkerLaunchUsesApprovedCWDAndCleansBindings(t *testing.T) {
 			t.Fatalf("RPC exit left %d aliases", count)
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestLegacyTmuxTerminalLaunch(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS uses AppleScript for terminal discovery")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("DISPLAY", "")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	tmux := filepath.Join(dir, "tmux")
+	if err := os.WriteFile(tmux, []byte("#!/bin/sh\nprintf '%s\\n' connie-test\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	launcher := findTerminal(ctx)
+	if launcher.path != tmux {
+		t.Fatalf("findTerminal path = %q, want %q", launcher.path, tmux)
+	}
+	session, err := launcher.launch(ctx, ctx, filepath.Join(dir, "missing"))
+	if session != nil {
+		session.close()
+	}
+	if session != nil || !os.IsNotExist(err) {
+		t.Fatalf("launch with missing socket directory: session present = %t, err = %v", session != nil, err)
 	}
 }
 
