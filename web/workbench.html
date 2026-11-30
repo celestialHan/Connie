@@ -9,15 +9,17 @@
 </head>
 <body>
   <header class="topbar">
-    <button id="menu" class="icon-button mobile" type="button" aria-label="打开工作台导航" aria-haspopup="dialog" aria-expanded="false"></button>
+    <button id="menu" class="icon-button mobile" type="button" aria-label="打开成员列表" aria-haspopup="dialog" aria-expanded="false" hidden></button>
     <span class="brand">Connie</span>
     <button id="projects" class="project-switch" type="button" aria-haspopup="dialog" aria-expanded="false">
       <span><strong id="project-name">选择项目</strong><small id="server-name"></small></span>
     </button>
     <button id="help" class="icon-button" type="button" aria-label="帮助" aria-haspopup="dialog" aria-expanded="false"></button>
   </header>
-  <div class="workspace">
-    <aside class="rail" aria-label="工作台导航"><nav id="nav" aria-label="工作台视图"></nav></aside>
+  <div id="workspace" class="workspace" data-page="workbench">
+    <aside id="rail" class="rail" aria-label="成员列表" hidden>
+      <div id="members" class="rail-inner stack"></div>
+    </aside>
     <main id="main" tabindex="-1"></main>
   </div>
   <dialog id="layer" aria-labelledby="layer-title">
