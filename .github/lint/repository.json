@@ -72,30 +72,22 @@
       ]
     },
     "docs": {
-      "dirs": [
-        "design-docs"
-      ],
-      "files": [
-        "PRODUCT_DESIGN.md"
-      ]
+      "dirs": ["product-design", "technical-design"],
+      "files": ["Agents.md"]
     },
-    "docs/design-docs": {
+    "docs/product-design": {
+      "dirs": [],
+      "files": ["PRODUCT_DESIGN.md", "web-ui.md"]
+    },
+    "docs/technical-design": {
       "dirs": [],
       "files": [
         "architecture.md",
-        "cold-start.md",
-        "contract-notes.md",
-        "decisions.md",
-        "go-stage-b.md",
-        "index.md",
-        "logging.md",
-        "protocol.md",
-        "recovery.md",
-        "router-local-collab.md",
-        "source-map.md",
         "storage.md",
-        "transport.md",
-        "web-ui.md"
+        "recovery.md",
+        "logging.md",
+        "decisions.md",
+        "router-local-collab.md"
       ]
     },
     "tests": {

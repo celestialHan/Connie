@@ -23,6 +23,6 @@ Connie 是面向个人和团队的多 Agent 协作产品。个人可在本地部
 
 ## 详细设计入口
 
-- [工作台前端设计](design-docs/web-ui.md)
-- [Router 与本地协同](design-docs/router-local-collab.md)
-- [系统架构](design-docs/architecture.md)
+- [工作台前端设计](web-ui.md)
+- [Router 与本地协同](../technical-design/router-local-collab.md)
+- [系统架构](../technical-design/architecture.md)

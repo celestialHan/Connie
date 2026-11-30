@@ -23,7 +23,7 @@
 
 ## 组件边界与布局
 
-信息架构图见[产品设计](../PRODUCT_DESIGN.md)。最新布局取消旧右侧目标/产物抽屉及顶栏重复入口。
+信息架构图见[产品设计](PRODUCT_DESIGN.md)。最新布局取消旧右侧目标/产物抽屉及顶栏重复入口。
 
 | 组件 | 职责与边界 |
 | --- | --- |
@@ -202,7 +202,7 @@ UI 图标使用内联 SVG：`viewBox="0 0 24 24"`、`fill="none"`、`stroke="cur
 
 ## 维护与后续确认
 
-信息架构、视觉与状态原则变化时同步[产品设计](../PRODUCT_DESIGN.md)和[设计索引](index.md)。接口与权限决定须和[Router 与本地协同基线](router-local-collab.md)共同维护，禁止前后端各自发明协议。来源取舍见[来源矩阵](source-map.md)。
+信息架构、视觉与状态原则变化时同步[产品设计](PRODUCT_DESIGN.md)。接口与权限决定须和[Router 与本地协同基线](../technical-design/router-local-collab.md)共同维护，禁止前后端各自发明协议。
 
 观察契约、Go 协作权限与本地宿主行为沿用 W-A。浏览器真实交互、设备可访问性、
 真实 Codex 及后续投递继续按验收证据更新。

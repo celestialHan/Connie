@@ -42,8 +42,8 @@ func TestCheckRepository(t *testing.T) {
 		LocalIgnoredDirs:  []string{"node_modules"},
 		LocalIgnoredFiles: []string{"*.tmp"},
 		Managed: map[string]entries{
-			"docs":             {Dirs: []string{"design-docs"}},
-			"docs/design-docs": {Files: []string{"README.md"}},
+			"docs":                  {Dirs: []string{"technical-design"}},
+			"docs/technical-design": {Files: []string{"architecture.md"}},
 		},
 	}
 	cases := []struct {
@@ -81,12 +81,12 @@ func TestCheckRepository(t *testing.T) {
 			git(t, root, "add", "-f", "scratch.tmp")
 		}, want: `"scratch.tmp" is tracked`},
 		{name: "symlink in place of allowed file", edit: func(t *testing.T, root string) {
-			path := filepath.Join(root, "docs", "design-docs", "README.md")
+			path := filepath.Join(root, "docs", "technical-design", "architecture.md")
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
 			}
 			symlink(t, "../../README.md", path)
-		}, want: `"docs/design-docs/README.md" (L`},
+		}, want: `"docs/technical-design/architecture.md" (L`},
 		{name: "symlink in place of local directory", edit: func(t *testing.T, root string) {
 			symlink(t, "docs", filepath.Join(root, "node_modules"))
 		}, want: `"node_modules" (L`},
@@ -101,9 +101,9 @@ func TestCheckRepository(t *testing.T) {
 			for _, dir := range rules.Root.Dirs {
 				makeDir(t, filepath.Join(root, dir))
 			}
-			makeDir(t, filepath.Join(root, "docs", "design-docs"))
+			makeDir(t, filepath.Join(root, "docs", "technical-design"))
 			writeFile(t, filepath.Join(root, "README.md"))
-			writeFile(t, filepath.Join(root, "docs", "design-docs", "README.md"))
+			writeFile(t, filepath.Join(root, "docs", "technical-design", "architecture.md"))
 			if tc.edit != nil {
 				tc.edit(t, root)
 			}

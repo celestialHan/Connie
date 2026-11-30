@@ -25,7 +25,7 @@ INFO 用于里程碑，WARN 用于拒绝、可恢复失败或未决状态，ERRO
 
 ## 以相同的原字节关联两端日志
 
-六个键为 `task_id_hash`、`message_id_hash`、`executor_id_hash`、`agent_id_hash`、`threadId_hash`、`turnId_hash`。计算方式是 `"sha256:" + lowercase_hex(SHA256(raw_UTF8_bytes))`。不去空白、不改大小写、不做 Unicode 归一化。无值、空值、非法 Unicode 或超过 1024 UTF-8 字节的标识只省略该键。`event_seq` 只记录正安全整数。先按 `task_id_hash` 查同一任务，再用 `message_id_hash` 和 `event_seq` 核对发送与 ACK。日志摘要用于诊断关联。它不匿名化数据，也不能授予权限。协议中的 `content_hash` 和 `binding_hash` 有各自的校验语义。见 [Go 摘要](../../server/logging.go#L65-L78)和[协议](protocol.md)。
+六个键为 `task_id_hash`、`message_id_hash`、`executor_id_hash`、`agent_id_hash`、`threadId_hash`、`turnId_hash`。计算方式是 `"sha256:" + lowercase_hex(SHA256(raw_UTF8_bytes))`。不去空白、不改大小写、不做 Unicode 归一化。无值、空值、非法 Unicode 或超过 1024 UTF-8 字节的标识只省略该键。`event_seq` 只记录正安全整数。先按 `task_id_hash` 查同一任务，再用 `message_id_hash` 和 `event_seq` 核对发送与 ACK。日志摘要用于诊断关联。它不匿名化数据，也不能授予权限。协议中的 `content_hash` 和 `binding_hash` 有各自的校验语义。见 [Go 摘要](../../server/logging.go#L65-L78)和[协议](architecture.md#信封保留业务身份和执行目标)。
 
 ## Server 日志输出
 
@@ -37,7 +37,7 @@ INFO 用于里程碑，WARN 用于拒绝、可恢复失败或未决状态，ERRO
 
 ## 受管启动的日志文件
 
-`connie up` 为 Server 和 Daemon 分别使用私有日志文件，大小阈值为 1 MiB 并保留一代。`connie logs` 仅展示允许字段，支持按组件、行数和跟随读取。见[本机冷启动和发布](cold-start.md)。
+`connie up` 为 Server 和 Daemon 分别使用私有日志文件，大小阈值为 1 MiB 并保留一代。`connie logs` 仅展示允许字段，支持按组件、行数和跟随读取。见[本机冷启动和发布](architecture.md#受管本机部署)。
 
 真实宿主探测保留路径、可解析的版本、固定状态与原因。子进程原始 stderr 不进入 Connie 日志。终端输出仅供当前用户查看，投递与执行证据保存在本地协作库。
 
@@ -49,4 +49,4 @@ Server 使用协作请求日志记录自主登记、目录核准、认领、收�
 
 ## Go Daemon
 
-Go Daemon 使用现有受管日志轮转和固定事件字段。出站确认与退避写入本地事务记录，关联诊断使用摘要。原生 stderr 单独排空。见 [Go 运行说明](go-stage-b.md)。
+Go Daemon 使用现有受管日志轮转和固定事件字段。出站确认与退避写入本地事务记录，关联诊断使用摘要。原生 stderr 单独排空。见 [Go 运行说明](architecture.md#go-单二进制运行说明)。
