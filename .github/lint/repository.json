@@ -77,7 +77,7 @@
     },
     "docs/engineering": {
       "dirs": [],
-      "files": []
+      "files": ["logging.md"]
     },
     "docs/product-design": {
       "dirs": [],
@@ -86,12 +86,10 @@
     "docs/technical-design": {
       "dirs": [],
       "files": [
+        "Agents.md",
         "architecture.md",
         "storage.md",
-        "recovery.md",
-        "logging.md",
-        "decisions.md",
-        "router-local-collab.md"
+        "decisions.md"
       ]
     },
     "tests": {

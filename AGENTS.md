@@ -7,9 +7,9 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 - 每项任务开始前先读本页，不要假设工具会自动加载仓库指令。
 - 动手前按顺序通读核心基线：本页与[产品设计](docs/product-design/PRODUCT_DESIGN.md)。
 - 按本次改动目录补读对应设计依据：
-  - 改 `server/`：[架构](docs/technical-design/architecture.md)、[存储](docs/technical-design/storage.md)、[恢复](docs/technical-design/recovery.md)、[日志](docs/technical-design/logging.md)、[决策约束](docs/technical-design/decisions.md)、[Router 与本地协同基线](docs/technical-design/router-local-collab.md)。
+  - 改 `server/`：[架构](docs/technical-design/architecture.md)、[存储](docs/technical-design/storage.md)、[协作恢复](docs/technical-design/architecture.md#协作恢复)、[协作协议](docs/technical-design/architecture.md#router-协作协议)、[日志规范](docs/engineering/logging.md)，并对照[协同模式](contracts/collab-v1/index.schema.json)与[任务信封模式](contracts/v1.schema.json)。
   - 改 `web/`：[工作台说明](docs/product-design/web-ui.md)、[页面说明](web/README.md)、[产品设计](docs/product-design/PRODUCT_DESIGN.md)、[服务端观察说明](server/OBSERVER.md)。
-  - 改 `contracts/`：[决策约束](docs/technical-design/decisions.md)、[任务协议](docs/technical-design/architecture.md#信封保留业务身份和执行目标)与[协作协议](docs/technical-design/router-local-collab.md#router-协作协议)，并对照 [协同模式](contracts/collab-v1/index.schema.json) 与 [任务信封模式](contracts/v1.schema.json)。
+  - 改 `contracts/`：[任务协议](docs/technical-design/architecture.md#信封保留业务身份和执行目标)与[协作协议](docs/technical-design/architecture.md#router-协作协议)，并对照 [协同模式](contracts/collab-v1/index.schema.json) 与 [任务信封模式](contracts/v1.schema.json)。
 - 维护原则：当目录职责、边界约束或验证流程变化时，在同一变更中同步更新本页；不要在本页堆砌历史流水账、依赖版本清单或重复规则。更多设计入口见 [文档分类](docs/Agents.md)。
 
 ## 目录结构与职责边界
@@ -20,7 +20,7 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 | `web/` | 前端工作台（`/workbench/`）与只读观察页（`/observe/`）的静态 JS/CSS/HTML 资源、Go 嵌入挂载与前端单测。前端继续采用 JS 技术栈；`/observe/` 及其静态文件为冻结面，非明确授权不得修改。 |
 | `contracts/` | 跨组件共享的版本化 JSON Schema 与规范化哈希实现。协作契约按业务模块拆分在 `contracts/collab-v1/`。任何字段增删须同步服务端、本地端、前端及契约测试。 |
 | `skills/` | 随项目分发的代理技能模板，说明外部 Agent 如何通过 Connie CLI 协作。 |
-| `docs/` | `engineering/` 放研发规范，`product-design/` 放产品交互设计，`technical-design/` 放技术设计。分类见 [Agents.md](docs/Agents.md)。 |
+| `docs/` | `engineering/` 收录研发规范（含日志），`product-design/` 收录产品交互设计，`technical-design/` 收录架构与存储设计。分类见 [Agents.md](docs/Agents.md)。 |
 | `scripts/` | 启动、安装、发行构建与校验和清单脚本。 |
 | `tests/` | 跨组件验证与共享测试数据：`tests/integration/` 放契约、HTTP L1、冷启动与真实宿主集成测试；`tests/fixtures/` 放合成样例与标准哈希向量。 |
 

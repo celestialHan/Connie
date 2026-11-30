@@ -74,9 +74,9 @@ connie report result --task TASK_ID --session CS_ID --outcome succeeded --summar
 connie detach --session CS_ID --json
 ```
 
-目录选择、提问和汇报进度见[自主协作协议](docs/technical-design/router-local-collab.md#已有会话自主协作)。
+目录选择、提问和汇报进度见[自主协作协议](docs/technical-design/architecture.md#已有会话自主协作)。
 
-See the [cooperative protocol](docs/technical-design/router-local-collab.md#已有会话自主协作) for selecting a directory, asking questions, and reporting progress.
+See the [cooperative protocol](docs/technical-design/architecture.md#已有会话自主协作) for selecting a directory, asking questions, and reporting progress.
 
 ## 开发检查 / Development checks
 

@@ -48,11 +48,11 @@ flowchart LR
 
 ## Router 与 Worker 的协调边界
 
-Server 持久化空间、任务、认领及审批。Daemon 通过 HTTP 拉取工作并对接受信宿主。每条协作流关联一个 Router 会话，Router 使用独立家目录与工作目录。显性 Worker 通过会话桥挂载，新 Worker 的启动须经明确批准并消费启动资格。用户态 CLI 通过本机控制通道查询状态或请求介入。F1 模拟 HTTP 接口保留在 Server。协作运行时已跑进程内 L1 mock，真实 Codex 待 L2。
+Server 持久化空间、任务、认领及审批。Daemon 通过 HTTP 拉取工作并对接受信宿主。每条协作流关联一个 Router 会话，Router 使用独立家目录与工作目录。显性 Worker 通过会话桥挂载，新 Worker 的启动须经明确批准并消费启动资格。用户态 CLI 通过本机控制通道查询状态或请求介入。Server 保留原模拟 HTTP 接口。协作运行时已跑进程内 L1 mock，真实 Codex 待 L2。
 
 ## 业务关系按存储所有权落地
 
-Server 保存空间、成员、审批、任务和认领。Daemon 在独立 SQLite 中保存收到的工作、启动边界、原生证据和待发回执。两个数据库通过 task、claim 和 session 标识对应。F1 的任务、事件与制品表独立于协作记录。字段、索引和迁移见[存储](storage.md)。
+Server 保存空间、成员、审批、任务和认领。Daemon 在独立 SQLite 中保存收到的工作、启动边界、原生证据和待发回执。两个数据库通过 task、claim 和 session 标识对应。模拟链路的任务、事件与制品表独立于协作记录。字段、索引和迁移见[存储](storage.md)。
 
 ```mermaid
 erDiagram
@@ -99,11 +99,23 @@ erDiagram
 
 ## 执行状态、用户选择和交付分别推进
 
-`accepted` 表示执行端已持久接收。`running` 需要实际轮次绑定和启动证据。`unknown` 表示当前证据不足。`succeeded`、`failed`、`cancelled` 需要有效终态证据。运行中的取消请求和中断回执不能写成终态。未启动且已撤销启动资格使用 `start_revoked`。确认状态另记为 `none`、`pending`、`approve`、`deny` 或 `expired`。回复状态另记为 `none`、`sent` 或 `unknown`。同一匹配终态的状态事件后可以接结果；不同终态、第二个不同结果或缺序事件返回冲突。见[事件处理](../../server/events.go)和[恢复](recovery.md)。
+`accepted` 表示执行端已持久接收。`running` 需要实际轮次绑定和启动证据。`unknown` 表示当前证据不足。`succeeded`、`failed`、`cancelled` 需要有效终态证据。运行中的取消请求和中断回执不能写成终态。未启动且已撤销启动资格使用 `start_revoked`。确认状态另记为 `none`、`pending`、`approve`、`deny` 或 `expired`。回复状态另记为 `none`、`sent` 或 `unknown`。同一匹配终态的状态事件后可以接结果；不同终态、第二个不同结果或缺序事件返回冲突。见[事件处理](../../server/events.go)和[恢复](#协作恢复)。
+
+在任务信封链路中，Server 核对取消请求的原来源、目标和摘要后锁存取消意图。执行端可在领取前原子撤销原启动资格。已经启动时，先持久化中断领取，再按精确授权调用对应原生轮次。调用返回错误或未收到 ACK 时仍保留中断领取，以免重复发送。取消不会撤销已发生的副作用。见[取消处理](../../server/internal/daemon/worker.go)。
 
 连接内用认证身份和 `message_id` 检查同标识内容冲突。换连接后业务去重仍依赖当前任务下的类型和 `idempotency_key`，并校验原内容。状态和结果从序号 1 开始连续保存。Server 在提交后返回当前连续 ACK 水位。执行端只清理该水位及之前的出站事件。发送结果不明时原样重传，不能为重传改序号或幂等键。
 
 `sync` 携带本地快照序号和已知的连续水位。它不消耗事件序号。若快照领先，Server 只按已有前缀给 ACK，不能用快照填补缺口或推进终态。执行端补发原事件，并验证水位不越过已生成的序号。Server 在首个结果事务记模拟回执；重放抑制第二次回复。见 [HTTP 幂等与回执](../../server/http.go)、[任务记录](../../server/store.go)、[事件判断](../../server/events.go)。
+
+## Router 协作协议
+
+`/v1/collab` 提供空间、Worker、任务、认领、审批、回执和制品接口。Daemon 声明 `ws_wakeup=false` 和 `http_fallback=true`，通过 HTTP 拉取工作。用户、Worker 和 Router 分别使用对应的凭据，Server 和 Daemon 按角色及绑定范围验权。越权请求返回 403。Router 使用 Daemon 提供的短时凭据派单、取消、汇总和申请新 Worker。Worker 凭成员或任务授权读取上下文、提问、上报及提交制品。Skill 提供命令指引，权限由接口强制执行。字段见[协作模式](../../contracts/collab-v1/index.schema.json)，鉴权见[协作 HTTP 处理器](../../server/collab_http.go)。
+
+`/v1/collab/workbench` 仅允许 `user` 角色。回环监听器对使用回环 Host、匹配工作台路由且未提供 Authorization 的请求使用 `local-user`。显式 Authorization 和其他协作路由沿用 Bearer 鉴权。工作台拒绝观察 cookie，POST 要求 JSON 和同源 Origin，并拒绝 `Sec-Fetch-Site: cross-site`。资源按 owner 校验，列表按 owner 过滤，自由文本在响应投影时脱敏。
+
+用户态成员列表保留 `worker_id`，同时返回当前同值的 `session_name` 和 `display_name`。名称依次采用安全的显式会话名、已绑定角色、未终态任务标题、工具名与安全目录尾段、成员 ID 短后缀。响应省略完整目录及原生会话 ID。见[工作台接口映射](../product-design/web-ui.md#用户态接口映射)。
+
+Worker 创建、会话和任务短时凭据绑定 `server_epoch`，会话和任务凭据还受 `membership_epoch` 限制。成员重新挂载后旧代次凭据失效。受管 Daemon 声明 `host_mode`，Server 存入认领与执行事实，旧记录投影为 `unknown`。
 
 ## 主链路在持久提交后确认
 
@@ -131,29 +143,61 @@ sequenceDiagram
   S-->>D: 事务提交后确认水位
 ```
 
-已有 Codex 会话的自主协作经私有 IPC 登记，成员自己认领并汇报。该模式使用成员自报，适用规则见[已有会话自主协作](router-local-collab.md#已有会话自主协作)。
+### 派发、审批与输入回执
 
-## 重开恢复传输和证据
+Router 可向 Server 申请新建显性 Worker，申请包含角色、目录、工具和原因。Server 保存待确认请求，用户明确批准后才产生可消费的启动资格。Daemon 校验并消费绑定原请求的资格，再启动和挂载 Worker。拒绝、超时或原资格已消费时禁止启动。受管 Worker 由 Connie 终端桥连接 Daemon 与 Codex app-server，核验批准目录和原生会话。普通 TUI 无受控挂载证明时，已有会话仍可走[自主登记](#已有会话自主协作)。终端离线或缺少可接管终端时返回降级状态。Router 和 Worker 各自使用对应的独立登录配置及短时凭据。
 
-Daemon 从最后完整水位扫描，按原认领和出站序号重放。启动结果不明时，使用匹配的宿主证据进行对账。证据不足的任务保留 `unknown`。已持久化且匹配原轮次的终态可继续补报。连续确认水位决定哪些出站记录可清理。详见[恢复](recovery.md)。
+Daemon 用 `GET /v1/collab/daemons/{daemon}/work?after=N&limit=50` 开始扫描，用 `cursor=<next_page_cursor>` 续页。Server 固定本轮事件上界，仍可重新检查待认领项，批准 spawn 时生成新通知，分页前排除已消费及过期项，尾部返回在途认领。每段默认 50 条、最多 100 条，响应最多 256 KiB。超大项通过 `detail_cursor` 分块读取并校验长度和摘要。分页游标绑定控制凭据和 Server 代次。Daemon 逐页写入 Inbox，完整扫描后才推进 `checkpoint_after`，兼容字段 `next_cursor` 表示同一水位。
+
+用户消息、Worker 回复和 steer 以稳定 `work_id` 去重，宿主在输入边界确认接收。Daemon 向 `POST /v1/collab/daemons/{daemon}/receipts` 提交回执，成功回执绑定目标 session，steer 还须绑定 turn。能力缺失或明确拒绝使用对应状态。投递结果不明时保留 `unknown`，按原工作身份回查经宿主验证的投递证据。工作台按消息与回复的关联 ID 展示投递结果，Router 用 `connie reply --message ID --text TEXT` 回复原消息。
+
+### 执行、取消和结果结算
+
+Daemon 验证输入和启动资格，使用排他的会话通道。持久化 `starting` 后才调用宿主。Server 锁存取消后，只有持久记录证明从未调用启动，Daemon 才能为原任务、认领和会话提交 `kind=failed` 与 `evidence.not_started=true`。Server 按是否锁存取消结算为 `cancelled` 或 `failed`。已启动的任务按原映射请求中断。中断受理后仍等待匹配轮次的停止证据，已提交的完成结果继续有效。
+
+Worker 结果摘要与 Daemon 停止证据分别提交。摘要可在执行中保存，也可在停止或空间结案后补报。受控终态以匹配 claim、session 和 turn 的停止证据为准。摘要和停止证据有冲突时，两份事实均保留并标记冲突。Worker 停止后等待 Server 确认释放预留，有摘要时还需确认报告。
+
+### 协作恢复
+
+- 分页中断后从最后完整水位重扫，Inbox 按工作身份去重。受控认领在 `claiming` 阶段尚未启动宿主，临时错误后仍可用原 work 和请求 ID 重试。没有轮次且取消已锁存时，重放认领返回 409 `task_cancel_pending`。
+- `starting` 提交后，恢复只核对原生证据。进程退出、连接断开和回执丢失均不足以结案或重新启动。Daemon 核对 Worker 原任务、认领、会话和轮次，以及 Router 的原认领、会话、归属和运行状态。证据不足保留 `unknown`。已证实停止的 Router 可在新的显式工作项下用原会话续接。仅在同一 controller grant 的完整扫描中，才能根据 Router 缺席结算并释放容量。待确认的 spawn 在 Server 重启后仍须等待批准。
+- Server 代次变化会使缓存凭据失效。Daemon 先核验 Worker 原认领的运行或停止证据，再恢复 Router 的编排资格并重签短时凭据。旧代次的运行证明只保留事件位次。已落盘的停止证据和待补报摘要从 `CollabHost` 恢复，原控制端可凭原任务、认领和成员代次的历史签发记录取得该任务专用的报告凭据。Daemon 沿用原请求 ID 补报，收到 ACK 后才推进报告状态。
+- Outbox 按认领或投递保持顺序。发送结果不明或本地 ACK 保存失败时，按连续确认水位原样补报。暂时错误退避，确定冲突和结构错误保留原条目并隔离，其他认领和空间继续推进。已保存结果但外投状态未知时保留原结果及回执状态，禁止自动重发。当前只有模拟外投。
+
+## 已有会话自主协作
+
+已有会话经私有 Unix Socket 请求 Daemon 登记。Server 用 `cooperative` 标识该模式，从受控工作页排除其任务与认领。成员自行拉取和认领，工作台按自报来源展示进度与终态。自主能力声明 `self_pull`、`self_report` 为真，`bind_existing`、`input_busy`、`exclusive_turn`、`steer_supported` 为假。实时输入占用未知，steer 返回 409 `capability_unavailable`。
+
+1. 用 `connie attach --space SPACE_ID --name "Session name" --json` 登记，可用 `--cwd DIRECTORY` 指定申报目录。后续命令使用返回的 `session_id` 或宿主设置的 `CONNIE_COLLAB_SESSION`。Daemon 经版本发现核对 `cooperative_attach_v1`，以绑定同一空间所有者和授权范围的凭据提交登记。显示名先做 NFC 规范化，再去掉首尾 ASCII 空格并校验。
+2. Router 按 `workers list` 返回的成员 ID 派单。空间为 `ready`、`running` 或 `waiting_user` 时可派单和认领，认领保留空间状态。收到 `waiting_for_claim` 后由成员自行从收件箱取件。每页最多 50 项、256 KiB。CLI 使用 `inbox --session CS_ID --after CURSOR` 续页，使用 `inbox --session CS_ID --ack ITEM_ID` 逐项确认。用户回复在 ACK 后显示为 `read`。
+3. 认领前，Daemon 经 `cooperative-prepare` 核对成员代次、任务范围和实际目录，保存短时核准。每名成员最多持有一项未结任务。认领 ACK 先落盘，再为同一 claim 取得任务凭据。只有 Daemon 可签发最长 30 分钟的自主成员和任务凭据，签发与调用均核对 Server 代次、成员模式、空间、会话及成员代次，任务凭据另绑定任务和 claim。
+4. 认领后可用 `connie ask-router "问题" --session CS_ID --json` 提问，Router 按问题 ID 回复。用 `connie report progress --task TASK_ID --session CS_ID --summary "进度"` 汇报进度。终态报告绑定任务、claim、会话及成员代次，须有 `source=self_report` 和 `work_finished=true`。首个有效终态释放执行责任并通知 Router，工作台显示 `completion_basis=self_report` 和 `self_reported_finished=true`。命令及参数见[协作 Skill](../../skills/collab/SKILL.md)。
+
+自主 HTTP 接口使用 `/v1/collab` 前缀。Daemon 向 `POST /spaces/{space_id}/cooperative-registrations` 提交登记，经 `POST /tokens` 取得短时凭据。成员使用 `GET /spaces/{space_id}/workers/{worker_id}/inbox?after=N` 拉取同代次收件，按 `cursor` 和 `has_more` 续页。逐项确认使用 `POST …/inbox/{item_id}/ack`，认领使用 `POST …/claims`。
+
+### 自主会话续签、重放和退出
+
+CLI 在发送写请求前保存请求 ID、参数和报告序号。ACK 或可证实请求未生效的响应可清理记录。超时、限流、请求冲突或结果未知时保留原请求。收到 401 或带 `X-Connie-Credential-Stale: true` 的 403 时，可续签并用原 ID 和参数重试一次。重放未知请求时，鉴权拒绝或续签失败仍保留记录。首次 Unix Socket 拨号失败可判定认领未发送；没有结构化错误码的代理拒绝保留待确认请求。Daemon 重开时按登记摘要恢复，Server 重开后按原成员和任务绑定重新签发。失联期间原 claim 保留执行责任，后续有效自报可恢复未知状态。
+
+CLI 原子保存拉取位置及未确认收件项，缓存最多 50 条或 256 KiB，以收件项数组的 UTF-8 JSON 大小计。拉取位置只到最后一项已缓存条目，逐项 ACK 后删除对应记录，最后一项确认后推进恢复游标。成员退出或取消时撤销未认领任务。已有认领的成员进入 `detaching`，可继续汇报，最终自报完成退出。退出后同代次任务报告只能读回已有 ACK，重新加入使旧代次凭据及回执访问失效。绑定丢失时需找回原绑定或新建会话。活跃绑定冲突、请求 ID 内容冲突和显示名无效分别返回 `binding_conflict`、`request_conflict` 和 `invalid_display_name`。字段和路由见[协作模式](../../contracts/collab-v1/index.schema.json)。
 
 ## 身份、数据和诊断各有边界
 
 | 规则 | 现行约束 | 未落地或未验证 |
 | --- | --- | --- |
-| 接纳授权后才派发 | Server 先验证凭据作用域和执行端、Agent 的登记组合。fixture Bearer 只进合成入口，执行端 Bearer 只进执行接口。待确认任务绑定原来源、目标、内容和期限，匹配并提交后才取得派发资格。 | 生产飞书入口与卡片回调未接通。v0.12 两机 WSS、HTTPS 及相应认证尚未落地验证。 |
+| 接纳授权后才派发 | Server 先验证凭据作用域和执行端、Agent 的登记组合。fixture Bearer 只进合成入口，执行端 Bearer 只进执行接口。待确认任务绑定原来源、目标、内容和期限，匹配并提交后才取得派发资格。期限从待确认记录持久化起算，默认 600 秒，可配置至 1800 秒。达到 `expires_at` 时未消费的确认返回 410。相同决定重放读回原状态，变更内容或期限须重新确认。取消锁存后批准无法恢复派发。 | 生产飞书入口与卡片回调未接通。v0.12 两机 WSS、HTTPS 及相应认证尚未落地验证。 |
 | 执行和成果披露分别授权 | 任务创建使用预登记的模拟 `reply_ref`，结果提交只记录模拟发送结果。见[任务创建](../../server/task.go#L156-L159)和[结果记录](../../server/events.go#L60-L76)。 | 历史取舍见 Connie 技术设计 v0.11 §4.3 和 v0.12 §5.2 至 §5.4。允许 Agent 执行任务，不授予向原请求者或第三方披露成果或本地文件的权限。历史个人版默认先将结果交给所有者，再由所有者决定是否分享。团队共享 Server 的受众和分享策略尚未实现。 |
 | 观察权限不通用 | 自定义可信宿主可注入独立观察策略。观察接口使用独立 cookie，并按生产来源投影数据。业务和合成路由拒绝携带观察 cookie 的请求。 | 当前可执行文件未注入观察策略。观察生产来源尚未接通。 |
 | 两端各管本地数据 | 两个信任域有独立 SQLite 与制品目录。`task_id` 是业务关联。文件路径和数据库均不跨端共享。制品经受限接口传递，清单和字节按任务归属校验。Server 验证长度、SHA-256 和配额后发布，`storage_key` 定位 Server 文件。`local_ref` 只作执行端引用。Server 限制根内读取及普通文件。CLI 发布时校验普通文件身份并拦截受管凭据。 | 原生制品按设计保持 `not_connected`。真实 app-server 协议及两机数据隔离未运行验证。 |
 | 日志只为诊断关联 | 选择固定事件、原因与允许字段。禁止记录凭据、原始错误、请求正文、文件字节和本地路径。两端使用原 UTF-8 标识摘要关联状态和 ACK。持久记录独立于日志。 | Go 未实现日志写失败计数、背压或退出排空。生产负载下的日志保留仍待验证。 |
 
-详细规则见[日志](logging.md)、[存储](storage.md)、[任务协议](#信封保留业务身份和执行目标)、[恢复](recovery.md)和[观察服务](../../server/OBSERVER.md)。代码评审按[仓库开发指南](../../AGENTS.md)核对敏感字段、授权和证据。
+详细规则见[日志](../engineering/logging.md)、[存储](storage.md)、[任务协议](#信封保留业务身份和执行目标)、[恢复](#协作恢复)和[观察服务](../../server/OBSERVER.md)。代码评审按[仓库开发指南](../../AGENTS.md)核对敏感字段、授权和证据。
 
 ## 按实际改动进入对应设计
 
 1. 接入执行 Agent 时，从 [产品设计](../product-design/PRODUCT_DESIGN.md)确认职责。从 [任务协议](#信封保留业务身份和执行目标)检查执行端登记、目标模式、消息和适配器证据，从 [存储](storage.md)确认记录所有权。新真实适配器需验证隔离、原生标识和可查询证据。实现时先用合成配置登记执行端和 Agent，匹配目标、范围和输入，再核对有据的运行、终态和制品回报。接入真实适配器需另外确定受信能力证据、排他和断线核对方式。
-2. 改恢复时，先读[恢复](recovery.md)的提交边界和禁止重启规则，再查[存储](storage.md)的事务与[任务协议](#信封保留业务身份和执行目标)的水位。既有断言见 [server_test.go](../../server/server_test.go) 与 [Daemon 恢复测试](../../server/internal/daemon/recovery_test.go)。
-3. 查技术约束时读[决策约束](decisions.md)与[任务信封模式](../../contracts/v1.schema.json)。观察相关改动读[产品设计](../product-design/PRODUCT_DESIGN.md)及[观察服务](../../server/OBSERVER.md)。评审使用[仓库开发指南](../../AGENTS.md)。
+2. 改恢复时，先读[恢复](#协作恢复)的提交边界和禁止重启规则，再查[存储](storage.md)的事务与[任务协议](#信封保留业务身份和执行目标)的水位。既有断言见 [server_test.go](../../server/server_test.go) 与 [Daemon 恢复测试](../../server/internal/daemon/recovery_test.go)。
+3. 查技术约束时读[协作协议](#router-协作协议)与[任务信封模式](../../contracts/v1.schema.json)。观察相关改动读[产品设计](../product-design/PRODUCT_DESIGN.md)及[观察服务](../../server/OBSERVER.md)。评审使用[仓库开发指南](../../AGENTS.md)。
 
 生产飞书、观察策略接入、两机传输、真实 app-server 协议和原生制品均有独立边界。原生制品按设计保持 `not_connected`。受控冒烟设计为启动一次真实 Codex 模型轮次，现有记录未在获准宿主机执行。架构或证据变化时更新本页及相关专题。
 
@@ -165,7 +209,9 @@ Daemon 从最后完整水位扫描，按原认领和出站序号重放。启动�
 
 受管 CLI 从统一包启动同一 Go Server 和协作 Daemon，分别使用独立 SQLite 文件。鉴权健康挑战负责实例归属检查，已有用户控制 IPC 负责 Daemon 就绪验证。外部 Agent 的宿主桥继续按独立能力检测。
 
-阶段 2A 的协作宿主由本地 Daemon 注入。分页工作先持久接收，宿主回执、结果摘要及停止证据各有独立提交路径。Server 重启后的运行资格依赖仍在跑的宿主证据。宿主与协调器的回调边界见 [Router 本地协作设计](router-local-collab.md#阶段-2b-宿主接入点)。
+父进程先持久化带启动身份的实例清单，再解除子进程的启动门禁。下一次启动先确认 Server 身份和健康，再核验 Daemon 控制通道并补启动缺失组件。同配置执行 `stop --component server` 后，`up` 复用通过 IPC 就绪检查的 Daemon。替换 Server 就绪失败时，清单保留该 Daemon 的身份和代次，原数据库与身份文件继续使用。
+
+启停在同一文件的内核独占锁内执行。Daemon 优先用私有 IPC 停机，Server 优先用 HMAC 控制入口。控制入口不可达时才考虑信号降级，Linux 使用 pidfd，Darwin 依赖已认证控制通道。进程退出或身份不匹配时不发送停机请求，响应不明则保留状态供核对。见[实例生命周期](../../server/internal/lifecycle/instance.go)。
 
 真实协作宿主由 `connie up` 装配。Router 在隔离配置和受管工作目录中启动。Worker 的 Codex 进程由私有终端桥控制，模型通过窄职责工具调用协作 API。Worker 工作区访问经桥检查授权，进程和线程使用经核对的批准目录。角色凭据在调用时从 Daemon 获取并保存在 CLI 调用上下文。显式 mock 使用单独的状态目录。
 
@@ -174,7 +220,7 @@ Daemon 从最后完整水位扫描，按原认领和出站序号重放。启动�
 
 ## Go 单二进制运行说明
 
-`connie up` 默认启动独立 Go Server 和 Go Daemon 进程。短生命周期 CLI 通过私有 Unix Socket 请求本地认证操作，通过角色凭据调用协作 HTTP API。Server 代次变化后，CLI 或 Daemon 可按原登记和成员代次向当前 Server 续签，无需等待轮询。触发条件和重放规则见[协作恢复](recovery.md#协作恢复)。
+`connie up` 默认启动独立 Go Server 和 Go Daemon 进程。短生命周期 CLI 通过私有 Unix Socket 请求本地认证操作，通过角色凭据调用协作 HTTP API。Server 代次变化后，CLI 或 Daemon 可按原登记和成员代次向当前 Server 续签，无需等待轮询。触发条件和重放规则见[协作恢复](#协作恢复)。
 
 ### 启停、诊断与安装后的 Skill
 
