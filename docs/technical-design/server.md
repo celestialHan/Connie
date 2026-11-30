@@ -1,0 +1,201 @@
+# Server 模块设计
+
+本文说明 Connie 协调服务端（`server/`、`server/internal/app/`、`web/assets.go`）在当前代码中的模块组成、HTTP 分层、协作状态机（Collab v1）、模拟任务信封状态机（F1）、只读观察页与飞书回调校验实现。跨组件整体视图见 [architecture.md](architecture.md)，本机端逻辑见 [daemon.md](daemon.md)，数据库表与字段见 [storage.md](storage.md)。
+
+## 模块边界与启动装配
+
+服务端负责鉴权、空间/成员/任务/认领/审批状态机、事件水位推进、用户态响应脱敏，以及服务端 SQLite 与制品目录持久化；不直接拉起本地 Agent 进程，也不跨端共享数据库或本机目录。
+
+```mermaid
+flowchart TB
+  subgraph Boot["启动装配与配置校验"]
+    APP["app.Run (server/internal/app/server.go: 参数解析 / stdin 门禁 / 管理辅助入口 / httpErrorLog)"]
+    CFG["ParseConfig (server/config.go: 全量严格 JSON 解码与凭据冲突预检)"]
+    OPEN["server.Open (server/store.go + collab_store.go: 生成 serverEpoch / 制品写探针 / 单事务建表与重启降级)"]
+    APP --> CFG --> OPEN
+  end
+
+  subgraph HTTPLayers["三层 HTTP 处理链"]
+    L1["1. managedHandler (app/managed.go: /_connie/shutdown | /workbench/host.json | /healthz HMAC)"]
+    L2["2. web.Handler (web/assets.go: 精确白名单挂载 /workbench/* 与 /observe/* + CSP)"]
+    L3["3. Server.ServeHTTP (server/http.go: no-store 头 / 观察 Cookie 隔离 / 路径路由与错误映射)"]
+    L1 --> L2 --> L3
+  end
+
+  subgraph Domains["核心业务域与宿主库方法"]
+    COLLAB["Collab v1 与 Workbench 域 (collab_http.go / collab.go / collab_work.go / collab_cooperative.go / collab_user.go)"]
+    F1["F1 任务信封与模拟域 (wire.go / http.go / task.go / events.go / artifacts.go)"]
+    OBS["只读观察域 /observe/v1 (observer.go / observer_read.go + 内存快照态)"]
+    FEISHU["飞书回调校验库方法 ((*Server).VerifyFeishu, feishu.go，未挂路由)"]
+  end
+
+  subgraph Infra["持久化与日志基础设施"]
+    SDB[("Server SQLite (server.db: MaxOpenConns(1) · collab_* 表组 | task / agent / artifact / feishu_nonce)")]
+    BLOB[("F1 制品目录 (--artifacts: blob-* 0400 + os.OpenRoot 校验)")]
+    SLOG["结构化脱敏日志 (server/logging.go: NewJSONLogger / (*Server).log / logFailure)"]
+  end
+
+  OPEN --> L3
+  L3 --> COLLAB
+  L3 --> F1
+  L3 --> OBS
+  COLLAB --> SDB
+  F1 --> SDB
+  F1 --> BLOB
+  OBS -. "ReadOnly Tx (source_kind=production)" .-> SDB
+  FEISHU --> SDB
+  COLLAB --> SLOG
+  F1 --> SLOG
+  FEISHU --> SLOG
+  APP --> SLOG
+```
+
+### 启动参数与受管门禁
+
+`connie server`（或 `connie server run`）必需参数为 `--listen`、`--db`、`--artifacts` 与 `--config`，可选 `--managed-generation`：
+
+- **受管模式门禁**：当 `CONNIE_MANAGED_INSTANCE` 非空时，校验该变量与 `--managed-generation` 均为 64 位小写十六进制串，设 `umask(0077)` 并阻塞读取标准输入单字节门禁 `0x01`（失败以 `startup_cancelled` 退出）。若同时设置 `CONNIE_MANAGED_LOG`，日志写入受管轮转文件（见 [daemon.md](daemon.md#状态查询健康诊断与日志白名单)），否则默认输出到 `stderr`。
+- **配置全量预校验（`ParseConfig`）**：打开存储前先严格校验 `mock`、`fixture_bearer`、`executors`、`mock_sources`、`artifact_media_types` 必填项及 `collab_credentials`、`confirmation_ttl_seconds`（默认 `600`，范围 `1..1800`）、`input_seeds` 可选项，拒绝重复执行端/Agent、重叠凭据摘要及超限（`> 32 MiB`）或非白名单类型的输入种子。
+- **单实例初始化（`server.Open`）**：生成随机 `serverEpoch`，探测 `--artifacts` 可写性，以单连接（`MaxOpenConns(1)`）打开 SQLite 并在单事务内完成 F1 建表、`task.source_kind` 迁移、`agent` 注册同步、`collab_*` 建表及在途状态恢复降级（见 [storage.md](storage.md#存储字段设计)）。`app.Run` 另承载 `--check-pidfd`、`--signal-managed`、`--check-sqlite`、`--probe-sqlite-write`、`--check-config`、`--hold-lock` 六个内部诊断辅助入口。
+
+### HTTP 处理器分层与连接级防护
+
+`http.Server` 配置 `ReadHeaderTimeout=5s`、`ReadTimeout=2m`、`WriteTimeout=2m`、`IdleTimeout=1m`，运行时错误经 `httpErrorLog` 统一脱敏记为 `http.runtime_error`。三层处理器职责如下：
+
+1. **`managedHandler`（仅受管模式启用）**：处理 `POST /_connie/shutdown`（校验 `X-Connie-Challenge` 与 `X-Connie-Shutdown` HMAC 后触发 10s 优雅停机）、`GET /workbench/host.json`（返回 `host_mode`），并为携带挑战头的 `GET /healthz` 附加 `X-Connie-Instance` HMAC 证明。
+2. **`web.Handler`**：仅按精确路径匹配 `/observe/`、`/observe/app.css`、`/observe/app.js`、`/workbench/`、`/workbench/workbench.css`、`/workbench/workbench.js` 六个嵌入资源，强制 `GET`、无查询串、无请求体，注入严格 CSP、`Cache-Control: no-store`、`nosniff` 与 `no-referrer`。
+3. **`Server.ServeHTTP`**：统一注入 `Cache-Control: no-store`，按前缀分流至 `/observe/v1`、`/v1/collab`、`/healthz`（执行 SQLite `PingContext` 与制品目录写探针）、`/fixture/*` 与 `/v1/*`；携带观察页 Cookie `__Host-connie_observer` 的请求访问协作、F1 或模拟路由一律返回 `403`。
+
+## 协作协议面（`/v1/collab` 与 `/v1/collab/workbench`）
+
+协作接口定义于 [contracts/collab-v1/index.schema.json](../../contracts/collab-v1/index.schema.json)，所有响应附 `X-Connie-Server-Epoch: <serverEpoch>`；`GET /v1/collab/wake` 固定返回 `409 not_ready`（`ws_wakeup=false`、`http_fallback=true`）。
+
+```mermaid
+flowchart LR
+  REQ["/v1/collab/* 请求"] --> CCHK["阻断观察 Cookie · 路由匹配与回环 Workbench 判定 · 请求体解码"]
+  subgraph Tx["SQLite 单写事务"]
+    AUTH["1. authenticate (引导/短时凭据或回环 user)"]
+    PATH["2. authorizePath (空间/目录范围/命令白名单)"]
+    IDEM["3. collab_request 幂等核对与写入"]
+    EXEC["4. apply 推进状态机与 collab_event"]
+    AUTH --> PATH --> IDEM --> EXEC
+  end
+  CCHK --> AUTH
+  EXEC --> RED["user 角色提交后 redactUserResponse 脱敏"]
+  RED --> RESP["JSON 响应 + X-Connie-Server-Epoch"]
+```
+
+### 角色鉴权、短时凭据与幂等重放
+
+- **引导凭据与短时角色凭据**：
+  - `user` 与 `daemon` 引导凭据由配置 `collab_credentials` 提供 `bearer_hash`，内存不保留哈希键；`daemon` 绑定 `daemon_id`、`owner_id` 与授权 `scope`。
+  - `router` 与 `worker` 30 分钟短时凭据仅能由 `daemon` 调 `POST /v1/collab/tokens` 签发，明文由 `HMAC-SHA256(daemon_secret, ["token", nonce])` 派生；`collab_token` 仅以明文 SHA-256 为主键，`collab_request` 仅存 `nonce` 供同一控制端重放重算，数据库不存可逆 Bearer。
+  - `worker` 凭据强制绑定当前 `server_epoch`：创建空间凭据绑定 `create_request` 与 `scope`；受控凭据绑定 `membership_epoch` 与 `attach_proof_hash`（任务凭据另绑定 `task_id` 与 `claim_id`；若原生 Worker 已退出且省略 `attach_proof_hash` 为落盘结果补签，服务端核对同控制端历史签发记录并收窄命令为仅 `spaces/:space/tasks/:task/reports`）；自主凭据绑定 `membership_epoch` 与登记授权，过期或 `server_epoch` 变更返回 `403` 及 `X-Connie-Credential-Stale: true`。
+  - `router` 凭据绑定空间最新活跃 `wake` 认领（`claimed`/`started` 且 `rewake_required != true`）、`router_epoch` 与已绑定的 `session_id`。
+- **回环工作台免密用户态（`/v1/collab/workbench/*`）**：仅当监听套接字本身绑定 `127.0.0.1` 或 `::1`（由 `WorkbenchListenerContext` 记录）、`Host` 为回环主机名且未带 `Authorization` 头时，注入 `{"role":"user","subject":"local-user"}`；`POST` 请求另须携带唯一同源 `Origin` 且无 `Sec-Fetch-Site: cross-site`。
+- **范围收敛与持久幂等（`collab_request`）**：目录与动作须满足 `narrower` 子集约束且命中凭据 `commands` 白名单。所有 `POST`（JSON `<= 1 MiB`）必须携带 `request_id`，按主体摘要、路由参数与 `request_id` 持久去重：同键同内容返回原响应并复核有效态；同键不同内容对自主请求返回 `409 request_conflict`，其余返回 `409 conflict`。
+
+### 空间、成员与唤醒状态机
+
+```mermaid
+stateDiagram-v2
+  [*] --> awaiting_attach : POST /spaces
+  awaiting_attach --> ready : 首个成员挂载
+  ready --> awaiting_attach : 成员全部退出且无在途任务
+  ready --> running : 认领 wake 或受控 task
+  running --> waiting_user : decisions / 受控 questions / blocked
+  waiting_user --> running : 新认领或恢复运行
+  running --> awaiting_attach : 在途任务归零且无 attached 成员
+  waiting_user --> awaiting_attach : 在途任务归零且无 attached 成员
+  running --> unknown : Server 重启或认领上报 unknown
+  waiting_user --> unknown : Server 重启或认领上报 unknown
+  unknown --> running : 任务与 Router 对账恢复且仍有在途任务
+  unknown --> ready : 对账完成且存在 attached 成员
+  unknown --> awaiting_attach : 对账完成且无 attached 成员与在途任务
+  ready --> finished : POST /finish (无未结任务)
+  running --> finished : POST /finish (无未结任务)
+  waiting_user --> finished : POST /finish (无未结任务)
+```
+
+- **空间并发上限**：每个 `daemon_id` 处于 `running`、`waiting_user`、`unknown` 的空间总数上限为 `3`；`POST /spaces/:space/finish` 提交后将空间全部 `wake` 认领置为 `completed`。
+- **受控成员挂载（`POST /spaces/:space/attachments`）**：当前仅开放 `tool="codex"`（`claude_code` 返回 `409 not_ready`），要求 Daemon 已申报 `bind_existing`、`input_busy`、`exclusive_turn` 与 `codex`，且 `SHA256(attach_proof)` 匹配凭据；同一 `(daemon_id, tool, session_id)` 至多一个非 `detached` 成员，重挂载递增 `membership_epoch`。
+- **发起人唤醒与成员退出**：`POST /spaces/:space/wake` 仅限已挂载的空间 `initiator` 在 `ready`/`running` 下调用（若前序 Router 尚未 `completed` 则置 `notification_only=true`）。`POST .../detach` 在仍有已认领未结任务时置 `detaching`（任务清空后自动转 `detached`），否则直接置 `detached`。
+
+### 工作分页、认领事件与受控任务结算
+
+#### 工作扫描与分块读取（`GET /daemons/:daemon/work`）
+
+Daemon 传 `after` 与可选 `limit`（默认 `50`，`1..100`）或 HMAC 签名的续页 `cursor`：
+1. 首请求锁定当前 `(daemon_id, owner_id)` 最大游标 `Upper`，联合三类记录按 `cursor` 升序输出：`cursor > max(Position, After)` 的非 `spawn` 事件、`cursor <= After` 内未认领且非纯通知的 `task`/`wake`、以及已 `approved` 未过期且 `launch_state='not_started'` 的 `spawn`（现场注入 HMAC `approval_ticket`）；自主成员专属事件不进入 Daemon 工作页。
+2. 事件扫完后，尾部按 `claim_id` 升序附加该控制端未结的受控 `collab_claim` 供对账恢复。
+3. 单页预算 `256 KiB - 4 KiB`；超大单条替换为 `detail_cursor`，由 Daemon 按 `96 KiB` Base64 分块拉取并校验全文 `length` 与 SHA-256 `digest`。仅当 `scan_complete=true` 时推进 `checkpoint_after`。
+
+#### 受控 Worker 审批与票据消费
+
+- Router 调 `POST /spaces/:space/spawns` 创建 30 分钟有效期的 `pending` 记录并计算 `CollabSpawnBinding` 摘要。
+- 用户经 `GET /approvals` 查看待批项（惰性过期超时项），经 `POST /approvals/:spawn` 校验 `binding_hash` 提交 `approve`/`reject`（超时先落盘 `expired` 再返回 `410`）；批准后写入 `notice:<work_id>`。
+- Daemon（须具备 `background_spawn` 与 `orphan_reconcile`）认领 `spawn` 后调 `POST /spawns/:spawn/consume` 校验 `approval_ticket`、`binding_hash` 与 `daemon_instance_id`，首次消费置 `launch_state='claimed'` 并返回 `launch_id`（`granted`）；随后依次上报 `started`（记录 `session_id`）与 `bound`（核验已挂载 `worker_id` 后结案）。
+
+#### 认领事件与受控任务结算
+
+- **派发与认领**：`POST /spaces/:space/tasks` 创建 `accepted`（`queued=true`）任务；Daemon 调 `POST /claims` 认领（要求 `input_busy=false`、`exclusive_turn=true` 且该 Worker 无其他在途已认领任务）。若认领前已收到 `cancel`，携带 `revoked_before_start=true` 直接结算为 `cancelled`，而重放未启动的原认领则返回 `409 task_cancel_pending`。
+- **认领事件流（`POST /claims/:claim/events`）**：按 `claim:<id>` 流从 `seq=1` 连续推进 `started`、`bound`、`stopped`、`unknown`、`failed`、`resumed`、`cancel_ack`、`reconcile`。未产生 `turn_id` 时可凭 `failed(not_started=true)` 结算（已请求取消则置 `cancelled` 与 `revoked_before_start=true`）；`started` 绑定 `turn_id` 进入 `running`；`stopped` 或终态 `reconcile` 核验 `(task_id, claim_id, session_id, turn_id)` 后置终态、`execution_stopped=true` 及认领 `completed`。
+- **任务报告与双事实对账（`POST /spaces/:space/tasks/:task/reports`）**：按 `task:<id>` 流连续写入 `progress`、`blocked` 或 `result`。`result` 要求引用制品均已上传字节（单件 `<= 32 MiB`、单任务 `<= 64 MiB` 且 `<= 256` 个），标记 `result_received=true` 并发出 `result_available`；若与原生停止证据终态不一致，保留双份记录并置 `result_conflict=true`。
+- **消息与投递回执**：用户发消息（`/messages`）或单次回复问题/决策（`/inbox/:item/replies`），Router 回复消息或自主提问（`/messages/:item/replies`）；Daemon 向 `/daemons/:daemon/receipts` 提交 `delivered`（强校验目标 `session_id`/`turn_id`/`claim_id`）、`unsupported`、`failed` 或 `unknown` 回执。
+
+### 已有会话自主协作协议
+
+自主模式（`attach_mode="cooperative"`）固定声明 `self_pull=true`、`self_report=true`，其余宿主受控能力均为 `false`（调用 `steer` 返回 `409 capability_unavailable`）：
+
+1. **本地登记（`POST /spaces/:space/cooperative-registrations`）**：`daemon` 提交 `cs_` 逻辑会话 ID、`cwd`、`registration_hash` 与经 UAX #15 NFC 归一化的 `display_name`（`<= 64` 码点、`<= 256` 字节）；`collab_retained_registration` 永久拦截同一 `(daemon_id, session_id)` 重用历史密钥。若空间处于 `awaiting_attach`，自动推进至 `ready` 并按需补发 `wake`。
+2. **专属收件箱与已读确认**：目标事件附带 `cooperative_worker_id` 与 `membership_epoch`；成员通过 `GET .../workers/:worker/inbox?after=N` 拉取（每页 `<= 50` 条且 `< 255 KiB`），经 `POST .../inbox/:item/ack` 写入 `cooperative-ack:<stream>` 将回复投影为 `delivery_state="read"`，并在每次有效访问时刷新 `last_seen_at`。
+3. **两阶段认领准备与自报结案**：Daemon 先两次调用 `POST .../tasks/:task/cooperative-prepare` 读取并回传校验通过的 `cwd`，开启 60 秒 `execution_checked_until` 窗口；成员在窗口内调 `POST .../workers/:worker/claims` 认领（单成员至多 1 项在途任务）直接进入 `running`，最终凭 `self_report`（`work_finished=true`）报告结算终态并记 `completion_basis="self_report"`。
+
+### 重启降级与状态对账
+
+- **启动时保守降级（`initializeCollab`）**：打开数据库时在同一事务内将非 `cooperative` 的在途 `task`/`wake`/`spawn` 认领、已认领在途任务、`launch_state='claimed'` 启动及 `running`/`waiting_user` 空间统一置为 `unknown`（`wake` 认领递增 `router_epoch`），并从 `collab_event` 回填缺失的 `result_received` 与 `execution_stopped`。
+- **恢复顺序约束**：当空间处于 `unknown` 且旧 Router 标记 `rewake_required=true` 时，必须先消除该空间全部 `state='unknown'` 的任务，才允许恢复或结算 Router 认领并收敛空间状态（`settleRouter`）；旧 `server_epoch` 的运行态 `reconcile` 仅推进序号而不恢复运行态。
+
+### 用户态投影与凭证脱敏
+
+`user` 角色仅读取公开投影字段（隐去完整 `cwd` 与原生 `session_id`），成员展示名按「`session_name` -> `display_name` -> 最新绑定 `spawn.role` -> 在途任务 `title` -> `<工具> · <目录尾段>` -> `成员 #<末6位>`」推导。事务提交后，`redactUserResponse` 扫描返回文本字段，遮蔽 `Bearer ...`、按段数（兼容无段数滚动前缀哈希）匹配引导凭据，并通过主键批量关联 `collab_token` 将命中的 64 位十六进制短时凭据替换为 `[redacted]`。
+
+## F1 任务信封与模拟入口面
+
+F1 接口遵循 [contracts/v1.schema.json](../../contracts/v1.schema.json)，服务于模拟注入与外部执行端契约验证：
+
+- **线格式与规范化哈希（`wire.go`）**：强制 `application/json`、`<= 1 MiB`、合法 UTF-8、最大深度 `16`、无重复键、安全无符号整数；按类型长度前缀编码计算 `dispatchHash` 与 `confirmationHash`。
+- **路由与模拟边界**：
+  - `POST /fixture/feishu` 与 `GET /fixture/tasks/{id}`：仅 `config.mock == true` 且匹配 `fixture_bearer` 时开放（否则 `404`），处理 `dispatch`、`confirmation` 与永久锁存的 `cancel_request`。
+  - `GET /v1/poll`：校验执行端 Bearer 与已注册 `(executor_id, agent_id)`；`mock == true` 时返回 `Eligible` 任务的初始 `dispatch` 与未终态 `cancel_request`。
+  - `POST /v1/events`：仅 `mock == true` 下处理模拟任务的 `status`、`result`（按 `event_seq = last_event_seq + 1` 连续推进，首次 `result` 校验已发布制品并记录 `Sender.Outcome` 回执）与不推进水位的 `sync`。
+  - `POST /v1/artifacts/manifest` 与 `PUT/GET /v1/artifacts/{task_id}/{artifact_id}`：暂存 `blob-*` 校验长度（单件 `<= 32 MiB`、单任务 `<= 64 MiB`）与 SHA-256 后置 `0400`、`fsync` 并提交 `storage_key`；下载经 `os.OpenRoot` 重验长度与哈希后流式返回。
+
+## 只读观察页接口与飞书回调校验器
+
+- **观察页只读 API（`/observe/v1`）**：详见 [OBSERVER.md](../../server/OBSERVER.md)。CLI 默认未注入策略返回 `503 observer_disabled`；宿主注入 HTTPS `Origin` 与 `Scope="production"` 后，强制直连 TLS，通过 `POST /observe/v1/session`（每分钟限 8 次失败）签发 15 分钟 `__Host-connie_observer` Cookie，提供 `GET /observe/v1/tasks`、`.../tasks/{t_id}` 与 `.../tasks/{t_id}/events` 只读快照查询（仅 `ProductionConnected=true` 时读取 `task.source_kind='production'` 行，映射为 `t_<sha256>`，快照 TTL `5 分钟`、全局内存上限 `8 MiB`）。
+- **飞书回调校验库方法（`VerifyFeishu`）**：详见 [FEISHU.md](../../server/FEISHU.md)。未挂 HTTP 路由，仅向 Go 宿主暴露 `(*Server).VerifyFeishu(appID, r)`，支持明文 `url_verification` 与 ±5 分钟窗口内的 V2 明文/AES-256-CBC 密文验签，经 `feishu_nonce` 持久防重放，并归一化 `im.message.receive_v1` 与 `card.action.trigger`（不直接入队或改写确认状态）。
+
+## 结构化日志与公共错误码
+
+### 日志脱敏规范
+
+`server/logging.go` 默认使用 `log/slog` JSON 处理器输出 `component="server"` 与固定事件名（详见 [LOGGING.md](../../server/LOGGING.md) 与 [代码审查规范](../engineering/code-review.md#日志规范)）。F1 链路关联 `task_id_hash`、`message_id_hash`、`executor_id_hash`、`agent_id_hash`、`threadId_hash`、`turnId_hash` 与正整数 `event_seq`；Collab 链路通过 `collab.request` 记录 `space_id_hash`、`claim_id_hash`、`spawn_id_hash`、`request_id_hash`、`daemon_id_hash`、阶段（`authenticate` | `authorize` | `decode` | `transaction`）与 `elapsed_ms`，一律不写入凭据、载荷正文、本机路径或原始错误文本。
+
+### 标准 HTTP 错误映射
+
+除观察页专用错误码外，公共错误响应结构为 `{"code": "...", "message": "..."}`：
+
+| HTTP 状态码 | `code` | 触发条件 |
+| --- | --- | --- |
+| `400` | `invalid_request`、`unsupported_version`、`invalid_display_name` | JSON 语法/结构非法、路径或查询参数不合规、信封版本非 `1`、显示名归一化校验失败 |
+| `401` | `unauthorized` | 缺少合法 Bearer 凭据（F1 / Fixture 入口） |
+| `403` | `unauthorized` | 凭据无效/过期、跨空间/跨所有者越权、目录超出 `scope`、命令不在角色白名单（自主凭据过期另附 `X-Connie-Credential-Stale: true`） |
+| `404` | `not_found` | 资源不存在，或 `mock=false` 时访问模拟入口 |
+| `405` | `method_not_allowed` | HTTP 方法与路由不匹配 |
+| `409` | `conflict`、`hash_conflict`、`not_ready`、`task_cancel_pending`、`request_conflict`、`result_conflict`、`event_conflict`、`sequence_gap`、`binding_conflict`、`capability_unavailable` | 幂等重放内容不一致、固定哈希冲突、前置条件未就绪、认领前已取消、事件缺序或终态冲突、自主会话绑定冲突或不支持 `steer` |
+| `410` | `expired` | F1 任务确认门禁或受控 Spawn 审批已超时 |
+| `413` | `too_large` | 请求体超过 `1 MiB`、单制品超过 `32 MiB`、单任务制品超过 `64 MiB`（或 Collab 超过 `256` 个）、自主收件项超限 |
+| `415` | `unsupported_media_type` | `Content-Type`、`Content-Encoding` 或制品媒体类型不在允许集合 |
+| `422` | `invalid_hash` | F1 派发内容哈希或上传制品字节长度/SHA-256 摘要不匹配 |
+| `503` | `unavailable` | SQLite 事务、磁盘探针或未分类内部异常 |
