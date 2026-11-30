@@ -12,9 +12,9 @@ Connie 以一个原生 Go 可执行文件发行，支持 macOS 和 Linux 的 amd
 
 Connie ships as one native Go executable for macOS and Linux on amd64 and arm64. The `connie` binary provides the CLI, server, daemon, embedded web workbench, and collaboration skill. Real hosting requires separate authenticated Codex profiles and Codex CLI `0.165.0` or later with the required capabilities.
 
-使用 `CGO_ENABLED=0 go build -mod=readonly -trimpath -o /tmp/connie ./server/cmd/connie` 从源码构建。`connie up` 使用同一可执行文件启动两个进程。仅重启 Server 时，CLI 与 Daemon 按需续签自主协作凭据。详见[运行说明](docs/design-docs/go-stage-b.md)。
+使用 `CGO_ENABLED=0 go build -mod=readonly -trimpath -o /tmp/connie ./server/cmd/connie` 从源码构建。`connie up` 使用同一可执行文件启动两个进程。仅重启 Server 时，CLI 与 Daemon 按需续签自主协作凭据。详见[运行说明](docs/technical-design/architecture.md#go-单二进制运行说明)。
 
-Build from source with `CGO_ENABLED=0 go build -mod=readonly -trimpath -o /tmp/connie ./server/cmd/connie`. The `connie up` command starts two processes from that executable. After a server-only restart, the CLI and daemon renew cooperative credentials on demand. See the [runtime notes](docs/design-docs/go-stage-b.md).
+Build from source with `CGO_ENABLED=0 go build -mod=readonly -trimpath -o /tmp/connie ./server/cmd/connie`. The `connie up` command starts two processes from that executable. After a server-only restart, the CLI and daemon renew cooperative credentials on demand. See the [runtime notes](docs/technical-design/architecture.md#go-单二进制运行说明).
 
 ### macOS / Linux
 
@@ -74,9 +74,9 @@ connie report result --task TASK_ID --session CS_ID --outcome succeeded --summar
 connie detach --session CS_ID --json
 ```
 
-目录选择、提问和汇报进度见[自主协作协议](docs/design-docs/protocol.md#已有会话自主协作)。
+目录选择、提问和汇报进度见[自主协作协议](docs/technical-design/architecture.md#已有会话自主协作)。
 
-See the [cooperative protocol](docs/design-docs/protocol.md#已有会话自主协作) for selecting a directory, asking questions, and reporting progress.
+See the [cooperative protocol](docs/technical-design/architecture.md#已有会话自主协作) for selecting a directory, asking questions, and reporting progress.
 
 ## 开发检查 / Development checks
 

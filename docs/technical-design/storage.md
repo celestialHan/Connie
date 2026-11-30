@@ -21,7 +21,7 @@ Server 使用一个 SQLite 连接，启用 5000 ms 忙等待、外键、FULL 同
 - Server 通过 `os.OpenRoot` 限制读取，要求存储键是单文件名且文件为普通文件。在根内暂存并验证长度和 SHA-256，按任务串行约束发布和配额。F1 限制为单制品 32 MiB、单任务累计 64 MiB。
 - 文件字节与提交的元数据分别保存。Server 读回制品需要已提交的 `storage_key` 及已验证文件。CLI 的 `artifact add` 校验文件身份、长度和摘要，拒绝受管凭据路径及已知凭据的硬链接别名。
 
-见 [Server 制品](../../server/artifacts.go)、[CLI 制品](../../server/internal/cli/artifact.go)及 [F1 模拟传输](transport.md)。
+见 [Server 制品](../../server/artifacts.go)、[CLI 制品](../../server/internal/cli/artifact.go)。
 
 
 ## Router 本地协作增量表
@@ -32,7 +32,7 @@ Server 在已有 SQLite 内维护 `collab_space`、`collab_worker`、`collab_tas
 
 ## 受管实例文件
 
-管理层在 `CONNIE_HOME` 下分别保存启动身份、配置、数据、日志和运行记录。SQLite 业务表沿用现有定义。受管 Daemon 的本地游标以 Daemon 注册身份关联，同一实例成功改用其他回环端口后仍可恢复游标。见[本机冷启动和发布](cold-start.md)。
+管理层在 `CONNIE_HOME` 下分别保存启动身份、配置、数据、日志和运行记录。SQLite 业务表沿用现有定义。受管 Daemon 的本地游标以 Daemon 注册身份关联，同一实例成功改用其他回环端口后仍可恢复游标。见[本机冷启动和发布](architecture.md#受管本机部署)。
 
 阶段 2A 复用 `collab_event` 分别保存结果、执行证据和投递回执。任务 JSON 记录 `result_received`、`execution_stopped` 及冲突标记。重开时从原结果和停止事件回填事实。旧摘要单独结案的数据保留既有终态，随后可补收匹配的停止证据。
 
@@ -54,7 +54,7 @@ Daemon 的 `CollabRegistration` 持久化登记摘要、空间、逻辑会话和
 
 ## 本机协作状态
 
-Go Daemon 复用现有 `Collab*` 严格表、JSON 字段和独占 session 索引，以单连接启用 WAL、FULL 和 5 秒 busy timeout。`CollabOutbox/cursor` 同时保存完整 checkpoint 和已落盘页的续页游标。新增本机 session、claim 恢复、ACK 与诊断记录，详见 [Go 运行说明](go-stage-b.md)。
+Go Daemon 复用现有 `Collab*` 严格表、JSON 字段和独占 session 索引，以单连接启用 WAL、FULL 和 5 秒 busy timeout。`CollabOutbox/cursor` 同时保存完整 checkpoint 和已落盘页的续页游标。新增本机 session、claim 恢复、ACK 与诊断记录，详见[协作恢复](architecture.md#协作恢复)与[日志规范](../engineering/logging.md)。
 
 受控 Worker 的认领请求与宿主启动在 `CollabQueue` 使用不同持久状态。Go 在 `CollabHost` 保存允许无摘要的停止事实，核对出站 ACK 后确认释放同一 claim 的 Worker 预留。
 

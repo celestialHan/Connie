@@ -42,8 +42,8 @@ func TestCheckRepository(t *testing.T) {
 		LocalIgnoredDirs:  []string{"node_modules"},
 		LocalIgnoredFiles: []string{"*.tmp"},
 		Managed: map[string]entries{
-			"docs":             {Dirs: []string{"design-docs"}},
-			"docs/design-docs": {Files: []string{"README.md"}},
+			"docs":                  {Dirs: []string{"technical-design"}, Files: []string{"AGENTS.md"}},
+			"docs/technical-design": {Files: []string{"architecture.md"}},
 		},
 	}
 	cases := []struct {
@@ -52,6 +52,15 @@ func TestCheckRepository(t *testing.T) {
 		want string
 	}{
 		{name: "main checkout"},
+		{name: "allowed agent context", edit: func(t *testing.T, root string) {
+			writeFile(t, filepath.Join(root, "docs", "AGENTS.md"))
+		}},
+		{name: "mixed-case agent context", edit: func(t *testing.T, root string) {
+			writeFile(t, filepath.Join(root, "docs", "Agents.md"))
+		}, want: "use AGENTS.md"},
+		{name: "lowercase agent context", edit: func(t *testing.T, root string) {
+			writeFile(t, filepath.Join(root, "docs", "agents.md"))
+		}, want: "use AGENTS.md"},
 		{name: "local files", edit: func(t *testing.T, root string) {
 			makeDir(t, filepath.Join(root, "node_modules"))
 			writeFile(t, filepath.Join(root, "scratch.tmp"))
@@ -81,12 +90,12 @@ func TestCheckRepository(t *testing.T) {
 			git(t, root, "add", "-f", "scratch.tmp")
 		}, want: `"scratch.tmp" is tracked`},
 		{name: "symlink in place of allowed file", edit: func(t *testing.T, root string) {
-			path := filepath.Join(root, "docs", "design-docs", "README.md")
+			path := filepath.Join(root, "docs", "technical-design", "architecture.md")
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
 			}
 			symlink(t, "../../README.md", path)
-		}, want: `"docs/design-docs/README.md" (L`},
+		}, want: `"docs/technical-design/architecture.md" (L`},
 		{name: "symlink in place of local directory", edit: func(t *testing.T, root string) {
 			symlink(t, "docs", filepath.Join(root, "node_modules"))
 		}, want: `"node_modules" (L`},
@@ -101,9 +110,9 @@ func TestCheckRepository(t *testing.T) {
 			for _, dir := range rules.Root.Dirs {
 				makeDir(t, filepath.Join(root, dir))
 			}
-			makeDir(t, filepath.Join(root, "docs", "design-docs"))
+			makeDir(t, filepath.Join(root, "docs", "technical-design"))
 			writeFile(t, filepath.Join(root, "README.md"))
-			writeFile(t, filepath.Join(root, "docs", "design-docs", "README.md"))
+			writeFile(t, filepath.Join(root, "docs", "technical-design", "architecture.md"))
 			if tc.edit != nil {
 				tc.edit(t, root)
 			}
@@ -114,6 +123,25 @@ func TestCheckRepository(t *testing.T) {
 				}
 			} else if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), rulesPath) {
 				t.Fatalf("expected violation containing %q and %s, got %v", tc.want, rulesPath, err)
+			}
+		})
+	}
+}
+
+func TestCheckRepositoryRejectsIncorrectAgentContextAllowlist(t *testing.T) {
+	cases := map[string]repositoryRules{
+		"root": {Root: entries{Files: []string{"Agents.md"}}},
+		"managed": {Managed: map[string]entries{
+			"docs": {Files: []string{"agents.md"}},
+		}},
+	}
+	for name, rules := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			git(t, root, "init", "-q", "--template=")
+			err := checkRepository(root, rules)
+			if err == nil || !strings.Contains(err.Error(), "use AGENTS.md") || !strings.Contains(err.Error(), rulesPath) {
+				t.Fatalf("expected violation containing AGENTS.md and %s, got %v", rulesPath, err)
 			}
 		})
 	}

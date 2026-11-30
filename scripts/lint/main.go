@@ -11,6 +11,7 @@ import (
 )
 
 const rulesPath = ".github/lint/repository.json"
+const agentsFilename = "AGENTS.md"
 
 type entries struct {
 	Files []string `json:"files"`
@@ -64,6 +65,14 @@ func localOnly(name string, patterns []string) bool {
 }
 
 func checkRepository(root string, rules repositoryRules) error {
+	if err := checkAllowedFilenames(".", rules.Root.Files); err != nil {
+		return err
+	}
+	for directory, allowed := range rules.Managed {
+		if err := checkAllowedFilenames(directory, allowed.Files); err != nil {
+			return err
+		}
+	}
 	if err := checkDirectory(root, ".", rules.Root, rules); err != nil {
 		return err
 	}
@@ -85,6 +94,19 @@ func checkRepository(root string, rules repositoryRules) error {
 	return nil
 }
 
+func wrongAgentsFilename(name string) bool {
+	return name != agentsFilename && strings.EqualFold(name, agentsFilename)
+}
+
+func checkAllowedFilenames(directory string, names []string) error {
+	for _, name := range names {
+		if wrongAgentsFilename(name) {
+			return fmt.Errorf("%s: %q lists %q as an allowed file; use %s", rulesPath, directory, name, agentsFilename)
+		}
+	}
+	return nil
+}
+
 func checkDirectory(root, directory string, allowed entries, rules repositoryRules) error {
 	children, err := os.ReadDir(filepath.Join(root, directory))
 	if err != nil {
@@ -98,6 +120,9 @@ func checkDirectory(root, directory string, allowed entries, rules repositoryRul
 			return err
 		}
 		isDir, isFile := info.IsDir(), info.Mode().IsRegular()
+		if isFile && wrongAgentsFilename(name) {
+			return fmt.Errorf("%q violates %s: use %s", path, rulesPath, agentsFilename)
+		}
 		if directory == "." {
 			switch {
 			case name == ".git" && (isDir || isFile):
