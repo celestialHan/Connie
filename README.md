@@ -2,9 +2,9 @@
 
 ## 产品介绍 / Product overview
 
-Connie 是面向开发者和运维人员的本地 Codex 协同工具。Router 负责派发任务，Worker 在本机执行。你可以在 Web 工作台审批新的 Worker 启动申请，跟踪任务进度并查看执行结果。获批的受控 Worker 在本机后台启动，核验并登记后自动接单。后台会话没有可直接介入的原生窗口。
+Connie 是面向开发者和运维人员的本地 Codex 协同工具。Router 负责派发任务，Worker 在本机执行。你可以在 Web 工作台审批新的 Worker 启动申请，跟踪任务进度并查看执行结果。
 
-Connie coordinates local Codex sessions for developers and operators. The Router delegates tasks to Workers that run on your machine. The web workbench lets you approve Worker launches, track progress, and review results. Approved controlled Workers start in the background and accept tasks after verification and registration. Background sessions have no native window for direct intervention.
+Connie coordinates local Codex sessions for developers and operators. The Router delegates tasks to Workers that run on your machine. The web workbench lets you approve Worker launches, track progress, and review results.
 
 ## 安装 / Install
 
