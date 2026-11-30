@@ -4,13 +4,13 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 
 ## 适用范围与阅读顺序
 
-- 每项任务开始前先读本页，不要假设工具会自动加载仓库指令。
-- 动手前按顺序通读核心基线：本页与[产品设计](docs/product-design/PRODUCT_DESIGN.md)。
-- 按本次改动目录补读对应设计依据：
-  - 改 `server/`：[架构](docs/technical-design/architecture.md)、[存储](docs/technical-design/storage.md)、[协作恢复](docs/technical-design/architecture.md#协作恢复)、[协作协议](docs/technical-design/architecture.md#router-协作协议)、[日志规范](docs/engineering/logging.md)，并对照[协同模式](contracts/collab-v1/index.schema.json)与[任务信封模式](contracts/v1.schema.json)。
-  - 改 `web/`：[工作台说明](docs/product-design/web-ui.md)、[页面说明](web/README.md)、[产品设计](docs/product-design/PRODUCT_DESIGN.md)、[服务端观察说明](server/OBSERVER.md)。
-  - 改 `contracts/`：[任务协议](docs/technical-design/architecture.md#信封保留业务身份和执行目标)与[协作协议](docs/technical-design/architecture.md#router-协作协议)，并对照 [协同模式](contracts/collab-v1/index.schema.json) 与 [任务信封模式](contracts/v1.schema.json)。
-- 维护原则：当目录职责、边界约束或验证流程变化时，在同一变更中同步更新本页；不要在本页堆砌历史流水账、依赖版本清单或重复规则。更多设计入口见 [文档分类](docs/AGENTS.md)。
+每项任务开始前先读本页。仓库根目录的 `AGENTS.md` 是编码 Agent 的入口，不要假设工具会自动加载，也不要把本页搬进 `docs/`。`docs/` 根目录只保留[文档分类](docs/AGENTS.md)这一页。动手前先读[产品设计](docs/product-design/PRODUCT_DESIGN.md)，再按改动范围从该入口查阅相关说明。
+
+- **研发规范（`docs/engineering/`）**：涉及日志时查阅[日志规范](docs/engineering/logging.md)。
+- **产品交互设计（`docs/product-design/`）**：以[产品设计](docs/product-design/PRODUCT_DESIGN.md)为基线，改动 `web/` 时补读[工作台设计](docs/product-design/web-ui.md)。
+- **技术设计（`docs/technical-design/`）**：从[技术设计目录](docs/technical-design/AGENTS.md)按需查阅。改动 `server/` 或 `contracts/` 时，查阅[架构](docs/technical-design/architecture.md)中的组件职责、协作协议、执行与恢复及本机运行说明，并对照[协作契约](contracts/collab-v1/index.schema.json)和[任务信封模式](contracts/v1.schema.json)。
+
+目录职责、文档分类、边界约束或验证流程变化时，在同一变更中更新本页，保持阅读指引简明。
 
 ## 目录结构与职责边界
 
