@@ -121,6 +121,33 @@ export const memberUser = worker => {
   if (session && display && display !== session) return display;
   return '未知';
 };
+export function memberGroups(workers) {
+  const grouped = new Map();
+  for (const worker of workers) {
+    const key = memberUser(worker);
+    const bucket = grouped.get(key);
+    if (bucket) bucket.push(worker);
+    else grouped.set(key, [worker]);
+  }
+  const ordered = [];
+  let unknown;
+  for (const [key, items] of grouped) {
+    const group = { key, label: key === '未知' ? '未知用户' : key, workers: items };
+    if (key === '未知') unknown = group;
+    else ordered.push(group);
+  }
+  if (unknown) ordered.push(unknown);
+  return ordered;
+}
+export const themeStorageKey = 'connie-workbench-theme';
+export const normalizeTheme = value => ['light', 'dark', 'system'].includes(value) ? value : 'system';
+export const resolveTheme = (preference, prefersDark = false) => {
+  const mode = normalizeTheme(preference);
+  return mode === 'system' ? (prefersDark ? 'dark' : 'light') : mode;
+};
+export const pinBottomThreshold = 48;
+export const isPinnedToBottom = (scrollY, bottomY, threshold = pinBottomThreshold) =>
+  Number.isFinite(scrollY) && Number.isFinite(bottomY) && bottomY - scrollY <= threshold;
 export const completionNote = task => {
   if (task.completion_basis === 'self_report' && task.self_reported_finished) return '已结束（会话自报）';
   if (task.result_received && !task.execution_stopped) return '已收到结果摘要，等待执行停止证据。';
@@ -297,13 +324,25 @@ export function approvalMachine(api, id = () => globalThis.crypto.randomUUID()) 
 const iconPaths = {
   menu: 'M4 6h16M4 12h16M4 18h16',
   close: 'M6 6l12 12M18 6L6 18',
+  appearance: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM12 3v18M12 7.5h7.8M12 12h9M12 16.5h7.8',
   help: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM9.5 9a2.5 2.5 0 1 1 4 2c-1 .7-1.5 1-1.5 2M12 16h.01',
   arrow: 'M19 12H5m7-7-7 7 7 7',
   chevron: 'm6 9 6 6 6-6',
+  check: 'm5 12 4.5 4.5L19 7',
+  person: 'M12 11.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM5 19.5a7 7 0 0 1 14 0',
+  'agent-codex': 'M6 5h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm2 5 3 2.5L8 15m5 0h3',
+  'agent-claude': 'M12 4v16M5.1 8l13.8 8M18.9 8 5.1 16',
   unknown: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM10 8.5a2 2 0 1 1 3 2c-.7.5-1 1-1 2M12 16h.01',
   offline: 'M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z',
   verify: 'M20 11a8 8 0 1 0-2 6m2-12v6h-6',
 };
+const themeOptions = [
+  ['light', '浅色'],
+  ['dark', '深色'],
+  ['system', '跟随系统'],
+];
+const agentIconName = worker => worker?.tool === 'codex' ? 'agent-codex'
+  : worker?.tool === 'claude_code' ? 'agent-claude' : 'unknown';
 const stateLabels = {
   awaiting_attach: '等待挂载', ready: '就绪', running: '运行中', waiting_user: '等待用户', finished: '已结束',
   accepted: '已受理', succeeded: '已完成', failed: '失败', cancelled: '已取消',
@@ -389,6 +428,28 @@ export function startWorkbench({
     destination,
     { class: 'action' },
   );
+  const readTheme = () => {
+    try { return normalizeTheme(globalThis.localStorage?.getItem?.(themeStorageKey)); }
+    catch { return 'system'; }
+  };
+  const writeTheme = value => {
+    try { globalThis.localStorage?.setItem?.(themeStorageKey, normalizeTheme(value)); }
+    catch { /* ignore unavailable storage */ }
+  };
+  const colorSchemeQuery = globalThis.matchMedia?.('(prefers-color-scheme: dark)');
+  let themePreference = readTheme();
+  function applyTheme() {
+    const resolved = resolveTheme(themePreference, Boolean(colorSchemeQuery?.matches));
+    const root = document.documentElement;
+    if (root) {
+      if (root.dataset) root.dataset.theme = resolved;
+      root.setAttribute?.('data-theme', resolved);
+      if (root.style) root.style.colorScheme = resolved;
+    }
+    return resolved;
+  }
+  applyTheme();
+
   const serverId = location.origin;
   $('server-name').textContent = location.host;
   void fetcher('/workbench/host.json', { credentials: 'omit', signal: AbortSignal.timeout(4000) })
@@ -398,13 +459,14 @@ export function startWorkbench({
       if (host?.host_mode === 'real') $('server-name').textContent = location.host + ' · Real Codex';
     }).catch(() => {});
   $('projects').append(icon('chevron'));
-  for (const name of ['menu', 'help', 'close']) $(name).append(icon(name, 20));
+  for (const name of ['menu', 'appearance', 'help', 'close']) $(name)?.append(icon(name, 20));
   const reads = requestGate(), approvalReads = requestGate();
   const api = createAPI(fetcher), approvals = approvalMachine(api);
   let approvalScope;
   let projects, route, view, retainedWorkers, opener, timer, composing, paused;
-  let renderedView, renderedRail, renderedLayer, staleView;
+  let renderedView, renderedRail, renderedLayer, renderedPmoView, staleView;
   const drafts = new Map(), positions = new Map(), expanded = new Map(), deliveries = new Map();
+  const memberGroupRefs = { rail: new Map(), drawer: new Map() };
 
   const viewKey = current => routeHash(current);
   const base = () => ({ serverId, projectId: route.projectId });
@@ -419,8 +481,10 @@ export function startWorkbench({
     result?.state === 'ready' ? empty : undefined);
   const visibleView = () => route?.state === 'ready' && view;
   const activeTasks = () => view?.overview?.value?.tasks ?? [];
+  const scrollerElement = () => document.scrollingElement ?? document.documentElement;
+  const canMeasureScroll = () => Number.isFinite(scrollerElement()?.scrollHeight);
   const bottomScrollY = () => {
-    const scroller = document.scrollingElement ?? document.documentElement;
+    const scroller = scrollerElement();
     if (!scroller || !Number.isFinite(scroller.scrollHeight)) return 0;
     const viewport = Number.isFinite(globalThis.innerHeight) ? globalThis.innerHeight
       : Number.isFinite(scroller.clientHeight) ? scroller.clientHeight : 0;
@@ -428,6 +492,14 @@ export function startWorkbench({
   };
   const defaultScrollY = tab => tab === 'pmo' && view?.overview?.state !== 'forbidden' && list('log').length > 0
     ? bottomScrollY() : 0;
+
+  function selectTheme(nextPreference, label) {
+    themePreference = normalizeTheme(nextPreference);
+    writeTheme(themePreference);
+    applyTheme();
+    announce('外观已切换为' + label + '。');
+    if (layer.open) layer.close();
+  }
 
   function details(title, key, ...children) {
     return scopedDetails(viewKey(route) + ':' + key, title, {}, ...children);
@@ -440,11 +512,11 @@ export function startWorkbench({
     return result;
   }
 
-  function memberCard(worker, scopePrefix) {
+  function memberRow(worker, scopePrefix) {
     const sessionName = memberName(worker);
     const status = memberStatus(worker);
+    const statusLabel = stateLabels[status] ?? '未知';
     const agent = memberAgent(worker);
-    const user = memberUser(worker);
     const key = scopePrefix + ':' + serverId + ':' + route.projectId + ':member:' + (worker.worker_id ?? sessionName);
     const extraFacts = facts([
       ['Worker ID', worker.worker_id, true],
@@ -452,14 +524,14 @@ export function startWorkbench({
       ['挂载状态', stateLabels[worker.state] ?? '未知'],
       ['最近交互', Number.isFinite(worker.last_seen_at) ? date(worker.last_seen_at) : undefined],
     ]);
-    return make('article', { class: 'member-card stack', role: 'listitem' },
-      make('div', { class: 'member-head' },
-        make('h3', { class: 'member-name', title: sessionName, 'data-field': 'session' }, sessionName),
-        badge(status)),
-      facts([
-        ['所属 Agent', agent],
-        ['所属用户', user],
-      ], 'facts member-facts'),
+    return make('article', { class: 'member-row', 'data-worker-id': worker.worker_id || undefined, role: 'listitem' },
+      make('div', { class: 'member-row-main' },
+        make('span', { class: 'member-agent-icon', role: 'img', title: agent, 'aria-label': agent },
+          icon(agentIconName(worker), 16),
+          make('span', { class: 'sr-only' }, agent)),
+        make('span', { class: 'status-dot ' + status, title: statusLabel },
+          make('span', { class: 'sr-only' }, statusLabel)),
+        make('h3', { class: 'member-name', title: sessionName, 'data-field': 'session' }, sessionName)),
       scopedDetails(key, '详细信息', { class: 'member-details' },
         make('div', { class: 'stack member-details-body' },
           extraFacts,
@@ -468,13 +540,14 @@ export function startWorkbench({
   }
 
   function memberListNodes(scopePrefix, showHeading) {
+    memberGroupRefs[scopePrefix].clear();
     const workersResult = currentWorkers();
     const workers = workerList();
     const nodes = [];
     if (showHeading) {
       nodes.push(make('header', { class: 'row spread rail-head' },
         make('h2', {}, '成员列表'),
-        workersResult?.state === 'ready' && make('span', { class: 'badge' }, String(workers.length))));
+        workersResult?.state === 'ready' && make('span', { class: 'member-group-count' }, String(workers.length))));
     }
     if (view?.overview?.state === 'forbidden') {
       nodes.push(notice('forbidden'));
@@ -492,7 +565,45 @@ export function startWorkbench({
       nodes.push(notice('empty', '暂无成员。'));
       return nodes;
     }
-    nodes.push(make('div', { class: 'member-list', role: 'list' }, workers.map(worker => memberCard(worker, scopePrefix))));
+    const groups = memberGroups(workers);
+    const anyOnline = groups.some(group => group.workers.some(worker => memberStatus(worker) === 'online'));
+    const groupNodes = groups.map((group, index) => {
+      const stateKey = serverId + ':' + route.projectId + ':member-group:' + group.key;
+      const defaultOpen = groups.length === 1 ? true
+        : anyOnline ? group.workers.some(worker => memberStatus(worker) === 'online')
+          : index === 0;
+      const isOpen = expanded.get(stateKey) ?? defaultOpen;
+      const sessionsId = 'member-group-' + scopePrefix + '-' + index;
+      const sessions = make('div', { id: sessionsId, class: 'member-group-sessions', role: 'list' },
+        group.workers.map(worker => memberRow(worker, scopePrefix)));
+      setHidden(sessions, !isOpen);
+      const head = make('button', {
+        type: 'button',
+        class: 'member-group-head',
+        'aria-expanded': String(isOpen),
+        'aria-controls': sessionsId,
+        'data-focus': 'member-group:' + group.key,
+        on: {
+          click: () => {
+            const nextOpen = !(expanded.get(stateKey) ?? defaultOpen);
+            expanded.set(stateKey, nextOpen);
+            for (const scopeMap of Object.values(memberGroupRefs)) {
+              const ref = scopeMap.get(stateKey);
+              if (!ref) continue;
+              ref.head.setAttribute('aria-expanded', String(nextOpen));
+              setHidden(ref.sessions, !nextOpen);
+            }
+          },
+        },
+      },
+        make('span', { class: 'member-group-chevron', 'aria-hidden': 'true' }, icon('chevron', 14)),
+        make('span', { class: 'member-group-icon', 'aria-hidden': 'true' }, icon('person', 16)),
+        make('span', { class: 'member-group-name', title: group.label }, group.label),
+        make('span', { class: 'member-group-count' }, String(group.workers.length)));
+      memberGroupRefs[scopePrefix].set(stateKey, { head, sessions });
+      return make('section', { class: 'member-group', 'data-user-key': group.key }, head, sessions);
+    });
+    nodes.push(make('section', { class: 'member-list', 'aria-label': '成员列表' }, groupNodes));
     return nodes;
   }
 
@@ -518,7 +629,7 @@ export function startWorkbench({
     opener = trigger;
     opener.setAttribute('aria-expanded', 'true');
     layer.dataset.mode = mode;
-    const titles = { nav: '成员列表', projects: '按源站选择项目', help: '工作台帮助' };
+    const titles = { nav: '成员列表', projects: '按源站选择项目', appearance: '外观', help: '工作台帮助' };
     $('layer-title').textContent = titles[mode];
     fillLayer(mode);
     if (!layer.open) layer.showModal();
@@ -526,7 +637,13 @@ export function startWorkbench({
 
   function fillLayer(mode) {
     const content = $('layer-content');
-    const snapshot = JSON.stringify([mode, route, mode === 'nav' ? [view?.overview?.state, currentWorkers()] : projects]);
+    const snapshot = JSON.stringify([
+      mode,
+      route,
+      mode === 'nav' ? [view?.overview?.state, currentWorkers()]
+        : mode === 'appearance' ? [themePreference, resolveTheme(themePreference, Boolean(colorSchemeQuery?.matches))]
+          : projects,
+    ]);
     if (layer.open && renderedLayer === snapshot) return;
     renderedLayer = snapshot;
     const scroll = [layer.scrollLeft, layer.scrollTop];
@@ -546,6 +663,21 @@ export function startWorkbench({
       content.replaceChildren(...(route?.state === 'ready'
         ? memberListNodes('drawer', false)
         : [text('请选择可访问的项目。')]));
+    } else if (mode === 'appearance') {
+      content.replaceChildren(make('div', { class: 'stack appearance-options', role: 'radiogroup', 'aria-label': '外观' },
+        themeOptions.map(([value, label]) => {
+          const selected = themePreference === value;
+          return button([
+            make('span', {}, label),
+            make('span', { class: 'appearance-check', 'aria-hidden': 'true' }, selected ? icon('check', 18) : null),
+          ], () => selectTheme(value, label), {
+            class: 'action list-link appearance-option',
+            role: 'radio',
+            'aria-checked': String(selected),
+            'data-theme-option': value,
+            'data-focus': 'theme:' + value,
+          });
+        })));
     } else {
       content.replaceChildren(
         facts([['当前源站', serverId, true], ['项目读取', projects?.state === 'ready' ? '已连接' : notices[projects?.state ?? 'loading']]]),
@@ -557,6 +689,7 @@ export function startWorkbench({
   }
 
   layer.addEventListener('close', () => {
+    memberGroupRefs.drawer.clear();
     $('layer-content').replaceChildren();
     renderedLayer = undefined;
     opener?.setAttribute('aria-expanded', 'false');
@@ -565,11 +698,16 @@ export function startWorkbench({
   });
   layer.addEventListener('click', event => { if (event.target === layer) layer.close(); });
   $('close').addEventListener('click', () => layer.close());
-  for (const [id, mode] of [['menu', 'nav'], ['projects', 'projects'], ['help', 'help']]) {
-    $(id).addEventListener('click', () => showLayer(mode, $(id)));
+  for (const [id, mode] of [['menu', 'nav'], ['projects', 'projects'], ['appearance', 'appearance'], ['help', 'help']]) {
+    $(id)?.addEventListener('click', () => showLayer(mode, $(id)));
   }
-  globalThis.matchMedia('(min-width: 768px)').addEventListener('change', event => {
+  globalThis.matchMedia?.('(min-width: 768px)')?.addEventListener?.('change', event => {
     if (event.matches && layer.open && layer.dataset.mode === 'nav') layer.close();
+  });
+  colorSchemeQuery?.addEventListener?.('change', () => {
+    if (themePreference !== 'system') return;
+    applyTheme();
+    if (layer.open && layer.dataset.mode === 'appearance') fillLayer('appearance');
   });
 
   const pollInterval = 2000;
@@ -653,7 +791,12 @@ export function startWorkbench({
     const sameView = next.state === 'ready' && wasProject && viewKey(next) === viewKey(route);
     const sameProject = next.state === 'ready' && wasProject && next.projectId === route.projectId;
     route = next;
-    if (!sameProject) retainedWorkers = undefined;
+    if (!sameProject) {
+      retainedWorkers = undefined;
+      for (const key of [...expanded.keys()]) {
+        if (key.includes(':member-group:')) expanded.delete(key);
+      }
+    }
     if (!sameView) {
       stopApprovalReads();
       if (sameProject && view?.workers?.state === 'ready') retainedWorkers = view.workers;
@@ -953,6 +1096,7 @@ export function startWorkbench({
       if (!isProject) {
         if (renderedRail !== undefined) {
           renderedRail = undefined;
+          memberGroupRefs.rail.clear();
           members.replaceChildren();
         }
       } else {
@@ -975,6 +1119,7 @@ export function startWorkbench({
     if (renderedView === snapshot) return;
     renderedView = snapshot;
     if (!isProject) {
+      renderedPmoView = undefined;
       const state = route?.state ?? 'loading';
       const message = ({ empty: '此用户暂无项目。', unavailable: '该源站或项目不可用，请选择有权访问的项目。',
         invalid: '工作台地址无效，请重新选择项目。' })[state];
@@ -989,6 +1134,11 @@ export function startWorkbench({
     const overview = view?.overview;
     const space = overview?.value?.space;
     const projectTitle = space?.goal ?? activeProject()?.goal ?? route.projectId;
+    const showingPmo = Boolean(route.tab === 'pmo' && visibleView() && overview.state !== 'forbidden');
+    const currentViewKey = viewKey(route);
+    const wasSamePmo = showingPmo && renderedPmoView === currentViewKey;
+    const previousBottom = wasSamePmo && canMeasureScroll() ? bottomScrollY() : undefined;
+    const pinnedToBottom = previousBottom !== undefined && isPinnedToBottom(y, previousBottom);
     const page = make('div', { class: 'page project-detail stack section', 'data-page-view': 'project' },
       make('header', { class: 'page-head stack' },
         make('div', { class: 'project-meta stack' },
@@ -1003,8 +1153,11 @@ export function startWorkbench({
       !visibleView() ? notice('loading') : overview.state === 'forbidden' ? null :
         route.tab === 'pmo' ? conversation() : tasksView());
     main.replaceChildren(page);
+    renderedPmoView = showingPmo ? currentViewKey : undefined;
     restoreFocus(main, mainActive);
-    if (globalThis.scrollX !== x || globalThis.scrollY !== y) globalThis.scrollTo(x, y);
+    const nextBottom = pinnedToBottom ? bottomScrollY() : undefined;
+    const targetY = pinnedToBottom && nextBottom > previousBottom && list('log').length > 0 ? nextBottom : y;
+    if (globalThis.scrollX !== x || globalThis.scrollY !== targetY) globalThis.scrollTo(x, targetY);
   }
 
   function stopApprovalReads() {
