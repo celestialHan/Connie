@@ -986,7 +986,7 @@ class TestNode extends EventTarget {
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => Promise.withResolvers();
 
-async function workbench(t, { fetch, hash = routeHash(base) } = {}) {
+async function workbench(t, { fetch, hash = routeHash(base), scrollHeight, clientHeight } = {}) {
   const doc = new EventTarget(), window = new EventTarget();
   const ids = Object.fromEntries(['workspace', 'rail', 'members', 'main', 'layer', 'layer-title', 'layer-content',
     'server-name', 'project-name', 'projects', 'menu', 'help', 'close', 'announcement'].map(id => [id, new TestNode(id, doc)]));
@@ -994,6 +994,8 @@ async function workbench(t, { fetch, hash = routeHash(base) } = {}) {
   doc.createElementNS = (_ns, name) => doc.createElement(name);
   doc.getElementById = id => ids[id];
   doc.scrollingElement = new TestNode('html', doc);
+  if (Number.isFinite(scrollHeight)) doc.scrollingElement.scrollHeight = scrollHeight;
+  if (Number.isFinite(clientHeight)) doc.scrollingElement.clientHeight = clientHeight;
   doc.scrollingElement.append(ids.workspace);
   ids.workspace.append(ids.rail, ids.main);
   ids.rail.append(ids.members);
@@ -1420,4 +1422,95 @@ test('removing a drafted reply refreshes the timeline and unacted approval expir
   assert.ok(!buttons().includes('批准') && !buttons().includes('拒绝'));
   assert.equal(wb.calls.filter(call => call.path.endsWith('/spawns/spawn-a')).length, 1);
   assert.ok(wb.calls.every(call => call.options.method !== 'POST'));
+});
+
+test('PMO conversation opens scrolled to the bottom without breaking reading position on poll or back', async t => {
+  const wb = await workbench(t, { hash: routeHash({ ...base, tab: 'pmo' }), scrollHeight: 1600, clientHeight: 600 });
+  assert.equal(wb.doc.scrollingElement.scrollTop, 1000);
+
+  // Scrolling up to read older messages is preserved when polling appends a new message.
+  wb.doc.scrollingElement.scrollTop = 240;
+  wb.log.push({ cursor: 2, kind: 'message', data: { message_id: 'msg-2', text: '轮询新消息' } });
+  await wb.tick();
+  assert.match(wb.ids.main.textContent, /轮询新消息/);
+  assert.equal(wb.doc.scrollingElement.scrollTop, 240);
+
+  // Entering a task detail and returning via history/back restores the saved PMO reading position.
+  const taskLink = wb.ids.main.querySelectorAll('a').find(link => link.textContent === '查看任务');
+  await wb.goto(taskLink.attributes.get('href'));
+  assert.equal(wb.doc.scrollingElement.scrollTop, 0);
+  const backLink = wb.ids.main.querySelectorAll('a').find(link => link.textContent.includes('返回PMO对话'));
+  await wb.goto(backLink.attributes.get('href'));
+  assert.equal(wb.doc.scrollingElement.scrollTop, 240);
+
+  // Clicking the active PMO tab returns to the default bottom position.
+  const pmoTab = wb.ids.main.querySelectorAll('nav')[0].querySelectorAll('a')[0];
+  assert.equal(pmoTab.textContent, 'PMO对话');
+  pmoTab.dispatchEvent(new Event('click'));
+  assert.equal(wb.doc.scrollingElement.scrollTop, 1000);
+
+  // Switching to tasks tab resets to top; switching back via PMO tab scrolls to bottom.
+  const tasksTab = wb.ids.main.querySelectorAll('nav')[0].querySelectorAll('a')[1];
+  tasksTab.dispatchEvent(new Event('click'));
+  await wb.goto(tasksTab.attributes.get('href'));
+  assert.equal(wb.doc.scrollingElement.scrollTop, 0);
+  const pmoTabFromTasks = wb.ids.main.querySelectorAll('nav')[0].querySelectorAll('a')[0];
+  pmoTabFromTasks.dispatchEvent(new Event('click'));
+  await wb.goto(pmoTabFromTasks.attributes.get('href'));
+  assert.equal(wb.doc.scrollingElement.scrollTop, 1000);
+
+  // Switching to another project enters its PMO conversation scrolled to the bottom.
+  wb.doc.scrollingElement.scrollTop = 120;
+  wb.ids.projects.dispatchEvent(new Event('click'));
+  const projectBLink = wb.ids['layer-content'].querySelectorAll('a').find(link => link.textContent === '项目 B');
+  projectBLink.dispatchEvent(new Event('click'));
+  await wb.goto(projectBLink.attributes.get('href'));
+  assert.equal(wb.doc.scrollingElement.scrollTop, 1000);
+
+  // Entering the first project after starting on the empty fallback page also scrolls to bottom.
+  let spaces = [];
+  const delayed = await workbench(t, {
+    hash: '', scrollHeight: 1400, clientHeight: 500,
+    fetch: path => path === '/spaces' ? response({ items: spaces }) : undefined,
+  });
+  assert.equal(delayed.doc.scrollingElement.scrollTop, 0);
+  spaces = [{ project_id: 'space-a', goal: '项目 A', state: 'running' }];
+  await delayed.tick();
+  assert.equal(delayed.location.hash, routeHash({ ...base, tab: 'pmo' }));
+  assert.equal(delayed.doc.scrollingElement.scrollTop, 900);
+
+  // An empty PMO log stays at the top rather than scrolling past empty notices or approvals.
+  const emptyLog = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }), scrollHeight: 1200, clientHeight: 500,
+    fetch: path => path === '/spaces/space-a/log?after=0' ? response({ items: [] }) : undefined,
+  });
+  assert.equal(emptyLog.doc.scrollingElement.scrollTop, 0);
+});
+
+test('long project titles truncate via CSS ellipsis while preserving exact text and title attributes', async t => {
+  const longGoal = '这是一个非常长的项目标题用于验证顶栏主标题与项目切换列表仅做纯展示截断且不修改原始数据'.repeat(3);
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: path => {
+      if (path === '/spaces') return response({ items: [{ project_id: 'space-a', goal: longGoal, state: 'running' }] });
+      if (path === '/spaces/space-a') return response({ space: { space_id: 'space-a', goal: longGoal, state: 'running' }, tasks: [] });
+    },
+  });
+  assert.equal(wb.ids['project-name'].textContent, longGoal);
+  assert.equal(wb.ids['project-name'].attributes.get('title'), longGoal);
+  const [heading] = wb.ids.main.querySelectorAll('h1');
+  assert.equal(heading.textContent, longGoal);
+  assert.equal(heading.attributes.get('class'), 'project-title');
+  assert.equal(heading.attributes.get('title'), longGoal);
+
+  wb.ids.projects.dispatchEvent(new Event('click'));
+  const [option] = wb.ids['layer-content'].querySelectorAll('span');
+  assert.equal(option.textContent, longGoal);
+  assert.equal(option.attributes.get('class'), 'project-option-label');
+  assert.equal(option.attributes.get('title'), longGoal);
+  wb.ids.layer.close();
+
+  const css = readFileSync(new URL('./workbench.css', import.meta.url), 'utf8');
+  assert.match(css, /\.project-switch strong,\s*\.project-switch small\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/);
+  assert.match(css, /\.project-title,\s*\.project-option-label\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/);
 });

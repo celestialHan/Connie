@@ -419,6 +419,15 @@ export function startWorkbench({
     result?.state === 'ready' ? empty : undefined);
   const visibleView = () => route?.state === 'ready' && view;
   const activeTasks = () => view?.overview?.value?.tasks ?? [];
+  const bottomScrollY = () => {
+    const scroller = document.scrollingElement ?? document.documentElement;
+    if (!scroller || !Number.isFinite(scroller.scrollHeight)) return 0;
+    const viewport = Number.isFinite(globalThis.innerHeight) ? globalThis.innerHeight
+      : Number.isFinite(scroller.clientHeight) ? scroller.clientHeight : 0;
+    return Math.max(0, scroller.scrollHeight - viewport);
+  };
+  const defaultScrollY = tab => tab === 'pmo' && view?.overview?.state !== 'forbidden' && list('log').length > 0
+    ? bottomScrollY() : 0;
 
   function details(title, key, ...children) {
     return scopedDetails(viewKey(route) + ':' + key, title, {}, ...children);
@@ -497,7 +506,7 @@ export function startWorkbench({
         on: {
           click: () => {
             positions.delete(hash);
-            if (location.hash === hash) globalThis.scrollTo(0, 0);
+            if (location.hash === hash) globalThis.scrollTo(0, defaultScrollY(tab));
           },
         },
       });
@@ -526,7 +535,7 @@ export function startWorkbench({
       content.replaceChildren(make('h3', {}, '当前源站'), text(serverId, 'mono muted'),
         ...projectList().map(project => {
           const destination = { serverId, projectId: project.project_id, tab: 'pmo' };
-          return routeLink(project.goal, destination, {
+          return routeLink(make('span', { class: 'project-option-label', title: project.goal }, project.goal), destination, {
             class: 'action list-link',
             'aria-current': project.project_id === route?.projectId ? 'page' : undefined,
             on: { click: () => { positions.delete(routeHash(destination)); } },
@@ -640,8 +649,9 @@ export function startWorkbench({
     if (next.state === 'ready' && (!location.hash || location.hash === '#' || next.canonical)) {
       globalThis.history?.replaceState(null, '', routeHash(next));
     }
-    const sameView = next.state === 'ready' && route?.state === 'ready' && viewKey(next) === viewKey(route);
-    const sameProject = next.state === 'ready' && route?.state === 'ready' && next.projectId === route.projectId;
+    const wasProject = route?.state === 'ready';
+    const sameView = next.state === 'ready' && wasProject && viewKey(next) === viewKey(route);
+    const sameProject = next.state === 'ready' && wasProject && next.projectId === route.projectId;
     route = next;
     if (!sameProject) retainedWorkers = undefined;
     if (!sameView) {
@@ -671,7 +681,7 @@ export function startWorkbench({
     staleView = projectFailed || failed.length > 0;
     render();
     if (layer.open && layer.dataset.mode === 'nav') fillLayer('nav');
-    if (!sameView && !poll) globalThis.scrollTo(0, positions.get(viewKey(scope)) ?? 0);
+    if (!sameView && (!poll || !wasProject)) globalThis.scrollTo(0, positions.get(viewKey(scope)) ?? defaultScrollY(scope.tab));
     if (scope.tab === 'pmo' && loaded.overview.state !== 'forbidden') {
       const historical = list('log').filter(entry => entry.kind === 'spawn' && validID(entry.data.spawn_id));
       const pending = new Set(list('approvals').map(spawn => spawn.spawn_id));
@@ -929,7 +939,10 @@ export function startWorkbench({
     const [x, y] = [globalThis.scrollX, globalThis.scrollY];
     const isProject = route?.state === 'ready';
     const goal = isProject ? (activeProject()?.goal ?? '选择项目') : '选择项目';
-    if ($('project-name').textContent !== goal) $('project-name').textContent = goal;
+    const projectName = $('project-name');
+    if (projectName.textContent !== goal) projectName.textContent = goal;
+    if (isProject) projectName.setAttribute('title', goal);
+    else projectName.removeAttribute?.('title');
     const workspace = $('workspace');
     if (workspace) workspace.dataset.page = isProject ? 'project' : 'workbench';
     setHidden($('rail'), !isProject);
@@ -979,7 +992,9 @@ export function startWorkbench({
     const page = make('div', { class: 'page project-detail stack section', 'data-page-view': 'project' },
       make('header', { class: 'page-head stack' },
         make('div', { class: 'project-meta stack' },
-          make('div', { class: 'row' }, make('h1', {}, projectTitle), space && badge(space.state)),
+          make('div', { class: 'row project-title-row' },
+            make('h1', { class: 'project-title', title: projectTitle }, projectTitle),
+            space && badge(space.state)),
           space?.summary && text(space.summary, 'muted')),
         make('nav', { class: 'tab-bar', 'aria-label': '项目视图' }, tabLinks())),
       route.warnings?.map(warning => notice('invalid', warning)),

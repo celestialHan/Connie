@@ -130,6 +130,10 @@ main { min-width: 0; padding: 20px 32px 40px; overflow-wrap: anywhere; }
 
 .page-head { gap: 12px; padding-bottom: 0; border-bottom: 1px solid var(--border-hairline-strong); }
 .project-meta { gap: 6px; }
+.project-title-row { flex-wrap: nowrap; min-width: 0; }
+.project-title, .project-option-label {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .tab-bar { display: flex; align-items: flex-end; gap: 4px; margin-bottom: -1px; }
 .tab-link {
   position: relative; padding: 0 16px; border: 1px solid transparent; border-bottom: 2px solid transparent;
