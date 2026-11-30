@@ -1,6 +1,6 @@
 # 系统架构与核心业务流程
 
-本文基于当前源码实现呈现 Connie 的分组件架构图与跨组件核心业务流程图。各组件内部状态机、接口契约与本机运行细节分别见 [server.md](server.md)、[daemon.md](daemon.md)、[storage.md](storage.md) 与 [decisions.md](decisions.md)。
+本文基于当前源码实现呈现 Connie 的分组件架构图与跨组件核心业务流程图。各组件内部状态机、接口契约与本机运行细节分别见 [server.md](server.md)、[cli.md](cli.md)、[daemon.md](daemon.md)、[storage.md](storage.md) 与 [decisions.md](decisions.md)。
 
 ## 分组件架构图
 
@@ -59,14 +59,15 @@ flowchart TB
 ```
 
 - **服务端职责与协议边界**：见 [server.md](server.md) 与 [观察说明](../../server/OBSERVER.md)。
-- **守护进程、CLI 生命周期与 Codex 宿主适配**：见 [daemon.md](daemon.md)。
+- **CLI 命令入口、参数与角色分流**：见 [cli.md](cli.md)。
+- **本机生命周期、Daemon 守护进程与 Codex 宿主适配**：见 [daemon.md](daemon.md)。
 - **两端数据库与文件归属**：见 [storage.md](storage.md)。
 
 ## 业务核心流程图
 
 ### 受管实例冷启动与健康接管流程
 
-`connie up` 在独占文件锁内准备 `$CONNIE_HOME` 目录与初始身份，通过标准输入单字节门禁顺序拉起或复用 `server` 与 `daemon` 子进程，并分别通过 HMAC 健康挑战与私有 Unix Socket 校验就绪状态。本机生命周期细节见 [daemon.md](daemon.md#受管生命周期安装与诊断)，服务端受管入口见 [server.md](server.md#模块边界与启动装配)。
+`connie up` 在独占文件锁内准备 `$CONNIE_HOME` 目录与初始身份，通过标准输入单字节门禁顺序拉起或复用 `server` 与 `daemon` 子进程，并分别通过 HMAC 健康挑战与私有 Unix Socket 校验就绪状态。CLI 命令入口与参数见 [cli.md](cli.md)，本机生命周期细节见 [daemon.md](daemon.md#受管生命周期安装与诊断)，服务端受管入口见 [server.md](server.md#模块边界与启动装配)。
 
 ```mermaid
 sequenceDiagram
@@ -207,7 +208,7 @@ sequenceDiagram
 
 ### 已有会话自主协作（Cooperative）流程
 
-外部已有会话通过 CLI 经 Daemon Unix Socket 提交本地登记摘要加入空间；Router 派发的任务进入成员收件箱，CLI 在认领前由 Daemon 执行两阶段目录与授权核验，凭短时成员/任务凭据拉取收件箱、认领任务并自报进度与终态（`self_report`）。服务端自主协作接口见 [server.md](server.md#已有会话自主协作协议)，CLI 与 Daemon 协作桥接见 [daemon.md](daemon.md#已有会话自主协作链路)。
+外部已有会话通过 CLI 经 Daemon Unix Socket 提交本地登记摘要加入空间；Router 派发的任务进入成员收件箱，CLI 在认领前由 Daemon 执行两阶段目录与授权核验，凭短时成员/任务凭据拉取收件箱、认领任务并自报进度与终态（`self_report`）。服务端自主协作接口见 [server.md](server.md#已有会话自主协作协议)，CLI 会话命令与本地绑定规则见 [cli.md](cli.md)，Daemon 侧协作桥接见 [daemon.md](daemon.md#已有会话自主协作链路)。
 
 ```mermaid
 sequenceDiagram

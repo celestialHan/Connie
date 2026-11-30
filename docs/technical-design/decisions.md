@@ -1,6 +1,6 @@
 # 主要技术决策
 
-本页只记录当前源码实现中已经落地并持续生效的主要技术决策。组件拆分与核心链路见 [architecture.md](architecture.md)，模块细则见 [server.md](server.md)、[daemon.md](daemon.md) 与 [storage.md](storage.md)。
+本页只记录当前源码实现中已经落地并持续生效的主要技术决策。组件拆分与核心链路见 [architecture.md](architecture.md)，模块细则见 [server.md](server.md)、[cli.md](cli.md)、[daemon.md](daemon.md) 与 [storage.md](storage.md)。
 
 1. **核心技术栈**
    - **单一可执行文件与系统编程**：服务端（Server）、守护进程（Daemon）与命令行（CLI）统一采用 Go `1.26.0`（`CGO_ENABLED=0`）编译为单个静态二进制 `connie`，通过标准库 `embed.FS` 内嵌前端静态资源与协作技能模板，直接支持 Linux 与 macOS 的 `amd64`/`arm64`（Windows 在 WSL 2 内运行对应 Linux 归档）；本机私有文件锁与 Linux `pidfd` 进程核验使用 `golang.org/x/sys`。

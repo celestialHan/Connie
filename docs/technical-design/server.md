@@ -1,6 +1,6 @@
 # Server 模块设计
 
-本文说明 Connie 协调服务端（`server/`、`server/internal/app/`、`web/assets.go`）在当前代码中的模块组成、HTTP 分层、协作状态机（Collab v1）、模拟任务信封状态机（F1）、只读观察页与飞书回调校验实现。跨组件整体视图见 [architecture.md](architecture.md)，本机端逻辑见 [daemon.md](daemon.md)，数据库表与字段见 [storage.md](storage.md)。
+本文说明 Connie 协调服务端（`server/`、`server/internal/app/`、`web/assets.go`）在当前代码中的模块组成、HTTP 分层、协作状态机（Collab v1）、模拟任务信封状态机（F1）、只读观察页与飞书回调校验实现。跨组件整体视图见 [architecture.md](architecture.md)，CLI 命令与启动参数见 [cli.md](cli.md)，本机守护进程与宿主逻辑见 [daemon.md](daemon.md)，数据库表与字段见 [storage.md](storage.md)。
 
 ## 模块边界与启动装配
 
@@ -52,11 +52,11 @@ flowchart TB
 
 ### 启动参数与受管门禁
 
-`connie server`（或 `connie server run`）必需参数为 `--listen`、`--db`、`--artifacts` 与 `--config`，可选 `--managed-generation`：
+`connie server`（或 `connie server run`）的命令行标志清单与解析约定以 [cli.md](cli.md#元命令与进程入口) 为准；服务端进程内部启动门禁与初始化流程如下：
 
 - **受管模式门禁**：当 `CONNIE_MANAGED_INSTANCE` 非空时，校验该变量与 `--managed-generation` 均为 64 位小写十六进制串，设 `umask(0077)` 并阻塞读取标准输入单字节门禁 `0x01`（失败以 `startup_cancelled` 退出）。若同时设置 `CONNIE_MANAGED_LOG`，日志写入受管轮转文件（见 [daemon.md](daemon.md#状态查询健康诊断与日志白名单)），否则默认输出到 `stderr`。
 - **配置全量预校验（`ParseConfig`）**：打开存储前先严格校验 `mock`、`fixture_bearer`、`executors`、`mock_sources`、`artifact_media_types` 必填项及 `collab_credentials`、`confirmation_ttl_seconds`（默认 `600`，范围 `1..1800`）、`input_seeds` 可选项，拒绝重复执行端/Agent、重叠凭据摘要及超限（`> 32 MiB`）或非白名单类型的输入种子。
-- **单实例初始化（`server.Open`）**：生成随机 `serverEpoch`，探测 `--artifacts` 可写性，以单连接（`MaxOpenConns(1)`）打开 SQLite 并在单事务内完成 F1 建表、`task.source_kind` 迁移、`agent` 注册同步、`collab_*` 建表及在途状态恢复降级（见 [storage.md](storage.md#存储字段设计)）。`app.Run` 另承载 `--check-pidfd`、`--signal-managed`、`--check-sqlite`、`--probe-sqlite-write`、`--check-config`、`--hold-lock` 六个内部诊断辅助入口。
+- **单实例初始化（`server.Open`）**：生成随机 `serverEpoch`，探测 `--artifacts` 可写性，以单连接（`MaxOpenConns(1)`）打开 SQLite 并在单事务内完成 F1 建表、`task.source_kind` 迁移、`agent` 注册同步、`collab_*` 建表及在途状态恢复降级（见 [storage.md](storage.md#存储字段设计)）。`app.Run` 另承载 `--check-pidfd` 等六个隐藏的内部诊断辅助入口，见 [cli.md](cli.md#隐藏内部诊断仅测试覆盖与兼容入口)。
 
 ### HTTP 处理器分层与连接级防护
 

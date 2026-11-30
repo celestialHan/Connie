@@ -1,15 +1,15 @@
-# Daemon、CLI 与宿主模块设计
+# Daemon 与宿主模块设计
 
-本文说明本机执行与控制域（`server/internal/daemon/`、`host/`、`codexrpc/`、`control/`、`lifecycle/`、`cli/`、`privatefs/`、`process/`、`diag/` 及 `scripts/`）在当前代码中的内部模块划分与关键链路。跨组件总图见 [architecture.md](architecture.md)，服务端协议见 [server.md](server.md)，本机表与文件字段见 [storage.md](storage.md)。
+本文说明本机执行与控制域（`server/internal/daemon/`、`host/`、`codexrpc/`、`control/`、`lifecycle/`、`privatefs/`、`process/`、`diag/` 及 `scripts/`）在当前代码中的内部模块划分与关键链路。跨组件总图见 [architecture.md](architecture.md)，CLI 命令入口、参数与角色分流见 [cli.md](cli.md)，服务端协议见 [server.md](server.md)，本机表与文件字段见 [storage.md](storage.md)。
 
 ## 模块职责与私有目录边界
 
-本机侧全部能力编译在同一个 `connie` 可执行文件内，按职责划分为 CLI/生命周期、Unix Socket 控制面、协作守护进程与 Codex 宿主运行时四层，底层统一受 `privatefs` 私有目录与原子文件约束保护：
+本机侧全部能力编译在同一个 `connie` 可执行文件内，本文聚焦受管生命周期、Unix Socket 控制面、协作守护进程与 Codex 宿主运行时（CLI 命令表面与分发细节见 [cli.md](cli.md)），底层统一受 `privatefs` 私有目录与原子文件约束保护：
 
 ```mermaid
 flowchart TB
   subgraph Entry["命令行与受管生命周期"]
-    CLI["cli (角色分流 / 会话绑定 / 制品校验)"]
+    CLI["cli (命令入口与角色分流，见 cli.md)"]
     LIFE["lifecycle (up / stop / status / doctor / ReadLogs)"]
     PROC["process (进程身份采集 / Linux pidfd 信号)"]
   end
@@ -78,27 +78,23 @@ flowchart TB
 | 阶段 | 核心动作与约束 |
 | --- | --- |
 | **引导与配置** | 首次运行生成 `config/identity.json`（随机 64hex `user`/`control` 与 `local-<24hex>` 的 `daemon_id`）及默认 `config/server.json`（初始授权 `$CONNIE_HOME/data/workspace` 下 `edit`）；同步内置 `skills/collab/SKILL.md`（若已被用户修改且未传 `--force-skill` 则拒绝覆盖）。 |
-| **参数一致性** | 默认 `port=8787`、`host_mode="real"`、`backend="app-server"`。若已有存活组件且请求了不同 `--port`/`--router-backend`，或 `run/instance.json` 已绑定另一 `host_mode`（`real` 与 `--mock` 不可在已有受管状态上直接切换），拒绝启动。`--no-open` 为兼容保留参数。 |
+| **参数一致性** | 默认 `port=8787`、`host_mode="real"`、`backend="app-server"`。若已有存活组件且请求了不同 `--port`/`--router-backend`，或 `run/instance.json` 已绑定另一 `host_mode`（`real` 与 `--mock` 不可在已有受管状态上直接切换），拒绝启动。`--no-open` 为无效果的兼容保留开关（完整命令标志见 [cli.md](cli.md#受管生命周期诊断与技能命令)）。 |
 | **门禁拉起** | 先探活已有 Server（`/healthz` HMAC 挑战 + 配置哈希）；未运行时以 `Setsid=true` 拉起 `connie server`，记录内核进程身份至 `run/instance.json` 后向 `stdin` 写入单字节 `0x01` 放行（最长轮询 `25s`）。随后经 `run/d-<gen[:12]>.sock` 探活或门禁拉起 `connie daemon run --managed`（最长 `25s`）；若 Daemon 启动失败且 Server 为本次新拉起，自动停机回滚。`--foreground` 在收到终止信号时仅停止本次新拉起的组件代次。 |
-| **认证停机** | `connie stop [--component server\|daemon\|all]` 先经 Unix Socket 发送 `{"op":"shutdown"}` 停 Daemon（5s 超时，兼容无清单时的非受管 `run/control.sock`），再调 `POST /_connie/shutdown` HMAC 停 Server（10s 超时），保留数据库与配置。独立辅助入口 `--signal-managed` / `--check-pidfd` 在 Linux 上用 `pidfd` 二次核验身份发信号（macOS 返回不支持码 `5`/`3`），主停机路径不自动降级发信号。 |
+| **认证停机** | `connie stop [--component server\|daemon\|all]` 先经 Unix Socket 发送 `{"op":"shutdown"}` 停 Daemon（5s 超时，兼容无清单时的非受管 `run/control.sock`），再调 `POST /_connie/shutdown` HMAC 停 Server（10s 超时），保留数据库与配置。独立隐藏诊断入口 `--signal-managed` / `--check-pidfd` 在 Linux 上用 `pidfd` 二次核验身份发信号（macOS 返回不支持码 `5`/`3`，入口说明见 [cli.md](cli.md#隐藏内部诊断仅测试覆盖与兼容入口)），主停机路径不自动降级发信号。 |
 
 ### 状态查询、健康诊断与日志白名单
 
-- **`connie status` / `daemon status`**：汇总 Server HMAC 健康检查与 Daemon IPC `status`，返回 `running`、`degraded`（宿主未就绪）、`unhealthy` 或 `stopped`（`connie status` 返回退出码 `6`）。支持 `--watch`、`--worker <id>` 及 `--worker <id> --intervene`。
+- **`connie status` / `daemon status`**：汇总 Server HMAC 健康检查与 Daemon IPC `status`，返回 `running`、`degraded`（宿主未就绪）、`unhealthy` 或 `stopped`（`connie status` 返回退出码 `6`）。支持 `--watch`、`--worker <id>` 及 `--worker <id> --intervene`（完整标志、输出与退出码见 [cli.md](cli.md)）。
 - **`connie doctor`**：校验 `$CONNIE_HOME` 与 `data/` 目录权限，对已存在的 `server.db` 与 `daemon.db` 执行只读 `PRAGMA quick_check(1)` 及附属 WAL/SHM 权限检查，并用临时库探测写能力（`localstore.ProbeWrite`）。
 - **受管日志与 `connie logs`**：受管子进程经 `diag.ManagedLog` 写入 `logs/server.log` 与 `daemon.log`（`0600`，`1 MiB` 轮转保留 `.1`）。`connie logs` 读取 `.1` 与当前文件（单文件上限 `4 MiB`），经 `lifecycle/logs.go` 白名单仅透传合规的 `time`、`level`、允许枚举内的 `event`/`operation`/`stage`/`result`/`reason`、安全整数 `elapsed_ms`/`event_seq`，以及 `sha256:` 格式的 `task_id_hash` 与 `message_id_hash`。
 
-## 本机控制通道与 CLI 协作入口
+## 本机控制通道（Unix Socket）
 
 - **Unix Socket 控制协议（`control`）**：监听 `run/d-<gen[:12]>.sock`（非受管默认 `run/control.sock`，权限 `0600`），仅接受 `POST /control`、JSON 请求/响应 `<= 16 KiB` 且 `Bearer <identity.User>` 常量时间比对通过的调用；未建连错误封装为 `DialError`。支持三组 `op`：
   - **管理与用户**：`status`、`shutdown`、`approvals`、`open_session`、`worker_status`、`intervene`。
   - **受控会话**：`start_controlled`、`attach`、`controlled_context`、`controlled_question`、`detach_controlled`。
   - **自主会话**：`start_cooperative`、`attach_cooperative`、`member_credential`、`claim_cooperative`、`task_credential`。
-- **CLI 命令分流与脱敏**：
-  - 本地会话命令（`attach`、`collab start`、`inbox`、`claim`，以及带 `--session` / `CONNIE_SESSION_ID` 且未设显式 Token 的 `worker` 命令）走 `sessions/.../binding.json` 与 Daemon Unix Socket。
-  - 显式携带 `CONNIE_<ROLE>_TOKEN` 的角色命令及 `user` 命令（读取 `user.json` 或回退受管 `identity.User`）直连 `/v1/collab/*`，输出前递归剥离 `token`、`approval_ticket`、`attach_proof`、`lease` 并遮蔽 `Bearer` 文本。
-  - **`artifact add` 安全拦截**：限制普通文件 `<= 32 MiB`（`O_NOFOLLOW` + `fstat` 核对），拦截 `$CONNIE_HOME` 敏感子树（`config/`、`sessions/`、`router-home/`、`worker-home/`）、已知凭据文件名及 `~/.codex/auth.json`，并用 `os.SameFile` 阻断硬链接别名泄露。
-  - **退出码**：`0` 成功（含 `degraded`）、`1` Server 异常、`2` 参数错误、`3` 配置/IPC/请求失败、`4` 锁冲突、`5` 内部校验损坏或身份不匹配、`6` 受管实例 `stopped`。
+- **CLI 协作调用入口**：命令分发、角色分流（本地 `binding.json` vs 直连 `/v1/collab/*`）、输出脱敏、`artifact add` 安全拦截与退出码规则见 [cli.md](cli.md)。
 
 ## Daemon 主循环：扫描、对账恢复、工作处理与出站队列
 
@@ -167,10 +163,10 @@ flowchart LR
   WUNT -- "report 缓存 summary，turn/completed 落盘后上报" --> SRV
 ```
 
-`cli/session.go` 在会话锁 `sessions/<daemon_id>/<session_id>/lock` 内维护崩溃可恢复的三段协议：
-1. **登记加入**：默认生成 `cs_<32hex>` 会话 ID 与 64hex 随机密钥 `registration`，先写 `pending_attach` 到 `binding.json`，再经 IPC 调 `start_cooperative` / `attach_cooperative`。Daemon 仅向 Server 提交 `SHA256(registration)` 并在 `LocalSession` 记录 `cooperative:<session_id>`（若存在同会话旧摘要，先调 `/cooperative-membership` 确认已 `detached`）。
-2. **认领准备与三态结果分类**：`connie claim` 先将 `pending_claim` 与 `claim_request` 落盘，再调 IPC `claim_cooperative`。Daemon 先经两次 `/cooperative-prepare` 校验本地 `cwd` 真实存在且位于任务 `scope` 与控制端 `grant` 内，再调 `/claims`。失败时按 `claim_outcome` 分类：`not_sent` 与结构化业务拒绝 `rejected` 可安全清空 `pending_claim`；网络未决 `unknown` 保留原请求供幂等重放。
-3. **自报终态与按需续签**：`connie report` 先将带序号请求体写入 `pending_report`（`result` 自动附带 `source="self_report"`、`work_finished=true` 证据），收到 `last_seq >= seq` 确认后才清空。CLI 不落盘 Bearer 凭据；每次请求向 Daemon 获取凭据，遇 `401` 或带 `X-Connie-Credential-Stale: true` 的 `403` 时自动以 `refresh=true` 续签并按原 `request_id` 重试一次。
+Daemon 侧在 `daemon/session.go` 中承担自主协作桥接（CLI 侧会话锁、`binding.json` 持久化、自报参数约束与重放规则见 [cli.md](cli.md#四类调用路由规则)）：
+1. **登记摘要校验与保存**：处理 `start_cooperative` / `attach_cooperative` 时校验 `cs_*` 会话 ID、64hex `registration` 及本地 `cwd` 处于 `Workspace` 授权范围内，仅向 Server 提交 `SHA256(registration)` 并在 `LocalSession` 记录 `cooperative:<session_id>`（若存在同会话旧摘要，先调 `/cooperative-membership` 确认已 `detached`）。
+2. **两阶段认领准备与三态结果分类**：处理 `claim_cooperative` 时先经两次 `/cooperative-prepare` 校验本地 `cwd` 真实存在且位于任务 `scope` 与控制端 `grant` 内，再代调 `/claims`（遇认证失效时支持单次刷新重试）；失败时按 `claim_outcome` 返回 `not_sent`、结构化业务拒绝 `rejected` 或网络未决 `unknown`（`claim_outcome_unknown`），供 CLI 决定清空或保留本地 `pending_claim`。
+3. **短时凭据按需签发与刷新**：处理 `member_credential` 与 `task_credential` 时核对 `LocalSession` 登记摘要与 `membership_epoch`，调 `POST /v1/collab/tokens` 返回绑定当前 `server_epoch` 的短时凭据，并支持 `refresh=true` 绕过缓存强制重签。
 
 ## Codex 宿主运行时与 JSON-RPC 适配
 
@@ -180,4 +176,4 @@ flowchart LR
 - **双后端与动态工具（`codexrpc` / `host`）**：
   - **`app-server`（Router 默认后端与受控 Worker 唯一后端）**：通过 `codex app-server --listen stdio://` 行分隔 JSON-RPC 2.0 通信（单帧 `<= 1 MiB`、出站并发 `16`、单调用超时 `15s`），建连时经 `initialize` -> `initialized` -> `config/read` -> `thread/start` 二次回读确认只读无审批无联网配置，并注入动态工具（Router：`space`、`workers`、`log`、`spawn`、`dispatch`、`steer`、`cancel`、`reply`、`finish`；Worker：`context`、`ask`、`report`、`workspace_list`）。单绑定轮次严格排他并设 `10 分钟` 看门狗；仅收到匹配 `(threadId, turnId)` 的 `turn/completed` 时才将终态与缓存的 `summary` 先持久化到 `CollabHost`，再向 Daemon 暴露。
   - **`exec`（仅 Router 可选 `--router-backend exec`）**：按轮次调用 `codex exec [resume <thread_id>] --json`，从最终 `agent_message` 解析单条工具调用 JSON 回调 `Daemon.hostTool`。
-- **受控 Worker 容量与无窗约束**：`EnableWorker` 最多维护 `48` 个受控绑定，`Visible` 能力固定为 `false`。主代码 `Runtime.Launch` 固定传入空终端启动器（`launchWorker(ctx, s, nil)`），所有受控 Worker 均为后台无窗会话（`visible=false`、`intervenable=false`、`delegate=true`，请求 `--intervene` 返回 `409 not_intervenable`）；`host/terminal.go` 中的终端发现、`worker-terminal` 子命令与 `Takeover` 交互逻辑当前仅在单元测试中直接覆盖。
+- **受控 Worker 容量与无窗约束**：`EnableWorker` 最多维护 `48` 个受控绑定，`Visible` 能力固定为 `false`。主代码 `Runtime.Launch` 固定传入空终端启动器（`launchWorker(ctx, s, nil)`），所有受控 Worker 均为后台无窗会话（`visible=false`、`intervenable=false`、`delegate=true`，请求 `--intervene` 返回 `409 not_intervenable`）；`host/terminal.go` 中的终端发现与 `Takeover` 交互逻辑当前仅在单元测试中覆盖，隐藏子命令 `worker-terminal` 主路径未接入且无直接单测（CLI 入口说明见 [cli.md](cli.md#隐藏内部诊断仅测试覆盖与兼容入口)）。
