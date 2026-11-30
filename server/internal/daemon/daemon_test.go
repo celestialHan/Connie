@@ -450,7 +450,7 @@ func testRouterWriteback(t *testing.T, d *Daemon, app http.Handler, userToken, r
 	if _, err := d.hostTool(ctx, host.Evidence{Spec: router.Spec}, routerToken, "call", "reply", nil); !errors.Is(err, host.ErrUnavailable) {
 		t.Fatalf("removed tool returned %v", err)
 	}
-	for _, mode := range []string{"retry", "cli-first", "race"} {
+	for _, mode := range []string{"retry", "cli-first", "race", "oversize-retry", "oversize-conflict"} {
 		var message struct {
 			ID string `json:"message_id"`
 		}
@@ -478,11 +478,16 @@ func testRouterWriteback(t *testing.T, d *Daemon, app http.Handler, userToken, r
 				t.Error(err)
 			}
 		}
-		if mode == "cli-first" {
+		if mode == "cli-first" || mode == "oversize-conflict" {
 			sendCLIReply()
 		}
 		var requestIDs []string
 		d.HTTP = localTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(mode, "oversize-") && r.Method == http.MethodGet &&
+				r.URL.Path == Route("spaces", router.Space, "log") {
+				_, _ = io.WriteString(w, `{"items":[],"padding":"`+strings.Repeat("x", detailLimit)+`"}`)
+				return
+			}
 			if r.Method == http.MethodPost && r.URL.Path == path {
 				var body object
 				raw, err := io.ReadAll(r.Body)
@@ -496,7 +501,7 @@ func testRouterWriteback(t *testing.T, d *Daemon, app http.Handler, userToken, r
 				if body["text"] != "automatic answer" {
 					t.Error("pending reply was overwritten")
 				}
-				if mode == "retry" && len(requestIDs) == 1 {
+				if (mode == "retry" || mode == "oversize-retry") && len(requestIDs) == 1 {
 					w.Header().Set("Retry-After", "2")
 					w.WriteHeader(503)
 					return
@@ -529,7 +534,7 @@ func testRouterWriteback(t *testing.T, d *Daemon, app http.Handler, userToken, r
 		}
 		text, state, posts := "explicit answer", "skipped", 0
 		switch mode {
-		case "retry":
+		case "retry", "oversize-retry":
 			checkState("pending")
 			if stored.Attempts != 1 || stored.Next <= time.Now().Add(time.Second).UnixMilli() {
 				t.Fatalf("retry not scheduled: %+v", stored)
@@ -542,12 +547,17 @@ func testRouterWriteback(t *testing.T, d *Daemon, app http.Handler, userToken, r
 				t.Fatal(err)
 			}
 			text, state, posts = "automatic answer", "sent", 2
-		case "race":
+		case "race", "oversize-conflict":
 			posts = 1
 		}
 		checkState(state)
-		if len(requestIDs) != posts || posts == 2 && requestIDs[0] != requestIDs[1] {
-			t.Fatalf("%s: request IDs: %v", mode, requestIDs)
+		if len(requestIDs) != posts {
+			t.Fatalf("%s: got %d POSTs, want %d", mode, len(requestIDs), posts)
+		}
+		for _, id := range requestIDs {
+			if id != digest([]byte("router-auto-reply:"+router.Space+":"+message.ID)) {
+				t.Fatalf("%s: unstable request ID", mode)
+			}
 		}
 		d.HTTP = original
 		var log struct {
@@ -571,6 +581,26 @@ func testRouterWriteback(t *testing.T, d *Daemon, app http.Handler, userToken, r
 		if count != 1 {
 			t.Fatalf("%s: %d replies", mode, count)
 		}
+	}
+}
+
+func TestRouterReplySaveFailureDiagnostic(t *testing.T) {
+	store := setupStore(t)
+	facts := hostFacts{store: store}
+	messageID := "message-sensitive-id"
+	if err := facts.DiagnoseRouterReplyFailure(messageID); err != nil {
+		t.Fatal(err)
+	}
+	var got object
+	err := store.Transaction(func(tx *localstore.Tx) error {
+		found, err := tx.Get(localstore.Diagnostics, routerReplyPrefix+"save:"+digest([]byte(messageID)), &got)
+		if err == nil && !found {
+			return errors.New("diagnostic missing")
+		}
+		return err
+	})
+	if err != nil || len(got) != 1 || got["state"] != "quarantined" {
+		t.Fatalf("unexpected diagnostic: %v, %v", got, err)
 	}
 }
 

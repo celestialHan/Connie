@@ -425,6 +425,74 @@ func TestRouterReplyCapture(t *testing.T) {
 	}
 }
 
+type failingReplyRecorder struct {
+	replyRecorder
+	failures, saves int
+	failDiagnostic  bool
+	diagnostics     []string
+}
+
+func (r *failingReplyRecorder) SaveRouterReply(reply RouterReply) error {
+	r.saves++
+	if r.saves <= r.failures {
+		return fmt.Errorf("local save failed")
+	}
+	return r.replyRecorder.SaveRouterReply(reply)
+}
+
+func (r *failingReplyRecorder) DiagnoseRouterReplyFailure(messageID string) error {
+	if r.failDiagnostic {
+		return fmt.Errorf("local diagnostic save failed")
+	}
+	r.diagnostics = append(r.diagnostics, messageID)
+	return nil
+}
+
+func TestRouterReplySaveRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		failures int
+	}{
+		{name: "recover", failures: 1},
+		{name: "exhaust", failures: maxRouterReplySaveAttempts},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &failingReplyRecorder{failures: tc.failures, failDiagnostic: true}
+			r := &Runtime{}
+			r.ConfigureRouterReplies(rec)
+			b := &binding{active: true, replyMessageID: "message", proof: Evidence{Thread: "thread", Turn: "turn"}}
+			b.appendReplyDelta("item", "private final answer")
+			terminal := json.RawMessage(`{"threadId":"thread","turn":{"id":"turn","status":"completed"}}`)
+			r.notification(b, "turn/completed", terminal)
+			r.notification(b, "turn/completed", terminal)
+			if rec.saves != 1 || len(r.pendingRouterReplies) != 1 || b.replyBuf.Len() != 0 {
+				t.Fatal("failed save did not transfer the final reply into the pending queue")
+			}
+			for range maxRouterReplySaveAttempts {
+				r.RetryRouterReplies()
+			}
+			if tc.failures == maxRouterReplySaveAttempts && (len(r.pendingRouterReplies) != 1 || rec.saves != maxRouterReplySaveAttempts) {
+				t.Fatal("reply was discarded before the diagnostic succeeded or save attempts exceeded the limit")
+			}
+			rec.failDiagnostic = false
+			r.RetryRouterReplies()
+			r.RetryRouterReplies()
+			if len(r.pendingRouterReplies) != 0 {
+				t.Fatal("handoff remained pending after save or quarantine")
+			}
+			if tc.failures == 1 {
+				if rec.saves != 2 || len(rec.replies) != 1 || rec.replies[0].MessageID != "message" ||
+					rec.replies[0].Text != "private final answer" || len(rec.diagnostics) != 0 {
+					t.Fatal("final reply was not saved exactly once after recovery")
+				}
+			} else if rec.saves != maxRouterReplySaveAttempts || len(rec.replies) != 0 ||
+				!slices.Equal(rec.diagnostics, []string{"message"}) {
+				t.Fatal("exhausted save did not emit exactly one redacted diagnostic")
+			}
+		})
+	}
+}
+
 func TestRouterReplyUTF8Limit(t *testing.T) {
 	var b binding
 	prefix := strings.Repeat("a", maxRouterReplyBytes-1)

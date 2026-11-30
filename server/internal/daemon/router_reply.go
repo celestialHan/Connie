@@ -36,6 +36,14 @@ func (f hostFacts) SaveRouterReply(reply host.RouterReply) error {
 	})
 }
 
+func (f hostFacts) DiagnoseRouterReplyFailure(messageID string) error {
+	return f.store.Transaction(func(t *localstore.Tx) error {
+		return t.Save(localstore.Diagnostics, routerReplyPrefix+"save:"+digest([]byte(messageID)), object{
+			"state": "quarantined",
+		})
+	})
+}
+
 func (d *Daemon) flushRouterReplies(ctx context.Context) error {
 	rows, err := d.Store.ReadyRouterReplies(time.Now())
 	if err != nil {
@@ -91,12 +99,12 @@ func (d *Daemon) sendRouterReply(ctx context.Context, reply pendingRouterReply) 
 				}
 			}
 		}
-		if err := d.asRole(ctx, grant.Token, http.MethodGet, Route("spaces", reply.Space, "log"), "", nil, &log); err != nil {
-			return "", err
-		}
-		for _, item := range log.Items {
-			if item.Kind == "reply" && item.Data.ItemID == reply.MessageID {
-				return "skipped", nil
+		// The reply POST still deduplicates if the log is unavailable or too large.
+		if err := d.asRole(ctx, grant.Token, http.MethodGet, Route("spaces", reply.Space, "log"), "", nil, &log); err == nil {
+			for _, item := range log.Items {
+				if item.Kind == "reply" && item.Data.ItemID == reply.MessageID {
+					return "skipped", nil
+				}
 			}
 		}
 		path := Route("spaces", reply.Space, "messages", reply.MessageID, "replies")

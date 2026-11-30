@@ -69,6 +69,42 @@ func (r *Runtime) ConfigureRouterReplies(recorder RouterReplyRecorder) {
 	r.routerReplies = recorder
 }
 
+const (
+	maxPendingRouterReplies    = 8
+	maxRouterReplySaveAttempts = 3
+)
+
+type pendingRouterReply struct {
+	reply    RouterReply
+	attempts int
+}
+
+// RetryRouterReplies retries the local store handoff before the daemon scans for work.
+func (r *Runtime) RetryRouterReplies() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	pending := r.pendingRouterReplies
+	remaining := pending[:0]
+	diagnostics, _ := r.routerReplies.(interface{ DiagnoseRouterReplyFailure(string) error })
+	for _, entry := range pending {
+		if entry.attempts < maxRouterReplySaveAttempts || diagnostics == nil {
+			if r.routerReplies.SaveRouterReply(entry.reply) == nil {
+				continue
+			}
+			if entry.attempts < maxRouterReplySaveAttempts {
+				entry.attempts++
+			}
+		}
+		if entry.attempts == maxRouterReplySaveAttempts && diagnostics != nil &&
+			diagnostics.DiagnoseRouterReplyFailure(entry.reply.MessageID) == nil {
+			continue
+		}
+		remaining = append(remaining, entry)
+	}
+	clear(pending[len(remaining):])
+	r.pendingRouterReplies = remaining
+}
+
 const maxRouterReplyBytes = 64 * 1024
 
 func (b *binding) clearReplyText() {
@@ -248,6 +284,19 @@ func (r *Runtime) startTurn(ctx context.Context, b *binding, text, replyMessageI
 		r.mu.Unlock()
 		return Evidence{}, ErrBusy
 	}
+	// Reserve room for the final reply before accepting another PMO turn.
+	if replyMessageID != "" && r.routerReplies != nil {
+		reserved := len(r.pendingRouterReplies)
+		for _, candidate := range r.binding {
+			if candidate.replyMessageID != "" {
+				reserved++
+			}
+		}
+		if reserved >= maxPendingRouterReplies {
+			r.mu.Unlock()
+			return Evidence{}, ErrBusy
+		}
+	}
 	rpc, thread := b.rpc, b.proof.Thread
 	b.startingTurn = true
 	b.replyMessageID = replyMessageID
@@ -345,7 +394,17 @@ func (r *Runtime) notification(b *binding, method string, raw json.RawMessage) {
 // complete runs under the host mutex. A receipt is tied to the previously
 // acknowledged thread and turn, and is durable before it becomes observable.
 func (r *Runtime) complete(b *binding, state string) {
-	msgID, text := b.replyMessageID, strings.TrimSpace(b.replyBuf.String())
+	if !b.retired && state == "succeeded" && b.proof.Task == "" && b.replyMessageID != "" && r.routerReplies != nil {
+		if text := strings.TrimSpace(b.replyBuf.String()); text != "" {
+			reply := RouterReply{
+				Space: b.proof.Space, Claim: b.proof.Claim, Session: b.proof.Session,
+				Thread: b.proof.Thread, Turn: b.proof.Turn, MessageID: b.replyMessageID, Text: text,
+			}
+			if r.routerReplies.SaveRouterReply(reply) != nil {
+				r.pendingRouterReplies = append(r.pendingRouterReplies, pendingRouterReply{reply: reply, attempts: 1})
+			}
+		}
+	}
 	b.replyMessageID = ""
 	b.clearReplyText()
 	b.active = false
@@ -356,12 +415,6 @@ func (r *Runtime) complete(b *binding, state string) {
 	if b.deadline != nil {
 		b.deadline.Stop()
 		b.deadline = nil
-	}
-	if state == "succeeded" && b.proof.Task == "" && msgID != "" && text != "" && r.routerReplies != nil {
-		_ = r.routerReplies.SaveRouterReply(RouterReply{
-			Space: b.proof.Space, Claim: b.proof.Claim, Session: b.proof.Session,
-			Thread: b.proof.Thread, Turn: b.proof.Turn, MessageID: msgID, Text: text,
-		})
 	}
 	if b.proof.Task != "" {
 		proof := b.proof

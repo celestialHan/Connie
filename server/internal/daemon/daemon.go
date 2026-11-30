@@ -135,6 +135,9 @@ type outgoing struct {
 func (d *Daemon) Cycle(ctx context.Context) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if runtime, ok := d.Host.(interface{ RetryRouterReplies() }); ok {
+		runtime.RetryRouterReplies()
+	}
 	if !d.ready.Load() {
 		c := d.Host.Probe()
 		caps := object{"ws_wakeup": false, "http_fallback": true, "resume": c.Resume,

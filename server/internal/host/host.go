@@ -87,6 +87,7 @@ type Host interface {
 type Runtime struct {
 	role, serverOrigin, exeDir string
 	routerReplies              RouterReplyRecorder
+	pendingRouterReplies       []pendingRouterReply
 
 	bootstrap         func(context.Context, string, string) error
 	workspace         string
