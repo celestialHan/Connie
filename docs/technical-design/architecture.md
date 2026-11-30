@@ -48,7 +48,7 @@ flowchart LR
 
 ## Router 与 Worker 的协调边界
 
-Server 持久化空间、任务、认领及审批。Daemon 通过 HTTP 拉取工作并对接受信宿主。每条协作流关联一个 Router 会话，Router 使用独立家目录与工作目录。显性 Worker 通过会话桥挂载，新 Worker 的启动须经明确批准并消费启动资格。用户态 CLI 通过本机控制通道查询状态或请求介入。Server 保留原模拟 HTTP 接口。协作运行时已跑进程内 L1 mock，真实 Codex 待 L2。
+Server 持久化空间、任务、认领及审批。Daemon 通过 HTTP 拉取工作并对接受信宿主。每条协作流关联一个 Router 会话，Router 使用独立家目录与工作目录。新建受控 Worker 须经明确批准并消费启动资格。Daemon 在后台启动、核验并登记会话，随后自动派单。用户态 CLI 通过本机控制通道查询状态，直接介入需要可交互的原生会话。Server 保留原模拟 HTTP 接口。协作运行时已跑进程内 L1 mock，真实 Codex 待 L2。
 
 ## 业务关系按存储所有权落地
 
@@ -145,7 +145,9 @@ sequenceDiagram
 
 ### 派发、审批与输入回执
 
-Router 可向 Server 申请新建显性 Worker，申请包含角色、目录、工具和原因。Server 保存待确认请求，用户明确批准后才产生可消费的启动资格。Daemon 校验并消费绑定原请求的资格，再启动和挂载 Worker。拒绝、超时或原资格已消费时禁止启动。受管 Worker 由 Connie 终端桥连接 Daemon 与 Codex app-server，核验批准目录和原生会话。普通 TUI 无受控挂载证明时，已有会话仍可走[自主登记](#已有会话自主协作)。终端离线或缺少可接管终端时返回降级状态。Router 和 Worker 各自使用对应的独立登录配置及短时凭据。
+Router 可向 Server 申请新建受控 Worker，申请包含角色、目录、工具和原因。Server 保存待确认请求，用户明确批准后才产生可消费的启动资格。Daemon 校验并消费绑定原请求的资格，再以后台方式启动、核验并登记 Worker。拒绝、超时或原资格已消费时禁止启动。受管 Worker 使用独立 worker-home，在 Daemon 子进程内通过私有 stdio 运行 `codex app-server --listen stdio://`，核验批准目录和原生会话。原生初始化通过后自动委派。普通 TUI 无受控挂载证明时，已有会话仍可走[自主登记](#已有会话自主协作)。启动失败保留证据，禁止自动重启或回退到弹出终端，不得因缺少终端而降级。Router 和 Worker 各自使用对应的独立登录配置及短时凭据。
+
+受控 spawn 认领要求 Daemon 同时申报 `background_spawn=true` 和 `orphan_reconcile=true`，并继续核对批准状态、期限、空间和票据。缺少 `background_spawn` 的旧 Daemon 无法认领，即使它申报了 `visible_spawn=true`。后台 Daemon 申报 `visible_spawn=false`。受控挂载使用附着证明，`bind_existing` 表示可绑定持有证明的会话。能力中的 `input_busy=true` 表示支持占用检测，空闲任务的认领仍提交 `input_busy=false`、`exclusive_turn=true`。
 
 Daemon 用 `GET /v1/collab/daemons/{daemon}/work?after=N&limit=50` 开始扫描，用 `cursor=<next_page_cursor>` 续页。Server 固定本轮事件上界，仍可重新检查待认领项，批准 spawn 时生成新通知，分页前排除已消费及过期项，尾部返回在途认领。每段默认 50 条、最多 100 条，响应最多 256 KiB。超大项通过 `detail_cursor` 分块读取并校验长度和摘要。分页游标绑定控制凭据和 Server 代次。Daemon 逐页写入 Inbox，完整扫描后才推进 `checkpoint_after`，兼容字段 `next_cursor` 表示同一水位。
 
@@ -160,7 +162,7 @@ Worker 结果摘要与 Daemon 停止证据分别提交。摘要可在执行中�
 ### 协作恢复
 
 - 分页中断后从最后完整水位重扫，Inbox 按工作身份去重。受控认领在 `claiming` 阶段尚未启动宿主，临时错误后仍可用原 work 和请求 ID 重试。没有轮次且取消已锁存时，重放认领返回 409 `task_cancel_pending`。
-- `starting` 提交后，恢复只核对原生证据。进程退出、连接断开和回执丢失均不足以结案或重新启动。Daemon 核对 Worker 原任务、认领、会话和轮次，以及 Router 的原认领、会话、归属和运行状态。证据不足保留 `unknown`。已证实停止的 Router 可在新的显式工作项下用原会话续接。仅在同一 controller grant 的完整扫描中，才能根据 Router 缺席结算并释放容量。待确认的 spawn 在 Server 重启后仍须等待批准。
+- `starting` 提交后，恢复只核对原生证据。进程退出、连接断开和回执丢失均不足以结案或重新启动。Daemon 核对 Worker 原任务、认领、会话和轮次，以及 Router 的原认领、会话、归属和运行状态。证据不足保留 `unknown`。已证实停止的 Router 可在新的显式工作项下用原会话续接。仅在同一 controller grant 的完整扫描中，才能根据 Router 缺席结算并释放容量。待确认的 spawn 在 Server 重启后仍须等待批准。获准的后台 spawn 在消费票据并持久化 `starting` 后才启动宿主。初始化失败或启动证据不足时保留原记录和 `unknown` 回执，禁止自动重启或改走终端。已登记 Worker 的本机状态按持有的绑定、归属和 RPC 存活判断。后台会话正常存活时仍为 `attached`，丢失核验证据时为 `unknown`。
 - Server 代次变化会使缓存凭据失效。Daemon 先核验 Worker 原认领的运行或停止证据，再恢复 Router 的编排资格并重签短时凭据。旧代次的运行证明只保留事件位次。已落盘的停止证据和待补报摘要从 `CollabHost` 恢复，原控制端可凭原任务、认领和成员代次的历史签发记录取得该任务专用的报告凭据。Daemon 沿用原请求 ID 补报，收到 ACK 后才推进报告状态。
 - Outbox 按认领或投递保持顺序。发送结果不明或本地 ACK 保存失败时，按连续确认水位原样补报。暂时错误退避，确定冲突和结构错误保留原条目并隔离，其他认领和空间继续推进。已保存结果但外投状态未知时保留原结果及回执状态，禁止自动重发。当前只有模拟外投。
 
@@ -213,7 +215,7 @@ CLI 原子保存拉取位置及未确认收件项，缓存最多 50 条或 256 K
 
 启停在同一文件的内核独占锁内执行。Daemon 优先用私有 IPC 停机，Server 优先用 HMAC 控制入口。控制入口不可达时才考虑信号降级，Linux 使用 pidfd，Darwin 依赖已认证控制通道。进程退出或身份不匹配时不发送停机请求，响应不明则保留状态供核对。见[实例生命周期](../../server/internal/lifecycle/instance.go)。
 
-真实协作宿主由 `connie up` 装配。Router 在隔离配置和受管工作目录中启动。Worker 的 Codex 进程由私有终端桥控制，模型通过窄职责工具调用协作 API。Worker 工作区访问经桥检查授权，进程和线程使用经核对的批准目录。角色凭据在调用时从 Daemon 获取并保存在 CLI 调用上下文。显式 mock 使用单独的状态目录。
+真实协作宿主由 `connie up` 装配。Router 在隔离配置和受管工作目录中启动。Worker 使用独立的 `worker-home`，在 Daemon 子进程内通过私有 stdio 运行 `codex app-server --listen stdio://`。宿主核验配置、工作目录和线程，模型通过窄职责工具调用协作 API。角色凭据在调用时从 Daemon 获取并保存在 CLI 调用上下文。显式 mock 使用单独的状态目录。
 
 真实宿主把 Worker 原生停止证据与待补报摘要写入本地 SQLite，协调器负责恢复报告所需的任务凭据。回环工作台写入要求同源 Origin 与 JSON，并拒绝跨站 Fetch Metadata 和观察 cookie。
 
@@ -246,8 +248,8 @@ export CONNIE_HOME="$HOME/.connie-test"
 /tmp/connie stop
 ```
 
-真实模式通过私有 app-server stdio RPC 核验线程策略和批准目录。Router 可显式使用 `--router-backend exec`。Worker 通过 `session open --tool codex --cwd PATH` 或经用户批准的 spawn 启动。进程与原生线程使用同一批准目录，线程返回不同目录时启动失败。终端建立连接后可用 `delegate`、`takeover` 和 `start GOAL`。执行证据来自匹配的原生线程与回合。中断返回代表请求受理，匹配的原生终态才可提交停止证据。
+真实模式通过私有 app-server stdio RPC 核验线程策略和批准目录。Router 可显式使用 `--router-backend exec`。Worker 通过 `session open --tool codex --cwd PATH` 或经用户批准的 spawn 在后台启动。进程与原生线程使用同一批准目录，线程返回不同目录时启动失败。原生核验通过后自动委派，受控登记后即可接单。已登记的后台会话可查询状态，但没有直接介入入口。执行证据来自匹配的原生线程与回合。中断返回代表请求受理，匹配的原生终态才可提交停止证据。
 
 可通过[打包脚本](../../scripts/build-release.sh) 构建发行归档。[Go 黑盒测试](../../tests/integration/lifecycle_test.go) 在隔离 PATH 中验证本机命令及 Server 单端重启。[安装测试](../../tests/integration/install-script.test.mjs) 打包并执行安装后的原生二进制。
 
-Go 测试覆盖合成 RPC、Unix Socket 认证、SQLite 状态、cooperative 自报和 Server 与 Daemon 离线对账。黑盒生命周期需要 TCP 回环，真实 L2 另需具备授权的 Codex 登录和可见终端。受限环境中的跳过不能作为发布放行证据。
+Go 测试覆盖合成 RPC、Unix Socket 认证、SQLite 状态、cooperative 自报和 Server 与 Daemon 离线对账。黑盒生命周期需要 TCP 回环，真实 L2 另需具备授权的隔离 Codex 登录，并验证批准后无窗口启动、状态查询和最小任务闭环。受限环境中的跳过不能作为发布放行证据。

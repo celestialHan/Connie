@@ -335,3 +335,16 @@ test('cooperative member and self-report fixtures preserve the proof boundary', 
   assert.equal(matches({ request_id: 'attach', session_id: 'native', tool: 'codex', cwd: '/workspace/project',
     capabilities: { bind_existing: true, input_busy: true, exclusive_turn: true } }, ...attach), false);
 });
+
+test('daemon background spawn is optional, boolean, and part of a closed capability set', () => {
+  const { capabilities } = fixtures('collab-v1');
+  const schema = resolveRef('urn:connie:collab:v1:common#/$defs/capabilities', contract);
+  assert.equal(capabilities.background_spawn, true);
+  assert.equal(capabilities.visible_spawn, false);
+  assert.equal(capabilities.input_busy, true);
+  assert.ok(matches(capabilities, ...schema));
+  const { background_spawn, ...legacy } = capabilities;
+  assert.ok(matches({ ...legacy, visible_spawn: true }, ...schema));
+  assert.equal(matches({ ...legacy, background_spawn: 'true' }, ...schema), false);
+  assert.equal(matches({ ...capabilities, unknown_capability: true }, ...schema), false);
+});

@@ -67,7 +67,7 @@ func (l *collabL1) caps() {
 	l.t.Helper()
 	l.write("/daemons/daemon-a/capabilities", "daemon-a", "caps", Object{"capabilities": Object{
 		"tools": []string{"codex"}, "bind_existing": true, "input_busy": true, "exclusive_turn": true,
-		"resume": true, "orphan_reconcile": true, "visible_spawn": true, "ws_wakeup": true,
+		"resume": true, "orphan_reconcile": true, "visible_spawn": false, "background_spawn": true, "ws_wakeup": true,
 	}}, 200)
 }
 
@@ -174,6 +174,10 @@ func TestCollabL1HTTP(t *testing.T) {
 	l.call("GET", l.space+"/log", l.router, nil, 200)
 	l.write(path+"/steer", l.router, "steer", Object{"instruction": "clarify"}, 202)
 	work := str(item, "work_id")
+	// The daemon can detect occupancy, but the specific claim must be idle.
+	l.write("/claims", "daemon-a", "busy-worker", Object{
+		"daemon_id": "daemon-a", "work_id": work, "session_id": "terminal", "input_busy": true, "exclusive_turn": true,
+	}, 409)
 	b := Object{"daemon_id": "daemon-a", "work_id": work, "session_id": "terminal", "input_busy": false, "exclusive_turn": true}
 	l.write("/claims", "daemon-b", "foreign-before", Object{"daemon_id": "daemon-b", "work_id": work}, 403)
 	var group sync.WaitGroup
@@ -1716,4 +1720,27 @@ func TestControlledTokenCannotCrossMembershipEpoch(t *testing.T) {
 	if got := l.write(detach, next, "same-detach-id", Object{}, 202); got["membership_epoch"] != current["membership_epoch"] || got["state"] != "detached" {
 		t.Fatal(got)
 	}
+}
+
+func TestCollabSpawnRequiresBackgroundCapability(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	_, _, item := l.approvedSpawn()
+	const route = "/daemons/daemon-a/capabilities"
+	caps := Object{"tools": []string{"codex"}, "visible_spawn": true, "orphan_reconcile": true}
+	l.write(route, "daemon-a", "legacy-caps", Object{"capabilities": caps}, 200)
+	claim := Object{"daemon_id": "daemon-a", "work_id": item["work_id"]}
+	l.write("/claims", "daemon-a", "legacy-claim", claim, 409)
+
+	caps["background_spawn"], caps["visible_spawn"] = true, false
+	caps["orphan_reconcile"] = false
+	l.write(route, "daemon-a", "no-reconcile-caps", Object{"capabilities": caps}, 200)
+	l.write("/claims", "daemon-a", "no-reconcile-claim", claim, 409)
+
+	caps["orphan_reconcile"] = true
+	caps["unknown_capability"] = true
+	l.write(route, "daemon-a", "unknown-caps", Object{"capabilities": caps}, 400)
+	delete(caps, "unknown_capability")
+	l.write(route, "daemon-a", "background-caps", Object{"capabilities": caps}, 200)
+	l.write("/claims", "daemon-a", "background-claim", claim, 200)
 }

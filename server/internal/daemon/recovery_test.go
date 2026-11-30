@@ -119,22 +119,51 @@ func TestRouterCapacityAfterFinish(t *testing.T) {
 
 type recoveryWorker struct {
 	host.Host
-	binding  host.Evidence
-	proof    host.Evidence
-	reserved string
-	starts   int
-	startErr error
+	binding   host.Evidence
+	proof     host.Evidence
+	reserved  string
+	launches  int
+	takeovers int
+	rpcExited bool
+	starts    int
+	startErr  error
 }
 
 func (h *recoveryWorker) Probe() host.Capabilities {
 	c := h.Host.Probe()
-	c.Visible, c.Exclusive = true, true
+	c.BackgroundSpawn, c.Exclusive = true, true
+	c.BindExisting, c.InputBusy = true, true
 	return c
+}
+
+func (h *recoveryWorker) Launch(_ context.Context, spec host.Spec) (host.Evidence, error) {
+	h.launches++
+	spec.Session = "launched-worker"
+	h.binding = host.Evidence{Spec: spec, Thread: "worker-thread", Verified: true, Owned: true}
+	return h.binding, nil
+}
+
+func (h *recoveryWorker) Refresh(ctx context.Context, spec host.Spec, token string) error {
+	if h.launches > 0 && spec.Session == h.binding.Session && token != "" {
+		h.binding.Space = spec.Space
+		return nil
+	}
+	return h.Host.Refresh(ctx, spec, token)
 }
 
 func (h *recoveryWorker) WithinWorkspace(string) bool { return true }
 
-func (h *recoveryWorker) Takeover(context.Context, string) error { return nil }
+func (h *recoveryWorker) Takeover(context.Context, string) error {
+	h.takeovers++
+	return nil
+}
+
+func (h *recoveryWorker) WorkerGrant(session string) (host.Evidence, string, error) {
+	if h.binding.Session != session || h.rpcExited {
+		return host.Evidence{}, "", host.ErrUnavailable
+	}
+	return h.binding, "attachment-proof", nil
+}
 
 func (h *recoveryWorker) Attachment(session string) (host.Evidence, string, error) {
 	if h.binding.Session != session || h.reserved != "" {
@@ -191,7 +220,7 @@ func newWorkerFixture(t *testing.T) (recoveryFixture, *recoveryWorker, func(stri
 	d := f.d
 	session := "worker-session"
 	h.binding = host.Evidence{Spec: host.Spec{Session: session, CWD: d.Workspace},
-		Verified: true, Owned: true, Visible: true, Intervenable: true}
+		Verified: true, Owned: true}
 	token, err := d.role(t.Context(), object{"role": "worker", "session_id": session, "create_request": "create", "cwd": d.Workspace, "scope": f.scope})
 	if err != nil {
 		t.Fatal(err)
@@ -206,6 +235,7 @@ func newWorkerFixture(t *testing.T) (recoveryFixture, *recoveryWorker, func(stri
 		"tool": "codex", "session_id": session, "cwd": d.Workspace, "attach_proof": "attachment-proof",
 		"capabilities": object{"bind_existing": true, "input_busy": true, "exclusive_turn": true},
 	})
+	h.binding.Space = space
 	workerID := member["worker_id"].(string)
 	saved := worker{ID: workerID, Space: space, Session: session, CWD: d.Workspace, State: "attached"}
 	if err := d.Store.Transaction(func(tx *localstore.Tx) error { return tx.Save(localstore.Worker, workerID, saved) }); err != nil {
@@ -443,5 +473,83 @@ func TestRouterAbsenceUnderDifferentControllerGrant(t *testing.T) {
 	proof, err := d.Host.Inspect(t.Context(), before.Claim)
 	if err != nil || !proof.Verified {
 		t.Fatalf("original Router was retired: %+v, %v", proof, err)
+	}
+}
+
+func TestBackgroundWorkerStatusAndIntervene(t *testing.T) {
+	f, h, submit, space := newWorkerFixture(t)
+	d := f.d
+	task := submit("background-task")
+	if err := d.Cycle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r, found, err := d.get(localstore.Queue, task)
+	if err != nil || !found || h.starts != 1 {
+		t.Fatalf("background task did not start: %+v, %v", r, err)
+	}
+	status, code := d.workerStatus(t.Context(), r.Worker, false)
+	if code != 200 || status["state"] != "attached" || status["space_id"] != space ||
+		status["visible"] != false || status["intervenable"] != false {
+		t.Fatalf("background status: %d %+v", code, status)
+	}
+	response, code := d.workerStatus(t.Context(), r.Worker, true)
+	if code != 409 || response["code"] != "not_intervenable" || h.takeovers != 0 {
+		t.Fatalf("background intervention: %d %+v, %d takeovers", code, response, h.takeovers)
+	}
+	h.rpcExited = true
+	if status, code := d.workerStatus(t.Context(), r.Worker, false); code != 200 || status["state"] != "unknown" {
+		t.Fatalf("status after RPC exit: %d %+v", code, status)
+	}
+	h.rpcExited = false
+	h.binding.Session = ""
+	if status, code := d.workerStatus(t.Context(), r.Worker, false); code != 200 || status["state"] != "unknown" {
+		t.Fatalf("status after binding loss: %d %+v", code, status)
+	}
+}
+
+func TestApprovedBackgroundSpawnRegistersAndAcceptsWork(t *testing.T) {
+	f, h, _, space := newWorkerFixture(t)
+	d := f.d
+	d.Instance = "test-instance"
+	router, _, err := d.get(localstore.Router, space)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := d.role(t.Context(), object{"role": "router", "space_id": space, "claim_id": router.Claim})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spawn := f.post(token, Route("spaces", space, "spawns"), "request-background-worker", object{
+		"role": "reviewer", "cwd": d.Workspace, "tool": "codex", "reason": "review",
+	})
+	id := spawn["spawn_id"].(string)
+	if err := d.Cycle(t.Context()); err != nil || h.launches != 0 {
+		t.Fatalf("pending spawn: %d launches, %v", h.launches, err)
+	}
+	var pending object
+	if err := d.asRole(t.Context(), token, http.MethodGet, Route("spaces", space, "spawns", id), "", nil, &pending); err != nil {
+		t.Fatal(err)
+	}
+	f.post("user-test", Route("approvals", id), "approve-background-worker", object{
+		"decision": "approve", "binding_hash": pending["binding_hash"],
+	})
+	for range 2 {
+		if err := d.Cycle(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	launch, found, err := d.get(localstore.Launch, id)
+	if err != nil || !found || launch.State != "completed" || launch.Worker == "" || h.launches != 1 {
+		t.Fatalf("background spawn: %+v, %d launches, %v", launch, h.launches, err)
+	}
+	if status, code := d.workerStatus(t.Context(), launch.Worker, false); code != 200 ||
+		status["state"] != "attached" || status["visible"] != false || status["intervenable"] != false {
+		t.Fatalf("new Worker status: %d %+v", code, status)
+	}
+	f.post(token, Route("spaces", space, "tasks"), "dispatch-background-worker", object{
+		"worker_id": launch.Worker, "instruction": "review", "scope": f.scope,
+	})
+	if err := d.Cycle(t.Context()); err != nil || h.starts != 1 {
+		t.Fatalf("background dispatch: %d starts, %v", h.starts, err)
 	}
 }

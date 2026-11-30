@@ -28,14 +28,17 @@ var ErrUnavailable = errors.New("host capability unavailable")
 var ErrBinding = errors.New("host binding mismatch")
 
 type Capabilities struct {
-	State     string `json:"state"`
-	Reason    string `json:"reason,omitempty"`
-	Backend   string `json:"backend"`
-	Version   string `json:"version,omitempty"`
-	Resume    bool   `json:"resume"`
-	Visible   bool   `json:"visible_spawn"`
-	Exclusive bool   `json:"exclusive_turn"`
-	Steer     bool   `json:"steer_supported"`
+	State           string `json:"state"`
+	Reason          string `json:"reason,omitempty"`
+	Backend         string `json:"backend"`
+	Version         string `json:"version,omitempty"`
+	Resume          bool   `json:"resume"`
+	BackgroundSpawn bool   `json:"background_spawn"`
+	BindExisting    bool   `json:"bind_existing"`
+	InputBusy       bool   `json:"input_busy"`
+	Visible         bool   `json:"visible_spawn"`
+	Exclusive       bool   `json:"exclusive_turn"`
+	Steer           bool   `json:"steer_supported"`
 }
 
 type Spec struct {
@@ -73,7 +76,7 @@ type Host interface {
 	Start(context.Context, Spec) (Evidence, error)
 	Input(context.Context, Spec, string) (Evidence, error)
 	Steer(context.Context, Spec, string) (Evidence, error)
-	Interrupt(context.Context, Spec) error
+	Interrupt(context.Context, Spec, string) error
 	Reconcile(context.Context, Spec) (Evidence, error)
 	Refresh(context.Context, Spec, string) error
 	Close()
@@ -83,8 +86,6 @@ type Runtime struct {
 	bootstrap         func(context.Context, string, string) error
 	workspace         string
 	worker            *Runtime
-	terminal          terminalLauncher
-	runDir            string
 	tools             ToolHandler
 	store             Facts
 	ctx               context.Context
@@ -475,10 +476,13 @@ func (r *Runtime) Steer(ctx context.Context, s Spec, text string) (Evidence, err
 	return proof, nil
 }
 
-func (r *Runtime) Interrupt(ctx context.Context, s Spec) error {
+func (r *Runtime) Interrupt(ctx context.Context, s Spec, expectedTurn string) error {
 	rpc, proof, err := r.turn(s)
 	if err != nil {
 		return err
+	}
+	if !proof.Verified || !proof.Owned || proof.Claim != s.Claim || proof.Turn != expectedTurn {
+		return ErrBinding
 	}
 	owner := r
 	if r.worker != nil && (s.Task != "" || s.Claim == "") {
