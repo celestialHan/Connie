@@ -2,25 +2,17 @@
 
 本页只记录当前源码实现中已经落地并持续生效的主要技术决策。组件拆分与核心链路见 [architecture.md](architecture.md)，模块细则见 [server.md](server.md)、[daemon.md](daemon.md) 与 [storage.md](storage.md)。
 
-1. **零 CGO Go 单二进制统一交付**
-   - 协调服务端（Server）、本机守护进程（Daemon）、命令行（CLI）、工作台与观察页前端静态资源（`web/`）及内置协作技能模板统一编译进同一个纯 Go 可执行文件 `connie`，SQLite 使用纯 Go 驱动 `modernc.org/sqlite`，不引入 CGO 或外部运行时依赖，直接跨 Linux 与 macOS（`amd64`/`arm64`）静态打包（Windows 经 WSL 2 运行）。
+1. **核心技术栈**
+   - **单一可执行文件与系统编程**：服务端（Server）、守护进程（Daemon）与命令行（CLI）统一采用 Go `1.26.0`（`CGO_ENABLED=0`）编译为单个静态二进制 `connie`，通过标准库 `embed.FS` 内嵌前端静态资源与协作技能模板，直接支持 Linux 与 macOS 的 `amd64`/`arm64`（Windows 在 WSL 2 内运行对应 Linux 归档）；本机私有文件锁与 Linux `pidfd` 进程核验使用 `golang.org/x/sys`。
+   - **通信与宿主协议**：跨端协作与静态托管基于标准库 `net/http`；CLI 与本机 Daemon 控制面采用带 Bearer 鉴权的私有 Unix Domain Socket HTTP RPC；Daemon 与本地 Codex CLI（`>= 0.165.0`）通过子进程 `stdio` JSON-RPC 2.0（`codex app-server --listen stdio://`，Router 另可选 `codex exec --json`）通信。
+   - **持久化与可观测**：两端嵌入式数据库统一使用纯 Go 零 CGO SQLite 驱动 `modernc.org/sqlite`（`v1.63.0`），本机配置与会话绑定采用私有目录原子文件读写（`privatefs`），结构化日志基于标准库 `log/slog`。
+   - **Web 前端与契约测试**：工作台（`/workbench/`）与只读观察页（`/observe/`）采用原生 HTML、CSS 与 ES Module JavaScript，不引入前端框架、打包器或外部 CDN/字体/图标库；JS 单测与 JSON Schema 契约测试使用 Node.js 24 内置 `node:test`。
 
-2. **协调端与执行端数据隔离，统一走 HTTP 轮询与回执**
-   - Server 与 Daemon 即使同机受管部署，也各自独占独立的 SQLite 数据库（`server.db` 与 `daemon.db`）和目录边界，不做跨库事务或共享文件路径。
-   - 实时唤醒通道暂不启用（固定返回 `ws_wakeup=false`、`http_fallback=true`），Daemon 通过周期性分页扫描工作流、提交认领事件与投递回执推进协作状态。
+2. **Server 与 Daemon 逻辑隔离，支持同机部署或分开部署**
+   - Server 与 Daemon 在进程职责、鉴权身份与数据存储上完全逻辑隔离：两端各自维护独立的 SQLite 数据库（`server.db` 与 `daemon.db`）和目录边界，不共享文件系统或跨库事务，跨端统一通过 `/v1/collab/*` HTTP 轮询、认领与事件回执推进协作状态（`ws_wakeup=false`、`http_fallback=true`）。
+   - 部署形态上既支持通过 `connie up` 在同一台机器上受管拉起回环 Server 与本地 Daemon，也支持将 `connie server` 独立部署运行，再由另一台机器或独立环境的 `connie daemon run --server <origin>`（及 CLI `connie login` / `CONNIE_SERVER`）通过显式 HTTP/HTTPS 地址远程接入。
 
-3. **新建受控 Worker 强制用户审批，且一律以隔离无窗后台进程运行**
-   - Router 申请新建受控 Worker 必须生成绑定角色、目录、工具、理由与期限的 `binding_hash`，经用户明确批准并由 Daemon 一次性消费批准票据后才允许启动。
-   - 受控 Worker 使用独立于用户默认 `~/.codex` 的隔离家目录 `worker-home`，在 Daemon 子进程内经私有 `stdio` JSON-RPC（`codex app-server --listen stdio://`）后台拉起，强制核验只读无审批沙箱策略与工作目录，成功证据固定为 `visible=false`、`intervenable=false`，初始化通过后自动开启任务委派；启动失败保留 `unknown`/`failed` 证据，禁止自动重启或回退弹出终端窗口。
-
-4. **受控宿主接入与已有会话自主协作（Cooperative）双轨并存**
-   - 受控成员由 Daemon 托管原生会话排他轮次（`Reserve`/`Start`/`Release`），支持运行中原生 `steer` 与 `turn/interrupt` 中断，并以匹配的原生停止事件作为终态结算依据。
-   - 外部已打开的本地会话通过 `connie attach` 经本机 Unix Socket 向 Daemon 提交本地登记摘要加入空间，服务端将其与受控工作队列隔离；自主成员自行拉取专属收件箱、经两阶段目录核验认领任务，并以 `self_report` 证据自报终态。
-
-5. **以持久启动边界约束恢复，未获原生证据绝不盲目重跑**
-   - Daemon 在调用宿主启动轮次前先将本地状态从 `claiming` 落盘为 `starting`，投递输入前先将工作项落盘为 `dispatching`。
-   - 仅当持久记录证明从未调用宿主启动（`claiming`）时，才允许重放认领或按 `not_started` 结算；一旦进入 `starting` 或经历进程重启，仅凭匹配的宿主原生运行/终态证据对账恢复，缺失证据时保持 `unknown`，避免重复触发外部副作用。
-
-6. **引导凭据仅存摘要，角色访问采用绑定代次的短时凭据与多层展示隔离**
-   - 服务端仅持久化引导凭据与已签发凭据的 SHA-256 摘要，由 Daemon 按空间、会话、认领以及 `server_epoch`/`membership_epoch`/`router_epoch` 签发 30 分钟短时角色凭据；Server 重启轮换 `server_epoch` 后旧凭据立即失效并按原绑定续签。
-   - 回环工作台专用路由仅暴露脱敏后的用户态投影；只读观察页（`/observe/`）采用独立的 HTTPS Origin、TLS 连接校验与专属 Cookie 隔离；结构化日志与 `connie logs` 强制执行事件白名单与标识符 SHA-256 摘要脱敏。
+3. **Router 后台运行，Worker 同时支持 Router 受控派生与用户已有会话加入**
+   - **Router 采用本地 Agent 后台运行**：Daemon 认领空间 `wake` 工作项并签发绑定该认领与 `router_epoch` 的短时 `router` 凭据后，在独立于用户默认 `~/.codex` 的隔离家目录 `router-home`（工作目录 `router-work`）中后台拉起本地 Codex 会话（默认 `codex app-server --listen stdio://`，可选 `codex exec --json`），强制执行只读无审批无联网沙箱策略，并通过注入的协调动态工具经 Daemon 读写空间与调度任务，全程无前台终端窗口（单 Daemon 最多并行托管 3 个活跃空间 Router）。
+   - **Worker 支持由 Router 派生（审批门禁 + 隔离无窗后台进程）**：Router 请求派生 Worker 时先在 Server 生成绑定角色、工作目录、工具、理由与有效期的 `binding_hash`；须经用户明确批准并由 Daemon 提交一次性 `approval_ticket` 与 `binding_hash` 消费启动票据后，才在隔离家目录 `worker-home` 与获批工作目录下通过 `codex app-server --listen stdio://` 后台拉起受控 Codex 子进程（不注入终端启动器，强制核验原生证据 `visible=false`、`intervenable=false` 且默认开启任务委派），随后凭 `attach_proof` 自动挂载至空间并由 Daemon 独占轮次（`Reserve`/`Start`/`Release`、支持运行中 `steer` 与 `turn/interrupt`）托管执行；若启动或策略校验失败则记录 `unknown`/`failed` 证据，禁止自动重试或回退弹出可见终端。
+   - **支持用户将已有会话加入空间成为 Worker**：用户在外部已打开的本地会话可通过 `connie attach`（默认 `cooperative` 自主协作模式）经本机 Unix Socket 向 Daemon 提交本地登记密钥摘要加入空间；Server 将其与 Daemon 受控工作队列隔离，由该会话通过 CLI 自主拉取专属收件箱（`connie inbox`）、经 Daemon 两阶段工作目录与授权范围核验后认领任务（`connie claim`），并以 `self_report` 证据自报进度与终态（`connie report`）（若是由 Daemon `session open` 预拉起的本机受控会话，也可经 `connie attach --mode controlled` 凭宿主 `attach_proof` 挂载为受控 Worker）。

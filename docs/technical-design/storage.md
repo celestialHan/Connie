@@ -258,275 +258,365 @@ erDiagram
 
 ## 存储字段设计
 
-以下 SQL 语句精确提取自当前代码中的建表、迁移与启动恢复实现，未添加任何代码未定义的表、列或索引。
+以下按实体列出当前代码中实际落地的表列、存储类型、索引约束，以及 JSON 复合列与私有文件的数据结构（未包含任何代码未定义的表、列或索引）。
 
-### Server SQLite 连接参数与表结构
+### Server SQLite 实体（`server.db`）
 
-Server 打开数据库的 URI 查询串（`server/store.go`）：
+连接参数：`file:<abs_db_path>?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)&_txlock=immediate`。启动恢复更新规则见 [server.md](server.md#重启降级与状态对账)。
 
-```text
-file:<abs_db_path>?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)&_txlock=immediate
-```
+#### 1. 协作域实体（Collab v1，`server/collab_store.go`）
 
-#### 1. F1 任务信封、观察页分区与飞书防重放表（`server/store.go`、`server/observer_read.go`）
+##### `collab_space`（协同空间）
 
-```sql
-CREATE TABLE IF NOT EXISTS feishu_nonce (
-    app_id TEXT NOT NULL,
-    nonce TEXT NOT NULL,
-    expires_at INTEGER NOT NULL,
-    PRIMARY KEY(app_id, nonce)
-);
-CREATE INDEX IF NOT EXISTS feishu_nonce_expiry ON feishu_nonce(expires_at);
-
-CREATE TABLE IF NOT EXISTS agent (
-    executor_id BLOB NOT NULL,
-    id BLOB NOT NULL,
-    PRIMARY KEY (executor_id, id)
-);
-
-CREATE TABLE IF NOT EXISTS task (
-    id BLOB PRIMARY KEY NOT NULL,
-    source_ref BLOB NOT NULL UNIQUE,
-    executor_id BLOB NOT NULL,
-    agent_id BLOB NOT NULL,
-    state BLOB NOT NULL,
-    FOREIGN KEY (executor_id, agent_id) REFERENCES agent(executor_id, id)
-);
-CREATE INDEX IF NOT EXISTS task_agent ON task(executor_id, agent_id, id);
-
--- 幂等迁移（当 pragma_table_info('task') 不含 source_kind 列时执行）：
-ALTER TABLE task ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'unknown'
-    CHECK (source_kind IN ('unknown', 'fixture', 'production'));
-CREATE INDEX IF NOT EXISTS task_source_kind_id ON task(source_kind, id);
-
-CREATE TABLE IF NOT EXISTS artifact (
-    task_id BLOB NOT NULL REFERENCES task(id),
-    id BLOB NOT NULL,
-    hash TEXT NOT NULL,
-    size INTEGER NOT NULL,
-    media TEXT NOT NULL,
-    local_ref BLOB,
-    storage_key TEXT,
-    PRIMARY KEY(task_id, id)
-);
-```
-
-- `task.state` 序列化的 Go 结构为 `server.task`（JSON 键包含 `View`、`Source`、`Eligible`、`Cancel`、`Thread`、`Turn`、`Evidence`、`Events`、`Dedup`；其中 `View` 含 `dispatch`、`confirmation`、`cancel_requested`、`execution_state`、`last_event_seq`、`result`、`reply`）。
-
-#### 2. Collab v1 协作表、表达式索引与启动恢复 SQL（`server/collab_store.go`）
-
-```sql
-CREATE TABLE IF NOT EXISTS collab_space(
-    id TEXT PRIMARY KEY NOT NULL,
-    data TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS collab_worker(
-    id TEXT PRIMARY KEY NOT NULL,
-    data TEXT NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS collab_worker_session ON collab_worker(
-    json_extract(data, '$.daemon_id'),
-    json_extract(data, '$.tool'),
-    json_extract(data, '$.session_id')
-) WHERE json_extract(data, '$.state') != 'detached';
-
-CREATE TABLE IF NOT EXISTS collab_task(
-    id TEXT PRIMARY KEY NOT NULL,
-    data TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS collab_worker_tasks ON collab_task(
-    json_extract(data, '$.space_id'),
-    json_extract(data, '$.worker_id'),
-    json_extract(data, '$.state')
-);
-
-CREATE TABLE IF NOT EXISTS collab_claim(
-    id TEXT PRIMARY KEY NOT NULL,
-    data TEXT NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS collab_claim_work ON collab_claim(
-    json_extract(data, '$.work_id')
-);
-
-CREATE TABLE IF NOT EXISTS collab_spawn(
-    id TEXT PRIMARY KEY NOT NULL,
-    data TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS collab_spawn_ready ON collab_spawn(
-    json_extract(data, '$.expires_at')
-) WHERE json_extract(data, '$.state') = 'approved'
-    AND json_extract(data, '$.launch_state') = 'not_started';
-
-CREATE TABLE IF NOT EXISTS collab_token(
-    id TEXT PRIMARY KEY NOT NULL,
-    data TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS collab_request(
-    subject TEXT NOT NULL,
-    operation TEXT NOT NULL,
-    request_id TEXT NOT NULL,
-    hash TEXT NOT NULL,
-    status INTEGER NOT NULL,
-    response TEXT NOT NULL,
-    PRIMARY KEY(subject, operation, request_id)
-);
-
-CREATE TABLE IF NOT EXISTS collab_event(
-    cursor INTEGER PRIMARY KEY,
-    space_id TEXT NOT NULL,
-    stream TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    kind TEXT NOT NULL,
-    data TEXT NOT NULL,
-    UNIQUE(stream, seq)
-);
-CREATE INDEX IF NOT EXISTS collab_cooperative_inbox ON collab_event(
-    space_id,
-    json_extract(data, '$.cooperative_worker_id'),
-    json_extract(data, '$.membership_epoch'),
-    cursor
-) WHERE json_extract(data, '$.cooperative_worker_id') IS NOT NULL;
-
-CREATE TABLE IF NOT EXISTS collab_daemon(
-    id TEXT PRIMARY KEY NOT NULL,
-    data TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS collab_artifact(
-    task_id TEXT NOT NULL,
-    id TEXT NOT NULL,
-    metadata TEXT NOT NULL,
-    bytes BLOB,
-    PRIMARY KEY(task_id, id)
-);
-
-CREATE TABLE IF NOT EXISTS collab_retained_registration(
-    daemon_id TEXT NOT NULL,
-    session_id TEXT NOT NULL,
-    registration_hash TEXT NOT NULL,
-    PRIMARY KEY(daemon_id, session_id, registration_hash)
-);
-```
-
-同一初始化事务末尾执行的幂等元数据补齐与重启状态降级语句（`initializeCollab`）：
-
-```sql
-UPDATE collab_worker SET data = json_set(
-    data,
-    '$.attach_mode', 'controlled',
-    '$.identity_source', 'host_verified',
-    '$.display_name', 'Codex · ' || substr(id, 1, 8),
-    '$.membership_epoch', 1,
-    '$.capabilities.self_pull', json('false'),
-    '$.capabilities.self_report', json('true')
-) WHERE json_extract(data, '$.attach_mode') IS NULL
-    AND json_extract(data, '$.capabilities.exclusive_turn') = 1
-    AND json_extract(data, '$.capabilities.input_busy') = 1
-    AND json_extract(data, '$.capabilities.bind_existing') = 1;
-
-UPDATE collab_claim SET data = CASE
-    WHEN json_extract(data, '$.kind') = 'wake' THEN
-        json_set(data, '$.state', 'unknown', '$.router_epoch', COALESCE(json_extract(data, '$.router_epoch'), 0) + 1)
-    ELSE json_set(data, '$.state', 'unknown')
-END
-WHERE COALESCE(json_extract(data, '$.execution_mode'), 'controlled') != 'cooperative'
-    AND json_extract(data, '$.state') IN ('claimed', 'started')
-    AND (
-        json_extract(data, '$.kind') IN ('task', 'wake')
-        OR EXISTS(
-            SELECT 1 FROM collab_spawn s
-            WHERE s.id = json_extract(collab_claim.data, '$.spawn_id')
-                AND json_extract(s.data, '$.launch_state') = 'claimed'
-        )
-    );
-
-UPDATE collab_task SET data = json_set(data, '$.state', 'unknown')
-WHERE json_extract(data, '$.state') IN ('accepted', 'running')
-    AND json_extract(data, '$.claim_id') != '';
-
-UPDATE collab_task SET data = json_set(data, '$.result_received', json('true'))
-WHERE NOT COALESCE(json_extract(data, '$.result_received'), 0)
-    AND EXISTS(SELECT 1 FROM collab_event WHERE stream = 'task:' || collab_task.id AND kind = 'result');
-
-UPDATE collab_task SET data = json_set(data, '$.execution_stopped', json('true'))
-WHERE NOT COALESCE(json_extract(data, '$.execution_stopped'), 0)
-    AND EXISTS(
-        SELECT 1 FROM collab_event
-        WHERE stream = 'claim:' || json_extract(collab_task.data, '$.claim_id')
-            AND (
-                kind = 'stopped'
-                OR (kind = 'reconcile' AND json_extract(data, '$.evidence.state') IN ('succeeded', 'failed', 'cancelled'))
-            )
-    );
-
-UPDATE collab_spawn SET data = json_set(data, '$.launch_state', 'unknown')
-WHERE json_extract(data, '$.launch_state') = 'claimed';
-
-UPDATE collab_space SET data = json_set(data, '$.state', 'unknown')
-WHERE json_extract(data, '$.state') IN ('running', 'waiting_user');
-```
-
-### Daemon 本机 SQLite 连接参数与表结构（`server/internal/localstore/store.go`）
-
-Daemon 打开 `daemon.db` 的 URI 查询串：
-
-```text
-file:<abs_db_path>?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)
-```
-
-初始化执行的 PRAGMA、严格表与表达式索引 DDL：
-
-```sql
-PRAGMA journal_mode = WAL;
-
-CREATE TABLE IF NOT EXISTS CollabInbox (id TEXT PRIMARY KEY, record TEXT NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS CollabOutbox (id TEXT PRIMARY KEY, record TEXT NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS CollabRouter (id TEXT PRIMARY KEY, record TEXT NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS CollabWorker (id TEXT PRIMARY KEY, record TEXT NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS CollabQueue (id TEXT PRIMARY KEY, record TEXT NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS CollabLaunch (id TEXT PRIMARY KEY, record TEXT NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS CollabHost (id TEXT PRIMARY KEY, record TEXT NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS LocalSession (id TEXT PRIMARY KEY, record TEXT NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS LocalEvent (id TEXT PRIMARY KEY, record TEXT NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS LocalDiagnostic (id TEXT PRIMARY KEY, record TEXT NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS LocalClaimRecovery (id TEXT PRIMARY KEY, record TEXT NOT NULL) STRICT;
-
-CREATE UNIQUE INDEX IF NOT EXISTS CollabExclusiveSession ON CollabWorker(
-    json_extract(record, '$.session_id')
-) WHERE json_extract(record, '$.state') != 'detached';
-
-CREATE INDEX IF NOT EXISTS LocalOutboxDeliveryKey ON CollabOutbox(
-    COALESCE(json_extract(record, '$.claim_id'), json_extract(record, '$.work_id'))
-);
-
-PRAGMA user_version = 1;
-```
-
-各表 `id` 键规则与 `record` JSON 结构（由 `localstore/store.go` 与 `daemon/*.go` 读写）：
-
-| 表名 | `id` 主键构成 | `record` JSON 核心字段 |
+| 字段 | 存储类型与约束 | 说明 |
 | --- | --- | --- |
-| `CollabInbox` | `<work_id>` | 服务端下发的工作项全文，投递类条目附加本机更新的 `delivery_state`（`queued` \| `dispatching` \| `delivered` \| `unsupported` \| `failed` \| `unknown`） |
-| `CollabOutbox` | `"cursor"`（水位元数据）；`<claim_id>:<seq>`（认领事件）；`"delivery:<work_id>:<state>"`（投递回执） | `"cursor"` 行：`origin`、`identity`、`cursor`、`server_epoch`、`next_page_cursor`、`pending_epoch`；出站消息行：`id`、`claim_id`、`work_id`、`payload`、`state`（`retry` \| `quarantined`）、`attempts`、`next_attempt_at` |
-| `CollabRouter` | `<space_id>` | `id`、`space_id`、`state`、`seq`、`claim_id`、`session_id`、`work_id`、`scope`、`controller_grant`、`credential_pending` |
-| `CollabWorker` | `<worker_id>` | `worker_id`、`space_id`、`session_id`、`daemon_id`、`cwd`、`state`、`scope` |
-| `CollabQueue` | `<task_id>` | `id`、`space_id`、`worker_id`、`kind`、`state`、`seq`、`claim_id`、`session_id`、`task_id`、`work_id`、`cwd`、`turn_id`、`cancel_requested`、`interrupt_sent`、`credential_pending` |
-| `CollabLaunch` | `<spawn_id>` | `id`、`space_id`、`worker_id`、`state`、`seq`、`claim_id`、`work_id`、`launch_id`、`session_id`、`cwd` |
-| `CollabHost` | `"native:<claim_id>"` 或 `"completion:<claim_id>"`（兼容只读 `"task:<claim_id>"`） | `native:` 存 `host.Evidence`（`summary`、`claim_id`、`session_id`、`task_id`、`thread_id`、`turn_id`、`source`、`state`、`verified`、`owned`）；`completion:` 存 `result`、`stopped`、`without_result`、`release_pending`、`released` |
-| `LocalSession` | `<session_id>` 或 `"cooperative:<session_id>"` | 受控开放会话存 `state`、`host_mode`、`session_id`、`launch_id`、`visible`、`intervenable`、`cwd`；自主登记存 `worker_id`、`space_id`、`session_id`、`daemon_id`、`cwd`、`state`、`membership_epoch`、`attach_mode`、`registration_hash` |
-| `LocalClaimRecovery` | `<claim_id>` | 工作页 `claims` 数组展开后的单条活动认领投影 |
-| `LocalEvent` | `<outbox_id>` | `claim_id`、`work_id`、`last_seq` |
-| `LocalDiagnostic` | `"delivery:<sha256(outbox_id)>"` | `stage`、`attempts`、`next_attempt_at` |
+| `id` | `TEXT PRIMARY KEY NOT NULL` | 空间主键（等于 `data.space_id`） |
+| `data` | `TEXT NOT NULL` | 空间 JSON 对象 |
 
-### 本机私有 JSON 文件字段汇总
+- **索引**：`PRIMARY KEY(id)`。
+- **`data` JSON 结构**：
 
-| 路径（相对 `$CONNIE_HOME`） | 归属模块 | JSON 顶层字段 |
+```json
+{
+  "space_id": "string",
+  "goal": "string",
+  "scope": { "directories": ["/abs/path"], "actions": ["edit"] },
+  "owner_id": "string",
+  "daemon_id": "string",
+  "state": "awaiting_attach | ready | running | waiting_user | unknown | finished",
+  "initiator": "string",
+  "summary": "string (optional)"
+}
+```
+
+##### `collab_worker`（空间成员）
+
+| 字段 | 存储类型与约束 | 说明 |
 | --- | --- | --- |
-| `config/identity.json` | `lifecycle` / `daemon` | `schema_version` (`1`)、`user`、`control`、`daemon_id` |
-| `config/server.json` | `lifecycle` / `server` | `mock`、`fixture_bearer`、`executors`、`mock_sources`、`artifact_media_types`、`collab_credentials`（可选 `confirmation_ttl_seconds`、`input_seeds`） |
-| `run/instance.json` | `lifecycle` | `schema_version` (`1`)、`runtime` (`"go"`)、`port`、`host_mode` (`"real"` \| `"mock"`)、`backend` (`"app-server"` \| `"exec"`)、`server`（`process_identity`、`config_hash`、`pid`、`generation`、`key`）、`daemon`（`process_identity`、`pid`、`generation`） |
-| `user.json` | `cli` (`login`) | `server`、`token` |
-| `sessions/<daemon_id>/<session_id>/binding.json` | `cli` (`localSession`) | `membership_epoch`、`session_id`、`space_id`、`worker_id`、`server`、`registration`、`cwd`、`display_name`、`attach_mode`、`state`、`request_id`、`task_id`、`claim_id`、`seq`、`pending_report`、`pending_claim`、`claim_request` |
+| `id` | `TEXT PRIMARY KEY NOT NULL` | 成员主键 `worker_id`（`[daemon_id, owner_id, session_id, space_id]` 的 SHA-256） |
+| `data` | `TEXT NOT NULL` | 成员状态、能力与绑定 JSON 对象 |
+
+- **索引**：
+  - `PRIMARY KEY(id)`
+  - `collab_worker_session`（唯一部分表达式索引）：`UNIQUE (json_extract(data, '$.daemon_id'), json_extract(data, '$.tool'), json_extract(data, '$.session_id')) WHERE json_extract(data, '$.state') != 'detached'`
+- **`data` JSON 结构**：
+
+```json
+{
+  "worker_id": "string",
+  "space_id": "string",
+  "daemon_id": "string",
+  "tool": "codex",
+  "session_id": "string",
+  "cwd": "/abs/path",
+  "state": "attached | detaching | detached",
+  "attach_mode": "controlled | cooperative",
+  "identity_source": "host_verified | local_registration",
+  "membership_epoch": 1,
+  "capabilities": {
+    "bind_existing": true,
+    "input_busy": true,
+    "exclusive_turn": true,
+    "steer_supported": true,
+    "self_pull": false,
+    "self_report": true
+  },
+  "session_name": "string (optional, controlled)",
+  "display_name": "string (optional in controlled, required in cooperative)",
+  "registration_hash": "64-hex sha256 (optional, cooperative)",
+  "registration_grant": "64-hex sha256 (optional, cooperative)",
+  "last_seen_at": 1700000000000,
+  "execution_eligible": true
+}
+```
+
+##### `collab_task`（协同任务）
+
+| 字段 | 存储类型与约束 | 说明 |
+| --- | --- | --- |
+| `id` | `TEXT PRIMARY KEY NOT NULL` | 任务主键 `task_id` |
+| `data` | `TEXT NOT NULL` | 任务指令、范围与结算状态 JSON 对象 |
+
+- **索引**：
+  - `PRIMARY KEY(id)`
+  - `collab_worker_tasks`（表达式索引）：`(json_extract(data, '$.space_id'), json_extract(data, '$.worker_id'), json_extract(data, '$.state'))`
+- **`data` JSON 结构**：
+
+```json
+{
+  "task_id": "string",
+  "space_id": "string",
+  "worker_id": "string",
+  "instruction": "string",
+  "scope": { "directories": ["/abs/path"], "actions": ["edit"] },
+  "state": "accepted | running | unknown | succeeded | failed | cancelled",
+  "claim_id": "string",
+  "queued": true,
+  "cancel_requested": false,
+  "title": "string (optional)",
+  "session_id": "string (optional)",
+  "turn_id": "string (optional, controlled)",
+  "host_mode": "real | mock | unknown (optional, controlled)",
+  "membership_epoch": 1,
+  "execution_mode": "cooperative (optional)",
+  "execution_checked_until": 1700000060000,
+  "revoked_before_start": true,
+  "result_received": true,
+  "execution_stopped": true,
+  "result_conflict": true,
+  "completion_basis": "self_report (optional, cooperative)",
+  "self_reported_finished": true
+}
+```
+
+##### `collab_claim`（工作认领）
+
+| 字段 | 存储类型与约束 | 说明 |
+| --- | --- | --- |
+| `id` | `TEXT PRIMARY KEY NOT NULL` | 认领主键 `claim_id`（受控模式等于 `work_id`，自主模式单独生成） |
+| `data` | `TEXT NOT NULL` | 认领上下文与代次 JSON 对象 |
+
+- **索引**：
+  - `PRIMARY KEY(id)`
+  - `collab_claim_work`（唯一表达式索引）：`UNIQUE (json_extract(data, '$.work_id'))`（自主认领无 `work_id`，提取值为 `NULL`）
+- **`data` JSON 结构**：
+
+```json
+{
+  "claim_id": "string",
+  "work_id": "string (optional, controlled)",
+  "kind": "wake | task | spawn",
+  "space_id": "string",
+  "daemon_id": "string",
+  "state": "claimed | started | unknown | completed | failed",
+  "scope": { "directories": ["/abs/path"], "actions": ["edit"] },
+  "controller": "string (optional, controlled)",
+  "controller_grant": "64-hex sha256 (optional, controlled)",
+  "owner_id": "string (optional, controlled)",
+  "host_mode": "real | mock | unknown (optional, controlled)",
+  "work": { "...": "notice snapshot (optional, controlled)" },
+  "session_id": "string (optional)",
+  "router_epoch": 1,
+  "rewake_required": true,
+  "task_id": "string (optional, task)",
+  "spawn_id": "string (optional, spawn)",
+  "launch_id": "string (optional, spawn)",
+  "daemon_instance_id": "string (optional, spawn)",
+  "execution_mode": "cooperative (optional)",
+  "worker_id": "string (optional, cooperative)",
+  "membership_epoch": 1
+}
+```
+
+##### `collab_spawn`（受控 Worker 审批与启动）
+
+| 字段 | 存储类型与约束 | 说明 |
+| --- | --- | --- |
+| `id` | `TEXT PRIMARY KEY NOT NULL` | 审批记录主键 `spawn_id` |
+| `data` | `TEXT NOT NULL` | 审批参数、绑定哈希与启动状态 JSON 对象 |
+
+- **索引**：
+  - `PRIMARY KEY(id)`
+  - `collab_spawn_ready`（部分表达式索引）：`(json_extract(data, '$.expires_at')) WHERE json_extract(data, '$.state') = 'approved' AND json_extract(data, '$.launch_state') = 'not_started'`
+- **`data` JSON 结构**：
+
+```json
+{
+  "spawn_id": "string",
+  "space_id": "string",
+  "daemon_id": "string",
+  "role": "string",
+  "cwd": "/abs/path",
+  "tool": "codex",
+  "reason": "string",
+  "state": "pending | approved | rejected | expired",
+  "expires_at": 1700001800000,
+  "binding_hash": "64-hex sha256",
+  "launch_state": "not_started | claimed | started | unknown | failed",
+  "work_id": "string (optional)",
+  "launch_id": "string (optional)",
+  "daemon_instance_id": "string (optional)",
+  "session_id": "string (optional)",
+  "worker_id": "string (optional)"
+}
+```
+
+##### `collab_event`（空间与流事件日志）
+
+| 字段 | 存储类型与约束 | 说明 |
+| --- | --- | --- |
+| `cursor` | `INTEGER PRIMARY KEY` | 全局单调递增事件游标 |
+| `space_id` | `TEXT NOT NULL` | 所属空间 ID |
+| `stream` | `TEXT NOT NULL` | 事件流键（如 `notice:<work_id>`、`task:<id>`、`claim:<id>` 等） |
+| `seq` | `INTEGER NOT NULL` | 同一 `stream` 内从 `1` 连续递增序号 |
+| `kind` | `TEXT NOT NULL` | 事件类型标识 |
+| `data` | `TEXT NOT NULL` | 按流类型组织的 JSON 载荷 |
+
+- **索引与唯一约束**：
+  - `PRIMARY KEY(cursor)`
+  - `UNIQUE(stream, seq)`
+  - `collab_cooperative_inbox`（部分表达式索引）：`(space_id, json_extract(data, '$.cooperative_worker_id'), json_extract(data, '$.membership_epoch'), cursor) WHERE json_extract(data, '$.cooperative_worker_id') IS NOT NULL`
+- **`data` JSON 结构（按 `stream` 区分）**：
+  - `notice:<work_id>`：`{"work_id", "space_id", "daemon_id", "kind", "created_at", ...}`（随 `kind` 附带 `scope`、`task`、`spawn_id`/`binding_hash`、`instruction`、`reason`、`text`、`question`、`delivery_id`/`delivery_state` 或 `cooperative_worker_id`/`membership_epoch`）。
+  - `task:<task_id>`：`{"kind": "progress | blocked | result", "summary": "...", "artifact_ids": ["..."], "evidence": {...}}`。
+  - `claim:<claim_id>`：`{"kind": "started | bound | stopped | unknown | failed | resumed | cancel_ack | reconcile", "evidence": {...}}`。
+  - `message:<id>` / `reply:<item_id>` / `router-reply:<item_id>`：`{"space_id", "kind", "text", "created_at", "message_id" | "item_id", "reply_id", ...}`（需投递时含 `work_id`、`delivery_id`、`target_role`、`delivery_state` 或自主收件箱路由字段）。
+  - `delivery:<work_id>`：`{"work_id", "delivery_id", "space_id", "delivery_state", "created_at", "delivery_reason"?, "receipt_id"?, "session_id"?, "turn_id"?}`。
+  - `cooperative-reply:<item_id>`：`{"work_id": "..."}`；`cooperative-ack:<stream>`：`{"item_id": "..."}`。
+
+##### `collab_artifact`、`collab_token`、`collab_request`、`collab_daemon`、`collab_retained_registration`
+
+| 实体表 | 字段与存储类型 | 索引与唯一约束 | JSON 复合字段数据结构 |
+| --- | --- | --- | --- |
+| `collab_artifact` | `task_id TEXT NOT NULL`<br>`id TEXT NOT NULL`<br>`metadata TEXT NOT NULL`<br>`bytes BLOB` | `PRIMARY KEY(task_id, id)` | `metadata`：`{"artifact_id": "string", "task_id": "string", "hash": "64-hex", "size": 1024, "type": "text/plain"}`（`bytes` 未上传前为 `NULL`） |
+| `collab_token` | `id TEXT PRIMARY KEY NOT NULL`（Bearer 明文 SHA-256）<br>`data TEXT NOT NULL` | `PRIMARY KEY(id)` | `data`：`{"role": "router\|worker", "subject", "daemon_id", "owner_id", "space_id", "grant_id", "controller", "expires_at", "scope", "commands": [...], "server_epoch"?, "create_request"?, "attach_mode"?, "membership_epoch"?, "session_id"?, "session_name"?, "cwd"?, "attach_proof_hash"?, "task_id"?, "claim_id"?, "router_epoch"?}` |
+| `collab_request` | `subject TEXT NOT NULL`<br>`operation TEXT NOT NULL`<br>`request_id TEXT NOT NULL`<br>`hash TEXT NOT NULL`<br>`status INTEGER NOT NULL`<br>`response TEXT NOT NULL` | `PRIMARY KEY(subject, operation, request_id)` | `operation`：`["<route_path>", {"<param>": "<val>"}]`；`response`：接口原始响应 JSON（`tokens` 路由仅存 `{"nonce", "expires_at", "server_epoch"?}`） |
+| `collab_daemon` | `id TEXT PRIMARY KEY NOT NULL`<br>`data TEXT NOT NULL` | `PRIMARY KEY(id)` | `data`：`{"tools": ["codex"], "host_mode": "real\|mock", "ws_wakeup": false, "http_fallback": true, "resume": bool, "orphan_reconcile": bool, "visible_spawn": bool, "background_spawn": bool, "bind_existing": bool, "input_busy": bool, "exclusive_turn": bool, "steer_supported": bool}` |
+| `collab_retained_registration` | `daemon_id TEXT NOT NULL`<br>`session_id TEXT NOT NULL`<br>`registration_hash TEXT NOT NULL` | `PRIMARY KEY(daemon_id, session_id, registration_hash)` | 无 JSON 字段（纯标量防重用表） |
+
+#### 2. F1 任务信封、观察页分区与飞书防重放实体（`server/store.go`、`observer_read.go`）
+
+| 实体表 | 字段与存储类型 | 索引与约束 |
+| --- | --- | --- |
+| `agent` | `executor_id BLOB NOT NULL`<br>`id BLOB NOT NULL` | `PRIMARY KEY(executor_id, id)` |
+| `task` | `id BLOB PRIMARY KEY NOT NULL`<br>`source_ref BLOB NOT NULL UNIQUE`<br>`executor_id BLOB NOT NULL`<br>`agent_id BLOB NOT NULL`<br>`state BLOB NOT NULL`（JSON 字节）<br>`source_kind TEXT NOT NULL DEFAULT 'unknown'` | `PRIMARY KEY(id)`<br>`UNIQUE(source_ref)`<br>`FOREIGN KEY(executor_id, agent_id) REFERENCES agent(executor_id, id)`<br>`CHECK(source_kind IN ('unknown', 'fixture', 'production'))`<br>`task_agent(executor_id, agent_id, id)`<br>`task_source_kind_id(source_kind, id)` |
+| `artifact` | `task_id BLOB NOT NULL REFERENCES task(id)`<br>`id BLOB NOT NULL`<br>`hash TEXT NOT NULL`<br>`size INTEGER NOT NULL`<br>`media TEXT NOT NULL`<br>`local_ref BLOB`<br>`storage_key TEXT` | `PRIMARY KEY(task_id, id)` |
+| `feishu_nonce` | `app_id TEXT NOT NULL`<br>`nonce TEXT NOT NULL`<br>`expires_at INTEGER NOT NULL` | `PRIMARY KEY(app_id, nonce)`<br>`feishu_nonce_expiry(expires_at)` |
+
+- **`task.state` JSON 结构（`server.task`）**：
+
+```json
+{
+  "View": {
+    "dispatch": { "version": 1, "type": "dispatch", "message_id": "string", "payload": {} },
+    "confirmation": { "state": "none | pending | approve | deny | expired", "expires_at": 1700000600, "binding_hash": "64-hex" },
+    "cancel_requested": false,
+    "execution_state": "accepted | running | unknown | succeeded | failed | cancelled",
+    "last_event_seq": 0,
+    "result": null,
+    "reply": { "state": "none | sent | unknown", "reply_ref": "string", "result_ref": null }
+  },
+  "Source": {
+    "MessageRef": "string",
+    "Initiator": "string",
+    "AuthorizationRef": "string",
+    "Target": [],
+    "ContentHash": "64-hex",
+    "ReplyRef": "string",
+    "ConfirmationRequired": true,
+    "AllowCancel": true,
+    "ReplyOutcome": "sent | unknown"
+  },
+  "Eligible": true,
+  "Cancel": null,
+  "Thread": "string",
+  "Turn": "string",
+  "Evidence": "string",
+  "Events": [],
+  "Dedup": { "status": { "<idempotency_key>": {} } }
+}
+```
+
+### Daemon SQLite 实体（`daemon.db`）
+
+连接参数：`file:<abs_db_path>?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)`，初始化校验 `PRAGMA journal_mode = WAL` 与 `PRAGMA user_version = 1`（`server/internal/localstore/store.go`）。
+
+全部 11 张表采用统一的 `STRICT` 表列结构：
+
+| 字段 | 存储类型与约束 | 说明 |
+| --- | --- | --- |
+| `id` | `TEXT PRIMARY KEY` | 实体记录键 |
+| `record` | `TEXT NOT NULL` | 序列化后的 JSON 对象 |
+
+- **二级与表达式索引**：
+  - 所有表均具备 `PRIMARY KEY(id)`。
+  - `CollabWorker` 唯一部分表达式索引 `CollabExclusiveSession`：`UNIQUE (json_extract(record, '$.session_id')) WHERE json_extract(record, '$.state') != 'detached'`。
+  - `CollabOutbox` 表达式索引 `LocalOutboxDeliveryKey`：`(COALESCE(json_extract(record, '$.claim_id'), json_extract(record, '$.work_id')))`。
+
+各实体 `id` 键规则与 `record` JSON 数据结构：
+
+1. **`CollabInbox`**（`id = "<work_id>"`）：保存 `/work` 下发的工作项 JSON 全文；投递类条目在本机更新 `delivery_state`（`"queued" | "dispatching" | "delivered" | "unsupported" | "failed" | "unknown"`）。
+2. **`CollabOutbox`**：
+   - 扫描游标行（`id = "cursor"`，`localstore.Scan`）：
+     ```json
+     {
+       "origin": "http://127.0.0.1:8787",
+       "identity": ["local-...", "local-..."],
+       "cursor": 42,
+       "server_epoch": "string",
+       "next_page_cursor": "string (optional)",
+       "pending_epoch": "string (optional)"
+     }
+     ```
+   - 出站事件/回执行（`id = "<claim_id>:<seq>"` 或 `"delivery:<work_id>:<state>"`，`daemon.outgoing`）：
+     ```json
+     {
+       "id": "string",
+       "claim_id": "string (optional)",
+       "work_id": "string (optional)",
+       "payload": { "seq": 1, "kind": "started", "evidence": {} },
+       "state": "retry | quarantined (optional)",
+       "attempts": 1,
+       "next_attempt_at": 1700000001000
+     }
+     ```
+3. **`CollabRouter`**（`id = "<space_id>"`）、**`CollabQueue`**（`id = "<task_id>"`）、**`CollabLaunch`**（`id = "<spawn_id>"`）（共用 `daemon.row`）：
+   ```json
+   {
+     "id": "string",
+     "space_id": "string",
+     "state": "queued | claiming | consuming | starting | running | stopped | completed | failed | cancelled | unknown",
+     "seq": 1,
+     "claim_id": "string",
+     "session_id": "string",
+     "task_id": "string (optional, CollabQueue)",
+     "work_id": "string (optional)",
+     "launch_id": "string (optional, CollabLaunch)",
+     "cwd": "/abs/path (optional)",
+     "scope": { "directories": ["/abs/path"], "actions": ["edit"] },
+     "worker_id": "string (optional)",
+     "kind": "task | cancel (optional, CollabQueue)",
+     "turn_id": "string (optional, CollabQueue)",
+     "cancel_requested": false,
+     "interrupt_sent": false,
+     "controller_grant": "64-hex sha256 (optional, CollabRouter)",
+     "credential_pending": false
+   }
+   ```
+4. **`CollabWorker`**（`id = "<worker_id>"`）：
+   ```json
+   {
+     "worker_id": "string",
+     "space_id": "string",
+     "session_id": "string",
+     "daemon_id": "string",
+     "cwd": "/abs/path",
+     "state": "attached | detaching | detached",
+     "scope": { "directories": ["/abs/path"], "actions": ["edit"] }
+   }
+   ```
+5. **`CollabHost`**（原生证据与结算确认）：
+   - `id = "native:<claim_id>"`（兼容只读旧键 `"task:<claim_id>"`，`host.Evidence`）：`{"summary"?, "space_id"?, "scope"?, "claim_id", "session_id", "task_id"?, "work_id"?, "launch_id"?, "cwd"?, "thread_id"?, "turn_id"?, "source", "state": "succeeded|failed|cancelled", "verified": true, "owned": true, "visible"?, "intervenable"?}`。
+   - `id = "completion:<claim_id>"`（`localstore.Completion`）：`{"result": {...}, "stopped": {...}, "without_result": false, "release_pending": false, "released": true}`。
+6. **`LocalSession`**：
+   - 受控开放会话（`id = "<session_id>"`）：`{"state": "open", "host_mode": "real|mock", "session_id", "launch_id", "visible": false, "intervenable": false, "cwd"}`。
+   - 自主成员登记（`id = "cooperative:<session_id>"`）：`{"worker_id", "space_id", "session_id", "daemon_id", "cwd", "state": "attached", "scope"?, "membership_epoch": 1, "attach_mode": "cooperative", "registration_hash": "64-hex"}`。
+7. **`LocalClaimRecovery`**（`id = "<claim_id>"`）：保存 `/work` 响应 `claims` 数组中单条在途受控认领投影 JSON。
+8. **`LocalEvent`**（`id = "<outbox_id>"`）：`{"claim_id": "string", "work_id": "string", "last_seq": 1}`。
+9. **`LocalDiagnostic`**（`id = "delivery:<sha256(outbox_id)>"`）：`{"stage": "retry | quarantined", "attempts": 1, "next_attempt_at": 1700000001000}`。
+
+### 本机私有文件与磁盘制品实体
+
+本机私有文件统一通过 `privatefs` 以 `0600` 单硬链接普通文件存储（无索引，按固定相对路径寻址）：
+
+| 路径 | 存储类型与权限 | JSON 数据结构或内容说明 |
+| --- | --- | --- |
+| `$CONNIE_HOME/config/identity.json` | JSON（`0600`） | `{"schema_version": 1, "user": "64-hex", "control": "64-hex", "daemon_id": "local-<24hex>"}` |
+| `$CONNIE_HOME/config/server.json` | JSON（`0600`） | `{"mock": bool, "fixture_bearer": "string", "executors": [{"executor_id", "bearer", "agent_ids": [...]}], "mock_sources": [...], "artifact_media_types": [...], "collab_credentials": [{"bearer_hash", "bearer_segments"?, "role": "user\|daemon", "subject", "daemon_id"?, "owner_id"?, "scope"?, "expires_at"?}], "confirmation_ttl_seconds"?, "input_seeds"?}` |
+| `$CONNIE_HOME/run/instance.json` | JSON（`0600`） | `{"schema_version": 1, "runtime": "go", "port": 8787, "host_mode": "real\|mock", "backend": "app-server\|exec", "server": {"process_identity", "config_hash", "pid", "generation", "key"}?, "daemon": {"process_identity", "pid", "generation"}?}` |
+| `$CONNIE_HOME/user.json` | JSON（`0600`） | `{"server": "http://...", "token": "string"}` |
+| `$CONNIE_HOME/sessions/<daemon_id>/<session_id>/binding.json` | JSON（`0600`） | `{"membership_epoch"?, "session_id", "space_id"?, "worker_id"?, "server", "registration", "cwd", "display_name"?, "attach_mode": "controlled\|cooperative", "state", "request_id", "task_id"?, "claim_id"?, "seq": 0, "pending_report"?, "pending_claim"?, "claim_request"?}` |
+| `--artifacts/blob-*` | 二进制文件（`0400`） | F1 已发布制品字节（由 `artifact.storage_key` 引用，读取经 `os.OpenRoot` 重验长度与 SHA-256） |
+| `$CONNIE_HOME/logs/{server,daemon}.log[.1]` | 行分隔 JSON（`0600`） | 受管实例结构化日志（单文件 `1 MiB` 轮转，保留 `.1` 一代历史） |
+| `$CONNIE_HOME/run/{lifecycle,go-daemon}.lock`、`sessions/.../lock` | 锁文件（`0600`） | `flock` 独占互斥锁文件 |
+| `$CONNIE_HOME/skills/collab/SKILL.md` | Markdown（`0600`） | 同步至本机的外部 Agent 协作技能说明 |
