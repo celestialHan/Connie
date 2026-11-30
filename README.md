@@ -80,6 +80,6 @@ See the [cooperative protocol](docs/technical-design/architecture.md#已有会�
 
 ## 开发检查 / Development checks
 
-在仓库根目录运行 `sh scripts/lint.sh all`。分项命令和工具版本见[开发与验证](AGENTS.md#开发与验证)。
+在仓库根目录运行 `sh scripts/lint.sh all`。分项命令和工具版本见[研发规范](AGENTS.md#研发规范)。
 
-Run `sh scripts/lint.sh all` from the repository root. See the [development guide](AGENTS.md#开发与验证) for individual checks and tool versions.
+Run `sh scripts/lint.sh all` from the repository root. See the [development guide](AGENTS.md#研发规范) for individual checks and tool versions.
