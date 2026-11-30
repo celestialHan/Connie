@@ -132,6 +132,9 @@
         "orphan_reconcile": {
           "$ref": "#/$defs/bool"
         },
+        "background_spawn": {
+          "$ref": "#/$defs/bool"
+        },
         "visible_spawn": {
           "$ref": "#/$defs/bool"
         },

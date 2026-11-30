@@ -1281,7 +1281,7 @@ func (c *collabCall) control() (Object, error) {
 		caps := obj(c.body, "capabilities")
 		if !shape(caps, map[string]rule{"tools": array(enum("codex", "claude_code"))}, map[string]rule{
 			"ws_wakeup": boolean, "http_fallback": boolean, "bind_existing": boolean, "input_busy": boolean, "steer_supported": boolean,
-			"exclusive_turn": boolean, "resume": boolean, "orphan_reconcile": boolean, "visible_spawn": boolean,
+			"exclusive_turn": boolean, "resume": boolean, "orphan_reconcile": boolean, "visible_spawn": boolean, "background_spawn": boolean,
 			"host_mode": enum("real", "mock"),
 		}) {
 			return nil, invalid
@@ -1460,7 +1460,7 @@ func (c *collabCall) claim() (Object, error) {
 		if err != nil {
 			return nil, err
 		}
-		if str(sp, "state") != "approved" || num(sp, "expires_at") <= c.now || !collabCapabilities(caps, "visible_spawn", "orphan_reconcile") || str(c.space, "state") == "finished" {
+		if str(sp, "state") != "approved" || num(sp, "expires_at") <= c.now || !collabCapabilities(caps, "background_spawn", "orphan_reconcile") || str(c.space, "state") == "finished" {
 			return nil, notReady
 		}
 		cl["spawn_id"] = sp["spawn_id"]

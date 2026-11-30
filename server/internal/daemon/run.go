@@ -88,7 +88,7 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 		_, err := d.startControlled(ctx, sessionCommand{Session: session, Goal: goal, Request: session + ":create"})
 		return err
 	})
-	runtime.EnableWorker(filepath.Join(home, "worker-home"), filepath.Join(home, "run"), d.Workspace)
+	runtime.EnableWorker(filepath.Join(home, "worker-home"), d.Workspace)
 	logger := slog.New(slog.NewJSONHandler(&diag.ManagedLog{Path: filepath.Join(home, "logs", "daemon.log")}, nil))
 	ipc, listener, err := control.Listen(socket, identity.User, func(ctx context.Context, raw json.RawMessage) (any, int) {
 		var command sessionCommand
@@ -153,22 +153,7 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 			}
 			return value, 200
 		case "worker_status", "intervene":
-			w, found, err := d.worker(command.Worker)
-			if err != nil || !found {
-				return object{"code": "not_ready"}, 409
-			}
-			proof, err := runtime.Inspect(ctx, w.Session)
-			visible := err == nil && proof.Visible
-			if command.Op == "intervene" {
-				if !visible || w.State != "attached" || runtime.Takeover(ctx, w.Session) != nil {
-					return object{"code": "not_ready"}, 409
-				}
-				return object{"state": "accepted", "worker_id": w.ID}, 200
-			}
-			if !visible && w.State == "attached" {
-				w.State = "unknown"
-			}
-			return object{"state": w.State, "worker_id": w.ID, "space_id": w.Space, "visible": visible, "intervenable": visible && proof.Intervenable}, 200
+			return d.workerStatus(ctx, command.Worker, command.Op == "intervene")
 		default:
 			return object{"code": "invalid_request"}, 400
 		}

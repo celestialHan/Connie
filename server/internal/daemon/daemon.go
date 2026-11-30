@@ -135,8 +135,9 @@ func (d *Daemon) Cycle(ctx context.Context) error {
 	if !d.ready.Load() {
 		c := d.Host.Probe()
 		caps := object{"ws_wakeup": false, "http_fallback": true, "resume": c.Resume,
-			"orphan_reconcile": c.Resume || c.Exclusive, "visible_spawn": c.Visible, "bind_existing": c.Visible,
-			"steer_supported": c.Steer, "exclusive_turn": c.Exclusive, "input_busy": c.Visible,
+			"orphan_reconcile": c.Resume || c.Exclusive, "visible_spawn": c.Visible, "background_spawn": c.BackgroundSpawn,
+			"bind_existing":   c.BindExisting,
+			"steer_supported": c.Steer, "exclusive_turn": c.Exclusive, "input_busy": c.InputBusy,
 			"tools": []string{"codex"}, "host_mode": d.Mode}
 		if err := d.post(ctx, d.path()+"/capabilities", host.ID(), object{"capabilities": caps}, nil); err != nil {
 			return err

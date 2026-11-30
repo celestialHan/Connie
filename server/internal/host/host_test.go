@@ -52,6 +52,11 @@ func TestSyntheticCodexProcess(t *testing.T) {
 				"approvalPolicy": "never", "sandbox": map[string]any{"type": "readOnly", "networkAccess": false}}
 		case "turn/start":
 			result = map[string]any{"turn": map[string]string{"id": "native-turn"}}
+		case "turn/interrupt":
+			if frame.Params["threadId"] != "native-thread" || frame.Params["turnId"] != "native-turn" {
+				os.Exit(4)
+			}
+			result = map[string]any{}
 		default:
 			os.Exit(7)
 		}
@@ -167,42 +172,69 @@ func TestWorkerLaunchUsesApprovedCWDAndCleansBindings(t *testing.T) {
 		}
 	}
 	installSyntheticCodex(t, base)
-	worker := New(t.Context(), profile, routerWork, "app-server", false)
-	r := &Runtime{worker: worker, workspace: base, caps: Capabilities{Visible: true}}
+	t.Setenv("PATH", base)
+	t.Setenv("DISPLAY", "")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	r := New(t.Context(), profile, routerWork, "app-server", false)
 	defer r.Close()
-	if !worker.Probe().Resume {
-		t.Fatalf("fixture host unavailable: %+v", worker.Probe())
-	}
-	rejectTerminal := func() (*terminalSession, error) { return nil, ErrUnavailable }
-	for range 49 {
-		if _, err := r.launchWorker(t.Context(), Spec{Launch: ID(), CWD: approved}, rejectTerminal); err != ErrUnavailable {
-			t.Fatalf("failed terminal leaked a binding: %v", err)
-		}
+	r.EnableWorker(profile, base)
+	worker := r.worker
+	if caps := r.Probe(); caps.State != "ready" || !caps.BackgroundSpawn || !caps.BindExisting || !caps.InputBusy || caps.Visible || !caps.Exclusive || !caps.Steer {
+		t.Fatalf("background host unavailable: %+v", caps)
 	}
 
-	var peer net.Conn
-	makeTerminal := func() (*terminalSession, error) {
-		conn, other := net.Pipe()
-		peer = other
-		ctx, cancel := context.WithCancel(t.Context())
-		return &terminalSession{conn: conn, output: make(chan string, 32), ctx: ctx, cancel: cancel}, nil
-	}
 	spec := Spec{Launch: "launch", Session: "session", Claim: "claim", CWD: mismatched}
-	if _, err := r.launchWorker(t.Context(), spec, makeTerminal); err != ErrBinding {
+	if _, err := r.Launch(t.Context(), spec); err != ErrBinding {
 		t.Fatalf("mismatched native directory accepted: %v", err)
 	}
-	peer.Close()
 	spec.CWD = approved
-	proof, err := r.launchWorker(t.Context(), spec, makeTerminal)
-	if err != nil || !proof.Verified || proof.CWD != approved {
+	proof, err := r.Launch(t.Context(), spec)
+	if err != nil || !proof.Verified || !proof.Owned || proof.CWD != approved || proof.Visible || proof.Intervenable {
 		t.Fatalf("Worker launch: %+v, %v", proof, err)
 	}
-	defer peer.Close()
+	if _, secret, err := r.Attachment(spec.Session); err != nil || secret == "" {
+		t.Fatalf("background attachment unavailable: %v", err)
+	}
+	if err := r.Takeover(t.Context(), spec.Session); err != ErrUnavailable {
+		t.Fatalf("background takeover: %v", err)
+	}
+	task := Spec{Session: spec.Session, Claim: "task-claim", Task: "task", CWD: approved}
+	if err := r.Reserve(t.Context(), task); err != nil {
+		t.Fatalf("automatic delegation unavailable: %v", err)
+	}
+	if _, _, err := r.Attachment(spec.Session); err == nil {
+		t.Fatal("reserved binding allowed a new attachment")
+	}
+	started, err := r.Start(t.Context(), task)
+	if err != nil || !started.Verified || !started.Owned || started.Visible || started.Intervenable ||
+		started.Thread != proof.Thread || started.Launch != proof.Launch || started.Turn != "native-turn" {
+		t.Fatalf("background start: %+v, %v", started, err)
+	}
+	if _, _, err := r.WorkerGrant(spec.Session); err != nil {
+		t.Fatalf("busy Worker lost its grant: %v", err)
+	}
+
+	wrongSession, wrongClaim := task, task
+	wrongSession.Session, wrongClaim.Claim = "wrong-session", "wrong-claim"
+	for _, attempt := range []struct {
+		spec Spec
+		turn string
+	}{{wrongSession, started.Turn}, {wrongClaim, started.Turn}, {task, "wrong-turn"}} {
+		if err := r.Interrupt(t.Context(), attempt.spec, attempt.turn); err != ErrBinding {
+			t.Fatalf("mismatched interrupt accepted: %v", err)
+		}
+	}
+	if err := r.Interrupt(t.Context(), task, started.Turn); err != nil {
+		t.Fatalf("matching interrupt: %v", err)
+	}
 
 	worker.mu.Lock()
 	rpc := worker.binding[spec.Session].rpc
 	worker.mu.Unlock()
 	rpc.Close()
+	if _, _, err := r.WorkerGrant(spec.Session); err == nil {
+		t.Fatal("closed RPC retained a live grant")
+	}
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		worker.mu.Lock()
@@ -224,7 +256,7 @@ func TestCloseDuringWorkerTerminalLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker := &Runtime{binding: make(map[string]*binding)}
-	r := &Runtime{worker: worker, workspace: workspace, caps: Capabilities{Visible: true}}
+	r := &Runtime{worker: worker, workspace: workspace}
 	launching, resume := make(chan struct{}), make(chan struct{})
 	termClosed, cancel := context.WithCancel(t.Context())
 	defer cancel()

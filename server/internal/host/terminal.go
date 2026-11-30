@@ -282,37 +282,33 @@ func (r *Runtime) closeBindingLocked(b *binding) {
 	b.active, b.startingTurn, b.proof.Verified = false, false, false
 }
 
-func (r *Runtime) EnableWorker(home, run, workspace string) {
+func (r *Runtime) EnableWorker(home, workspace string) {
 	if r.mode == "mock" {
 		return
 	}
 	worker := New(r.ctx, home, r.cwd, "app-server", false)
 	worker.tools, worker.store, worker.bootstrap = r.tools, r.store, r.bootstrap
 	r.worker = worker
-	r.runDir, r.workspace = run, workspace
-	r.terminal = findTerminal(r.ctx)
-	if worker.caps.Resume && r.terminal.path != "" {
-		r.caps.Visible, r.caps.Exclusive, r.caps.Steer = true, true, true
+	r.workspace = workspace
+	if worker.caps.Resume {
+		r.caps.BackgroundSpawn = true
+		r.caps.BindExisting, r.caps.InputBusy = true, true
+		r.caps.Exclusive, r.caps.Steer = true, true
 		if r.caps.Resume {
 			r.caps.State, r.caps.Reason = "ready", ""
 		}
 	} else if r.caps.Resume {
 		r.caps.State = "degraded"
 		r.caps.Reason = worker.caps.Reason
-		if r.caps.Reason == "" {
-			r.caps.Reason = "terminal_unavailable"
-		}
 	}
 }
 
 func (r *Runtime) Launch(ctx context.Context, s Spec) (Evidence, error) {
-	return r.launchWorker(ctx, s, func() (*terminalSession, error) {
-		return r.terminal.launch(ctx, r.ctx, r.runDir)
-	})
+	return r.launchWorker(ctx, s, nil)
 }
 
 func (r *Runtime) launchWorker(ctx context.Context, s Spec, launchTerminal func() (*terminalSession, error)) (Evidence, error) {
-	if !r.caps.Visible || !nativeID.MatchString(s.Launch) || !r.WithinWorkspace(s.CWD) {
+	if r.worker == nil || (launchTerminal == nil && !r.caps.BackgroundSpawn) || !nativeID.MatchString(s.Launch) || !r.WithinWorkspace(s.CWD) {
 		return Evidence{}, ErrUnavailable
 	}
 	wr := r.worker
@@ -330,34 +326,41 @@ func (r *Runtime) launchWorker(ctx context.Context, s Spec, launchTerminal func(
 	}
 	wr.binding[s.Session], wr.binding[s.Claim] = b, b
 	wr.mu.Unlock()
-	term, err := launchTerminal()
+	if launchTerminal != nil {
+		term, err := launchTerminal()
+		if err != nil {
+			wr.closeBinding(b)
+			return Evidence{}, err
+		}
+		wr.mu.Lock()
+		if b.closed {
+			wr.mu.Unlock()
+			term.close()
+			return Evidence{}, ErrUnavailable
+		}
+		b.terminal = term
+		wr.mu.Unlock()
+	}
+	_, err := wr.openBinding(ctx, b, s.CWD, "worker")
 	if err != nil {
 		wr.closeBinding(b)
 		return Evidence{}, err
 	}
 	wr.mu.Lock()
-	if b.closed {
-		wr.mu.Unlock()
-		term.close()
-		return Evidence{}, ErrUnavailable
-	}
-	b.terminal = term
-	wr.mu.Unlock()
-	_, err = wr.openBinding(ctx, b, s.CWD, "worker")
-	if err != nil {
-		wr.closeBinding(b)
-		return Evidence{}, err
-	}
-	wr.mu.Lock()
-	if !b.proof.Verified {
+	if !b.workerBinding(s.Session) {
+		wr.closeBindingLocked(b)
 		wr.mu.Unlock()
 		return Evidence{}, ErrUnavailable
 	}
-	b.proof.Visible, b.proof.Intervenable = true, true
+	term := b.terminal
+	b.delegate = term == nil
+	b.proof.Visible, b.proof.Intervenable = term != nil, term != nil
 	proof := b.proof
 	wr.mu.Unlock()
-	go wr.terminalInput(b, term)
-	term.send("Connie Codex Worker. Type /delegate to accept tasks or /takeover for human input.\n")
+	if term != nil {
+		go wr.terminalInput(b, term)
+		term.send("Connie Codex Worker. Type /delegate to accept tasks or /takeover for human input.\n")
+	}
 	return proof, nil
 }
 
@@ -385,7 +388,7 @@ func (r *Runtime) Reserve(_ context.Context, s Spec) error {
 	wr.mu.Lock()
 	defer wr.mu.Unlock()
 	b := wr.binding[s.Session]
-	if b == nil || !b.proof.Verified || !b.delegate || b.active || b.startingTurn || b.reserved != "" {
+	if !b.workerBinding(s.Session) || !b.delegate || b.active || b.startingTurn || b.reserved != "" {
 		return ErrBusy
 	}
 	b.reserved = s.Task
@@ -393,20 +396,21 @@ func (r *Runtime) Reserve(_ context.Context, s Spec) error {
 }
 
 func (r *Runtime) Start(ctx context.Context, s Spec) (Evidence, error) {
-	if r.worker == nil || s.Claim == "" {
+	if r.worker == nil || s.Claim == "" || s.Task == "" {
 		return Evidence{}, ErrUnavailable
 	}
 	wr := r.worker
 	wr.mu.Lock()
 	b := wr.binding[s.Session]
-	if b == nil || b.reserved != s.Task || !b.delegate || !b.proof.Verified || wr.binding[s.Claim] != nil {
+	if !b.workerBinding(s.Session) || b.reserved != s.Task || !b.delegate || b.active || b.startingTurn || wr.binding[s.Claim] != nil {
 		wr.mu.Unlock()
 		return Evidence{}, ErrBinding
 	}
-	thread := b.proof.Thread
+	s.Launch = b.proof.Launch
 	b.token = s.Credential
 	s.Credential = ""
-	b.proof = Evidence{Spec: s, Thread: thread, Source: "codex_rpc", State: "starting", Verified: true, Owned: true, Visible: true, Intervenable: true}
+	b.proof.Spec = s
+	b.proof.State, b.proof.Turn, b.proof.Summary = "starting", "", ""
 	wr.binding[s.Claim] = b
 	wr.mu.Unlock()
 	return wr.startTurn(ctx, b, s.Text)
@@ -445,7 +449,7 @@ func (r *Runtime) Attachment(session string) (Evidence, string, error) {
 	wr.mu.Lock()
 	defer wr.mu.Unlock()
 	b := wr.binding[session]
-	if b == nil || !b.proof.Verified || b.active || b.startingTurn || b.reserved != "" || !b.proof.Visible {
+	if !b.workerBinding(session) || b.active || b.startingTurn || b.reserved != "" {
 		return Evidence{}, "", ErrUnavailable
 	}
 	return b.proof, b.attachProof, nil
@@ -458,7 +462,7 @@ func (r *Runtime) Takeover(ctx context.Context, session string) error {
 	wr := r.worker
 	wr.mu.Lock()
 	b := wr.binding[session]
-	if b == nil || !b.proof.Verified {
+	if !b.workerBinding(session) || !b.proof.Intervenable {
 		wr.mu.Unlock()
 		return ErrUnavailable
 	}
@@ -484,13 +488,22 @@ func (r *Runtime) WorkerGrant(session string) (Evidence, string, error) {
 	wr.mu.Lock()
 	defer wr.mu.Unlock()
 	b := wr.binding[session]
-	if b == nil || !b.proof.Verified || !b.proof.Owned || !b.proof.Visible || b.rpc == nil {
+	if !b.workerBinding(session) {
 		return Evidence{}, "", ErrBinding
+	}
+	return b.proof, b.attachProof, nil
+}
+
+// workerBinding checks the live, owned session under the Worker runtime mutex.
+func (b *binding) workerBinding(session string) bool {
+	if b == nil || b.closed || b.retired || session == "" || b.proof.Session != session || !b.proof.Verified ||
+		!b.proof.Owned || b.proof.Thread == "" || b.attachProof == "" || b.rpc == nil {
+		return false
 	}
 	select {
 	case <-b.rpc.Done():
-		return Evidence{}, "", ErrUnavailable
+		return false
 	default:
-		return b.proof, b.attachProof, nil
+		return true
 	}
 }

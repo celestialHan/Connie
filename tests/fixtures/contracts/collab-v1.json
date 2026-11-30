@@ -65,7 +65,8 @@
     "exclusive_turn": true,
     "resume": true,
     "orphan_reconcile": true,
-    "visible_spawn": true,
+    "visible_spawn": false,
+    "background_spawn": true,
     "tools": [
       "codex"
     ],

@@ -36,6 +36,7 @@ type worker struct {
 
 type workerHost interface {
 	Attachment(string) (host.Evidence, string, error)
+	WorkerGrant(string) (host.Evidence, string, error)
 	Release(host.Spec) error
 	Takeover(context.Context, string) error
 	WithinWorkspace(string) bool
@@ -60,7 +61,7 @@ func (d *Daemon) attachment(ctx context.Context, space, id, session string, scop
 		return worker{}, host.ErrUnavailable
 	}
 	proof, secret, err := wh.Attachment(session)
-	if err != nil || !proof.Verified || !proof.Owned || !proof.Visible || !proof.Intervenable || proof.Session != session ||
+	if err != nil || !proof.Verified || !proof.Owned || proof.Session != session ||
 		!wh.WithinWorkspace(proof.CWD) || proof.Space != "" && proof.Space != space || secret == "" {
 		return worker{}, host.ErrBinding
 	}
@@ -103,7 +104,7 @@ func (d *Daemon) claim(ctx context.Context, w work, id string, body object) (wor
 
 func (d *Daemon) spawn(ctx context.Context, w work) error {
 	wh, ok := d.Host.(workerHost)
-	if !ok || !d.Host.Probe().Visible {
+	if !ok || !d.Host.Probe().BackgroundSpawn {
 		return nil
 	}
 	if w.Spawn == "" || w.State != "approved" || w.LaunchState != "not_started" || w.Tool != "codex" ||
@@ -148,7 +149,7 @@ func (d *Daemon) spawn(ctx context.Context, w work) error {
 		return err
 	}
 	proof, err := d.Host.Launch(ctx, r.Spec)
-	if err != nil || !proof.Owned || !proof.Verified || !proof.Visible || !proof.Intervenable || proof.Launch != r.Launch || proof.Session == "" {
+	if err != nil || !proof.Owned || !proof.Verified || proof.Visible || proof.Intervenable || proof.Thread == "" || proof.CWD != r.CWD || proof.Launch != r.Launch || proof.Session == "" {
 		r.State = "unknown"
 		return d.stage(localstore.Launch, r, "unknown", object{"launch_id": r.Launch})
 	}
@@ -199,7 +200,8 @@ func (d *Daemon) dispatch(ctx context.Context, w work) error {
 		return host.ErrUnavailable
 	}
 	proof, secret, err := wh.Attachment(worker.Session)
-	if err != nil || proof.CWD != worker.CWD || !scopeAllows(worker.CWD, task.Scope) {
+	if err != nil || !proof.Verified || !proof.Owned || proof.Session != worker.Session || proof.Space != worker.Space ||
+		secret == "" || proof.CWD != worker.CWD || !scopeAllows(worker.CWD, task.Scope) {
 		return nil
 	}
 	r := row{ID: task.ID, Space: w.Space, Worker: worker.ID, Kind: "task", State: "claiming",
@@ -354,9 +356,42 @@ func (d *Daemon) cancelTask(ctx context.Context, w work) error {
 	if err = d.persist(localstore.Queue, r); err != nil || r.Turn == "" || r.State != "running" {
 		return err
 	}
-	if err = d.Host.Interrupt(ctx, r.Spec); err != nil {
+	if err = d.Host.Interrupt(ctx, r.Spec, r.Turn); err != nil {
 		return err
 	}
 	r.InterruptSent = true
 	return d.stage(localstore.Queue, r, "cancel_ack", r.turn())
+}
+
+func (d *Daemon) workerStatus(ctx context.Context, id string, intervene bool) (object, int) {
+	w, found, err := d.worker(id)
+	if err != nil || !found {
+		return object{"code": "not_ready"}, 409
+	}
+	var proof host.Evidence
+	var live bool
+	wh, ok := d.Host.(workerHost)
+	if ok && w.State == "attached" {
+		var secret string
+		proof, secret, err = wh.WorkerGrant(w.Session)
+		live = err == nil && secret != "" && proof.Verified && proof.Owned &&
+			proof.Session == w.Session && proof.Space == w.Space && proof.CWD == w.CWD
+	}
+	visible, intervenable := live && proof.Visible, live && proof.Intervenable
+	if intervene {
+		if !live {
+			return object{"code": "not_ready"}, 409
+		}
+		if !intervenable {
+			return object{"code": "not_intervenable"}, 409
+		}
+		if wh.Takeover(ctx, w.Session) != nil {
+			return object{"code": "not_ready"}, 409
+		}
+		return object{"state": "accepted", "worker_id": w.ID}, 200
+	}
+	if !live && w.State == "attached" {
+		w.State = "unknown"
+	}
+	return object{"state": w.State, "worker_id": w.ID, "space_id": w.Space, "visible": visible, "intervenable": intervenable}, 200
 }
