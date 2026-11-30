@@ -81,7 +81,7 @@
     },
     "docs/product-design": {
       "dirs": [],
-      "files": ["PRODUCT_DESIGN.md", "web-ui.md"]
+      "files": ["information-architecture.md", "product-design.md", "ui-design.md"]
     },
     "docs/technical-design": {
       "dirs": [],

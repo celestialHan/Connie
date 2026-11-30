@@ -22,12 +22,8 @@ Connie 是面向个人和团队的多 Agent 协作产品。个人可在本地部
 1. Router 新创建 Worker 需要经过用户审批，并且 Router 创建的 Worker 用户无法在本机 code agent 看到，默认后台执行。
 2. 用户可以把已有的本地 session attach 到协同空间，由 Router 调度。
 
-## 视觉设计原则
-
-采用「暖纸工作台 · 松柏强调」体系；纯系统字体、零外部 CDN/字体或图标库；克制动效；在线、离线、未知等状态通过文字与图形清晰区分，不共用红色。
-
 ## 详细设计入口
 
-- [工作台前端设计](web-ui.md)
+- [工作台前端设计](ui-design.md)
 - [Router 与本地协同](../technical-design/architecture.md#router-协作协议)
 - [系统架构](../technical-design/architecture.md)
