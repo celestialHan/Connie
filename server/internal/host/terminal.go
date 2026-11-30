@@ -246,7 +246,7 @@ func (r *Runtime) terminalInput(b *binding, t *terminalSession) {
 				if prompt, ok := strings.CutPrefix(text, "say "); ok {
 					text = prompt
 				}
-				if _, err := r.startTurn(r.ctx, b, text); err != nil {
+				if _, err := r.startTurn(r.ctx, b, text, ""); err != nil {
 					t.send("Input was not confirmed.\n")
 				}
 			}
@@ -265,6 +265,8 @@ func (r *Runtime) closeBindingLocked(b *binding) {
 		return
 	}
 	b.closed = true
+	b.replyMessageID = ""
+	b.clearReplyText()
 	for key, candidate := range r.binding {
 		if candidate == b {
 			delete(r.binding, key)
@@ -286,7 +288,7 @@ func (r *Runtime) EnableWorker(home, workspace string) {
 	if r.mode == "mock" {
 		return
 	}
-	worker := New(r.ctx, home, r.cwd, "app-server", false)
+	worker := newRuntime(r.ctx, home, r.cwd, "app-server", "worker", false)
 	worker.tools, worker.store, worker.bootstrap = r.tools, r.store, r.bootstrap
 	r.worker = worker
 	r.workspace = workspace
@@ -413,7 +415,7 @@ func (r *Runtime) Start(ctx context.Context, s Spec) (Evidence, error) {
 	b.proof.State, b.proof.Turn, b.proof.Summary = "starting", "", ""
 	wr.binding[s.Claim] = b
 	wr.mu.Unlock()
-	return wr.startTurn(ctx, b, s.Text)
+	return wr.startTurn(ctx, b, s.Text, "")
 }
 
 func (r *Runtime) Release(s Spec) error {

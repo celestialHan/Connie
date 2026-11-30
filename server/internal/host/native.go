@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"connie/server/internal/codexrpc"
 )
@@ -23,7 +25,7 @@ type Facts interface {
 var toolKeys = map[string][]string{
 	"space": {}, "workers": {}, "log": {}, "spawn": {"role", "cwd", "tool", "reason"},
 	"dispatch": {"worker", "instruction"}, "steer": {"task", "instruction"}, "cancel": {"task", "reason"},
-	"reply": {"message", "text"}, "finish": {"summary"},
+	"finish": {"summary"},
 }
 var workerToolKeys = map[string][]string{"context": {}, "ask": {"text"}, "report": {"summary"}, "workspace_list": {}}
 
@@ -42,14 +44,77 @@ func specs(tools map[string][]string) []map[string]any {
 
 func (r *Runtime) Configure(tools ToolHandler, facts Facts) { r.tools, r.store = tools, facts }
 
+const routerBaseInstruction = "You are the Connie Router. Use Connie coordination tools to read the space and coordinate work."
+
+const routerSkillInstruction = "Before coordinating or replying, read and follow the installed Connie `collab` skill (`$CODEX_HOME/skills/collab/SKILL.md` in your isolated `router-home`).\n\n" +
+	"Follow these Router rules strictly:\n" +
+	"- Use the 8 registered Connie coordination tools (`space`, `workers`, `log`, `spawn`, `dispatch`, `steer`, `cancel`, `finish`) to inspect live space state and manage Workers and tasks. There is no `reply` dynamic tool.\n" +
+	"- Check live state with `space`, `workers`, and `log` before acting or reporting status. Never invent tool or CLI outcomes, task progress, or approval decisions.\n" +
+	"- When a turn is triggered by a user message in PMO, Connie automatically writes your final assistant response at the end of the turn back to the PMO conversation bound to that message. Do not call `connie reply` for PMO user messages; finish such turns with a clear, concise final response directly addressing the user.\n" +
+	"- Do not emit pre-tool narration or status filler (such as \"Let me check the space first\" or \"I will call the tool now\") before invoking tools or CLI commands. Execute needed calls silently first, then output only the final user-facing response after all calls complete.\n" +
+	"- When you call `spawn`, pass `tool=\"codex\"` and an absolute `cwd` within the space scope. Spawn requests appear as structured approval cards in the Workbench (`启动审批`); in your final response, briefly confirm that the Worker launch request was submitted and awaits user approval in the approval card, without copying the full approval parameters into chat.\n" +
+	"- Agent-to-agent handoffs—including Worker questions and Router answers—use existing `connie` CLI commands rather than dedicated dynamic tools, and Worker questions are not automatically written back by PMO. When a cooperative Worker asks a question (via `connie ask-router`, recorded in `log` as `kind=\"question\"` with `question_epoch` and `work_id`), answer it by running `connie reply --space <SPACE_ID> --message <QUESTION_WORK_ID> --text \"<ANSWER>\" --json` (for a running controlled Worker task without `question_epoch`, guide it with `steer`).\n" +
+	"- Do not claim unimplemented or disconnected capabilities (such as `claude_code` Workers, production Feishu HTTP callbacks, `/observe/` observer policy in the default binary, or Workbench artifact downloads) as available.\n" +
+	"- Never print, echo, or expose credentials, bearer tokens (including `CONNIE_ROUTER_TOKEN`), approval tickets, or auth/binding file contents in commands, tool arguments, or responses."
+
+type RouterReply struct {
+	Space, Claim, Session, Thread, Turn, MessageID, Text string
+}
+
+type RouterReplyRecorder interface {
+	SaveRouterReply(RouterReply) error
+}
+
+func (r *Runtime) ConfigureRouterReplies(recorder RouterReplyRecorder) {
+	r.routerReplies = recorder
+}
+
+const maxRouterReplyBytes = 64 * 1024
+
+func (b *binding) clearReplyText() {
+	b.replyItemID, b.replyCapped, b.replyCommentary = "", false, false
+	b.replyBuf.Reset()
+}
+
+func (b *binding) appendReplyDelta(item, delta string) {
+	if item != "" {
+		if b.replyItemID != "" && item != b.replyItemID {
+			b.clearReplyText()
+		}
+		b.replyItemID = item
+	}
+	if b.replyCapped || b.replyCommentary {
+		return
+	}
+	if remaining := maxRouterReplyBytes - b.replyBuf.Len(); len(delta) > remaining {
+		for remaining > 0 && !utf8.RuneStart(delta[remaining]) {
+			remaining--
+		}
+		delta = delta[:remaining]
+		b.replyCapped = true
+	}
+	b.replyBuf.WriteString(delta)
+}
+
 func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string) (Evidence, error) {
 	keys := toolKeys
-	instruction := "You are the Connie Router. Use Connie coordination tools to read the space and coordinate work."
+	instruction := routerBaseInstruction + "\n\n" + routerSkillInstruction
 	if role == "worker" {
 		keys = workerToolKeys
 		instruction = "You are a Connie Worker. Work within the task scope and call report with a short summary before ending a delegated turn."
 	}
-	rpc, err := r.open(ctx, cwd,
+	var extraEnv []string
+	if role == "router" {
+		r.mu.Lock()
+		if b.proof.Space != "" {
+			extraEnv = append(extraEnv, "CONNIE_SPACE_ID="+b.proof.Space)
+		}
+		if b.token != "" {
+			extraEnv = append(extraEnv, "CONNIE_ROUTER_TOKEN="+b.token)
+		}
+		r.mu.Unlock()
+	}
+	rpc, err := r.open(ctx, cwd, extraEnv,
 		func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 			return r.tool(ctx, b, keys, method, raw)
 		},
@@ -138,6 +203,16 @@ func (r *Runtime) tool(ctx context.Context, b *binding, keys map[string][]string
 		return nil, ErrBinding
 	}
 	b.proof.Turn = call.TurnID
+	if b.replyMessageID != "" {
+		b.clearReplyText()
+		defer func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if b.replyMessageID != "" && b.proof.Turn == call.TurnID {
+				b.clearReplyText()
+			}
+		}()
+	}
 	proof, token := b.proof, b.token
 	if call.Tool == "report" {
 		if proof.Task == "" || b.summary != "" {
@@ -167,7 +242,7 @@ func toolResult(text string) any {
 	return map[string]any{"success": true, "contentItems": []map[string]string{{"type": "inputText", "text": text}}}
 }
 
-func (r *Runtime) startTurn(ctx context.Context, b *binding, text string) (Evidence, error) {
+func (r *Runtime) startTurn(ctx context.Context, b *binding, text, replyMessageID string) (Evidence, error) {
 	r.mu.Lock()
 	if b.rpc == nil || !b.proof.Verified || b.retired || b.active || b.startingTurn {
 		r.mu.Unlock()
@@ -175,6 +250,8 @@ func (r *Runtime) startTurn(ctx context.Context, b *binding, text string) (Evide
 	}
 	rpc, thread := b.rpc, b.proof.Thread
 	b.startingTurn = true
+	b.replyMessageID = replyMessageID
+	b.clearReplyText()
 	b.interrupting = false
 	b.proof.Turn, b.terminalTurn, b.terminalState, b.summary = "", "", "", ""
 	r.mu.Unlock()
@@ -184,6 +261,8 @@ func (r *Runtime) startTurn(ctx context.Context, b *binding, text string) (Evide
 	defer r.mu.Unlock()
 	b.startingTurn = false
 	if err != nil || !b.proof.Verified || !nativeID.MatchString(response.Turn.ID) || b.proof.Turn != "" && b.proof.Turn != response.Turn.ID {
+		b.replyMessageID = ""
+		b.clearReplyText()
 		if !errors.Is(err, codexrpc.ErrRejected) && !errors.Is(err, codexrpc.ErrBeforeSend) {
 			rpc.Close()
 		}
@@ -219,8 +298,9 @@ func (r *Runtime) startTurn(ctx context.Context, b *binding, text string) (Evide
 
 func (r *Runtime) notification(b *binding, method string, raw json.RawMessage) {
 	var event struct {
-		ThreadID, TurnID, Delta string
-		Turn                    struct{ ID, Status string }
+		ThreadID, TurnID, ItemID, Delta string
+		Item                            struct{ Type, Phase string }
+		Turn                            struct{ ID, Status string }
 	}
 	if json.Unmarshal(raw, &event) != nil {
 		return
@@ -229,6 +309,21 @@ func (r *Runtime) notification(b *binding, method string, raw json.RawMessage) {
 	defer r.mu.Unlock()
 	if b.proof.Thread != event.ThreadID || (!b.active && !b.startingTurn) {
 		return
+	}
+	if b.replyMessageID != "" && b.proof.Task == "" &&
+		(b.proof.Turn == "" || b.proof.Turn == event.TurnID) {
+		switch method {
+		case "item/started":
+			if event.Item.Type != "" {
+				commentary := event.Item.Type == "agentMessage" && event.Item.Phase == "commentary"
+				if event.Item.Type != "agentMessage" || commentary {
+					b.clearReplyText()
+				}
+				b.replyCommentary = commentary
+			}
+		case "item/agentMessage/delta":
+			b.appendReplyDelta(event.ItemID, event.Delta)
+		}
 	}
 	if method == "item/agentMessage/delta" && b.terminal != nil && (b.proof.Turn == "" || b.proof.Turn == event.TurnID) {
 		b.terminal.send(event.Delta)
@@ -250,6 +345,9 @@ func (r *Runtime) notification(b *binding, method string, raw json.RawMessage) {
 // complete runs under the host mutex. A receipt is tied to the previously
 // acknowledged thread and turn, and is durable before it becomes observable.
 func (r *Runtime) complete(b *binding, state string) {
+	msgID, text := b.replyMessageID, strings.TrimSpace(b.replyBuf.String())
+	b.replyMessageID = ""
+	b.clearReplyText()
 	b.active = false
 	if b.retired {
 		r.closeBindingLocked(b)
@@ -258,6 +356,12 @@ func (r *Runtime) complete(b *binding, state string) {
 	if b.deadline != nil {
 		b.deadline.Stop()
 		b.deadline = nil
+	}
+	if state == "succeeded" && b.proof.Task == "" && msgID != "" && text != "" && r.routerReplies != nil {
+		_ = r.routerReplies.SaveRouterReply(RouterReply{
+			Space: b.proof.Space, Claim: b.proof.Claim, Session: b.proof.Session,
+			Thread: b.proof.Thread, Turn: b.proof.Turn, MessageID: msgID, Text: text,
+		})
 	}
 	if b.proof.Task != "" {
 		proof := b.proof

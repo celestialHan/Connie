@@ -1,11 +1,13 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"connie/server"
 	"connie/server/internal/host"
@@ -258,7 +261,7 @@ func TestCooperativeDaemonAgainstServer(t *testing.T) {
 	defer func() { app.Close() }()
 	runtime := host.New(t.Context(), "", "", "app-server", true)
 	defer runtime.Close()
-	d := &Daemon{Store: s, Host: runtime, HTTP: localTransport(app), ID: "daemon-a", Token: daemonToken, Mode: "mock", Workspace: home}
+	d := &Daemon{Store: s, Host: &replyTestHost{Host: runtime}, HTTP: localTransport(app), ID: "daemon-a", Token: daemonToken, Mode: "mock", Workspace: home}
 	post := func(token, path, id string, body object) map[string]any {
 		t.Helper()
 		var result object
@@ -296,6 +299,9 @@ func TestCooperativeDaemonAgainstServer(t *testing.T) {
 	task := post(router, base+"/tasks", "review-task", object{"worker_id": member.ID, "instruction": "Review", "scope": scope})["task_id"].(string)
 	memberRequest := sessionCommand{Op: "member_credential", Space: space, Session: member.Session,
 		Epoch: strconv.FormatInt(member.Epoch, 10), Registration: strings.Repeat("a", 64)}
+	testRouterWriteback(t, d, app, userToken, router, first)
+	testCooperativeQuestion(t, d, memberRequest, member, router)
+
 	missing := memberRequest
 	missing.Op, missing.Task, missing.Request = "claim_cooperative", "missing-task", "missing-request"
 	rejected, status := d.cooperativeControl(t.Context(), missing)
@@ -420,4 +426,200 @@ func TestCooperativeDaemonAgainstServer(t *testing.T) {
 	if err := d.asRole(t.Context(), fresh.Token, http.MethodPost, detachPath, "idle-detach", object{}, &detached); err != nil || detached["state"] != "detached" {
 		t.Fatalf("idle detach with renewed credential: %v, %v", detached, err)
 	}
+}
+
+type replyTestHost struct {
+	host.Host
+	spec host.Spec
+	text string
+}
+
+func (h *replyTestHost) Input(ctx context.Context, spec host.Spec, text string) (host.Evidence, error) {
+	h.spec, h.text = spec, text
+	return h.Host.Input(ctx, spec, text)
+}
+
+func testRouterWriteback(t *testing.T, d *Daemon, app http.Handler, userToken, routerToken string, router row) {
+	t.Helper()
+	ctx := t.Context()
+	original := d.HTTP
+	defer func() { d.HTTP = original }()
+	testHost := d.Host.(*replyTestHost)
+	facts := hostFacts{store: d.Store}
+	router.Spec.Space = router.Space
+	if _, err := d.hostTool(ctx, host.Evidence{Spec: router.Spec}, routerToken, "call", "reply", nil); !errors.Is(err, host.ErrUnavailable) {
+		t.Fatalf("removed tool returned %v", err)
+	}
+	for _, mode := range []string{"retry", "cli-first", "race"} {
+		var message struct {
+			ID string `json:"message_id"`
+		}
+		if err := d.asRole(ctx, userToken, http.MethodPost, Route("spaces", router.Space, "messages"), "message-"+mode, object{"text": "ask " + mode}, &message); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Cycle(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if testHost.spec.ReplyMessageID != message.ID || testHost.text != "ask "+mode {
+			t.Fatalf("incorrect PMO delivery: %+v", testHost.spec)
+		}
+		reply := host.RouterReply{Space: router.Space, Claim: router.Claim, Session: router.Session, Thread: "thread", Turn: "turn", MessageID: message.ID, Text: "automatic answer"}
+		if err := facts.SaveRouterReply(reply); err != nil {
+			t.Fatal(err)
+		}
+		reply.Text = "must not overwrite"
+		if err := facts.SaveRouterReply(reply); err != nil {
+			t.Fatal(err)
+		}
+		path := Route("spaces", router.Space, "messages", message.ID, "replies")
+		sendCLIReply := func() {
+			t.Helper()
+			if err := d.asRole(ctx, routerToken, http.MethodPost, path, "cli-"+mode, object{"text": "explicit answer"}, nil); err != nil {
+				t.Error(err)
+			}
+		}
+		if mode == "cli-first" {
+			sendCLIReply()
+		}
+		var requestIDs []string
+		d.HTTP = localTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && r.URL.Path == path {
+				var body object
+				raw, err := io.ReadAll(r.Body)
+				if err != nil || json.Unmarshal(raw, &body) != nil {
+					t.Error("cannot decode reply request")
+					w.WriteHeader(400)
+					return
+				}
+				r.Body = io.NopCloser(bytes.NewReader(raw))
+				requestIDs = append(requestIDs, body["request_id"].(string))
+				if body["text"] != "automatic answer" {
+					t.Error("pending reply was overwritten")
+				}
+				if mode == "retry" && len(requestIDs) == 1 {
+					w.Header().Set("Retry-After", "2")
+					w.WriteHeader(503)
+					return
+				}
+				if mode == "race" {
+					if err := (&Daemon{HTTP: original}).asRole(ctx, routerToken, http.MethodPost, path, "racing-cli", object{"text": "explicit answer"}, nil); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			app.ServeHTTP(w, r)
+		}))
+		if err := d.Cycle(ctx); err != nil {
+			t.Fatal(err)
+		}
+		key := routerReplyPrefix + message.ID
+		var stored pendingRouterReply
+		checkState := func(state string) {
+			t.Helper()
+			err := d.Store.Transaction(func(tx *localstore.Tx) error {
+				found, err := tx.Get(localstore.Host, key, &stored)
+				if err == nil && !found {
+					return errors.New("pending record missing")
+				}
+				return err
+			})
+			if err != nil || stored.State != state {
+				t.Fatalf("%s: record state=%q, err=%v", mode, stored.State, err)
+			}
+		}
+		text, state, posts := "explicit answer", "skipped", 0
+		switch mode {
+		case "retry":
+			checkState("pending")
+			if stored.Attempts != 1 || stored.Next <= time.Now().Add(time.Second).UnixMilli() {
+				t.Fatalf("retry not scheduled: %+v", stored)
+			}
+			stored.Next = 0
+			if err := d.Store.Transaction(func(tx *localstore.Tx) error { return tx.Save(localstore.Host, key, stored) }); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.Cycle(ctx); err != nil {
+				t.Fatal(err)
+			}
+			text, state, posts = "automatic answer", "sent", 2
+		case "race":
+			posts = 1
+		}
+		checkState(state)
+		if len(requestIDs) != posts || posts == 2 && requestIDs[0] != requestIDs[1] {
+			t.Fatalf("%s: request IDs: %v", mode, requestIDs)
+		}
+		d.HTTP = original
+		var log struct {
+			Items []struct {
+				Kind string
+				Data object
+			}
+		}
+		if err := d.asRole(ctx, routerToken, http.MethodGet, Route("spaces", router.Space, "log"), "", nil, &log); err != nil {
+			t.Fatal(err)
+		}
+		var count int
+		for _, event := range log.Items {
+			if event.Kind == "reply" && event.Data["item_id"] == message.ID {
+				count++
+				if event.Data["text"] != text {
+					t.Fatal(event.Data)
+				}
+			}
+		}
+		if count != 1 {
+			t.Fatalf("%s: %d replies", mode, count)
+		}
+	}
+}
+
+func testCooperativeQuestion(t *testing.T, d *Daemon, request sessionCommand, member membership, routerToken string) {
+	t.Helper()
+	ctx := t.Context()
+	value, err := d.coop(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := value.(credential).Token
+	var question work
+	if err := d.asRole(ctx, token, http.MethodPost, Route("spaces", member.Space, "questions"), "ask-router", object{"text": "What directory?"}, &question); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Cycle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	h := d.Host.(*replyTestHost)
+	if h.spec.ReplyMessageID != "" || question.QuestionEpoch == 0 || !strings.Contains(h.text, "attach_mode=cooperative") ||
+		!strings.Contains(h.text, "connie reply --space "+member.Space+" --message "+question.ID) ||
+		!strings.Contains(h.text, "worker_id="+member.ID) || !strings.HasSuffix(h.text, question.Text) {
+		t.Fatalf("incorrect question delivery: %q", h.text)
+	}
+	var answer work
+	if err := d.asRole(ctx, routerToken, http.MethodPost, Route("spaces", member.Space, "messages", question.ID, "replies"), "connie-reply", object{"text": "Use the workspace."}, &answer); err != nil {
+		t.Fatal(err)
+	}
+	path := Route("spaces", member.Space, "workers", member.ID, "inbox")
+	var inbox struct {
+		Items []struct {
+			Kind string
+			Data object
+		}
+	}
+	if err := d.asRole(ctx, token, http.MethodGet, path, "", nil, &inbox); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range inbox.Items {
+		if item.Kind == "reply" && item.Data["item_id"] == question.ID && item.Data["work_id"] == answer.ID {
+			var ack object
+			if err := d.asRole(ctx, token, http.MethodPost, path+"/"+answer.ID+"/ack", "ack", object{}, &ack); err != nil {
+				t.Fatal(err)
+			}
+			if ack["state"] != "read" {
+				t.Fatal(ack)
+			}
+			return
+		}
+	}
+	t.Fatal("answer missing from Worker inbox")
 }

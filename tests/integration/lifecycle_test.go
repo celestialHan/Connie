@@ -1,20 +1,29 @@
 package integration
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
 
-func TestLifecycleWithoutNode(t *testing.T) {
+func TestLifecycleWithoutNode(t *testing.T) { testLifecycle(t, true) }
+
+func TestWorkerQuestionThroughRouterCLI(t *testing.T) { testLifecycle(t, false) }
+
+func testLifecycle(t *testing.T, mock bool) {
+	t.Helper()
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
 		t.Skipf("TCP loopback is unavailable: %v", err)
@@ -41,13 +50,22 @@ func TestLifecycleWithoutNode(t *testing.T) {
 		t.Fatalf("build: %v\n%s", err, output)
 	}
 	home := filepath.Join(dir, "home")
+	var codexEnv []string
+	options := []string{"up", "--port", port, "--no-open"}
+	mode := "real"
+	if mock {
+		mode = "mock"
+		options = append(options, "--mock")
+	} else {
+		codexEnv = []string{"CONNIE_CODEX_BIN=" + installRouterFixture(t, dir)}
+	}
 	run := func(args ...string) map[string]any {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, binary, append(args, "--json")...)
 		cmd.Dir = dir
-		cmd.Env = []string{"HOME=" + dir, "CONNIE_HOME=" + home, "PATH=" + dir}
+		cmd.Env = append([]string{"HOME=" + dir, "CONNIE_HOME=" + home, "PATH=/usr/bin:/bin"}, codexEnv...)
 		data, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("%v: %v\n%s", args, err, data)
@@ -63,11 +81,11 @@ func TestLifecycleWithoutNode(t *testing.T) {
 		cmd.Env = []string{"CONNIE_HOME=" + home, "PATH=" + dir}
 		_ = cmd.Run()
 	}()
-	start := run("up", "--mock", "--port", port, "--no-open")
-	if start["runtime"] != "go" || start["host_mode"] != "mock" || start["state"] != "running" {
+	start := run(options...)
+	if start["runtime"] != "go" || start["host_mode"] != mode || start["state"] != "running" {
 		t.Fatal(start)
 	}
-	second := run("up", "--mock", "--port", port, "--no-open")
+	second := run(options...)
 	if second["server_pid"] != start["server_pid"] || second["daemon_pid"] != start["daemon_pid"] {
 		t.Fatal(second)
 	}
@@ -82,8 +100,15 @@ func TestLifecycleWithoutNode(t *testing.T) {
 	if inbox := run("inbox", "--session", "cs_test-session"); inbox["cursor"] == nil || inbox["items"] == nil {
 		t.Fatal(inbox)
 	}
+	if !mock {
+		verifyWorkerQuestion(t, run)
+		if got := run("stop"); got["state"] != "stopped" {
+			t.Fatal(got)
+		}
+		return
+	}
 	run("stop", "--component", "server")
-	after := run("up", "--mock", "--port", port, "--no-open")
+	after := run(options...)
 	if after["server_pid"] == start["server_pid"] || after["daemon_pid"] != start["daemon_pid"] {
 		t.Fatal(after)
 	}
@@ -102,4 +127,123 @@ func TestLifecycleWithoutNode(t *testing.T) {
 	if got := run("stop"); got["state"] != "stopped" {
 		t.Fatal(got)
 	}
+}
+
+func verifyWorkerQuestion(t *testing.T, run func(...string) map[string]any) {
+	t.Helper()
+	const session = "cs_test-session"
+	question := run("ask-router", "Which directory?", "--session", session)
+	questionID, ok := question["work_id"].(string)
+	if !ok || questionID == "" {
+		t.Fatal(question)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		inbox := run("inbox", "--session", session)
+		for _, row := range inbox["items"].([]any) {
+			item := row.(map[string]any)
+			data := item["data"].(map[string]any)
+			if item["kind"] != "reply" || data["item_id"] != questionID {
+				continue
+			}
+			if data["text"] != "Use the workspace." {
+				t.Fatalf("unexpected answer: %v", data["text"])
+			}
+			ack := run("inbox", "--session", session, "--ack", data["work_id"].(string))
+			if ack["state"] != "read" {
+				t.Fatal(ack)
+			}
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatal("Router CLI answer did not reach the Worker inbox")
+}
+
+func installRouterFixture(t *testing.T, dir string) string {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	quoted := "'" + strings.ReplaceAll(exe, "'", "'\\''") + "'"
+	path := filepath.Join(dir, "codex")
+	script := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+ "--version ") echo "codex-cli 0.171.0";;
+ "login status") echo "Logged in";;
+ "app-server --help") echo "--listen";;
+ "app-server --listen") exec %s -test.run=^TestSyntheticRouterCLIProcess$ -- "$@";;
+ *) exit 2;;
+esac
+`, quoted)
+	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestSyntheticRouterCLIProcess(t *testing.T) {
+	if len(os.Args) < 4 || os.Args[2] != "--" || os.Args[3] != "app-server" {
+		return
+	}
+	home := os.Getenv("CODEX_HOME")
+	shell := slices.Contains(os.Args, "features.shell_tool=true")
+	scanner := bufio.NewScanner(os.Stdin)
+	encoder := json.NewEncoder(os.Stdout)
+	turns := 0
+	for scanner.Scan() {
+		var frame struct {
+			ID     json.RawMessage
+			Method string
+			Params struct {
+				CWD   string
+				Input []struct{ Text string }
+			}
+		}
+		if json.Unmarshal(scanner.Bytes(), &frame) != nil {
+			os.Exit(2)
+		}
+		var result any
+		switch frame.Method {
+		case "initialize":
+			result = map[string]any{"userAgent": "connie/0.171.0 fixture", "codexHome": home}
+		case "initialized":
+			continue
+		case "config/read":
+			result = map[string]any{"config": map[string]any{
+				"approval_policy": "never", "sandbox_mode": "read-only", "web_search": "disabled",
+				"features": map[string]bool{"shell_tool": shell, "unified_exec": false, "hooks": false, "apps": false},
+			}}
+		case "thread/start":
+			result = map[string]any{"thread": map[string]string{"id": "fixture-thread"}, "cwd": frame.Params.CWD,
+				"approvalPolicy": "never", "sandbox": map[string]any{"type": "readOnly", "networkAccess": false}}
+		case "turn/start":
+			turns++
+			turnID := "fixture-turn-" + strconv.Itoa(turns)
+			text := frame.Params.Input[0].Text
+			if strings.HasPrefix(text, "Worker question: ") {
+				_, rest, _ := strings.Cut(text, "work_id=")
+				question, _, _ := strings.Cut(rest, ",")
+				if !shell || question == "" || os.Getenv("CONNIE_SPACE_ID") == "" || os.Getenv("CONNIE_HOME") != "" ||
+					os.Getenv("CONNIE_USER_TOKEN") != "" || os.Getenv("CONNIE_ROUTER_TOKEN") == "" || os.Getenv("CONNIE_SERVER") == "" {
+					os.Exit(3)
+				}
+				if err := exec.Command("connie", "reply", "--message", question, "--text", "Use the workspace.", "--json").Run(); err != nil {
+					os.Exit(4)
+				}
+			}
+			if encoder.Encode(map[string]any{"id": frame.ID, "result": map[string]any{"turn": map[string]string{"id": turnID}}}) != nil ||
+				encoder.Encode(map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": "fixture-thread", "turn": map[string]string{"id": turnID, "status": "completed"}}}) != nil {
+				os.Exit(5)
+			}
+			continue
+		default:
+			os.Exit(6)
+		}
+		if encoder.Encode(map[string]any{"id": frame.ID, "result": result}) != nil {
+			os.Exit(7)
+		}
+	}
+	os.Exit(0)
 }

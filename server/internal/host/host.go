@@ -52,6 +52,8 @@ type Spec struct {
 	Launch     string          `json:"launch_id,omitempty"`
 	CWD        string          `json:"cwd,omitempty"`
 	Text       string          `json:"-"`
+
+	ReplyMessageID string `json:"-"`
 }
 
 type Evidence struct {
@@ -83,6 +85,9 @@ type Host interface {
 }
 
 type Runtime struct {
+	role, serverOrigin, exeDir string
+	routerReplies              RouterReplyRecorder
+
 	bootstrap         func(context.Context, string, string) error
 	workspace         string
 	worker            *Runtime
@@ -99,6 +104,10 @@ type Runtime struct {
 }
 
 type binding struct {
+	replyMessageID, replyItemID  string
+	replyBuf                     strings.Builder
+	replyCapped, replyCommentary bool
+
 	closed        bool
 	retired       bool
 	interrupting  bool
@@ -118,7 +127,16 @@ type binding struct {
 }
 
 func New(ctx context.Context, home, cwd, backend string, mock bool) *Runtime {
-	r := &Runtime{ctx: ctx, mode: "real", home: home, cwd: cwd, binding: make(map[string]*binding)}
+	return newRuntime(ctx, home, cwd, backend, "router", mock)
+}
+
+func newRuntime(ctx context.Context, home, cwd, backend, role string, mock bool) *Runtime {
+	r := &Runtime{role: role, ctx: ctx, mode: "real", home: home, cwd: cwd, binding: make(map[string]*binding)}
+	if exe, err := os.Executable(); err == nil {
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+			r.exeDir = filepath.Dir(resolved)
+		}
+	}
 	if mock {
 		r.mode = "mock"
 		r.caps = Capabilities{State: "ready", Backend: "mock", Resume: true}
@@ -185,7 +203,7 @@ func New(ctx context.Context, home, cwd, backend string, mock bool) *Runtime {
 	}
 	handshake, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	rpc, err := r.open(handshake, cwd, nil, nil)
+	rpc, err := r.open(handshake, cwd, nil, nil, nil)
 	if err != nil {
 		r.caps.Reason = "native_policy_unverified"
 		return r
@@ -250,10 +268,26 @@ func (r *Runtime) command(ctx context.Context, cwd string, args ...string) (*exe
 	for _, key := range []string{"HOME", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"} {
 		cmd.Env = append(cmd.Env, key+"="+r.home)
 	}
-	for _, key := range []string{"PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM"} {
+	for _, key := range []string{"LANG", "LC_ALL", "LC_CTYPE", "TERM"} {
 		if v, ok := os.LookupEnv(key); ok {
 			cmd.Env = append(cmd.Env, key+"="+v)
 		}
+	}
+	path, hasPath := os.LookupEnv("PATH")
+	if r.role == "router" && r.caps.Backend == "app-server" {
+		first, _, _ := strings.Cut(path, string(os.PathListSeparator))
+		if r.exeDir != "" && first != r.exeDir {
+			if path != "" {
+				path = string(os.PathListSeparator) + path
+			}
+			path, hasPath = r.exeDir+path, true
+		}
+		if r.serverOrigin != "" {
+			cmd.Env = append(cmd.Env, "CONNIE_SERVER="+r.serverOrigin)
+		}
+	}
+	if hasPath {
+		cmd.Env = append(cmd.Env, "PATH="+path)
 	}
 	return cmd, nil
 }
@@ -280,18 +314,33 @@ func (r *Runtime) probeCommand(args ...string) (string, error) {
 	return out.String(), err
 }
 
-var policy = []string{
+var workerPolicy = []string{
 	"-c", `approval_policy="never"`, "-c", `sandbox_mode="read-only"`,
 	"-c", "features.shell_tool=false", "-c", "features.unified_exec=false", "-c", "features.hooks=false",
 	"-c", "features.skills=false", "-c", `web_search="disabled"`, "-c", "mcp_servers={}",
 	"-c", "features.apps=false", "-c", "features.remote_plugin=false", "-c", "features.tool_suggest=false",
 }
 
-func (r *Runtime) open(ctx context.Context, cwd string, request codexrpc.Handler, notify codexrpc.Notification) (*codexrpc.Client, error) {
+var routerPolicy = []string{
+	"-c", `approval_policy="never"`, "-c", `sandbox_mode="read-only"`,
+	"-c", "features.shell_tool=true", "-c", "features.unified_exec=false", "-c", "features.hooks=false",
+	"-c", `web_search="disabled"`, "-c", "mcp_servers={}",
+	"-c", "features.apps=false", "-c", "features.remote_plugin=false", "-c", "features.tool_suggest=false",
+}
+
+func (r *Runtime) ConfigureServerOrigin(origin string) { r.serverOrigin = origin }
+
+func (r *Runtime) open(ctx context.Context, cwd string, extraEnv []string, request codexrpc.Handler, notify codexrpc.Notification) (*codexrpc.Client, error) {
+	router := r.role == "router"
+	policy := workerPolicy
+	if router {
+		policy = routerPolicy
+	}
 	cmd, err := r.command(r.ctx, cwd, append([]string{"app-server", "--listen", "stdio://"}, policy...)...)
 	if err != nil {
 		return nil, err
 	}
+	cmd.Env = append(cmd.Env, extraEnv...)
 	rpc, err := codexrpc.Start(r.ctx, cmd, request, notify)
 	if err != nil {
 		return nil, err
@@ -332,10 +381,13 @@ func (r *Runtime) open(ctx context.Context, cwd string, request codexrpc.Handler
 	if applied.Approval != "never" || applied.Sandbox != "read-only" || applied.Search != "disabled" || len(applied.MCP) != 0 {
 		return nil, ErrBinding
 	}
-	for _, name := range []string{"shell_tool", "unified_exec", "hooks", "apps"} {
+	for _, name := range []string{"unified_exec", "hooks", "apps"} {
 		if flag := applied.Features[name]; flag == nil || *flag {
 			return nil, ErrBinding
 		}
+	}
+	if flag := applied.Features["shell_tool"]; flag == nil || *flag != router {
+		return nil, ErrBinding
 	}
 	verified = true
 	return rpc, nil
@@ -358,7 +410,8 @@ func (r *Runtime) StartRouter(ctx context.Context, s Spec) (Evidence, error) {
 		r.mu.Unlock()
 		return Evidence{}, ErrBinding
 	}
-	b := &binding{proof: Evidence{Spec: s, State: "starting"}}
+	b := &binding{proof: Evidence{Spec: s, State: "starting"}, token: s.Credential}
+	b.proof.Credential = ""
 	r.binding[s.Claim] = b
 	r.mu.Unlock()
 	if r.mode == "mock" {
@@ -369,10 +422,6 @@ func (r *Runtime) StartRouter(ctx context.Context, s Spec) (Evidence, error) {
 		return proof, nil
 	}
 	if r.caps.Backend == "exec" {
-		r.mu.Lock()
-		b.token = s.Credential
-		b.proof.Credential = ""
-		r.mu.Unlock()
 		return r.execTurn(ctx, b, "Read the Connie space goal and coordinate the requested work.")
 	}
 	proof, err := r.openBinding(ctx, b, s.CWD, "router")
@@ -431,7 +480,7 @@ func (r *Runtime) Input(ctx context.Context, s Spec, text string) (Evidence, err
 	if r.caps.Backend == "exec" {
 		proof, err = r.execTurn(ctx, b, text)
 	} else {
-		proof, err = r.startTurn(ctx, b, text)
+		proof, err = r.startTurn(ctx, b, text, s.ReplyMessageID)
 	}
 	if err != nil {
 		return Evidence{}, err

@@ -620,3 +620,4 @@ erDiagram
 | `$CONNIE_HOME/logs/{server,daemon}.log[.1]` | 行分隔 JSON（`0600`） | 受管实例结构化日志（单文件 `1 MiB` 轮转，保留 `.1` 一代历史） |
 | `$CONNIE_HOME/run/{lifecycle,go-daemon}.lock`、`sessions/.../lock` | 锁文件（`0600`） | `flock` 独占互斥锁文件 |
 | `$CONNIE_HOME/skills/collab/SKILL.md` | Markdown（`0600`） | 同步至本机的外部 Agent 协作技能说明 |
+| `$CONNIE_HOME/router-home/skills/collab/SKILL.md` | Markdown（`0600`） | 同步至隔离 Codex Home 的 Router 协作技能说明 |
