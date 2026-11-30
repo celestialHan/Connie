@@ -7,7 +7,7 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 每项任务开始前先读本页。仓库根目录的 `AGENTS.md` 是编码 Agent 的入口，不要假设工具会自动加载，也不要把本页搬进 `docs/`。`docs/` 根目录只保留[文档分类](docs/AGENTS.md)这一页。动手前先读[产品设计](docs/product-design/PRODUCT_DESIGN.md)，再按改动范围从该入口查阅相关说明。
 
 - **研发规范（`docs/engineering/`）**：见[代码审查规范](docs/engineering/code-review.md)。
-- **产品交互设计（`docs/product-design/`）**：以[产品设计](docs/product-design/PRODUCT_DESIGN.md)为基线，改动 `web/` 时补读[工作台设计](docs/product-design/web-ui.md)。
+- **产品交互设计（`docs/product-design/`）**：以[产品设计](docs/product-design/PRODUCT_DESIGN.md)为基线，改动 `web/` 时补读[产品信息架构](docs/product-design/information-architecture.md)与[工作台设计](docs/product-design/web-ui.md)。
 - **技术设计（`docs/technical-design/`）**：从[技术设计目录](docs/technical-design/AGENTS.md)按需查阅。改动 `server/` 或 `contracts/` 时，查阅[架构](docs/technical-design/architecture.md)中的组件职责、协作协议、执行与恢复及本机运行说明，并对照[协作契约](contracts/collab-v1/index.schema.json)和[任务信封模式](contracts/v1.schema.json)。
 
 如果任务是评审这个仓库的 PR，必须严格按照[代码审查规范](docs/engineering/code-review.md)执行。
