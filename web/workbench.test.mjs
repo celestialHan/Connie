@@ -1536,13 +1536,13 @@ test('PMO conversation opens scrolled to the bottom without breaking reading pos
   await wb.goto(backLink.attributes.get('href'));
   assert.equal(wb.doc.scrollingElement.scrollTop, 240);
 
-  // Clicking the active PMO tab returns to the default bottom position.
-  const pmoTab = wb.ids.main.querySelectorAll('nav')[0].querySelectorAll('a')[0];
-  assert.equal(pmoTab.textContent, 'PMO对话');
-  pmoTab.dispatchEvent(new Event('click'));
-  assert.equal(wb.doc.scrollingElement.scrollTop, 1000);
+  // Pure hash roundtrip between tasks and PMO also restores the saved PMO reading position.
+  await wb.goto(routeHash({ ...base, tab: 'tasks' }));
+  assert.equal(wb.doc.scrollingElement.scrollTop, 0);
+  await wb.goto(routeHash({ ...base, tab: 'pmo' }));
+  assert.equal(wb.doc.scrollingElement.scrollTop, 240);
 
-  // Switching to tasks tab resets to top; switching back via PMO tab scrolls to bottom.
+  // Switching to tasks tab and returning via PMO tab restores the saved PMO reading position.
   const tasksTab = wb.ids.main.querySelectorAll('nav')[0].querySelectorAll('a')[1];
   tasksTab.dispatchEvent(new Event('click'));
   await wb.goto(tasksTab.attributes.get('href'));
@@ -1550,6 +1550,12 @@ test('PMO conversation opens scrolled to the bottom without breaking reading pos
   const pmoTabFromTasks = wb.ids.main.querySelectorAll('nav')[0].querySelectorAll('a')[0];
   pmoTabFromTasks.dispatchEvent(new Event('click'));
   await wb.goto(pmoTabFromTasks.attributes.get('href'));
+  assert.equal(wb.doc.scrollingElement.scrollTop, 240);
+
+  // Clicking the active PMO tab resets to the default bottom position.
+  const pmoTab = wb.ids.main.querySelectorAll('nav')[0].querySelectorAll('a')[0];
+  assert.equal(pmoTab.textContent, 'PMO对话');
+  pmoTab.dispatchEvent(new Event('click'));
   assert.equal(wb.doc.scrollingElement.scrollTop, 1000);
 
   // Switching to another project enters its PMO conversation scrolled to the bottom.
@@ -1572,12 +1578,36 @@ test('PMO conversation opens scrolled to the bottom without breaking reading pos
   assert.equal(delayed.location.hash, routeHash({ ...base, tab: 'pmo' }));
   assert.equal(delayed.doc.scrollingElement.scrollTop, 900);
 
-  // An empty PMO log stays at the top rather than scrolling past empty notices or approvals.
+  // An empty PMO log with no approvals (and no composer) stays at the top.
   const emptyLog = await workbench(t, {
     hash: routeHash({ ...base, tab: 'pmo' }), scrollHeight: 1200, clientHeight: 500,
     fetch: path => path === '/spaces/space-a/log?after=0' ? response({ items: [] }) : undefined,
   });
   assert.equal(emptyLog.doc.scrollingElement.scrollTop, 0);
+
+  // An empty PMO log with pending approvals opens at the bottom and keeps pinned readers at bottom on growth.
+  const pendingApprovals = [
+    { spawn_id: 'spawn-1', space_id: 'space-a', binding_hash: 'bind-1', state: 'pending', reason: '审批 1' },
+  ];
+  const approvalOnly = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }), scrollHeight: 1200, clientHeight: 500,
+    fetch: path => {
+      if (path === '/spaces/space-a/log?after=0') return response({ items: [] });
+      if (path === '/approvals') return response({ items: pendingApprovals });
+    },
+  });
+  assert.equal(approvalOnly.doc.scrollingElement.scrollTop, 700);
+  Object.defineProperty(approvalOnly.doc.scrollingElement, 'scrollHeight', {
+    configurable: true,
+    get: () => 1200 + (approvalOnly.ids.main.querySelectorAll('article').length - 1) * 150,
+  });
+  pendingApprovals.push({ spawn_id: 'spawn-2', space_id: 'space-a', binding_hash: 'bind-2', state: 'pending', reason: '审批 2' });
+  await approvalOnly.tick();
+  assert.equal(approvalOnly.doc.scrollingElement.scrollTop, 850);
+  approvalOnly.doc.scrollingElement.scrollTop = 200;
+  pendingApprovals.push({ spawn_id: 'spawn-3', space_id: 'space-a', binding_hash: 'bind-3', state: 'pending', reason: '审批 3' });
+  await approvalOnly.tick();
+  assert.equal(approvalOnly.doc.scrollingElement.scrollTop, 200);
 });
 
 test('PMO conversation stays pinned to bottom within 48px threshold on poll without pulling up-scrolled readers', async t => {
@@ -1767,6 +1797,72 @@ test('member list groups by user with unknown last, applies default expansion, a
   });
   const onlyGroups = groupsIn(singleUnknown.ids.members).map(groupInfo);
   assert.deepEqual(onlyGroups.map(g => [g.name, g.expanded]), [['未知用户', 'true']]);
+});
+
+test('polling online status changes preserves default-expanded member groups, focus, and rail scroll', async t => {
+  let workers = [
+    { worker_id: 'w-alice', session_name: 'Alice-1', display_name: 'alice', tool: 'codex', state: 'attached', activity_state: 'online' },
+    { worker_id: 'w-bob', session_name: 'Bob-1', display_name: 'bob', tool: 'claude_code', state: 'attached', activity_state: 'offline' },
+  ];
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: path => path === '/spaces/space-a/workers' ? response({ workers }) : undefined,
+  });
+  const groupStates = () => [...wb.ids.members.walk()]
+    .filter(node => hasClass(node, 'member-group'))
+    .map(group => {
+      const head = [...group.walk()].find(node => hasClass(node, 'member-group-head'));
+      const sessions = [...group.walk()].find(node => hasClass(node, 'member-group-sessions'));
+      return { key: group.dataset.userKey, head, expanded: head.attributes.get('aria-expanded'), hidden: sessions.hidden };
+    });
+
+  const before = groupStates();
+  assert.deepEqual(before.map(g => [g.key, g.expanded, g.hidden]), [
+    ['alice', 'true', false],
+    ['bob', 'false', true],
+  ]);
+
+  // Without clicking any group head, keep focus on alice's group head and scroll the left rail.
+  before[0].head.focus();
+  wb.ids.members.scrollTop = 88;
+
+  // Poll swaps online/offline states: default-initialized open/closed states, focus, and rail scroll must stay intact.
+  workers = [
+    { worker_id: 'w-alice', session_name: 'Alice-1', display_name: 'alice', tool: 'codex', state: 'attached', activity_state: 'offline' },
+    { worker_id: 'w-bob', session_name: 'Bob-1', display_name: 'bob', tool: 'claude_code', state: 'attached', activity_state: 'online' },
+  ];
+  await wb.tick();
+  const afterSwap = groupStates();
+  assert.deepEqual(afterSwap.map(g => [g.key, g.expanded, g.hidden]), [
+    ['alice', 'true', false],
+    ['bob', 'false', true],
+  ]);
+  assert.equal(wb.doc.activeElement, afterSwap[0].head);
+  assert.equal(wb.ids.members.scrollTop, 88);
+
+  // Newly appearing groups initialize by the current default rule without resetting existing groups.
+  workers = [
+    ...workers,
+    { worker_id: 'w-charlie', session_name: 'Charlie-1', display_name: 'charlie', tool: 'codex', state: 'attached', activity_state: 'online' },
+    { worker_id: 'w-dave', session_name: 'Dave-1', display_name: 'dave', tool: 'codex', state: 'attached', activity_state: 'offline' },
+  ];
+  await wb.tick();
+  assert.deepEqual(groupStates().map(g => [g.key, g.expanded]), [
+    ['alice', 'true'],
+    ['bob', 'false'],
+    ['charlie', 'true'],
+    ['dave', 'false'],
+  ]);
+
+  // Switching projects and returning re-initializes groups using the default rules.
+  await wb.goto(routeHash({ ...base, projectId: 'space-b', tab: 'pmo' }));
+  await wb.goto(routeHash({ ...base, projectId: 'space-a', tab: 'pmo' }));
+  assert.deepEqual(groupStates().map(g => [g.key, g.expanded]), [
+    ['alice', 'false'],
+    ['bob', 'true'],
+    ['charlie', 'true'],
+    ['dave', 'false'],
+  ]);
 });
 
 test('appearance switcher resolves light/dark/system, reacts to OS changes, and persists only connie-workbench-theme', async t => {

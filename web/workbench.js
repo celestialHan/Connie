@@ -490,7 +490,10 @@ export function startWorkbench({
       : Number.isFinite(scroller.clientHeight) ? scroller.clientHeight : 0;
     return Math.max(0, scroller.scrollHeight - viewport);
   };
-  const defaultScrollY = tab => tab === 'pmo' && view?.overview?.state !== 'forbidden' && list('log').length > 0
+  const hasPmoBottomContent = () => Boolean(visibleView() && (
+    list('log').length > 0 || list('approvals').length > 0 || approvals.forSpace(route.projectId).length > 0
+  ));
+  const defaultScrollY = tab => tab === 'pmo' && view?.overview?.state !== 'forbidden' && hasPmoBottomContent()
     ? bottomScrollY() : 0;
 
   function selectTheme(nextPreference, label) {
@@ -569,10 +572,13 @@ export function startWorkbench({
     const anyOnline = groups.some(group => group.workers.some(worker => memberStatus(worker) === 'online'));
     const groupNodes = groups.map((group, index) => {
       const stateKey = serverId + ':' + route.projectId + ':member-group:' + group.key;
-      const defaultOpen = groups.length === 1 ? true
-        : anyOnline ? group.workers.some(worker => memberStatus(worker) === 'online')
-          : index === 0;
-      const isOpen = expanded.get(stateKey) ?? defaultOpen;
+      let isOpen = expanded.get(stateKey);
+      if (isOpen === undefined) {
+        isOpen = groups.length === 1 ? true
+          : anyOnline ? group.workers.some(worker => memberStatus(worker) === 'online')
+            : index === 0;
+        expanded.set(stateKey, isOpen);
+      }
       const sessionsId = 'member-group-' + scopePrefix + '-' + index;
       const sessions = make('div', { id: sessionsId, class: 'member-group-sessions', role: 'list' },
         group.workers.map(worker => memberRow(worker, scopePrefix)));
@@ -585,7 +591,7 @@ export function startWorkbench({
         'data-focus': 'member-group:' + group.key,
         on: {
           click: () => {
-            const nextOpen = !(expanded.get(stateKey) ?? defaultOpen);
+            const nextOpen = !(expanded.get(stateKey) ?? isOpen);
             expanded.set(stateKey, nextOpen);
             for (const scopeMap of Object.values(memberGroupRefs)) {
               const ref = scopeMap.get(stateKey);
@@ -616,8 +622,10 @@ export function startWorkbench({
         'aria-current': tab === route.tab ? 'page' : undefined,
         on: {
           click: () => {
-            positions.delete(hash);
-            if (location.hash === hash) globalThis.scrollTo(0, defaultScrollY(tab));
+            if (location.hash === hash) {
+              positions.delete(hash);
+              globalThis.scrollTo(0, defaultScrollY(tab));
+            }
           },
         },
       });
@@ -1156,7 +1164,7 @@ export function startWorkbench({
     renderedPmoView = showingPmo ? currentViewKey : undefined;
     restoreFocus(main, mainActive);
     const nextBottom = pinnedToBottom ? bottomScrollY() : undefined;
-    const targetY = pinnedToBottom && nextBottom > previousBottom && list('log').length > 0 ? nextBottom : y;
+    const targetY = pinnedToBottom && nextBottom > previousBottom && hasPmoBottomContent() ? nextBottom : y;
     if (globalThis.scrollX !== x || globalThis.scrollY !== targetY) globalThis.scrollTo(x, targetY);
   }
 
