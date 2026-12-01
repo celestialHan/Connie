@@ -124,6 +124,59 @@ sequenceDiagram
   D->>H: Input（投递首轮空间目标协调提示）
 ```
 
+### PMO 最终回复写回流程
+
+仅用户消息触发的 Router `app-server` 回合会自动写回最终回复。宿主在回合成功结束后交接文本，Daemon 在后续 `Cycle` 中调用 `flushRouterReplies` 异步写回。后台 Router 已移除 `reply` 动态工具，主动回复由协作 skill 指引使用 `connie reply`。`--router-backend exec` 后备无法执行 Shell CLI 或写回 PMO 自然语言回复。宿主适配见 [daemon.md](daemon.md#codex-宿主运行时与-json-rpc-适配)。
+
+```mermaid
+sequenceDiagram
+  participant W as 工作台（PMO 对话）
+  participant S as 协调服务端
+  participant D as 本机 Daemon
+  participant H as Router 宿主（app-server）
+  participant L as 本机存储
+
+  W->>S: 用户发送消息，POST /v1/collab/workbench/spaces/{space}/messages
+  S->>S: 写入 message 工作项，绑定 message_id，目标为 router
+  D->>S: GET /v1/collab/daemons/{id}/work
+  S-->>D: 返回工作项
+  alt deliver 收到 kind=message、target_role=router 且非通知
+    D->>D: deliver 设置 Spec.ReplyMessageID 为 message_id
+    D->>H: Input 启动 turn/start
+    H->>H: 采集最终 agentMessage 文本，过滤过程文本、commentary 与工具调用
+    opt turn/completed 后为 succeeded、非 task、非 retired 且文本非空
+      H->>L: complete 交接至 localstore.Host["router-reply:"+message_id]，状态 pending
+      Note over H,L: complete 持有宿主锁，仅做本机交接
+      opt 本机交接失败
+        D->>H: 后续 Cycle 开始时调用 RetryRouterReplies
+        H->>L: 重试本机交接
+      end
+      D->>L: Cycle 调用 flushRouterReplies，读取就绪的 pending 回复
+      opt Router 仍有效且 claim 匹配
+        D->>S: GET /v1/collab/spaces/{space}/log，尽力查重
+        alt 日志已有对应 item_id 的 reply
+          D->>L: 标记 skipped
+        else 未发现回复或查重失败（含响应超过 4 MiB）
+          D->>S: POST /v1/collab/spaces/{space}/messages/{item}/replies（同一确定 RequestID）
+          alt 服务端预检发现 router-reply:{item} 已有 seq=1
+            S-->>D: 409 event_conflict
+            D->>L: 标记 skipped
+          else 写入成功
+            S-->>D: 返回 reply
+            D->>L: 标记 sent
+          end
+        end
+      end
+    end
+  else wake、question、result_available、reply、通知或受控 Worker 输入
+    Note over D,H: 无自动写回。自主 Worker 提问由下述 CLI 链路处理
+  end
+  W->>S: 轮询 GET /v1/collab/workbench/spaces/{space}/log?after={cursor}
+  S-->>W: 返回日志增量，PMO 对话呈现已写入的 reply
+
+  Note over S,H: 技能 / CLI 主动回复使用同一回复 POST<br/>自主 Worker 通过 connie ask-router 提问，Router 通过 connie reply 回复到成员收件箱<br/>自主 Worker 通过 connie inbox --ack 确认，整条链路无自动写回
+```
+
 ### 受控 Worker 审批启动（Spawn）流程
 
 Router 申请新建受控 Worker 后，请求保持 `pending` 直至用户校验 `binding_hash` 明确批准；Daemon 认领并消费一次性批准票据，在后台拉起无终端窗口的隔离 Codex 会话并自动完成空间挂载。审批契约与票据校验见 [server.md](server.md#受控-worker-审批与票据消费)，后台拉起细节见 [daemon.md](daemon.md#工作处理与消息投递)。
