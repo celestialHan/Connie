@@ -102,7 +102,7 @@ flowchart LR
 
 `GET /v1/collab/daemons/{daemon_id}/connect` 在 SQLite 事务外处理。Server 先阻断观察页 Cookie，再验证 `Authorization: Bearer <daemon_token>` 所指向的有效 Daemon 引导凭据及其 `daemon_id`。握手拒绝查询串、请求体和子协议头。成功返回 `101 Switching Protocols`，并附 `X-Connie-Server-Epoch`。
 
-内存 Hub 按 `daemon_id` 保存连接。同 ID 重连关闭旧连接（`4002 daemon_replaced`），凭据到期关闭对应连接（`4004 credential_expired`），停机关闭所有连接（`4005 service_shutdown`）。Server 每 20 秒发送 Ping，收到 Pong 后将读截止时间延后 60 秒，Ping 写超时为 5 秒。握手和断连使用协作请求日志，通过 `daemon_id_hash` 关联。
+内存 Hub 按 `daemon_id` 保存连接及最近一次接受的握手序号。同 ID 的更新握手替换并关闭旧连接。即使连接已断开，序号小于或等于最近接受序号的握手仍被拒绝。替换和拒绝均使用 `4002 daemon_replaced`。凭据到期关闭对应连接（`4004 credential_expired`），停机关闭所有连接（`4005 service_shutdown`）并清空已接受的序号。Server 每 20 秒发送 Ping，收到 Pong 后将读截止时间延后 60 秒，Ping 写超时为 5 秒。握手和断连使用协作请求日志，通过 `daemon_id_hash` 关联。
 
 工作台的 `activity_state` 只返回 `online` 或 `offline`。自主协作和受控成员处于 `attached` 或 `detaching` 时，跟随所属 Daemon 的 WebSocket 连接状态。连接健康时返回 `online`。心跳失败或意外断开后立即返回 `offline`，从 Server 检测到失效起满 30 秒且仍未重连时才附加 `activity_reason: daemon_unreachable`，成员记录保留。重连或同 ID 替换成功后恢复在线并清除计时。已 `detached`、未知挂载状态、缺少 Daemon 标识、从未连上、认证失败、凭据到期或服务关机重启时，返回离线且原因缺省。
 

@@ -36,6 +36,8 @@ type collabHub struct {
 	order  atomic.Uint64
 	mu     sync.Mutex
 	peers  map[string]*collabPeer
+	// Keep the latest accepted order even after its connection leaves.
+	accepted map[string]uint64
 	// Only unexpected disconnects can establish unreachability.
 	lostAt map[string]time.Time
 	closed bool
@@ -50,15 +52,17 @@ func (h *collabHub) register(daemon string, peer *collabPeer) bool {
 	}
 	h.mu.Lock()
 	old := h.peers[daemon]
-	if old != nil && old.order > peer.order {
+	if order, ok := h.accepted[daemon]; ok && peer.order <= order {
 		h.mu.Unlock()
 		peer.close(4002, "daemon_replaced")
 		return false
 	}
 	if h.peers == nil {
 		h.peers = make(map[string]*collabPeer)
+		h.accepted = make(map[string]uint64)
 	}
 	h.peers[daemon] = peer
+	h.accepted[daemon] = peer.order
 	delete(h.lostAt, daemon)
 	h.mu.Unlock()
 	if old != nil {
@@ -107,6 +111,7 @@ func (h *collabHub) CloseAll(reason string) {
 	h.mu.Lock()
 	peers := h.peers
 	h.peers = nil
+	h.accepted = nil
 	h.lostAt = nil
 	h.mu.Unlock()
 

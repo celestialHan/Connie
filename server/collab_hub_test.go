@@ -186,6 +186,112 @@ func TestCollabDaemonConnectExpires(t *testing.T) {
 	dialDaemonTest(t, listener, "daemon-a", path, nil, 403)
 }
 
+func TestHubRejectsLateHandshakeAfterDisconnect(t *testing.T) {
+	var hub collabHub
+	listener := daemonTestListener{incoming: make(chan net.Conn), done: make(chan struct{})}
+	upgraded := make(chan *websocket.Conn, 1)
+	upgrader := websocket.Upgrader{HandshakeTimeout: daemonWriteTimeout}
+	httpServer := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headers := http.Header{"Cache-Control": {"no-store"}, "X-Connie-Server-Epoch": {"test"}}
+		conn, err := upgrader.Upgrade(w, r, headers)
+		if err != nil {
+			t.Error(err)
+		}
+		upgraded <- conn
+	})}
+	go func() { _ = httpServer.Serve(listener) }()
+	t.Cleanup(func() { _ = httpServer.Close() })
+	newPeer := func(order uint64) (*collabPeer, *websocket.Conn) {
+		t.Helper()
+		client := dialDaemonTest(t, listener, "", "/daemons/daemon-a/connect", nil, 101)
+		conn := <-upgraded
+		t.Cleanup(func() { _ = conn.Close() })
+		return &collabPeer{conn: conn, order: order}, client
+	}
+
+	const daemon = "daemon-a"
+	lostAt := time.Unix(100, 0)
+	clock := lostAt
+	now := func() time.Time { return clock }
+	checkActivity := func(wantState, wantReason string) {
+		t.Helper()
+		if state, reason := hub.activity(daemon, now); state != wantState || reason != wantReason {
+			t.Fatalf("expected %s / %q, got %s / %q", wantState, wantReason, state, reason)
+		}
+	}
+
+	early, earlyClient := newPeer(1)
+	late, lateClient := newPeer(2)
+	first, firstClient := newPeer(3)
+	newer, newerClient := newPeer(4)
+	if !hub.register(daemon, first) {
+		t.Fatal("initial handshake rejected")
+	}
+	replaced := make(chan bool, 1)
+	go func() { replaced <- hub.register(daemon, newer) }()
+	expectDaemonClose(t, firstClient, 4002, "daemon_replaced")
+	if !<-replaced {
+		t.Fatal("newer handshake rejected")
+	}
+	checkActivity("online", "")
+
+	if err := newerClient.Close(); err != nil {
+		t.Fatal(err)
+	}
+	lost, expired := newer.serve(0, now)
+	if !lost || expired {
+		t.Fatalf("expected unexpected disconnect, got lost=%v expired=%v", lost, expired)
+	}
+	hub.remove(daemon, newer, lost, now)
+	reject := func(peer *collabPeer, client *websocket.Conn) {
+		t.Helper()
+		disconnected := make(chan error, 1)
+		go func() {
+			_, _, err := client.ReadMessage()
+			disconnected <- err
+		}()
+		if hub.register(daemon, peer) {
+			t.Fatalf("late handshake %d accepted", peer.order)
+		}
+		checkDaemonClose(t, <-disconnected, 4002, "daemon_replaced")
+		if got := hub.lostAt[daemon]; !got.Equal(lostAt) {
+			t.Fatalf("loss time changed to %v, expected %v", got, lostAt)
+		}
+	}
+	clock = lostAt.Add(daemonReconnectWindow - time.Millisecond)
+	checkActivity("offline", "")
+	reject(early, earlyClient)
+	checkActivity("offline", "")
+
+	clock = lostAt.Add(daemonReconnectWindow)
+	checkActivity("offline", "daemon_unreachable")
+	reject(late, lateClient)
+	checkActivity("offline", "daemon_unreachable")
+	duplicate, duplicateClient := newPeer(4)
+	reject(duplicate, duplicateClient)
+	checkActivity("offline", "daemon_unreachable")
+
+	reconnected, reconnectedClient := newPeer(5)
+	if !hub.register(daemon, reconnected) {
+		t.Fatal("fresh reconnect rejected")
+	}
+	checkActivity("online", "")
+	if _, ok := hub.lostAt[daemon]; ok {
+		t.Fatal("reconnect retained loss time")
+	}
+	shutdown := make(chan struct{})
+	go func() {
+		hub.CloseAll("service_shutdown")
+		close(shutdown)
+	}()
+	expectDaemonClose(t, reconnectedClient, 4005, "service_shutdown")
+	<-shutdown
+	checkActivity("offline", "")
+	if len(hub.accepted) != 0 {
+		t.Fatal("shutdown retained accepted orders")
+	}
+}
+
 func TestWorkbenchWorkerPresence(t *testing.T) {
 	l := newCollabL1(t)
 	l.setup()

@@ -327,6 +327,14 @@ test('workbench worker presence exposes only online, offline, and confirmed unre
   assert.ok(accepts({ activity_state: 'online' }));
   assert.ok(accepts({ activity_state: 'offline' }));
   assert.ok(accepts({ activity_state: 'offline', activity_reason: 'daemon_unreachable' }));
+  assert.ok(accepts({ state: 'detaching', activity_state: 'offline', activity_reason: 'daemon_unreachable' }));
+  assert.equal(accepts({ activity_state: 'online', activity_reason: 'daemon_unreachable' }), false);
+  for (const state of ['detaching', 'detached', 'unknown']) {
+    assert.ok(accepts({ state, activity_state: 'offline' }));
+  }
+  for (const state of ['detached', 'unknown']) {
+    assert.equal(accepts({ state, activity_state: 'offline', activity_reason: 'daemon_unreachable' }), false);
+  }
   assert.equal(accepts({}), false);
   assert.equal(accepts({ activity_state: 'unknown' }), false);
   assert.equal(accepts({ activity_state: 'offline', activity_reason: '' }), false);
