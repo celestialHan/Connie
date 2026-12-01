@@ -7,75 +7,144 @@ const validID = value => typeof value === 'string' && value !== '.' && value !==
 const esc = encodeURIComponent;
 const approvalEntry = entry => (entry.kind === 'spawn_requested' || entry.kind === 'spawn') && validID(entry.data.spawn_id);
 
-export function routeHash({ serverId, projectId, tab = 'pmo', item, from }) {
+export function routeHash({ projectId, tab = 'pmo', item }) {
   const targetTab = tabs.includes(tab) ? tab : 'pmo';
-  const query = new URLSearchParams();
-  if (targetTab === 'tasks' && item) {
-    query.set('item', item);
-    if (from === 'pmo') query.set('from', 'pmo');
-  }
-  return '#/s/' + esc(serverId) + '/p/' + esc(projectId) + '/tab/' + targetTab + (query.size ? '?' + query : '');
+  const base = '#/p/' + esc(projectId);
+  if (targetTab === 'pmo') return base;
+  if (targetTab === 'tasks' && item) return base + '/tasks/' + esc(item);
+  return base + '/' + targetTab;
 }
 
-export function parseRoute(hash, serverId, projects) {
+export function routeState(route) {
+  return route?.tab === 'tasks' && route.item && route.from === 'pmo'
+    ? { from: 'pmo', projectId: route.projectId, item: route.item }
+    : null;
+}
+
+const readHistoryFrom = (historyState, projectId, item) =>
+  historyState && typeof historyState === 'object' &&
+  historyState.from === 'pmo' &&
+  historyState.projectId === projectId &&
+  historyState.item === item
+    ? 'pmo'
+    : undefined;
+
+export function parseRoute(hash, serverId, projects, historyState) {
   if (hash === workbenchHash) return { state: 'home' };
   const first = projects[0]?.project_id;
   if (!hash || hash === '#') return first ? { state: 'ready', serverId, projectId: first, tab: 'pmo', warnings: [] } : { state: 'empty' };
-  const [, serverPart, projectPart, tabPart, raw = ''] =
-    hash.match(/^#\/s\/([^/?]+)\/p\/([^/?]+)(?:\/tab(?:\/([^/?]+))?)?(?:\?([^#]*))?$/) ?? [];
-  if (!serverPart) return { state: 'invalid' };
+  const [, serverPart, projectPart, rest = '', raw = ''] =
+    hash.match(/^#(?:\/s\/([^/?#]+))?\/p\/([^/?#]+)((?:\/[^/?#]+)*)(?:\?([^#]*))?$/) ?? [];
+  if (!projectPart) return { state: 'invalid' };
   let server, project;
-  try { [server, project] = [serverPart, projectPart].map(decodeURIComponent); }
-  catch { return { state: 'invalid' }; }
-  if (server !== serverId || !projects.some(p => p.project_id === project)) return { state: 'unavailable' };
+  try {
+    project = decodeURIComponent(projectPart);
+    if (serverPart !== undefined) server = decodeURIComponent(serverPart);
+  } catch { return { state: 'invalid' }; }
+  if ((serverPart !== undefined && server !== serverId) || !projects.some(p => p.project_id === project)) {
+    return { state: 'unavailable' };
+  }
+  const segments = rest ? rest.slice(1).split('/') : [];
   const params = new URLSearchParams(raw);
   const warnings = [];
   const single = name => params.getAll(name).length === 1 ? params.get(name) : null;
   const result = { state: 'ready', serverId, projectId: project, tab: 'pmo' };
+  if (serverPart !== undefined) result.canonical = true;
 
-  if (tabPart === 'pmo') {
+  const applyQueryFrom = () => {
+    if (!params.has('from') && !params.has('fromItem')) return;
+    const from = single('from');
+    if (result.item && from === 'pmo' && !params.has('fromItem')) {
+      result.from = 'pmo';
+      result.canonical = true;
+    } else {
+      warnings.push('返回来源无效，可返回任务列表。');
+    }
+  };
+
+  if (segments[0] === 'tab') {
+    if (segments.length > 2) return { state: 'invalid' };
+    result.canonical = true;
+    const tabPart = segments[1];
+    if (tabPart === 'pmo') {
+      result.tab = 'pmo';
+      if (params.has('item') || params.has('from') || params.has('view') || params.has('fromItem')) {
+        warnings.push('参数无效，已打开「会话」。');
+      }
+    } else if (tabPart === 'tasks') {
+      result.tab = 'tasks';
+      if (params.has('item')) {
+        const item = single('item');
+        if (validID(item)) result.item = item;
+        else warnings.push('条目地址无效，已显示任务列表。');
+      }
+      applyQueryFrom();
+    } else if (tabPart === 'settings') {
+      result.tab = 'settings';
+      if (raw) warnings.push('参数无效，已打开「设置」。');
+    } else if (tabPart === 'router') {
+      if (params.has('view')) {
+        if (single('view') === 'tasks') {
+          result.tab = 'tasks';
+          if (params.has('item')) {
+            const item = single('item');
+            if (validID(item)) result.item = item;
+            else warnings.push('条目地址无效，已显示任务列表。');
+          }
+        } else {
+          warnings.push('视图参数无效，已打开「会话」。');
+        }
+      } else if (!params.has('item') && params.has('goal')) {
+        const goal = single('goal');
+        if (validID(goal)) Object.assign(result, { tab: 'tasks', item: goal });
+        else warnings.push('旧任务地址无效，已打开「会话」。');
+      }
+    } else if (tabPart === 'members' || tabPart === 'library') {
+      warnings.push('旧视图地址已调整，已打开「会话」。');
+    } else {
+      warnings.push('视图地址无效，已打开「会话」。');
+    }
+  } else if (segments.length === 0) {
     result.tab = 'pmo';
     if (params.has('item') || params.has('from') || params.has('view') || params.has('fromItem')) {
       warnings.push('参数无效，已打开「会话」。');
     }
-  } else if (tabPart === 'tasks') {
+  } else if (segments[0] === 'tasks') {
+    if (segments.length > 2) return { state: 'invalid' };
     result.tab = 'tasks';
-    if (params.has('item')) {
-      const item = single('item');
+    if (segments.length === 2) {
+      let item = null;
+      try { item = decodeURIComponent(segments[1]); }
+      catch { item = null; }
       if (validID(item)) result.item = item;
       else warnings.push('条目地址无效，已显示任务列表。');
+      if (params.has('item')) warnings.push('参数无效，已打开「任务」。');
+      applyQueryFrom();
+    } else {
+      if (params.has('item')) {
+        const item = single('item');
+        if (validID(item)) {
+          result.item = item;
+          result.canonical = true;
+        } else {
+          warnings.push('条目地址无效，已显示任务列表。');
+        }
+      }
+      applyQueryFrom();
     }
-    if (params.has('from') || params.has('fromItem')) {
-      const from = single('from');
-      if (result.item && from === 'pmo' && !params.has('fromItem')) result.from = 'pmo';
-      else warnings.push('返回来源无效，可返回任务列表。');
-    }
-  } else if (tabPart === 'settings') {
+  } else if (segments[0] === 'settings') {
+    if (segments.length > 1) return { state: 'invalid' };
     result.tab = 'settings';
     if (raw) warnings.push('参数无效，已打开「设置」。');
-  } else if (tabPart === 'router') {
-    result.canonical = true;
-    if (params.has('view')) {
-      if (single('view') === 'tasks') {
-        result.tab = 'tasks';
-        if (params.has('item')) {
-          const item = single('item');
-          if (validID(item)) result.item = item;
-          else warnings.push('条目地址无效，已显示任务列表。');
-        }
-      } else {
-        warnings.push('视图参数无效，已打开「会话」。');
-      }
-    } else if (!params.has('item') && params.has('goal')) {
-      const goal = single('goal');
-      if (validID(goal)) Object.assign(result, { tab: 'tasks', item: goal });
-      else warnings.push('旧任务地址无效，已打开「会话」。');
-    }
-  } else if (tabPart === 'members' || tabPart === 'library') {
-    result.canonical = true;
-    warnings.push('旧视图地址已调整，已打开「会话」。');
-  } else {
+  } else if (segments.length === 1) {
     warnings.push('视图地址无效，已打开「会话」。');
+  } else {
+    return { state: 'invalid' };
+  }
+
+  if (result.tab === 'tasks' && result.item && !result.from && !params.has('from') && !params.has('fromItem')) {
+    const historyFrom = readHistoryFrom(historyState, project, result.item);
+    if (historyFrom) result.from = historyFrom;
   }
 
   return { ...result, warnings };
@@ -83,11 +152,12 @@ export function parseRoute(hash, serverId, projects) {
 
 export function returnRoute(route, validSources = ['pmo']) {
   const { serverId, projectId, tab, item, from } = route;
-  const base = { serverId, projectId, tab: tab === 'tasks' ? 'tasks' : 'pmo' };
+  const scope = serverId !== undefined ? { serverId, projectId } : { projectId };
+  const base = { ...scope, tab: tab === 'tasks' ? 'tasks' : 'pmo' };
   const allowed = typeof validSources === 'boolean'
     ? validSources && from === 'pmo'
     : Array.isArray(validSources) && from === 'pmo' && validSources.includes(from);
-  if (base.tab === 'tasks' && item && allowed) return { serverId, projectId, tab: 'pmo' };
+  if (base.tab === 'tasks' && item && allowed) return { ...scope, tab: 'pmo' };
   return base;
 }
 
@@ -290,6 +360,47 @@ export function memberName(worker, id = worker?.worker_id) {
   return typeof id === 'string' && /^[a-f0-9]{64}$/i.test(id) ? '成员 #' + id.slice(-6) : '成员';
 }
 
+export function mentionQuery(value, cursor = typeof value === 'string' ? value.length : 0) {
+  if (typeof value !== 'string') return null;
+  const end = Math.max(0, Math.min(cursor, value.length));
+  const before = value.slice(0, end);
+  const at = before.lastIndexOf('@');
+  if (at < 0) return null;
+  if (at > 0 && /[A-Za-z0-9._-]/.test(before[at - 1])) return null;
+  const query = before.slice(at + 1);
+  if (/[\s@]/.test(query)) return null;
+  return { start: at, end, query };
+}
+
+export function mentionCandidates(workers, query = '') {
+  const ordered = Array.isArray(workers) ? memberGroups(workers).flatMap(group => group.workers) : [];
+  const needle = typeof query === 'string' ? query.trim().toLowerCase() : '';
+  const items = ordered.map(worker => ({
+    worker,
+    name: memberName(worker),
+    user: memberUser(worker),
+    agent: memberAgent(worker),
+    status: memberStatus(worker),
+  }));
+  if (!needle) return items;
+  return items.filter(item =>
+    item.name.toLowerCase().includes(needle) ||
+    (item.user !== '未知' && item.user.toLowerCase().includes(needle)) ||
+    (item.agent !== '未知' && item.agent.toLowerCase().includes(needle)),
+  );
+}
+
+export function applyMention(value, match, label) {
+  const before = value.slice(0, match.start);
+  const after = value.slice(match.end);
+  const hasSpaceAfter = after.startsWith(' ');
+  const inserted = '@' + label + (hasSpaceAfter ? '' : ' ');
+  return {
+    value: before + inserted + after,
+    cursor: before.length + inserted.length + (hasSpaceAfter ? 1 : 0),
+  };
+}
+
 export function approvalPhase(spawn) {
   if (spawn.ticket_state === 'expired' || spawn.state === 'expired') return '已过期';
   if (spawn.state !== 'approved') return undefined;
@@ -452,6 +563,7 @@ export function startWorkbench({
   const routeLink = (label, destination, attrs = {}) => {
     const { on, ...rest } = attrs;
     const href = routeHash(destination);
+    const navState = routeState(destination);
     return make('a', {
       href, ...rest,
       'data-focus': rest['data-focus'] ?? 'link:' + href,
@@ -460,6 +572,15 @@ export function startWorkbench({
         click: event => {
           on?.click?.(event);
           if (layer.open) layer.close();
+          if (navState && !event.defaultPrevented && !(event.button > 0) &&
+              !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey &&
+              typeof globalThis.history?.pushState === 'function') {
+            try {
+              globalThis.history.pushState(navState, '', href);
+              event.preventDefault();
+              void navigate({ focus: true });
+            } catch { /* fallback to default hash navigation */ }
+          }
         },
       },
     }, label);
@@ -516,8 +637,9 @@ export function startWorkbench({
   let mockRouter = false;
   let projects, route, view, retainedWorkers, opener, timer, composing, paused;
   let renderedView, renderedRail, renderedLayer, renderedProjectMenu, renderedPmoView, projectScroller, staleView;
-  let renderedTaskDrawer, drawerItem, drawerReturnFocus;
+  let renderedTaskDrawer, drawerItem, drawerReturnFocus, handledHash = location.hash;
   const drafts = new Map(), positions = new Map(), expanded = new Map(), deliveries = new Map();
+  const mentionControllers = new WeakMap();
   const memberGroupRefs = { rail: new Map(), drawer: new Map() };
   const createForm = { draft: '', state: 'idle', message: '', body: undefined };
   let deletion;
@@ -974,6 +1096,7 @@ export function startWorkbench({
   });
   document.addEventListener('pointerdown', event => {
     if (!projectMenu.hidden && !projectPicker.contains(event.target)) setProjectMenuOpen(false);
+    renderedPmoView?.mention?.dismissOutside(event.target);
   });
   globalThis.matchMedia?.('(min-width: 768px)')?.addEventListener?.('change', event => {
     if (event.matches && layer.open && layer.dataset.mode === 'nav') layer.close();
@@ -1059,15 +1182,20 @@ export function startWorkbench({
       }
       projects = found;
     }
-    const next = projects.state === 'ready' ? parseRoute(location.hash, serverId, projects.value) : { state: projects.state };
+    const next = projects.state === 'ready'
+      ? parseRoute(location.hash, serverId, projects.value, globalThis.history?.state)
+      : { state: projects.state };
     if (next.state === 'ready' && (!location.hash || location.hash === '#' || next.canonical)) {
-      globalThis.history?.replaceState(null, '', routeHash(next));
+      globalThis.history?.replaceState(routeState(next), '', routeHash(next));
     }
+    handledHash = location.hash;
     const wasProject = route?.state === 'ready';
     const sameView = next.state === 'ready' && wasProject && viewKey(next) === viewKey(route);
     const sameProject = next.state === 'ready' && wasProject && next.projectId === route.projectId;
     const sameTasks = sameProject && next.tab === 'tasks' && route.tab === 'tasks';
+    const previousFrom = route?.from;
     route = next;
+    if (sameView && route.from !== previousFrom) renderTaskDrawer();
     if (!sameProject) {
       retainedWorkers = undefined;
       for (const key of [...expanded.keys()]) {
@@ -1137,10 +1265,26 @@ export function startWorkbench({
     const scope = viewKey(route), id = route.projectId;
     const key = composerKey(scope, item);
     const delivery = deliveries.get(key);
+    const mentionId = 'pmo-mention-listbox';
+    const mentionMenu = !item && make('div', {
+      id: mentionId,
+      class: 'mention-menu',
+      role: 'listbox',
+      'aria-label': '可提及成员',
+    });
+    if (mentionMenu) setHidden(mentionMenu, true);
     const area = make('textarea', {
       rows: item ? 2 : 1, required: true, 'aria-label': item ? '回复内容' : '消息内容',
       'aria-describedby': !item ? 'pmo-composer-shortcuts' : undefined,
       placeholder: !item ? '发送消息给 PMO' : undefined, 'data-focus': key, value: drafts.get(key) ?? '',
+      ...(!item && {
+        role: 'combobox',
+        'aria-multiline': 'true',
+        'aria-haspopup': 'listbox',
+        'aria-autocomplete': 'list',
+        'aria-expanded': 'false',
+        'aria-controls': mentionId,
+      }),
     });
     area.readOnly = ['submitting', 'unknown'].includes(delivery?.state);
     const sendLabel = delivery?.state === 'unknown' ? '重试相同提交' : item ? '发送回复' : '发送消息';
@@ -1152,8 +1296,128 @@ export function startWorkbench({
     const status = delivery && !['ready', 'submitting'].includes(delivery.state) &&
       make('p', { class: 'muted', role: 'status' }, notices[delivery.state] ?? notices.failed);
     const shortcuts = 'Enter 发送 · Shift+Enter 换行';
+
+    let mentionMatch = null;
+    let mentionItems = [];
+    let mentionOptionNodes = [];
+    let mentionIndex = 0;
+    let mentionDismissedAt = null;
+
+    function closeMention({ dismiss = false } = {}) {
+      if (!mentionMenu) return;
+      if (dismiss && mentionMatch) mentionDismissedAt = mentionMatch.start;
+      mentionMatch = null;
+      mentionItems = [];
+      mentionOptionNodes = [];
+      mentionIndex = 0;
+      setHidden(mentionMenu, true);
+      mentionMenu.replaceChildren();
+      area.setAttribute('aria-expanded', 'false');
+      area.removeAttribute?.('aria-activedescendant');
+    }
+
+    function syncMentionSelection() {
+      if (!mentionMenu) return;
+      for (let i = 0; i < mentionOptionNodes.length; i++) {
+        mentionOptionNodes[i].setAttribute('aria-selected', String(i === mentionIndex));
+      }
+      const activeOption = mentionOptionNodes[mentionIndex];
+      if (activeOption) {
+        area.setAttribute('aria-activedescendant', 'pmo-mention-option-' + mentionIndex);
+        activeOption.scrollIntoView?.({ block: 'nearest' });
+      } else {
+        area.removeAttribute?.('aria-activedescendant');
+      }
+    }
+
+    function selectMention(index) {
+      const chosen = mentionItems[index];
+      if (!chosen || !mentionMatch) return;
+      const applied = applyMention(area.value, mentionMatch, chosen.name);
+      area.value = applied.value;
+      area.setSelectionRange?.(applied.cursor, applied.cursor);
+      drafts.set(key, area.value);
+      if (!area.readOnly) send.disabled = !area.value.trim();
+      mentionDismissedAt = null;
+      closeMention();
+      area.focus?.();
+    }
+
+    function updateMention() {
+      if (!mentionMenu) return;
+      if (area.readOnly || composing?.area === area) {
+        closeMention();
+        return;
+      }
+      const start = Number.isInteger(area.selectionStart) ? area.selectionStart : area.value.length;
+      const end = Number.isInteger(area.selectionEnd) ? area.selectionEnd : start;
+      if (start !== end) {
+        closeMention();
+        return;
+      }
+      const nextMatch = mentionQuery(area.value, start);
+      if (!nextMatch) {
+        mentionDismissedAt = null;
+        closeMention();
+        return;
+      }
+      if (mentionDismissedAt === nextMatch.start) {
+        closeMention();
+        return;
+      }
+      mentionDismissedAt = null;
+      const previousWorker = mentionItems[mentionIndex]?.worker;
+      const workers = workerList();
+      mentionMatch = nextMatch;
+      mentionItems = mentionCandidates(workers, nextMatch.query);
+      const kept = previousWorker?.worker_id
+        ? mentionItems.findIndex(candidate => candidate.worker.worker_id === previousWorker.worker_id)
+        : -1;
+      mentionIndex = kept >= 0 ? kept : Math.min(mentionIndex, Math.max(0, mentionItems.length - 1));
+      if (mentionItems.length > 0) {
+        mentionOptionNodes = mentionItems.map((candidate, index) => {
+          const metaText = [
+            candidate.user !== '未知' ? candidate.user : null,
+            candidate.agent !== '未知' ? candidate.agent : null,
+          ].filter(Boolean).join(' · ');
+          return make('div', {
+            id: 'pmo-mention-option-' + index,
+            class: 'mention-option',
+            role: 'option',
+            'aria-selected': String(index === mentionIndex),
+            'data-mention-index': String(index),
+            on: {
+              pointerdown: event => { event.preventDefault(); },
+              mousedown: event => { event.preventDefault(); },
+              pointerenter: () => {
+                if (mentionIndex === index) return;
+                mentionIndex = index;
+                syncMentionSelection();
+              },
+              click: () => selectMention(index),
+            },
+          },
+            statusDot(candidate.status),
+            agentAvatar(candidate.worker.tool, candidate.agent),
+            make('span', { class: 'mention-name' }, candidate.name),
+            metaText && make('span', { class: 'mention-meta muted' }, metaText));
+        });
+        mentionMenu.replaceChildren(...mentionOptionNodes);
+        area.setAttribute('aria-activedescendant', 'pmo-mention-option-' + mentionIndex);
+      } else {
+        mentionOptionNodes = [];
+        mentionMenu.replaceChildren(
+          make('p', { class: 'mention-empty muted', role: 'status' }, workers.length ? '无匹配成员' : '暂无可提及成员'),
+        );
+        area.removeAttribute?.('aria-activedescendant');
+      }
+      setHidden(mentionMenu, false);
+      area.setAttribute('aria-expanded', 'true');
+    }
+
     const form = make('form', { class: item ? 'card composer stack' : 'pmo-composer', on: { submit: async event => {
       event.preventDefault();
+      closeMention();
       const content = area.value.trim();
       const prior = deliveries.get(key);
       if (!content || composing?.area === area || prior?.state === 'submitting') return;
@@ -1181,15 +1445,50 @@ export function startWorkbench({
       ? [make('label', { class: 'stack' }, '回复待确认项', area),
         !area.readOnly && text(shortcuts, 'meta'), status,
         make('div', { class: 'row form-actions' }, send)]
-      : [status, make('div', { class: 'composer-bar' }, area, send),
+      : [status, mentionMenu, make('div', { class: 'composer-bar' }, area, send),
         make('span', { class: 'sr-only', id: 'pmo-composer-shortcuts' }, shortcuts)]);
     area.addEventListener('input', () => {
       drafts.set(key, area.value);
       if (!item && !area.readOnly) send.disabled = !area.value.trim();
+      updateMention();
     });
+    if (mentionMenu) {
+      area.addEventListener('click', () => updateMention());
+      area.addEventListener('keyup', event => {
+        if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) updateMention();
+      });
+      form.addEventListener('focusout', event => {
+        if (!mentionMenu.hidden && event.relatedTarget && !form.contains(event.relatedTarget)) closeMention();
+      });
+      mentionControllers.set(form, {
+        refresh: () => { if (!mentionMenu.hidden) updateMention(); },
+        dismissOutside: target => { if (!mentionMenu.hidden && !form.contains(target)) closeMention(); },
+      });
+    }
     area.addEventListener('keydown', event => {
-      if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey ||
-        event.isComposing || event.keyCode === 229 || composing?.area === area || area.readOnly) return;
+      if (event.isComposing || event.keyCode === 229 || composing?.area === area || area.readOnly) return;
+      if (mentionMenu && !mentionMenu.hidden) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          closeMention({ dismiss: true });
+          return;
+        }
+        if (mentionItems.length > 0) {
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            mentionIndex = (mentionIndex + (event.key === 'ArrowDown' ? 1 : mentionItems.length - 1)) % mentionItems.length;
+            syncMentionSelection();
+            return;
+          }
+          if ((event.key === 'Enter' || event.key === 'Tab') &&
+              !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+            event.preventDefault();
+            if (!event.repeat) selectMention(mentionIndex);
+            return;
+          }
+        }
+      }
+      if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
       event.preventDefault();
       if (!event.repeat && area.value.trim()) form.requestSubmit(send);
     });
@@ -1201,8 +1500,10 @@ export function startWorkbench({
       setTimeout(() => {
         if (composing !== composition) return;
         drafts.set(key, area.value);
+        if (!item && !area.readOnly) send.disabled = !area.value.trim();
         composing = undefined;
         render();
+        if (main.contains(area)) updateMention();
       }, 0);
     });
     return form;
@@ -1390,7 +1691,7 @@ export function startWorkbench({
     const detail = item?.task;
     const worker = detail && nameOf(detail.worker_id);
     const note = detail && completionNote(detail);
-    const snapshot = JSON.stringify([key, view?.task, worker]);
+    const snapshot = JSON.stringify([key, route.from, view?.task, worker]);
     if (snapshot !== renderedTaskDrawer) {
       const y = drawerItem === key ? taskDrawerContent.scrollTop : 0;
       const active = document.activeElement;
@@ -1557,9 +1858,13 @@ export function startWorkbench({
       renderedPmoView.header.replaceChildren(...heading);
       renderedPmoView.events.replaceChildren(...[summary, stream].filter(Boolean));
       if (renderedPmoView.writable !== writable || renderedPmoView.delivery !== delivery) {
-        renderedPmoView.editor.replaceChildren(...(writable ? [composer()] : []));
+        const nextComposer = writable ? composer() : undefined;
+        renderedPmoView.editor.replaceChildren(...(nextComposer ? [nextComposer] : []));
+        renderedPmoView.mention = nextComposer ? mentionControllers.get(nextComposer) : undefined;
         renderedPmoView.writable = writable;
         renderedPmoView.delivery = delivery;
+      } else {
+        renderedPmoView.mention?.refresh();
       }
     } else {
       renderedPmoView = undefined;
@@ -1589,6 +1894,9 @@ export function startWorkbench({
   }
 
   globalThis.addEventListener('hashchange', () => void navigate({ focus: true }));
+  globalThis.addEventListener('popstate', () => {
+    if (location.hash === handledHash) void navigate({ focus: true });
+  });
   document.addEventListener('visibilitychange', () => {
     if (hidden()) stopPolling();
     else resumePolling();
