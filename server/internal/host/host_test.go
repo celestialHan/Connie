@@ -8,10 +8,13 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestSyntheticCodexProcess(t *testing.T) {
@@ -20,7 +23,7 @@ func TestSyntheticCodexProcess(t *testing.T) {
 	}
 	scanner := bufio.NewScanner(os.Stdin)
 	home := os.Getenv("CODEX_HOME")
-	if home == "" || os.Getenv("HOME") != home || os.Getenv("CONNIE_USER_TOKEN") != "" {
+	if home == "" || os.Getenv("HOME") != home || os.Getenv("CONNIE_USER_TOKEN") != "" || os.Getenv("CONNIE_HOME") != "" {
 		os.Exit(9)
 	}
 	for scanner.Scan() {
@@ -40,8 +43,34 @@ func TestSyntheticCodexProcess(t *testing.T) {
 			continue
 		case "config/read":
 			result = map[string]any{"config": map[string]any{"approval_policy": "never", "sandbox_mode": "read-only",
-				"web_search": "disabled", "features": map[string]bool{"shell_tool": false, "unified_exec": false, "hooks": false, "apps": false}}}
+				"web_search": "disabled", "features": map[string]bool{"shell_tool": slices.Contains(os.Args, "features.shell_tool=true"), "unified_exec": false, "hooks": false, "apps": false}}}
 		case "thread/start":
+			shell := slices.Contains(os.Args, "features.shell_tool=true")
+			instruction := "You are a Connie Worker. Work within the task scope and call report with a short summary before ending a delegated turn."
+			wantTools := []string{"ask", "context", "report", "workspace_list"}
+			origin, space, token := os.Getenv("CONNIE_SERVER"), os.Getenv("CONNIE_SPACE_ID"), os.Getenv("CONNIE_ROUTER_TOKEN")
+			if shell {
+				instruction = "You are the Connie Router. Use Connie coordination tools to read the space and coordinate work.\n\n" + routerSkillInstruction
+				wantTools = []string{"cancel", "dispatch", "finish", "log", "space", "spawn", "steer", "workers"}
+				exe, err := os.Executable()
+				first, _, _ := strings.Cut(os.Getenv("PATH"), string(os.PathListSeparator))
+				if err != nil || first != filepath.Dir(exe) || slices.Contains(os.Args, "features.skills=false") {
+					os.Exit(10)
+				}
+				if frame.Params["ephemeral"] != true && filepath.Base(home) == "profile" && (origin != "http://127.0.0.1:8080" || space != "space" || token != "test-router-grant") {
+					os.Exit(11)
+				}
+			} else if origin != "" || space != "" || token != "" || !slices.Contains(os.Args, "features.skills=false") || !slices.Contains(os.Args, "features.shell_tool=false") {
+				os.Exit(12)
+			}
+			var names []string
+			for _, tool := range frame.Params["dynamicTools"].([]any) {
+				names = append(names, tool.(map[string]any)["name"].(string))
+			}
+			slices.Sort(names)
+			if frame.Params["ephemeral"] != true && (!reflect.DeepEqual(names, wantTools) || frame.Params["developerInstructions"] != instruction) {
+				os.Exit(13)
+			}
 			cwd, err := os.Getwd()
 			if err != nil || frame.Params["cwd"] != cwd {
 				os.Exit(5)
@@ -114,16 +143,18 @@ func TestRealHostVerifiesPolicyAndNativeIdentity(t *testing.T) {
 	if c := runtime.Probe(); !c.Resume || c.Version != "0.171.0-alpha.13.2" || c.Backend != "app-server" {
 		t.Fatalf("probe: %+v", c)
 	}
-	spec := Spec{Claim: "claim", Session: "session", Space: "space"}
+	runtime.ConfigureServerOrigin("http://127.0.0.1:8080")
+	spec := Spec{Claim: "claim", Session: "session", Space: "space", Credential: "test-router-grant"}
 	proof, err := runtime.StartRouter(ctx, spec)
 	if err != nil || !proof.Owned || !proof.Verified || proof.Source != "codex_rpc" || proof.Thread != "native-thread" {
 		t.Fatalf("start: %+v, %v", proof, err)
 	}
-	spec.Work = "message"
+	spec.Work, spec.ReplyMessageID = "message", "message"
 	receipt, err := runtime.Input(ctx, spec, "synthetic input")
 	if err != nil || receipt.Turn != "native-turn" || receipt.Work != "message" {
 		t.Fatalf("input: %+v, %v", receipt, err)
 	}
+	spec.ReplyMessageID = "other-message"
 	if _, err = runtime.Input(ctx, spec, "while busy"); err != ErrBusy {
 		t.Fatalf("concurrent turn received: %v", err)
 	}
@@ -316,5 +347,162 @@ func TestCloseDuringWorkerTerminalLaunch(t *testing.T) {
 		return nil, ErrUnavailable
 	}); err == nil {
 		t.Fatal("closed runtime accepted a new launch")
+	}
+}
+
+type replyRecorder struct{ replies []RouterReply }
+
+func (r *replyRecorder) SaveRouterReply(reply RouterReply) error {
+	r.replies = append(r.replies, reply)
+	return nil
+}
+
+func TestRouterReplyCapture(t *testing.T) {
+	for _, tc := range []struct {
+		name, status            string
+		filter                  string
+		retired, unbound, empty bool
+		want                    string
+	}{
+		{name: "stream only", status: "completed", want: "final answer"},
+		{name: "item change", status: "completed", filter: "item", want: "final answer"},
+		{name: "shell", status: "completed", filter: "shell", want: "final answer"},
+		{name: "dynamic call", status: "completed", filter: "dynamic", want: "final answer"},
+		{name: "failure", status: "failed"},
+		{name: "interrupt", status: "interrupted"},
+		{name: "empty", status: "completed", empty: true},
+		{name: "commentary only", status: "completed", filter: "commentary"},
+		{name: "finish", status: "completed", retired: true},
+		{name: "wake or question", status: "completed", unbound: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &replyRecorder{}
+			r := &Runtime{tools: func(_ context.Context, _ Evidence, _, _, _ string, _ map[string]string) (any, error) {
+				return "ok", nil
+			}}
+			r.ConfigureRouterReplies(rec)
+			b := &binding{active: true, retired: tc.retired, replyMessageID: "message", token: "test", proof: Evidence{Thread: "thread", Turn: "turn"}}
+			if tc.unbound {
+				b.replyMessageID = ""
+			}
+			notify := func(method, fields string) {
+				t.Helper()
+				r.notification(b, method, json.RawMessage(`{"threadId":"thread","turnId":"turn",`+fields+`}`))
+			}
+			if tc.filter != "" {
+				notify("item/agentMessage/delta", `"itemId":"before","delta":"checking first"`)
+			}
+			switch tc.filter {
+			case "commentary":
+				notify("item/started", `"item":{"type":"agentMessage","phase":"commentary"}`)
+			case "shell":
+				notify("item/started", `"item":{"type":"commandExecution"}`)
+			case "dynamic":
+				if _, err := r.tool(t.Context(), b, toolKeys, "item/tool/call", json.RawMessage(`{"threadId":"thread","turnId":"turn","callId":"call","tool":"space","arguments":{}}`)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			item := "before"
+			if tc.filter == "item" {
+				item = "after"
+			}
+			notify("item/agentMessage/delta", fmt.Sprintf(`"itemId":%q,"delta":%q`, item, "  "))
+			if !tc.empty {
+				notify("item/agentMessage/delta", fmt.Sprintf(`"itemId":%q,"delta":"final "`, item))
+				notify("item/agentMessage/delta", fmt.Sprintf(`"itemId":%q,"delta":"answer  "`, item))
+			}
+			terminal := fmt.Sprintf(`"turn":{"id":"turn","status":%q,"items":[{"type":"agentMessage","text":"final answer"}]}`, tc.status)
+			notify("turn/completed", terminal)
+			notify("turn/completed", terminal)
+			if tc.want == "" {
+				if len(rec.replies) != 0 {
+					t.Fatal("unexpected writeback")
+				}
+			} else if len(rec.replies) != 1 || rec.replies[0].MessageID != "message" || rec.replies[0].Text != tc.want {
+				t.Fatalf("captured replies: %+v", rec.replies)
+			}
+		})
+	}
+}
+
+type failingReplyRecorder struct {
+	replyRecorder
+	failures, saves int
+	failDiagnostic  bool
+	diagnostics     []string
+}
+
+func (r *failingReplyRecorder) SaveRouterReply(reply RouterReply) error {
+	r.saves++
+	if r.saves <= r.failures {
+		return fmt.Errorf("local save failed")
+	}
+	return r.replyRecorder.SaveRouterReply(reply)
+}
+
+func (r *failingReplyRecorder) DiagnoseRouterReplyFailure(messageID string) error {
+	if r.failDiagnostic {
+		return fmt.Errorf("local diagnostic save failed")
+	}
+	r.diagnostics = append(r.diagnostics, messageID)
+	return nil
+}
+
+func TestRouterReplySaveRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		failures int
+	}{
+		{name: "recover", failures: 1},
+		{name: "exhaust", failures: maxRouterReplySaveAttempts},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &failingReplyRecorder{failures: tc.failures, failDiagnostic: true}
+			r := &Runtime{}
+			r.ConfigureRouterReplies(rec)
+			b := &binding{active: true, replyMessageID: "message", proof: Evidence{Thread: "thread", Turn: "turn"}}
+			b.appendReplyDelta("item", "private final answer")
+			terminal := json.RawMessage(`{"threadId":"thread","turn":{"id":"turn","status":"completed"}}`)
+			r.notification(b, "turn/completed", terminal)
+			r.notification(b, "turn/completed", terminal)
+			if rec.saves != 1 || len(r.pendingRouterReplies) != 1 || b.replyBuf.Len() != 0 {
+				t.Fatal("failed save did not transfer the final reply into the pending queue")
+			}
+			for range maxRouterReplySaveAttempts {
+				r.RetryRouterReplies()
+			}
+			if tc.failures == maxRouterReplySaveAttempts && (len(r.pendingRouterReplies) != 1 || rec.saves != maxRouterReplySaveAttempts) {
+				t.Fatal("reply was discarded before the diagnostic succeeded or save attempts exceeded the limit")
+			}
+			rec.failDiagnostic = false
+			r.RetryRouterReplies()
+			r.RetryRouterReplies()
+			if len(r.pendingRouterReplies) != 0 {
+				t.Fatal("handoff remained pending after save or quarantine")
+			}
+			if tc.failures == 1 {
+				if rec.saves != 2 || len(rec.replies) != 1 || rec.replies[0].MessageID != "message" ||
+					rec.replies[0].Text != "private final answer" || len(rec.diagnostics) != 0 {
+					t.Fatal("final reply was not saved exactly once after recovery")
+				}
+			} else if rec.saves != maxRouterReplySaveAttempts || len(rec.replies) != 0 ||
+				!slices.Equal(rec.diagnostics, []string{"message"}) {
+				t.Fatal("exhausted save did not emit exactly one redacted diagnostic")
+			}
+		})
+	}
+}
+
+func TestRouterReplyUTF8Limit(t *testing.T) {
+	var b binding
+	prefix := strings.Repeat("a", maxRouterReplyBytes-1)
+	b.appendReplyDelta("first", prefix+"汉")
+	b.appendReplyDelta("first", "!")
+	if !b.replyCapped || b.replyBuf.String() != prefix || !utf8.ValidString(b.replyBuf.String()) {
+		t.Fatal("reply cap split a rune or appended after truncation")
+	}
+	b.appendReplyDelta("next", "final")
+	if b.replyCapped || b.replyBuf.String() != "final" {
+		t.Fatal("next item did not reset reply cap")
 	}
 }
