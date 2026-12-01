@@ -71,29 +71,95 @@ test('invalid params and legacy deep links recover and canonicalize only within 
   assert.equal(parse('#/p/missing').state, 'unavailable');
   assert.equal(parse(legacyPrefix.replace('p/space-a', 'p/missing') + '/tab/router').state, 'unavailable');
 
+  for (const clean of [pmoPath, tasksPath, settingsPath, tasksPath + '/task-a']) {
+    const parsedClean = parse(clean);
+    assert.equal(parsedClean.state, 'ready');
+    assert.equal(parsedClean.canonical, undefined, clean);
+    assert.deepEqual(parsedClean.warnings, [], clean);
+    assert.equal(routeHash(parsedClean), clean);
+  }
+  const cleanWithState = parse(tasksPath + '/task-a', { from: 'pmo', projectId: 'space-a', item: 'task-a' });
+  assert.equal(cleanWithState.from, 'pmo');
+  assert.equal(cleanWithState.canonical, undefined);
+
   const badTab = parse('#/p/space-a/other');
   assert.equal(badTab.tab, 'pmo');
+  assert.equal(badTab.canonical, true);
+  assert.equal(routeHash(badTab), pmoPath);
   assert.equal(badTab.warnings.length, 1);
+
+  const pmoFromParam = parse(pmoPath + '?from=pmo');
+  assert.equal(pmoFromParam.state, 'ready');
+  assert.equal(pmoFromParam.tab, 'pmo');
+  assert.equal(pmoFromParam.from, undefined);
+  assert.equal(pmoFromParam.canonical, true);
+  assert.equal(routeHash(pmoFromParam), pmoPath);
+  assert.equal(pmoFromParam.warnings.length, 1);
 
   const badPmoParam = parse(pmoPath + '?item=task-a&from=pmo');
   assert.equal(badPmoParam.tab, 'pmo');
   assert.equal(badPmoParam.item, undefined);
   assert.equal(badPmoParam.from, undefined);
+  assert.equal(badPmoParam.canonical, true);
+  assert.equal(routeHash(badPmoParam), pmoPath);
   assert.equal(badPmoParam.warnings.length, 1);
+
+  const emptyPmoQuery = parse(pmoPath + '?');
+  assert.equal(emptyPmoQuery.state, 'ready');
+  assert.equal(emptyPmoQuery.tab, 'pmo');
+  assert.equal(emptyPmoQuery.canonical, true);
+  assert.deepEqual(emptyPmoQuery.warnings, []);
+  assert.equal(routeHash(emptyPmoQuery), pmoPath);
 
   const badPathItem = parse(tasksPath + '/..');
   assert.equal(badPathItem.tab, 'tasks');
   assert.equal(badPathItem.item, undefined);
+  assert.equal(badPathItem.canonical, true);
+  assert.equal(routeHash(badPathItem), tasksPath);
   assert.equal(badPathItem.warnings.length, 1);
 
   const badControlItem = parse(tasksPath + '/%00');
   assert.equal(badControlItem.tab, 'tasks');
   assert.equal(badControlItem.item, undefined);
+  assert.equal(badControlItem.canonical, true);
+  assert.equal(routeHash(badControlItem), tasksPath);
   assert.equal(badControlItem.warnings.length, 1);
 
-  const badSettingsParam = parse(settingsPath + '?foo=bar');
-  assert.equal(badSettingsParam.tab, 'settings');
-  assert.equal(badSettingsParam.warnings.length, 1);
+  const newTasksOrphanFrom = parse(tasksPath + '?from=pmo');
+  assert.equal(newTasksOrphanFrom.state, 'ready');
+  assert.equal(newTasksOrphanFrom.tab, 'tasks');
+  assert.equal(newTasksOrphanFrom.item, undefined);
+  assert.equal(newTasksOrphanFrom.from, undefined);
+  assert.equal(newTasksOrphanFrom.canonical, true);
+  assert.equal(routeHash(newTasksOrphanFrom), tasksPath);
+  assert.equal(newTasksOrphanFrom.warnings.length, 1);
+
+  const newTasksBadItem = parse(tasksPath + '?item=..');
+  assert.equal(newTasksBadItem.state, 'ready');
+  assert.equal(newTasksBadItem.tab, 'tasks');
+  assert.equal(newTasksBadItem.item, undefined);
+  assert.equal(newTasksBadItem.canonical, true);
+  assert.equal(routeHash(newTasksBadItem), tasksPath);
+  assert.equal(newTasksBadItem.warnings.length, 1);
+
+  const newTaskBadFrom = parse(tasksPath + '/t1?from=bad', { from: 'pmo', projectId: 'space-a', item: 't1' });
+  assert.equal(newTaskBadFrom.state, 'ready');
+  assert.equal(newTaskBadFrom.tab, 'tasks');
+  assert.equal(newTaskBadFrom.item, 't1');
+  assert.equal(newTaskBadFrom.from, undefined);
+  assert.equal(newTaskBadFrom.canonical, true);
+  assert.equal(routeHash(newTaskBadFrom), tasksPath + '/t1');
+  assert.equal(routeState(newTaskBadFrom), null);
+  assert.equal(newTaskBadFrom.warnings.length, 1);
+
+  for (const settingsQuery of ['?foo=bar', '?x=1']) {
+    const badSettingsParam = parse(settingsPath + settingsQuery);
+    assert.equal(badSettingsParam.state, 'ready');
+    assert.equal(badSettingsParam.tab, 'settings');
+    assert.equal(badSettingsParam.canonical, true);
+    assert.equal(routeHash(badSettingsParam), settingsPath);
+    assert.equal(badSettingsParam.warnings.length, 1);
+  }
 
   // Legacy /s/{origin}/p/{project}/tab/... routes canonicalize to the simplified paths.
   const legacyPmo = parse(legacyPrefix + '/tab/pmo');
@@ -156,6 +222,16 @@ test('invalid params and legacy deep links recover and canonicalize only within 
   assert.equal(queryItemNewPrefix.from, 'pmo');
   assert.equal(queryItemNewPrefix.canonical, true);
   assert.equal(routeHash(queryItemNewPrefix), tasksPath + '/task-a');
+  assert.deepEqual(routeState(queryItemNewPrefix), { from: 'pmo', projectId: 'space-a', item: 'task-a' });
+
+  const pathItemFromNewPrefix = parse(tasksPath + '/task-a?from=pmo');
+  assert.equal(pathItemFromNewPrefix.tab, 'tasks');
+  assert.equal(pathItemFromNewPrefix.item, 'task-a');
+  assert.equal(pathItemFromNewPrefix.from, 'pmo');
+  assert.equal(pathItemFromNewPrefix.canonical, true);
+  assert.deepEqual(pathItemFromNewPrefix.warnings, []);
+  assert.equal(routeHash(pathItemFromNewPrefix), tasksPath + '/task-a');
+  assert.deepEqual(routeState(pathItemFromNewPrefix), { from: 'pmo', projectId: 'space-a', item: 'task-a' });
 
   const legacyRouter = parse(legacyPrefix + '/tab/router');
   assert.equal(legacyRouter.tab, 'pmo');
@@ -1601,6 +1677,29 @@ test('deep links, history back/forward, reload and legacy links restore state ho
   assert.equal(wb.location.hash, '#/p/space-a');
   assert.match(wb.ids.main.textContent, /旧视图地址已调整/);
 
+  // New-form hashes with leftover or invalid query strings are scrubbed via replaceState.
+  await wb.goto('#/p/space-a?from=pmo');
+  assert.equal(wb.location.hash, '#/p/space-a');
+  assert.equal(wb.history.state, null);
+  assert.match(wb.ids.main.textContent, /参数无效/);
+
+  await wb.goto('#/p/space-a/tasks/task-a?from=bad', fromState);
+  assert.equal(wb.location.hash, taskPath);
+  assert.equal(wb.history.state, null);
+  assert.match(wb.ids.main.textContent, /返回来源无效/);
+  assert.equal(wb.ids['task-drawer'].querySelectorAll('a').some(link => link.textContent.includes('返回会话')), false);
+
+  await wb.goto('#/p/space-a/settings?x=1');
+  assert.equal(wb.location.hash, '#/p/space-a/settings');
+  assert.match(wb.ids.main.textContent, /参数无效/);
+
+  await wb.goto('#/p/space-a?');
+  assert.equal(wb.location.hash, '#/p/space-a');
+
+  await wb.goto('#/p/space-a/tasks?item=..');
+  assert.equal(wb.location.hash, '#/p/space-a/tasks');
+  assert.match(wb.ids.main.textContent, /条目地址无效/);
+
   // Unknown origin on legacy links or missing project stops at unavailable fallback without cross-jumping.
   await wb.goto('#/s/' + encodeURIComponent('https://other.example') + '/p/space-a/tab/pmo');
   assert.equal(wb.ids.workspace.dataset.page, 'workbench');
@@ -2756,8 +2855,35 @@ test('mention helpers parse @ queries, filter existing workers without hashes, a
   assert.deepEqual(mentionQuery('请问@张工', 5), { start: 2, end: 5, query: '张工' });
   assert.deepEqual(mentionQuery('第一行\n@codex', 10), { start: 4, end: 10, query: 'codex' });
   assert.equal(mentionQuery('user@example.com', 10), null);
+  assert.equal(mentionQuery('请＠张工', 4), null);
   assert.equal(mentionQuery('请 @主会话 看看', 7), null);
   assert.equal(mentionQuery('普通消息', 4), null);
+
+  // Mid-word editing filters only by text before the caret, but replaces the full mention token.
+  const midWord = mentionQuery('请 @前端会话 看一下', 4);
+  assert.deepEqual(midWord, { start: 2, end: 7, query: '前' });
+  assert.deepEqual(applyMention('请 @前端会话 看一下', midWord, '前台会话'), {
+    value: '请 @前台会话 看一下',
+    cursor: 8,
+  });
+  const atStartOfExisting = mentionQuery('请 @前端会话 看一下', 3);
+  assert.deepEqual(atStartOfExisting, { start: 2, end: 7, query: '' });
+  assert.deepEqual(applyMention('请 @前端会话 看一下', atStartOfExisting, '后端会话'), {
+    value: '请 @后端会话 看一下',
+    cursor: 8,
+  });
+  const midWordAtEnd = mentionQuery('请 @前端会话', 4);
+  assert.deepEqual(midWordAtEnd, { start: 2, end: 7, query: '前' });
+  assert.deepEqual(applyMention('请 @前端会话', midWordAtEnd, '前台会话'), {
+    value: '请 @前台会话 ',
+    cursor: 8,
+  });
+  const beforeSecondAt = mentionQuery('请 @前端@后端 看看', 4);
+  assert.deepEqual(beforeSecondAt, { start: 2, end: 5, query: '前' });
+  assert.deepEqual(applyMention('请 @前端@后端 看看', beforeSecondAt, '前台会话'), {
+    value: '请 @前台会话 @后端 看看',
+    cursor: 8,
+  });
 
   const workers = [
     { worker_id: hashId, tool: 'codex', activity_state: 'offline' },
@@ -2928,6 +3054,30 @@ test('PMO composer supports accessible @ member mention from existing workers wi
   assert.equal(sendEnter.defaultPrevented, true);
   await flush();
   assert.deepEqual(messages().map(call => JSON.parse(call.options.body).text), ['请 @后端会话 和 @成员 #abcdef @验收会话']);
+
+  // Editing in the middle of an existing mention filters by prefix before caret and replaces the full token.
+  workers = [
+    { worker_id: 'w-frontend', session_name: '前端会话', display_name: 'alice', tool: 'codex', state: 'attached', activity_state: 'online' },
+    { worker_id: 'w-frontdesk', session_name: '前台会话', display_name: 'alice', tool: 'codex', state: 'attached', activity_state: 'online' },
+  ];
+  await wb.tick();
+  const midField = editor();
+  midField.focus();
+  midField.value = '请 @前端会话 看一下';
+  midField.setSelectionRange(4, 4);
+  midField.dispatchEvent(new Event('click'));
+  assert.equal(listbox().hidden, false);
+  assert.deepEqual(
+    options().map(opt => [...opt.walk()].find(node => hasClass(node, 'mention-name')).textContent),
+    ['前端会话', '前台会话'],
+  );
+  assert.equal(keydown(midField, 'ArrowDown').defaultPrevented, true);
+  assert.equal(keydown(midField, 'Enter').defaultPrevented, true);
+  assert.equal(midField.value, '请 @前台会话 看一下');
+  assert.equal(midField.selectionStart, 8);
+  assert.equal(midField.selectionEnd, 8);
+  assert.equal(listbox().hidden, true);
+  assert.equal(messages().length, 1);
 
   // Empty workers list shows a clean empty state on @.
   workers = [];

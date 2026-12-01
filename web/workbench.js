@@ -49,14 +49,12 @@ export function parseRoute(hash, serverId, projects, historyState) {
   const warnings = [];
   const single = name => params.getAll(name).length === 1 ? params.get(name) : null;
   const result = { state: 'ready', serverId, projectId: project, tab: 'pmo' };
-  if (serverPart !== undefined) result.canonical = true;
 
   const applyQueryFrom = () => {
     if (!params.has('from') && !params.has('fromItem')) return;
     const from = single('from');
     if (result.item && from === 'pmo' && !params.has('fromItem')) {
       result.from = 'pmo';
-      result.canonical = true;
     } else {
       warnings.push('返回来源无效，可返回任务列表。');
     }
@@ -64,7 +62,6 @@ export function parseRoute(hash, serverId, projects, historyState) {
 
   if (segments[0] === 'tab') {
     if (segments.length > 2) return { state: 'invalid' };
-    result.canonical = true;
     const tabPart = segments[1];
     if (tabPart === 'pmo') {
       result.tab = 'pmo';
@@ -125,7 +122,6 @@ export function parseRoute(hash, serverId, projects, historyState) {
         const item = single('item');
         if (validID(item)) {
           result.item = item;
-          result.canonical = true;
         } else {
           warnings.push('条目地址无效，已显示任务列表。');
         }
@@ -146,6 +142,8 @@ export function parseRoute(hash, serverId, projects, historyState) {
     const historyFrom = readHistoryFrom(historyState, project, result.item);
     if (historyFrom) result.from = historyFrom;
   }
+
+  if (hash !== routeHash(result)) result.canonical = true;
 
   return { ...result, warnings };
 }
@@ -362,13 +360,15 @@ export function memberName(worker, id = worker?.worker_id) {
 
 export function mentionQuery(value, cursor = typeof value === 'string' ? value.length : 0) {
   if (typeof value !== 'string') return null;
-  const end = Math.max(0, Math.min(cursor, value.length));
-  const before = value.slice(0, end);
+  const caret = Math.max(0, Math.min(cursor, value.length));
+  const before = value.slice(0, caret);
   const at = before.lastIndexOf('@');
   if (at < 0) return null;
   if (at > 0 && /[A-Za-z0-9._-]/.test(before[at - 1])) return null;
   const query = before.slice(at + 1);
   if (/[\s@]/.test(query)) return null;
+  let end = caret;
+  while (end < value.length && !/[\s@]/.test(value[end])) end++;
   return { start: at, end, query };
 }
 
