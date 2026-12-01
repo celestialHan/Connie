@@ -1,4 +1,4 @@
-package lifecycle
+package log
 
 import (
 	"context"
@@ -64,5 +64,15 @@ func TestSafeLogPreservesHashedCorrelationFields(t *testing.T) {
 	entry = safeLog("server", []byte(`{"task_id_hash":"private","message_id_hash":"sha256:short","event_seq":"7"}`))
 	if len(entry) != 2 {
 		t.Fatalf("retained malformed correlation fields: %v", entry)
+	}
+}
+
+func TestSafeLogPreservesDaemonConnectionStop(t *testing.T) {
+	for _, reason := range []string{"denied", "daemon_replaced", "credential_expired"} {
+		line := []byte(`{"event":"daemon.presence_stopped","reason":"` + reason + `","token":"private","url":"private"}`)
+		entry := safeLog("daemon", line)
+		if entry["event"] != "daemon.presence_stopped" || entry["reason"] != reason || len(entry) != 3 {
+			t.Fatalf("unexpected connection log: %v", entry)
+		}
 	}
 }

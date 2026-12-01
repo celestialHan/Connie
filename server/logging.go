@@ -2,18 +2,11 @@ package server
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"log/slog"
-	"os"
-	"unicode/utf8"
-)
 
-// NewJSONLogger returns the default server logger.
-func NewJSONLogger() *slog.Logger {
-	return slog.New(slog.NewJSONHandler(os.Stderr, nil))
-}
+	"connie/server/pkg/log"
+)
 
 type logLink struct {
 	task, message, executor, agent, thread, turn string
@@ -66,16 +59,12 @@ func (s *Server) log(level slog.Level, event string, l logLink, fields ...any) {
 		{"task_id", l.task}, {"message_id", l.message}, {"executor_id", l.executor},
 		{"agent_id", l.agent}, {"threadId", l.thread}, {"turnId", l.turn},
 	} {
-		if len(field.value) > 0 && len(field.value) <= 1024 && utf8.ValidString(field.value) {
-			digest := sha256.Sum256([]byte(field.value))
-			fields = append(fields, field.key+"_hash", "sha256:"+hex.EncodeToString(digest[:]))
-		}
+		fields = log.AppendID(fields, field.key, field.value)
 	}
 	if l.seq > 0 && l.seq <= maxSafe {
 		fields = append(fields, "event_seq", l.seq)
 	}
-	fields = append(fields, "component", "server", "event", event)
-	s.logger.Log(context.Background(), level, event, fields...)
+	log.Emit(s.logger, level, "server", event, fields...)
 }
 
 // Classified failures retain the existing wire error and carry a fixed log reason.

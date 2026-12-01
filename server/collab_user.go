@@ -54,6 +54,27 @@ func publicSpace(space Object) Object {
 	return out
 }
 
+func (c *collabCall) userDaemonBinding(owner string) (Object, error) {
+	var binding Object
+	var key string
+	for _, grant := range c.s.config.collab {
+		if str(grant, "role") != "daemon" || str(grant, "owner_id") != owner ||
+			has(grant, "expires_at") && num(grant, "expires_at") <= c.now {
+			continue
+		}
+		// jsonBytes serializes object keys deterministically and preserves array order.
+		candidate := string(jsonBytes([]any{grant["daemon_id"], grant["scope"]}))
+		if binding != nil && candidate != key {
+			return nil, notReady
+		}
+		binding, key = grant, candidate
+	}
+	if binding == nil {
+		return nil, notReady
+	}
+	return binding, nil
+}
+
 func publicTask(task Object) Object {
 	out := publicFields(task, "host_mode", "task_id", "space_id", "worker_id", "instruction", "state", "queued", "cancel_requested", "result_received", "execution_stopped", "result_conflict", "execution_mode", "completion_basis", "self_reported_finished")
 	if str(out, "host_mode") == "" {
@@ -66,6 +87,13 @@ func (c *collabCall) userSpaceOperation() (Object, error) {
 	space := c.p["space"]
 	switch c.route.path {
 	case "spaces":
+		if c.route.method == "POST" {
+			value, err := c.createSpace()
+			if err != nil {
+				return nil, err
+			}
+			return publicSpace(value), nil
+		}
 		items, err := collabRows(c.tx, "SELECT data FROM collab_space WHERE json_extract(data,'$.owner_id')=? ORDER BY id", c.auth["subject"])
 		for i, item := range items {
 			items[i] = publicSpace(item)

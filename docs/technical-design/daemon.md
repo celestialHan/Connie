@@ -1,6 +1,6 @@
 # Daemon、CLI 与宿主模块设计
 
-本文说明本机执行与控制域（`server/internal/daemon/`、`host/`、`codexrpc/`、`control/`、`lifecycle/`、`cli/`、`privatefs/`、`process/`、`diag/` 及 `scripts/`）在当前代码中的内部模块划分与关键链路。跨组件总图见 [architecture.md](architecture.md)，服务端协议见 [server.md](server.md)，本机表与文件字段见 [storage.md](storage.md)。
+本文说明本机执行与控制域（`server/internal/daemon/`、`host/`、`codexrpc/`、`control/`、`lifecycle/`、`cli/`、`privatefs/`、`process/`、`server/pkg/log/` 及 `scripts/`）在当前代码中的内部模块划分与关键链路。跨组件总图见 [architecture.md](architecture.md)，服务端协议见 [server.md](server.md)，本机表与文件字段见 [storage.md](storage.md)。
 
 ## 模块职责与私有目录边界
 
@@ -10,13 +10,13 @@
 flowchart TB
   subgraph Entry["命令行与受管生命周期"]
     CLI["cli (角色分流 / 会话绑定 / 制品校验)"]
-    LIFE["lifecycle (up / stop / status / doctor / ReadLogs)"]
+    LIFE["lifecycle (up / stop / status / doctor)"]
     PROC["process (进程身份采集 / Linux pidfd 信号)"]
   end
 
   subgraph ControlPlane["本机控制与日志封装"]
     CTRL["control (Unix Socket POST /control, Bearer user)"]
-    DIAG["diag.ManagedLog (0600 日志写入与 1 MiB 轮转)"]
+    LOG["server/pkg/log (结构化事件 / 受管读写与轮转)"]
     PFS["privatefs (0700 无软链目录 / 0600 单硬链原子读写 / flock)"]
   end
 
@@ -37,6 +37,7 @@ flowchart TB
   CLI --> LIFE
   CLI --> CTRL
   CLI --> HTTP
+  CLI --> LOG
   LIFE --> PROC
   LIFE --> PFS
   CTRL --> LOOP
@@ -44,7 +45,7 @@ flowchart TB
   LOOP --> LDB
   LOOP --> HTTP
   LOOP --> RT
-  LOOP --> DIAG
+  LOOP --> LOG
   COOP --> LDB
   COOP --> HTTP
   RT --> RMOD
@@ -86,7 +87,7 @@ flowchart TB
 
 - **`connie status` / `daemon status`**：汇总 Server HMAC 健康检查与 Daemon IPC `status`，返回 `running`、`degraded`（宿主未就绪）、`unhealthy` 或 `stopped`（`connie status` 返回退出码 `6`）。支持 `--watch`、`--worker <id>` 及 `--worker <id> --intervene`。
 - **`connie doctor`**：校验 `$CONNIE_HOME` 与 `data/` 目录权限，对已存在的 `server.db` 与 `daemon.db` 执行只读 `PRAGMA quick_check(1)` 及附属 WAL/SHM 权限检查，并用临时库探测写能力（`localstore.ProbeWrite`）。
-- **受管日志与 `connie logs`**：受管子进程经 `diag.ManagedLog` 写入 `logs/server.log` 与 `daemon.log`（`0600`，`1 MiB` 轮转保留 `.1`）。`connie logs` 读取 `.1` 与当前文件（单文件上限 `4 MiB`），经 `lifecycle/logs.go` 白名单仅透传合规的 `time`、`level`、允许枚举内的 `event`/`operation`/`stage`/`result`/`reason`、安全整数 `elapsed_ms`/`event_seq`，以及 `sha256:` 格式的 `task_id_hash` 与 `message_id_hash`。
+- **受管日志与 `connie logs`**：受管子进程经 `log.ManagedLog` 写入 `logs/server.log` 与 `daemon.log`（`0600`，`1 MiB` 轮转保留 `.1`）。`connie logs` 读取 `.1` 与当前文件（单文件上限 `4 MiB`），经 `log.ReadLogs` 白名单仅透传合规的 `time`、`level`、允许枚举内的 `event`/`operation`/`stage`/`result`/`reason`、安全整数 `elapsed_ms`/`event_seq`，以及 `sha256:` 格式的 `task_id_hash` 与 `message_id_hash`。见 [日志说明](../../server/pkg/log/LOGGING.md)。
 
 ## 本机控制通道与 CLI 协作入口
 
@@ -120,6 +121,12 @@ flowchart TD
   REF --> PROC["6. process: 消费 wake / spawn / task / cancel 及投递项"]
   PROC --> FLUSH2["7. flush: 尾轮冲刷 Outbox 并置 ready = true"]
 ```
+
+### Daemon WebSocket 保活
+
+Daemon 在后台向配置的 Server 建立 `GET /v1/collab/daemons/{daemon_id}/connect` WebSocket 连接，沿用 Server 的 HTTP 或 HTTPS 对应的 `ws` 或 `wss`，使用 `Authorization: Bearer <daemon_token>`。握手超时为 10 秒，读空闲超时为 75 秒，收到 Ping 时刷新读截止时间，并以 5 秒写超时回复 Pong。
+
+连接成功后清零重试计数。临时断连按 1 秒至 30 秒的指数退避加抖动重连；收到关闭码 `4005`（Server 停机）时按 200 毫秒快速重连。握手返回 `403`、连接被替换（`4002`）或凭据到期（`4004`）时停止重连并记录诊断。Daemon 自身停机时发送 `1000 client_shutdown` 并关闭连接。工作扫描、认领和回执仍由 HTTP 主循环处理。
 
 ### 对账恢复与出站队列
 

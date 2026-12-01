@@ -290,3 +290,16 @@ func TestLoggingReplySent(t *testing.T) {
 	requireLog(t, &logs, Object{"msg": "reply.sent", "level": "INFO", "message_id_hash": logFingerprint("msg-sent"), "turnId_hash": logFingerprint("turn-demo")})
 	forbidLog(t, &logs, "SYNTHETIC-SENT-REPLY", "original-reply")
 }
+
+func TestLoggingDaemonUpgradeRejectionRedactsHandshake(t *testing.T) {
+	var logs bytes.Buffer
+	r := newTestServer(t, fixtureEnvelope(t, "msg-dispatch-2"), false, Options{Logger: slog.New(slog.NewJSONHandler(&logs, nil))})
+	const daemon, token, query = "SYNTHETIC-DAEMON-ID", "SYNTHETIC-DAEMON-BEARER", "SYNTHETIC-QUERY-CREDENTIAL"
+	r.app.config.collab[collabDigest([]byte(token))] = Object{"role": "daemon", "daemon_id": daemon}
+	r.expect(r.request("GET", collabURL+"/daemons/"+daemon+"/connect?token="+query, token, "", nil), 400)
+	requireLog(t, &logs, Object{
+		"event": "collab.request", "operation": "connect", "stage": "upgrade", "result": "rejected",
+		"reason": "invalid_request", "http_status": float64(400), "daemon_id_hash": logFingerprint(daemon),
+	})
+	forbidLog(t, &logs, token, query, daemon, `"daemon_id"`, `"Authorization"`)
+}

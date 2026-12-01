@@ -1753,3 +1753,112 @@ func TestCollabSpawnRequiresBackgroundCapability(t *testing.T) {
 	l.write(route, "daemon-a", "background-caps", Object{"capabilities": caps}, 200)
 	l.write("/claims", "daemon-a", "background-claim", claim, 200)
 }
+
+func TestCollabL1CreateProject(t *testing.T) {
+	l := newCollabL1(t)
+	daemonA := l.config.collab[collabDigest([]byte("daemon-a"))]
+	daemonPeer := l.config.collab[collabDigest([]byte("daemon-peer"))]
+	daemonB := l.config.collab[collabDigest([]byte("daemon-b"))]
+	daemonA["owner_id"], daemonPeer["owner_id"], daemonB["owner_id"] = "local-user", "local-user", "local-user"
+	l.config.collab[collabDigest([]byte("user-a"))]["subject"] = "local-user"
+
+	const host = "127.0.0.1:8787"
+	body := Object{"request_id": "new-project", "goal": "Project goal"}
+	post := func(origin, site, cookie, listener string, status int) Object {
+		t.Helper()
+		req := httptest.NewRequest("POST", "http://"+host+collabURL+"/workbench/spaces", bytes.NewReader(jsonBytes(body)))
+		req.Header.Set("Content-Type", "application/json")
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		req.Header.Set("Sec-Fetch-Site", site)
+		if cookie != "" {
+			req.Header.Set("Cookie", cookie)
+		}
+		req = req.WithContext(WorkbenchListenerContext(req.Context(), &net.TCPAddr{IP: net.ParseIP(listener), Port: 8787}))
+		w := httptest.NewRecorder()
+		l.app.ServeHTTP(w, req)
+		l.expect(w, status)
+		out, err := collabObject(w.Body.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	const origin = "http://" + host
+	post("", "", "", "127.0.0.1", 403)
+	post("https://external.example", "", "", "127.0.0.1", 403)
+	post(origin, "cross-site", "", "127.0.0.1", 403)
+	post(origin, "", observerCookie+"=sample", "127.0.0.1", 403)
+	post(origin, "", "", "0.0.0.0", 403)
+	l.call("POST", "/spaces", "", body, 403)
+	l.call("POST", "/workbench/spaces", "daemon-a", body, 403)
+	if out := l.call("POST", "/spaces", "user-b", body, 409); str(out, "code") != "not_ready" {
+		t.Fatal(out)
+	}
+	if out := post(origin, "", "", "127.0.0.1", 409); str(out, "code") != "not_ready" {
+		t.Fatal(out)
+	}
+
+	daemonB["expires_at"] = json.Number(fmt.Sprint(l.now.UnixMilli()))
+	daemonPeer["scope"] = Object{"directories": []any{"/workspace"}, "actions": []any{"edit"}}
+	if out := post(origin, "", "", "127.0.0.1", 409); str(out, "code") != "not_ready" {
+		t.Fatal(out)
+	}
+	daemonPeer["scope"] = Object{"actions": []any{"edit"}, "directories": []any{"/workspace/project"}}
+	body["scope"] = l.scope
+	post(origin, "", "", "127.0.0.1", 400)
+	l.call("POST", "/spaces", "user-a", body, 400)
+	delete(body, "scope")
+	l.call("POST", "/spaces", "user-a", Object{"request_id": body["request_id"]}, 400)
+
+	out := post(origin, "", "", "127.0.0.1", 201)
+	spaceID := str(out, "space_id")
+	if !id(spaceID) || !same(out, Object{"space_id": spaceID, "project_id": spaceID, "goal": body["goal"], "state": "awaiting_attach"}) {
+		t.Fatal(out)
+	}
+	l.reopen()
+	for _, replay := range []Object{post(origin, "", "", "127.0.0.1", 201), l.call("POST", "/spaces", "user-a", body, 201)} {
+		if !same(out, replay) {
+			t.Fatal(replay)
+		}
+	}
+	if got := list(l.call("GET", "/spaces", "user-a", nil, 200), "items"); len(got) != 1 || !same(got[0], out) {
+		t.Fatal(got)
+	}
+	l.call("GET", "/spaces/"+spaceID, "user-b", nil, 403)
+	body["goal"] = "Different goal"
+	if conflict := post(origin, "", "", "127.0.0.1", 409); str(conflict, "code") != "conflict" {
+		t.Fatal(conflict)
+	}
+
+	if err := l.app.transact(t.Context(), func(tx *sql.Tx) error {
+		space, err := collabGet(tx, spaces, spaceID)
+		if err != nil {
+			return err
+		}
+		if space["owner_id"] != "local-user" || space["initiator"] != "local-user" || space["daemon_id"] != "daemon-a" || !same(space["scope"], l.scope) {
+			t.Error(space)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCollabL1WorkerCreateSpaceScope(t *testing.T) {
+	l := newCollabL1(t)
+	token := str(l.write("/tokens", "daemon-a", "issue-create", Object{
+		"role": "worker", "session_id": "terminal", "create_request": "create", "cwd": "/workspace/project", "scope": l.scope,
+	}, 200), "token")
+	l.write("/workbench/spaces", token, "create", Object{"goal": "worker project", "scope": l.scope}, 403)
+	l.write("/spaces", token, "another-request", Object{"goal": "worker project", "scope": l.scope}, 403)
+	l.write("/spaces", token, "create", Object{"goal": "worker project"}, 400)
+	outside := Object{"directories": []any{"/workspace"}, "actions": []any{"edit"}}
+	l.write("/spaces", token, "create", Object{"goal": "worker project", "scope": outside}, 403)
+	out := l.write("/spaces", token, "create", Object{"goal": "worker project", "scope": l.scope}, 201)
+	if out["initiator"] != collabWorkerSubject("daemon-a", "owner", "terminal", "") || out["owner_id"] != "owner" || out["daemon_id"] != "daemon-a" ||
+		out["state"] != "awaiting_attach" || has(out, "project_id") || !same(out["scope"], l.scope) {
+		t.Fatal(out)
+	}
+}

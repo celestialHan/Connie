@@ -13,7 +13,7 @@ import (
 	"strings"
 	"syscall"
 
-	"connie/server/internal/lifecycle"
+	"connie/server/pkg/log"
 )
 
 func logs(args []string) int {
@@ -53,7 +53,7 @@ func logs(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	encode := json.NewEncoder(os.Stdout).Encode
-	entries, err := lifecycle.ReadLogs(ctx, home, *component, *tail, *follow, func(entry lifecycle.LogEntry) error {
+	entries, err := log.ReadLogs(ctx, home, *component, *tail, *follow, func(entry log.LogEntry) error {
 		if *asJSON {
 			entry["schema_version"] = 1
 			entry["command"] = "logs"

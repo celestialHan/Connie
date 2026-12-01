@@ -5,7 +5,7 @@ import (
 	"errors"
 	"flag"
 	"io"
-	"log"
+	stdlog "log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"connie/server"
-	"connie/server/internal/diag"
+	"connie/server/pkg/log"
 	"connie/web"
 )
 
@@ -23,12 +23,12 @@ func Run(args []string) int {
 	if handled, code := managementUtility(args); handled {
 		return code
 	}
-	logger := server.NewJSONLogger()
+	logger := log.NewJSONLogger(nil)
 	if path := os.Getenv("CONNIE_MANAGED_LOG"); path != "" && os.Getenv("CONNIE_MANAGED_INSTANCE") != "" {
-		logger = slog.New(slog.NewJSONHandler(&diag.ManagedLog{Path: path}, nil))
+		logger = log.NewJSONLogger(&log.ManagedLog{Path: path})
 	}
 	if reason := run(args, logger); reason != "" {
-		logger.Error("process.failed", "component", "server", "event", "process.failed", "reason", reason)
+		log.Emit(logger, slog.LevelError, "server", "process.failed", "reason", reason)
 		return 1
 	}
 	return 0
@@ -82,18 +82,19 @@ func run(args []string, logger *slog.Logger) string {
 	if err != nil {
 		return "listen"
 	}
-	logger.Info("http.listening", "component", "server", "event", "http.listening")
+	log.Emit(logger, slog.LevelInfo, "server", "http.listening")
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	httpServer := &http.Server{
 		BaseContext: func(listener net.Listener) context.Context {
 			return server.WorkbenchListenerContext(context.Background(), listener.Addr())
 		},
-		ErrorLog: log.New(httpErrorLog{logger}, "", 0),
+		ErrorLog: stdlog.New(httpErrorLog{logger}, "", 0),
 		Handler:  managedHandler(web.Handler(app), instanceKey, stop), ConnContext: app.ConnContext, ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 2 * time.Minute, WriteTimeout: 2 * time.Minute,
 		IdleTimeout: time.Minute,
 	}
+	httpServer.RegisterOnShutdown(app.CloseDaemonConnections)
 	exited := make(chan error, 1)
 	go func() { exited <- httpServer.Serve(ln) }()
 	select {
@@ -117,6 +118,6 @@ func run(args []string, logger *slog.Logger) string {
 type httpErrorLog struct{ logger *slog.Logger }
 
 func (l httpErrorLog) Write(p []byte) (int, error) {
-	l.logger.Error("http.runtime_error", "component", "server", "event", "http.runtime_error", "reason", "http_server")
+	log.Emit(l.logger, slog.LevelError, "server", "http.runtime_error", "reason", "http_server")
 	return len(p), nil
 }

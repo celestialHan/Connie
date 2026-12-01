@@ -1,15 +1,16 @@
-package diag
+package log
 
 import (
-	"connie/server/internal/privatefs"
 	"os"
 	"sync"
 	"syscall"
+
+	"connie/server/internal/privatefs"
 )
 
 const MaxLogBytes = 1024 * 1024
 
-// A managed logger keeps one previous generation and never follows links.
+// ManagedLog keeps one previous generation and never follows links.
 type ManagedLog struct {
 	Path string
 	mu   sync.Mutex
