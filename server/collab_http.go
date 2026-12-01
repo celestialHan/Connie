@@ -24,6 +24,7 @@ type collabRoute struct {
 const workbenchRoutePrefix = "workbench/"
 
 const daemonConnectRoute = "daemons/:daemon/connect"
+const cooperativeMembershipRoute = "spaces/:space/cooperative-membership"
 
 var collabRoutes = []collabRoute{
 	{"POST", "spaces", "worker user", 201},
@@ -31,7 +32,7 @@ var collabRoutes = []collabRoute{
 	{"GET", "spaces/:space", "worker router user", 200},
 	{"POST", deleteSpaceRoute, "user", 200},
 	{"POST", "spaces/:space/cooperative-registrations", "daemon", 200},
-	{"POST", "spaces/:space/cooperative-membership", "daemon", 200},
+	{"POST", cooperativeMembershipRoute, "daemon", 200},
 	{"POST", "spaces/:space/tasks/:task/cooperative-prepare", "daemon", 200},
 	{"GET", "spaces/:space/workers/:worker/inbox", "worker", 200},
 	{"POST", "spaces/:space/workers/:worker/inbox/:item/ack", "worker", 200},
@@ -391,7 +392,7 @@ func (c *collabCall) logOperation() string {
 	switch c.route.path {
 	case "spaces/:space/cooperative-registrations":
 		return "cooperative_register"
-	case "spaces/:space/cooperative-membership":
+	case cooperativeMembershipRoute:
 		return "cooperative_status"
 	case "spaces/:space/tasks/:task/cooperative-prepare":
 		return "cooperative_prepare"

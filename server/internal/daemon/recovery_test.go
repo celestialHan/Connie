@@ -1,17 +1,21 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"connie/server"
+	"connie/server/internal/codexrpc"
 	"connie/server/internal/host"
 	"connie/server/internal/localstore"
 )
@@ -101,6 +105,48 @@ func newRecoveryFixture(t *testing.T, runtime host.Host) recoveryFixture {
 		return out
 	}
 	return recoveryFixture{d: d, api: api, scope: scope, post: post}
+}
+
+func TestCooperativeSessionCanReregisterAfterProjectDeletion(t *testing.T) {
+	f := newRecoveryFixture(t, host.New(t.Context(), "", "", "app-server", true))
+	start := sessionCommand{
+		Op: "start_cooperative", Session: "cs_reuse", CWD: f.d.Workspace, Name: "Reused Worker",
+		Goal: "old project", Request: "old-project", Registration: strings.Repeat("a", 64),
+	}
+	value, err := f.d.coop(t.Context(), start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := value.(membership)
+	path := Route("spaces", old.Space, "cooperative-membership")
+	status := object{"session_id": old.Session, "membership_epoch": old.Epoch, "registration_hash": digest([]byte(start.Registration))}
+	if current := f.post("daemon-test", path, "membership-status", status); current["state"] != "attached" {
+		t.Fatalf("initial membership: %v", current)
+	}
+	f.post("user-test", Route("spaces", old.Space, "delete"), "delete-old", object{})
+	if current := f.post("daemon-test", path, "membership-status", status); current["state"] != "detached" {
+		t.Fatalf("deleted membership: %v", current)
+	}
+	current, err := f.d.coop(t.Context(), sessionCommand{
+		Op: "cooperative_status", Space: old.Space, Session: old.Session,
+		Registration: start.Registration, Epoch: strconv.FormatInt(old.Epoch, 10),
+	})
+	if err != nil || current.(membership).State != "detached" {
+		t.Fatalf("Daemon membership status: %+v, %v", current, err)
+	}
+	var fault *HTTPError
+	if err := f.d.asRole(t.Context(), "other-daemon-grant", http.MethodPost, path, "foreign-membership", status, nil); !errors.As(err, &fault) || fault.Status != 403 {
+		t.Fatalf("different controller grant could look up the deleted membership: %v", err)
+	}
+	status["membership_epoch"] = old.Epoch + 1
+	if err := f.d.asRole(t.Context(), "daemon-test", http.MethodPost, path, "wrong-epoch", status, nil); !errors.As(err, &fault) || fault.Status != 403 {
+		t.Fatalf("incorrect epoch could look up the deleted membership: %v", err)
+	}
+	start.Goal, start.Request, start.Registration = "new project", "new-project", strings.Repeat("b", 64)
+	replacement, err := f.d.coop(t.Context(), start)
+	if err != nil || replacement.(membership).Space == old.Space || replacement.(membership).State != "attached" {
+		t.Fatalf("replacement membership: %+v, %v", replacement, err)
+	}
 }
 
 func TestRouterCapacityAfterFinish(t *testing.T) {
@@ -361,6 +407,139 @@ func TestWorkerWithoutSummaryReleasesAfterServerSettlement(t *testing.T) {
 	next := dispatch("task-after-terminal")
 	if err := d.Cycle(t.Context()); err != nil || h.reserved != next || h.starts != 4 {
 		t.Fatalf("next task: reserved=%s starts=%d err=%v", h.reserved, h.starts, err)
+	}
+}
+
+func TestWorkerResultAfterProgressAndLostAcknowledgement(t *testing.T) {
+	f, h, dispatch, space := newWorkerFixture(t)
+	d := f.d
+	task := dispatch("first-result-task")
+	if err := d.Cycle(t.Context()); err != nil || h.reserved != task {
+		t.Fatalf("start: reserved=%s err=%v", h.reserved, err)
+	}
+	path := Route("spaces", space, "tasks", task, "reports")
+	f.post(h.proof.Credential, path, "task-progress", object{"seq": 1, "kind": "progress", "summary": "working"})
+	var fault *HTTPError
+	err := d.asRole(t.Context(), h.proof.Credential, http.MethodPost, path, "progress-without-seq", object{"kind": "progress"}, nil)
+	if !errors.As(err, &fault) || fault.Status != 400 {
+		t.Fatalf("progress accepted without a sequence: %v", err)
+	}
+	next := dispatch("second-result-task")
+	h.proof.State, h.proof.Summary = "succeeded", "final answer"
+	attempts := 0
+	d.HTTP = localTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != path {
+			f.api.ServeHTTP(w, r)
+			return
+		}
+		attempts++
+		res := httptest.NewRecorder()
+		f.api.ServeHTTP(res, r)
+		var ack struct {
+			LastSeq int64 `json:"last_seq"`
+		}
+		if err := json.Unmarshal(res.Body.Bytes(), &ack); err != nil || res.Code != 200 || ack.LastSeq != 2 {
+			t.Errorf("result attempt %d: HTTP %d %s, %v", attempts, res.Code, res.Body, err)
+		}
+		if attempts == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(res.Code)
+		_, _ = w.Write(res.Body.Bytes())
+	}))
+	if err := d.Cycle(t.Context()); err != nil || attempts != 1 || h.reserved != task {
+		t.Fatalf("lost result ACK: attempts=%d reserved=%s err=%v", attempts, h.reserved, err)
+	}
+	if err := d.Cycle(t.Context()); err != nil || attempts != 2 || h.reserved != next || h.starts != 2 {
+		t.Fatalf("retry: attempts=%d reserved=%s starts=%d err=%v", attempts, h.reserved, h.starts, err)
+	}
+	var got struct {
+		Result struct{ Summary string }
+	}
+	if err := d.asRole(t.Context(), "user-test", http.MethodGet, Route("spaces", space, "tasks", task), "", nil, &got); err != nil || got.Result.Summary != "final answer" {
+		t.Fatalf("stored task result: %+v, %v", got, err)
+	}
+
+	// A Daemon upgraded before its Server still supports the old report format.
+	path = Route("spaces", space, "tasks", next, "reports")
+	h.proof.State, h.proof.Summary = "succeeded", "legacy result"
+	var sequences []int
+	d.HTTP = localTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == path {
+			var report struct{ Seq int }
+			raw, err := io.ReadAll(r.Body)
+			if err != nil || json.Unmarshal(raw, &report) != nil {
+				t.Error("invalid result request")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			sequences = append(sequences, report.Seq)
+			if report.Seq == 0 {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"code":"invalid_request"}`))
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+		}
+		f.api.ServeHTTP(w, r)
+	}))
+	if err := d.Cycle(t.Context()); err != nil || !slices.Equal(sequences, []int{0, 1}) {
+		t.Fatalf("legacy fallback: sequences=%v reserved=%s err=%v", sequences, h.reserved, err)
+	}
+	if err := d.Cycle(t.Context()); err != nil || h.reserved != "" || !slices.Equal(sequences, []int{0, 1, 0, 1}) {
+		t.Fatalf("legacy release after stop ACK: sequences=%v reserved=%s err=%v", sequences, h.reserved, err)
+	}
+}
+
+type rejectedResumeHost struct{ *recoveryWorker }
+
+func (h rejectedResumeHost) WorkerGrant(string) (host.Evidence, string, error) {
+	return host.Evidence{}, "", host.ErrBinding
+}
+
+func (h rejectedResumeHost) ResumeWorker(context.Context, host.Spec, string) (host.Evidence, error) {
+	return host.Evidence{}, codexrpc.ErrRejected
+}
+
+func TestWorkerResumeRejectionKeepsTaskQueuedAndReportsReason(t *testing.T) {
+	f, h, dispatch, space := newWorkerFixture(t)
+	d := f.d
+	task := dispatch("first-task-after-restart")
+	var view struct {
+		Task struct {
+			Worker string `json:"worker_id"`
+			State  string
+		}
+	}
+	path := Route("spaces", space, "tasks", task)
+	if err := d.asRole(t.Context(), "user-test", http.MethodGet, path, "", nil, &view); err != nil {
+		t.Fatal(err)
+	}
+	member, found, err := d.worker(view.Task.Worker)
+	if err != nil || !found {
+		t.Fatalf("worker: %+v, %t, %v", member, found, err)
+	}
+	member.Daemon = d.ID
+	if err := d.Store.Transaction(func(tx *localstore.Tx) error { return tx.Save(localstore.Worker, member.ID, member) }); err != nil {
+		t.Fatal(err)
+	}
+	launch := row{ID: "spawn", Space: space, Worker: member.ID, State: "completed", NativeThread: "native-thread",
+		Spec: host.Spec{Session: member.Session, CWD: member.CWD, Launch: "launch"}}
+	if err := d.persist(localstore.Launch, launch); err != nil {
+		t.Fatal(err)
+	}
+	d.Host = rejectedResumeHost{h}
+	h.binding = host.Evidence{}
+	if err := d.Cycle(t.Context()); err != nil || h.starts != 0 {
+		t.Fatalf("rejected resume: starts=%d err=%v", h.starts, err)
+	}
+	status, code := d.workerStatus(t.Context(), member.ID, false)
+	if code != 200 || status["state"] != "unknown" || status["reason"] != "worker_resume_rejected" {
+		t.Fatalf("worker status: %d %v", code, status)
+	}
+	if err := d.asRole(t.Context(), "user-test", http.MethodGet, path, "", nil, &view); err != nil || view.Task.State != "accepted" {
+		t.Fatalf("queued task: %+v, %v", view, err)
 	}
 }
 

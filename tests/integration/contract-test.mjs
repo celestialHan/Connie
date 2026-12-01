@@ -390,6 +390,21 @@ test('cooperative member and self-report fixtures preserve the proof boundary', 
     capabilities: { bind_existing: true, input_busy: true, exclusive_turn: true } }, ...attach), false);
 });
 
+test('controlled results can omit the event sequence with native evidence', () => {
+  const route = contract['x-http'].find(item => item.path === '/v1/collab/spaces/{space_id}/tasks/{task_id}/reports');
+  const { cooperative_report: cooperative } = fixtures('collab-v1');
+  const result = {
+    request_id: 'result', kind: 'result',
+    evidence: { state: 'succeeded', task_id: 'task', claim_id: 'claim', session_id: 'session', turn_id: 'turn' },
+  };
+  assert.ok(matches(result, route.requestByMode.controlled, contract));
+  assert.equal(matches({ ...result, kind: 'progress' }, route.requestByMode.controlled, contract), false);
+  assert.equal(matches({ request_id: 'result', kind: 'result' }, route.requestByMode.controlled, contract), false);
+  const unsequenced = { ...cooperative };
+  delete unsequenced.seq;
+  assert.equal(matches(unsequenced, route.requestByMode.cooperative, contract), false);
+});
+
 test('daemon background spawn is optional, boolean, and part of a closed capability set', () => {
   const { capabilities } = fixtures('collab-v1');
   const schema = resolveRef('urn:connie:collab:v1:common#/$defs/capabilities', contract);

@@ -191,6 +191,9 @@ func (c *collabCall) cooperativePrepare() (Object, error) {
 		return nil, err
 	}
 	if c.task == nil {
+		if has(c.space, "deleted_at") && w["state"] != "detached" {
+			return nil, notFound
+		}
 		return c.registrationView(w)
 	}
 	t := c.task

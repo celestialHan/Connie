@@ -234,7 +234,12 @@ func (c *collabCall) authorizePath() error {
 		return forbidden
 	}
 	var err error
-	c.space, err = collabGet(c.tx, spaces, space)
+	if role == "daemon" && c.route.path == cooperativeMembershipRoute {
+		// A former member may need to verify detachment before re-registering.
+		c.space, err = collabRecord(c.tx, spaces, space)
+	} else {
+		c.space, err = collabGet(c.tx, spaces, space)
+	}
 	if err != nil {
 		return err
 	}
@@ -275,7 +280,7 @@ func (c *collabCall) authorizePath() error {
 }
 
 func (c *collabCall) execute() (Object, error) {
-	if c.body == nil {
+	if c.body == nil || c.route.path == cooperativeMembershipRoute {
 		return c.apply()
 	}
 	nameRequest := has(c.body, "display_name") && (c.route.path == "spaces/:space/cooperative-registrations" || c.route.path == "spaces/:space/attachments")
@@ -715,7 +720,7 @@ func (c *collabCall) spaceOperation() (Object, error) {
 	switch c.route.path {
 	case "spaces/:space/cooperative-registrations":
 		return c.cooperativeRegistration()
-	case "spaces/:space/cooperative-membership", "spaces/:space/tasks/:task/cooperative-prepare":
+	case cooperativeMembershipRoute, "spaces/:space/tasks/:task/cooperative-prepare":
 		return c.cooperativePrepare()
 	case "spaces/:space/workers/:worker/inbox", "spaces/:space/workers/:worker/inbox/:item/ack", "spaces/:space/workers/:worker/claims":
 		return c.cooperativeMemberOperation()
@@ -1163,13 +1168,16 @@ func (c *collabCall) dispatch() (Object, error) {
 
 func (c *collabCall) report() (Object, error) {
 	b, t := c.body, c.task
-	if !integer(1, 1<<62)(b["seq"]) || !enum("progress", "result", "blocked")(b["kind"]) || has(b, "evidence") && obj(b, "evidence") == nil || has(b, "summary") && !text(b["summary"]) {
+	kind := str(b, "kind")
+	coop := t["execution_mode"] == cooperative
+	assignSeq := !has(b, "seq") && kind == "result" && !coop && c.auth["attach_mode"] == "controlled"
+	if (!assignSeq && !integer(1, 1<<62)(b["seq"])) || !enum("progress", "result", "blocked")(b["kind"]) ||
+		((assignSeq || has(b, "evidence")) && obj(b, "evidence") == nil) || (has(b, "summary") && !text(b["summary"])) {
 		return nil, invalid
 	}
 	if str(c.auth, "task_id") != c.p["task"] || str(c.auth, "claim_id") != str(t, "claim_id") {
 		return nil, forbidden
 	}
-	coop := t["execution_mode"] == cooperative
 	if coop != (c.auth["attach_mode"] == cooperative) {
 		return nil, forbidden
 	}
@@ -1197,19 +1205,21 @@ func (c *collabCall) report() (Object, error) {
 			data[key] = b[key]
 		}
 	}
-	seq := num(b, "seq")
+	var seq int64
+	if !assignSeq {
+		seq = num(b, "seq")
+	}
 	var previous int64
 	if err := c.tx.QueryRow("SELECT COALESCE(MAX(seq),0) FROM collab_event WHERE stream=?", "task:"+c.p["task"]).Scan(&previous); err != nil {
 		return nil, err
 	}
-	if seq <= previous {
-		return c.event("task:"+c.p["task"], str(b, "kind"), c.p["space"], seq, data)
+	if !assignSeq && seq <= previous {
+		return c.event("task:"+c.p["task"], kind, c.p["space"], seq, data)
 	}
-	if str(b, "kind") != "result" && !enum("running", "unknown")(t["state"]) {
+	if kind != "result" && !enum("running", "unknown")(t["state"]) {
 		return nil, conflict
 	}
 	evidence := obj(b, "evidence")
-	kind := str(b, "kind")
 	if kind == "result" {
 		if !enum("succeeded", "failed", "cancelled")(evidence["state"]) || (!coop && !matchingTurn(t, evidence)) {
 			return nil, conflict

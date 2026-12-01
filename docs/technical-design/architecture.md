@@ -256,7 +256,8 @@ sequenceDiagram
     H->>D: turn/completed 原生通知，落盘 CollabHost 原生终态证据
     D->>S: POST /v1/collab/claims/{claim_id}/events（kind=stopped, state, turn_id）
     opt 存在待补报 summary
-      D->>S: POST /v1/collab/spaces/{space_id}/tasks/{task_id}/reports（kind=result）
+      D->>S: POST /v1/collab/spaces/{space_id}/tasks/{task_id}/reports（kind=result，省略 seq）
+      S->>S: 校验原生轮次并分配下一个任务报告序号
     end
     S-->>D: 确认水位 last_seq，生成 result_available 通知 Router
     Note over D,H: 核对 LocalEvent 水位后 Release 释放 Worker 会话预留

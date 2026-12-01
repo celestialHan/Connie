@@ -107,6 +107,8 @@ func (r *Runtime) RetryRouterReplies() {
 }
 
 const maxRouterReplyBytes = 64 * 1024
+const maxWorkerResultBytes = 64 * 1024
+const workerResultTruncated = "\n\n[回答过长，已截断]"
 
 func (b *binding) clearReplyText() {
 	b.replyItemID, b.replyCapped, b.replyCommentary = "", false, false
@@ -423,8 +425,16 @@ func (r *Runtime) notification(b *binding, method string, raw json.RawMessage) {
 	}
 	if method == "item/completed" && b.proof.Task != "" && event.Item.Type == "agentMessage" &&
 		event.Item.Phase == "final_answer" && nativeID.MatchString(event.TurnID) &&
-		(b.proof.Turn == "" || b.proof.Turn == event.TurnID) && len(event.Item.Text) <= maxRouterReplyBytes {
-		b.workerFinal, b.workerFinalTurn = strings.TrimSpace(event.Item.Text), event.TurnID
+		(b.proof.Turn == "" || b.proof.Turn == event.TurnID) {
+		answer := strings.TrimSpace(event.Item.Text)
+		if len(answer) > maxWorkerResultBytes {
+			end := maxWorkerResultBytes - len(workerResultTruncated)
+			for !utf8.RuneStart(answer[end]) {
+				end--
+			}
+			answer = answer[:end] + workerResultTruncated
+		}
+		b.workerFinal, b.workerFinalTurn = answer, event.TurnID
 	}
 	if b.replyMessageID != "" && b.proof.Task == "" &&
 		(b.proof.Turn == "" || b.proof.Turn == event.TurnID) {

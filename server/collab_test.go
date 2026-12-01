@@ -369,6 +369,7 @@ func TestCollabL1Spawn(t *testing.T) {
 	l.write("/spawns/"+key+"/consume", "daemon-b", "wrong-daemon", consume, 403)
 	l.write("/spawns/"+key+"/consume", "daemon-a", "bad-ticket", Object{"daemon_instance_id": "instance-a", "claim_id": claim["claim_id"], "binding_hash": sp["binding_hash"], "approval_ticket": "bad"}, 403)
 	launch := l.write("/spawns/"+key+"/consume", "daemon-a", "consume", consume, 200)
+	l.write(l.space+"/delete", "user-a", "delete-claimed-spawn", Object{}, 409)
 	replay := l.write("/spawns/"+key+"/consume", "daemon-a", "consume-again", consume, 200)
 	if str(launch, "launch_id") == "" || replay["launch_id"] != launch["launch_id"] || replay["grant_outcome"] != "already_consumed" {
 		t.Fatal(launch)
@@ -395,6 +396,7 @@ func TestCollabL1Spawn(t *testing.T) {
 	l.write(launchPath, "daemon-a", "spawn-started", Object{"seq": 1, "kind": "started", "evidence": Object{
 		"launch_id": launch["launch_id"], "session_id": "spawn-session",
 	}}, 200)
+	l.write(l.space+"/delete", "user-a", "delete-unbound-spawn", Object{}, 409)
 	starts := workerStarts()
 	if len(starts) != 1 || str(starts[0].(Object), "kind") != "started" ||
 		str(obj(starts[0].(Object), "data"), "session_name") != "reviewer" ||
@@ -435,6 +437,7 @@ func TestCollabL1Spawn(t *testing.T) {
 	l.write("/workbench/approvals/"+key3, "user-a", "workbench-expire", Object{"decision": "approve", "binding_hash": sp3["binding_hash"]}, 410)
 	l.write("/spawns/"+key+"/consume", "daemon-a", "consume", consume, 403)
 	l.call("GET", l.space, l.worker, nil, 403)
+	l.write(l.space+"/delete", "user-a", "delete-after-spawn-bound", Object{}, 200)
 }
 
 func TestCollabL1Permissions(t *testing.T) {

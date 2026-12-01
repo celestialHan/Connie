@@ -484,6 +484,37 @@ func TestWorkerResultUsesBoundFinalAnswerWhenReportIsMissing(t *testing.T) {
 	}
 }
 
+func TestLongWorkerFinalAnswerRetainsValidText(t *testing.T) {
+	for _, size := range []int{maxWorkerResultBytes, maxWorkerResultBytes + 1} {
+		recorder := &workerResultRecorder{}
+		runtime := &Runtime{store: recorder}
+		b := &binding{active: true, proof: Evidence{Spec: Spec{Task: "task"}, Thread: "thread", Turn: "turn"}}
+		prefix := strings.Repeat("x", size%3)
+		answer := prefix + strings.Repeat("中", size/3)
+		event, err := json.Marshal(map[string]any{
+			"threadId": "thread", "turnId": "turn",
+			"item": map[string]string{"type": "agentMessage", "phase": "final_answer", "text": answer},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runtime.notification(b, "item/completed", event)
+		runtime.notification(b, "turn/completed", json.RawMessage(`{"threadId":"thread","turn":{"id":"turn","status":"completed"}}`))
+		got := recorder.proof.Summary
+		if size == maxWorkerResultBytes {
+			if got != answer {
+				t.Fatalf("an answer at the byte limit changed: %d bytes", len(got))
+			}
+			continue
+		}
+		clipped, marked := strings.CutSuffix(got, workerResultTruncated)
+		if !marked || !utf8.ValidString(got) || !strings.HasPrefix(answer, clipped) ||
+			len(got) > maxWorkerResultBytes || len(got) < maxWorkerResultBytes-2 {
+			t.Fatalf("invalid preview: %d bytes, marked=%t", len(got), marked)
+		}
+	}
+}
+
 func (r *replyRecorder) SaveRouterReply(reply RouterReply) error {
 	r.replies = append(r.replies, reply)
 	return nil

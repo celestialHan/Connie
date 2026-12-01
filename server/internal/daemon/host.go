@@ -130,9 +130,16 @@ func (d *Daemon) completeTasks(ctx context.Context) error {
 			if err != nil {
 				continue
 			}
-			result := object{"seq": 1, "kind": "result", "summary": proof.Summary, "evidence": evidence}
+			result := object{"kind": "result", "summary": proof.Summary, "evidence": evidence}
 			path := Route("spaces", r.Space, "tasks", r.Task, "reports")
-			if err = d.asRole(ctx, token, http.MethodPost, path, digest([]byte("codex-result:"+r.Claim)), result, nil); err != nil {
+			err = d.asRole(ctx, token, http.MethodPost, path, digest([]byte("codex-result-append:"+r.Claim)), result, nil)
+			var fault *HTTPError
+			if errors.As(err, &fault) && fault.Status == http.StatusBadRequest && fault.Code == "invalid_request" {
+				// Older servers require an explicit sequence. Keep their original request key for retries.
+				result["seq"] = 1
+				err = d.asRole(ctx, token, http.MethodPost, path, digest([]byte("codex-result:"+r.Claim)), result, nil)
+			}
+			if err != nil {
 				continue
 			}
 			summary, err := json.Marshal(object{"summary": proof.Summary, "evidence": evidence})

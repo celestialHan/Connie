@@ -194,8 +194,14 @@
       },
       "required": [
         "request_id",
-        "seq",
         "kind"
+      ],
+      "anyOf": [
+        { "required": ["seq"] },
+        {
+          "properties": { "kind": { "const": "result" } },
+          "required": ["evidence"]
+        }
       ],
       "additionalProperties": false
     },

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"connie/server"
+	"connie/server/internal/codexrpc"
 	"connie/server/internal/host"
 	"connie/server/internal/localstore"
 )
@@ -196,6 +197,14 @@ func (d *Daemon) resumeWorker(ctx context.Context, w worker) error {
 	defer cancel()
 	proof, err := runtime.ResumeWorker(deadline, spec, thread)
 	if err != nil {
+		if errors.Is(err, codexrpc.ErrRejected) {
+			if err := d.Store.Transaction(func(tx *localstore.Tx) error {
+				return tx.Save(localstore.Diagnostics, "worker-recovery:"+w.ID, object{"reason": "worker_resume_rejected"})
+			}); err != nil {
+				return err
+			}
+			return host.ErrUnavailable
+		}
 		return err
 	}
 	if !proof.Owned || !proof.Verified || proof.Visible || proof.Intervenable || proof.Thread != thread ||
@@ -205,9 +214,13 @@ func (d *Daemon) resumeWorker(ctx context.Context, w worker) error {
 	delete(d.workerRetryAt, w.ID)
 	if launch.NativeThread == "" {
 		launch.NativeThread = thread
-		return d.persist(localstore.Launch, launch)
+		if err := d.persist(localstore.Launch, launch); err != nil {
+			return err
+		}
 	}
-	return nil
+	return d.Store.Transaction(func(tx *localstore.Tx) error {
+		return tx.Remove(localstore.Diagnostics, "worker-recovery:"+w.ID)
+	})
 }
 
 func (d *Daemon) workerLaunch(w worker) (row, error) {
@@ -507,8 +520,16 @@ func (d *Daemon) workerStatus(ctx context.Context, id string, intervene bool) (o
 		}
 		return object{"state": "accepted", "worker_id": w.ID}, 200
 	}
+	out := object{"state": w.State, "worker_id": w.ID, "space_id": w.Space, "visible": visible, "intervenable": intervenable}
 	if !live && w.State == "attached" {
-		w.State = "unknown"
+		out["state"] = "unknown"
+		var diagnostic struct{ Reason string }
+		if err := d.Store.Transaction(func(tx *localstore.Tx) error {
+			_, err := tx.Get(localstore.Diagnostics, "worker-recovery:"+w.ID, &diagnostic)
+			return err
+		}); err == nil && diagnostic.Reason != "" {
+			out["reason"] = diagnostic.Reason
+		}
 	}
-	return object{"state": w.State, "worker_id": w.ID, "space_id": w.Space, "visible": visible, "intervenable": intervenable}, 200
+	return out, 200
 }

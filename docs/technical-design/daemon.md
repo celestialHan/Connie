@@ -148,7 +148,7 @@ flowchart TD
 
 - **Router** 仅在控制端授权、认领和会话均匹配，服务端状态为 `unknown` 且没有要求重新唤醒时尝试接回。优先使用保存的原生线程 ID，旧记录可按私有工作目录查找唯一匹配的线程。接回时校验线程、目录、空闲状态和沙箱策略，且不启动新轮次。恢复凭据在服务端确认同一认领前不可使用。已投递或结果未知的消息维持原状态。
 - **Router 结案**后，如果本轮完整扫描已无对应认领且本地 `controller_grant` 匹配，Daemon 标记 `completed` 并调用 `RetireRouter` 释放容量。单 Daemon 最多维持 3 个活跃 Router。
-- **后台 Worker** 在处理排队任务时发现原宿主绑定失效，可凭已完成挂载的启动记录接回同一 Codex 线程。旧记录需要与 Worker、启动、任务、轮次匹配的持久执行证据。接回后沿用原只读沙箱认领任务。上一任务启动结果不明时继续对账，该 Worker 暂停接收新任务。
+- **后台 Worker** 在处理排队任务时发现原宿主绑定失效，会凭已完成挂载的启动记录尝试接回同一 Codex 线程。旧记录需要与 Worker、启动、任务、轮次匹配的持久执行证据。接回依赖 Codex 已保存原线程，尚未运行首轮的线程可能无法恢复。Codex 拒绝接回时，该任务继续排队，其他工作可继续处理。用 `connie status --worker <id>` 可查到 `worker_resume_rejected`。上一任务启动结果不明时继续对账，该 Worker 暂停接收新任务。
 
 ### 出站队列如何确认与重试
 
@@ -206,8 +206,8 @@ flowchart LR
   WUNT -- "report 缓存 summary，turn/completed 落盘后上报" --> SRV
 ```
 
-Daemon 侧在 `daemon/session.go` 中承担自主协作桥接（CLI 侧会话锁、`binding.json` 持久化、自报参数约束与重放规则见 [cli.md](cli.md#四类调用路由规则)）：
-1. **登记摘要校验与保存**：处理 `start_cooperative` / `attach_cooperative` 时校验 `cs_*` 会话 ID、64hex `registration` 及本地 `cwd` 处于 `Workspace` 授权范围内，仅向 Server 提交 `SHA256(registration)` 并在 `LocalSession` 记录 `cooperative:<session_id>`（若存在同会话旧摘要，先调 `/cooperative-membership` 确认已 `detached`）。
+Daemon 侧在 `daemon/session.go` 中承担自主协作桥接。CLI 侧会话锁、`binding.json` 持久化、自报参数约束与重放规则见 [cli.md](cli.md#四类调用路由规则)。
+1. **登记摘要校验与保存**。处理 `start_cooperative` / `attach_cooperative` 时校验 `cs_*` 会话 ID、64hex `registration` 和工作目录授权，只向 Server 提交 `SHA256(registration)` 并在 `LocalSession` 保存登记。CLI 更换项目时先通过 `cooperative_status` 查询旧绑定。确认 `detached` 后，CLI 才会生成新的登记摘要并请求加入。Daemon 收到新摘要时再次核对旧绑定。
 2. **两阶段认领准备与三态结果分类**：处理 `claim_cooperative` 时先经两次 `/cooperative-prepare` 校验本地 `cwd` 真实存在且位于任务 `scope` 与控制端 `grant` 内，再代调 `/claims`（遇认证失效时支持单次刷新重试）；失败时按 `claim_outcome` 返回 `not_sent`、结构化业务拒绝 `rejected` 或网络未决 `unknown`（`claim_outcome_unknown`），供 CLI 决定清空或保留本地 `pending_claim`。
 3. **短时凭据按需签发与刷新**：处理 `member_credential` 与 `task_credential` 时核对 `LocalSession` 登记摘要与 `membership_epoch`，调 `POST /v1/collab/tokens` 返回绑定当前 `server_epoch` 的短时凭据，并支持 `refresh=true` 绕过缓存强制重签。
 
@@ -239,7 +239,7 @@ Daemon 在后台启动 Codex，管理 Router 和受控 Worker 的会话。两者
 - Router 可以查询空间、成员和事件（`space`、`workers`、`log`），也可以申请启动 Worker、派发、调整、取消任务及结束项目（`spawn`、`dispatch`、`steer`、`cancel`、`finish`）。
 - Worker 可以读取任务上下文、提问、汇报结果和列出工作区文件（`context`、`ask`、`report`、`workspace_list`）。
 
-一个会话同一时间只运行一轮。运行超过 10 分钟时，宿主尝试中断该轮。Worker 的任务结果须等到线程和轮次 ID 均匹配的 `turn/completed` 通知，宿主随后将终态与结果摘要写入 `CollabHost`，供 Daemon 上报。Router 成功处理用户消息后，Daemon 会异步把最终回复写回工作台会话。详见[最终回复写回流程](architecture.md#pmo-最终回复写回流程)。
+一个会话同一时间只运行一轮。运行超过 10 分钟时，宿主尝试中断该轮。Worker 收到线程和轮次 ID 均匹配的 `turn/completed` 后，将终态与结果摘要写入 `CollabHost`，供 Daemon 上报。成功任务没有显式摘要时，使用该轮最终回答。回答超过 64 KiB 时保留可读的 UTF-8 文本并附上截断提示。Router 成功处理用户消息后，Daemon 会异步把最终回复写回工作台会话。详见[最终回复写回流程](architecture.md#pmo-最终回复写回流程)。
 
 JSON-RPC 单帧上限为 1 MiB，最多 16 个并发出站调用，每次调用的默认超时为 15 秒。
 

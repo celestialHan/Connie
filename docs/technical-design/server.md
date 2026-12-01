@@ -96,8 +96,8 @@ flowchart LR
   - `worker` 凭据强制绑定当前 `server_epoch`：创建空间凭据绑定 `create_request` 与 `scope`；受控凭据绑定 `membership_epoch` 与 `attach_proof_hash`（任务凭据另绑定 `task_id` 与 `claim_id`；若原生 Worker 已退出且省略 `attach_proof_hash` 为落盘结果补签，服务端核对同控制端历史签发记录并收窄命令为仅 `spaces/:space/tasks/:task/reports`）；自主凭据绑定 `membership_epoch` 与登记授权，过期或 `server_epoch` 变更返回 `403` 及 `X-Connie-Credential-Stale: true`。
   - `router` 凭据绑定空间最新活跃 `wake` 认领（`claimed`/`started` 且 `rewake_required != true`）、`router_epoch` 与已绑定的 `session_id`。
 - **回环工作台免密用户态（`/v1/collab/workbench/*`）**：仅当监听套接字本身绑定 `127.0.0.1` 或 `::1`（由 `WorkbenchListenerContext` 记录）、`Host` 为回环主机名且未带 `Authorization` 头时，注入 `{"role":"user","subject":"local-user"}`；`POST` 请求另须携带唯一同源 `Origin` 且无 `Sec-Fetch-Site: cross-site`。
-- **项目删除**由所有者提交 `POST /v1/collab/workbench/spaces/{space_id}/delete`。服务端在同一事务记录删除时间、退役认领、解除成员绑定并撤销尚未消费的审批。删除后常规读取和派发入口不再访问该项目，事件与原生会话保留。已认领的任务或尚未确认的 Worker 启动会暂时阻止删除，所有者可重试同一请求。
-- **范围收敛与持久幂等（`collab_request`）**：目录与动作须满足 `narrower` 子集约束且命中凭据 `commands` 白名单。所有 `POST`（JSON `<= 1 MiB`）必须携带 `request_id`，按主体摘要、路由参数与 `request_id` 持久去重：同键同内容返回原响应并复核有效态；同键不同内容对自主请求返回 `409 request_conflict`，其余返回 `409 conflict`。
+- **项目删除**由所有者提交 `POST /v1/collab/workbench/spaces/{space_id}/delete`。服务端在同一事务记录删除时间、退役认领、解除成员绑定并撤销尚未消费的审批。已认领的任务或尚未完成挂载的 Worker 启动会暂时阻止删除，所有者可重试同一请求。删除后，同一 Daemon 可通过 `cooperative-membership` 查询已解除的旧绑定。查询仍校验原控制端授权、会话、登记摘要和成员代次。
+- **范围收敛与持久幂等（`collab_request`）** 校验目录与动作的 `narrower` 子集约束及凭据的 `commands` 白名单。所有 `POST` 请求必须携带 `request_id`，JSON 请求体上限为 1 MiB。写请求按主体摘要、路由参数与 `request_id` 持久去重。同键同内容返回原响应并复核有效态。同键不同内容对自主请求返回 `409 request_conflict`，其余返回 `409 conflict`。成员状态查询每次读取当前绑定。
 
 ### Daemon WebSocket 保活
 
@@ -157,7 +157,7 @@ Daemon 传 `after` 与可选 `limit`（默认 `50`，`1..100`）或 HMAC 签名�
 
 - **派发与认领**：`POST /spaces/:space/tasks` 创建 `accepted`（`queued=true`）任务；Daemon 调 `POST /claims` 认领（要求 `input_busy=false`、`exclusive_turn=true` 且该 Worker 无其他在途已认领任务）。若认领前已收到 `cancel`，携带 `revoked_before_start=true` 直接结算为 `cancelled`，而重放未启动的原认领则返回 `409 task_cancel_pending`。
 - **认领事件流（`POST /claims/:claim/events`）**：按 `claim:<id>` 流从 `seq=1` 连续推进 `started`、`bound`、`stopped`、`unknown`、`failed`、`resumed`、`cancel_ack`、`reconcile`。未产生 `turn_id` 时可凭 `failed(not_started=true)` 结算（已请求取消则置 `cancelled` 与 `revoked_before_start=true`）；`started` 绑定 `turn_id` 进入 `running`；`stopped` 或终态 `reconcile` 核验 `(task_id, claim_id, session_id, turn_id)` 后置终态、`execution_stopped=true` 及认领 `completed`。
-- **任务报告与双事实对账（`POST /spaces/:space/tasks/:task/reports`）**：按 `task:<id>` 流连续写入 `progress`、`blocked` 或 `result`。`result` 要求引用制品均已上传字节（单件 `<= 32 MiB`、单任务 `<= 64 MiB` 且 `<= 256` 个），标记 `result_received=true` 并发出 `result_available`；若与原生停止证据终态不一致，保留双份记录并置 `result_conflict=true`。
+- **任务报告与双事实对账（`POST /spaces/:space/tasks/:task/reports`）** 按 `task:<id>` 流连续写入 `progress`、`blocked` 或 `result`。受控任务的 `result` 可省略 `seq`，由 Server 核对原生轮次后在同一事务中分配下一序号。结果引用的制品必须已上传（单件上限 32 MiB，单任务上限 64 MiB 和 256 件）。提交结果会标记 `result_received=true` 并发出 `result_available`。若结果和原生停止证据的终态不一致，保留双份记录并置 `result_conflict=true`。
 - **消息与投递回执**：用户发消息（`/messages`）或单次回复问题/决策（`/inbox/:item/replies`），Router 回复消息或自主提问（`/messages/:item/replies`）；Daemon 向 `/daemons/:daemon/receipts` 提交 `delivered`（强校验目标 `session_id`/`turn_id`/`claim_id`）、`unsupported`、`failed` 或 `unknown` 回执。
 
 ### 已有会话自主协作协议

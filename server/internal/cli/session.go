@@ -121,6 +121,20 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 		if b.Session != "" && b.Mode != "cooperative" {
 			return nil, errors.New("session binding mode mismatch")
 		}
+		if b.Session != "" && (b.Session != session || b.Origin != i.Origin()) {
+			return nil, errors.New("session binding mismatch")
+		}
+		switching := name == "collab start" || v["space"] != "" && v["space"] != b.Space
+		if switching && (b.State == "attached" || b.State == "detaching") {
+			var current struct{ State string }
+			if err := call(map[string]string{"op": "cooperative_status", "session_id": session, "space_id": b.Space,
+				"registration": b.Registration, "membership_epoch": strconv.FormatInt(b.Epoch, 10)}, &current); err != nil {
+				return nil, err
+			}
+			if current.State == "detached" {
+				b.State = "detached"
+			}
+		}
 		if b.Session == "" || b.State == "detached" {
 			cwd := v["cwd"]
 			if cwd == "" {

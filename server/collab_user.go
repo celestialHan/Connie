@@ -170,7 +170,8 @@ func (c *collabCall) deleteSpace() (Object, error) {
 	}
 	var launching bool
 	if err := c.tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM collab_spawn WHERE json_extract(data,'$.space_id')=?
-		AND json_extract(data,'$.launch_state') IN ('claimed','unknown'))`, space).Scan(&launching); err != nil {
+		AND (json_extract(data,'$.launch_state') IN ('claimed','unknown')
+			OR (json_extract(data,'$.launch_state')='started' AND COALESCE(json_extract(data,'$.worker_id'),'')='')))`, space).Scan(&launching); err != nil {
 		return nil, err
 	}
 	if active != 0 || launching {

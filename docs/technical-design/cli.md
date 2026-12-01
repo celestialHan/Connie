@@ -197,7 +197,7 @@ CLI 读取协作接口的 JSON 响应时，单份响应上限是 4 MiB，并保�
 ### 当前用不了的终端功能和无效参数
 
 - 隐藏入口 `worker-terminal <socket_path>` 要求恰好一个 Unix Socket 路径，标准输入和输出都要连接终端，套接字权限须为 `0600`。通过检查后发送 `0x01` 并双向转发输入输出，失败时静默返回 `3`。生产启动路径只创建后台无窗的受控 Worker，因此没有生产调用方。终端发现、启动和接管的部分逻辑只有单元测试覆盖，入口本身没有直接单测。详见 [Daemon 如何运行 Codex](daemon.md#daemon-如何运行-codex)。
-- `status --worker <id> --intervene` 及 `daemon status`、`doctor` 的同类调用可以向 Daemon 发介入请求。当前受控 Worker 不可见也不可介入，Daemon 会返回 `409 not_intervenable`，CLI 显示 `unavailable` 并退出 `3`。
+- `status --worker <id>` 可以查看 Worker 状态。Codex 拒绝接回旧线程时，状态为 `unknown`，原因字段为 `worker_resume_rejected`。`status --worker <id> --intervene` 及 `daemon status`、`doctor` 的同类调用可以向 Daemon 发介入请求。当前受控 Worker 的介入请求返回 `409 not_intervenable`，CLI 显示 `unavailable` 并退出 `3`。
 - `up --no-open` 和 `daemon start --no-open` 是兼容开关。当前没有自动打开浏览器的行为，此开关无效果。
 - `daemon stop --component <value>` 接受任意非空值，但实际总选 `daemon`。直连执行 `report` 时，`--state` 和 `--outcome` 不会发给 Server。受控模式使用 `attach` 或 `collab start` 时，`--cwd` 和 `--name` 不会发给 Daemon。
 
