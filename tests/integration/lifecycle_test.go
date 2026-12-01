@@ -189,6 +189,13 @@ func TestSyntheticRouterCLIProcess(t *testing.T) {
 	}
 	home := os.Getenv("CODEX_HOME")
 	shell := slices.Contains(os.Args, "features.shell_tool=true")
+	sandboxMode := "read-only"
+	sandbox := map[string]any{"type": "readOnly", "networkAccess": false}
+	if shell {
+		sandboxMode = "workspace-write"
+		sandbox = map[string]any{"type": "workspaceWrite", "networkAccess": false,
+			"writableRoots": []string{}, "excludeTmpdirEnvVar": true, "excludeSlashTmp": true}
+	}
 	scanner := bufio.NewScanner(os.Stdin)
 	encoder := json.NewEncoder(os.Stdout)
 	turns := 0
@@ -212,12 +219,12 @@ func TestSyntheticRouterCLIProcess(t *testing.T) {
 			continue
 		case "config/read":
 			result = map[string]any{"config": map[string]any{
-				"approval_policy": "never", "sandbox_mode": "read-only", "web_search": "disabled",
+				"approval_policy": "never", "sandbox_mode": sandboxMode, "web_search": "disabled",
 				"features": map[string]bool{"shell_tool": shell, "unified_exec": false, "hooks": false, "apps": false},
 			}}
 		case "thread/start":
 			result = map[string]any{"thread": map[string]string{"id": "fixture-thread"}, "cwd": frame.Params.CWD,
-				"approvalPolicy": "never", "sandbox": map[string]any{"type": "readOnly", "networkAccess": false}}
+				"approvalPolicy": "never", "sandbox": sandbox, "runtimeWorkspaceRoots": []string{frame.Params.CWD}}
 		case "turn/start":
 			turns++
 			turnID := "fixture-turn-" + strconv.Itoa(turns)

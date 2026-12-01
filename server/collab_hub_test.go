@@ -331,6 +331,10 @@ func TestWorkbenchWorkerPresence(t *testing.T) {
 
 	check := func(state, reason string) {
 		t.Helper()
+		overview := l.call("GET", "/workbench"+l.space, "user-a", nil, 200)
+		if overview["router_activity_state"] != state {
+			t.Fatalf("router presence: want %s, got %v", state, overview["router_activity_state"])
+		}
 		rows := list(l.call("GET", "/workbench"+l.space+"/workers", "user-a", nil, 200), "workers")
 		if len(rows) != len(active)+len(inactive) {
 			t.Fatalf("member rows changed: %v", rows)

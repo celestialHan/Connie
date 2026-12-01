@@ -243,7 +243,7 @@ test('collab-v1 modules are valid JSON and every $ref resolves', () => {
       seen.add(name);
     }
   }
-  assert.equal(seen.size, 90);
+  assert.equal(seen.size, 91);
 });
 
 test('collab-v1 rejects a relative file $ref under a URN $id', () => {
@@ -266,7 +266,7 @@ test('collab-v1 fixture, role routes and HTTP fallback', () => {
   assert.equal(fixture.spawn.state, 'pending');
   assert.equal(fixture.spawn.launch_state, 'not_started');
   const paths = contract['x-http'].map(operation => operation.method + ' ' + operation.path);
-  assert.equal(paths.length, 55);
+  assert.equal(paths.length, 57);
   assert.equal(new Set(paths).size, paths.length);
   for (const operation of contract['x-http']) {
     assert.ok(operation.path.startsWith('/v1/collab/'));
@@ -306,7 +306,7 @@ test('collab-v1 declares all workbench routes with user-only roles', () => {
   const expected = [
     'GET /spaces', 'POST /spaces', 'GET ' + space, 'GET ' + space + '/log', 'GET ' + space + '/workers',
     'GET ' + space + '/artifacts', 'GET ' + space + '/tasks', 'GET ' + space + '/tasks/{task_id}',
-    'GET ' + space + '/spawns/{spawn_id}', 'POST ' + space + '/messages',
+    'GET ' + space + '/spawns/{spawn_id}', 'POST ' + space + '/messages', 'POST ' + space + '/delete',
     'POST ' + space + '/inbox/{item_id}/replies', 'GET /approvals', 'POST /approvals/{spawn_id}',
   ];
   assert.deepEqual(routes.map(route => route.method + ' ' + route.path.slice(prefix.length)).sort(), expected.sort());
@@ -340,6 +340,13 @@ test('workbench worker presence exposes only online, offline, and confirmed unre
   assert.equal(accepts({ activity_state: 'offline', activity_reason: '' }), false);
   assert.equal(accepts({ activity_state: 'offline', activity_reason: 'session_deleted' }), false);
   assert.equal(accepts({ activity_state: 'online', daemon_id: 'daemon-a' }), false);
+  const overview = contract['x-http'].find(item => item.method === 'GET' &&
+    item.path === '/v1/collab/workbench/spaces/{space_id}');
+  const view = { space: { space_id: 'space-a', project_id: 'space-a', goal: 'test', state: 'ready' }, tasks: [] };
+  for (const router_activity_state of ['online', 'offline']) {
+    assert.ok(matches({ ...view, router_activity_state }, overview.response, contract));
+  }
+  assert.equal(matches({ ...view, router_activity_state: 'unknown' }, overview.response, contract), false);
 });
 
 test('collab-v1 instance-bound spawn grant and expired ticket view', () => {
@@ -353,6 +360,14 @@ test('collab-v1 instance-bound spawn grant and expired ticket view', () => {
   assert.equal(matches({ ...sample.launch, grant_outcome: 'claimed' }, contract.properties.launch, contract), false);
   assert.equal(sample.approved_spawn.state, 'approved');
   assert.equal(sample.approved_spawn.ticket_state, 'expired');
+});
+
+test('only a Router credential request can opt into recovery', () => {
+  const route = contract['x-http'].find(item => item.method === 'POST' && item.path === '/v1/collab/tokens');
+  const request = { request_id: 'recover-router', role: 'router', space_id: 'space-a', claim_id: 'claim-a' };
+  assert.ok(matches({ ...request, router_recovery: true }, route.request, contract));
+  assert.equal(matches({ ...request, router_recovery: false }, route.request, contract), false);
+  assert.equal(matches({ ...request, role: 'worker', router_recovery: true }, route.request, contract), false);
 });
 
 test('cooperative member and self-report fixtures preserve the proof boundary', () => {

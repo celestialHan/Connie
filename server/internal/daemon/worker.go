@@ -153,7 +153,7 @@ func (d *Daemon) spawn(ctx context.Context, w work) error {
 		r.State = "unknown"
 		return d.stage(localstore.Launch, r, "unknown", object{"launch_id": r.Launch})
 	}
-	r.Session, r.State = proof.Session, "running"
+	r.Session, r.NativeThread, r.State = proof.Session, proof.Thread, "running"
 	evidence := object{"launch_id": r.Launch, "session_id": r.Session}
 	if err = d.stage(localstore.Launch, r, "started", evidence); err != nil {
 		return err
@@ -170,6 +170,115 @@ func (d *Daemon) spawn(ctx context.Context, w work) error {
 	r.Worker, r.State = attached.ID, "completed"
 	evidence["worker_id"] = attached.ID
 	return d.stage(localstore.Launch, r, "bound", evidence)
+}
+
+func (d *Daemon) resumeWorker(ctx context.Context, w worker) error {
+	runtime, ok := d.Host.(interface {
+		ResumeWorker(context.Context, host.Spec, string) (host.Evidence, error)
+	})
+	if !ok || time.Now().Before(d.workerRetryAt[w.ID]) {
+		return host.ErrUnavailable
+	}
+	if d.workerRetryAt == nil {
+		d.workerRetryAt = make(map[string]time.Time)
+	}
+	d.workerRetryAt[w.ID] = time.Now().Add(10 * time.Second)
+	launch, err := d.workerLaunch(w)
+	if err != nil {
+		return err
+	}
+	thread, err := d.workerThread(w, launch)
+	if err != nil {
+		return err
+	}
+	spec := host.Spec{Launch: launch.Launch, Session: w.Session, Space: w.Space, CWD: w.CWD, Scope: w.Scope}
+	deadline, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	proof, err := runtime.ResumeWorker(deadline, spec, thread)
+	if err != nil {
+		return err
+	}
+	if !proof.Owned || !proof.Verified || proof.Visible || proof.Intervenable || proof.Thread != thread ||
+		proof.Session != w.Session || proof.Launch != launch.Launch || proof.CWD != w.CWD || proof.Space != w.Space {
+		return host.ErrUnavailable
+	}
+	delete(d.workerRetryAt, w.ID)
+	if launch.NativeThread == "" {
+		launch.NativeThread = thread
+		return d.persist(localstore.Launch, launch)
+	}
+	return nil
+}
+
+func (d *Daemon) workerLaunch(w worker) (row, error) {
+	records, err := d.Store.Rows(localstore.Launch)
+	if err != nil {
+		return row{}, err
+	}
+	var launch row
+	for _, record := range records {
+		var candidate row
+		if err := json.Unmarshal(record.JSON, &candidate); err != nil {
+			return row{}, err
+		}
+		if candidate.State != "completed" || candidate.Worker != w.ID || candidate.Space != w.Space ||
+			candidate.Session != w.Session || candidate.CWD != w.CWD || candidate.Launch == "" {
+			continue
+		}
+		if launch.ID != "" {
+			return row{}, host.ErrUnavailable
+		}
+		launch = candidate
+	}
+	if launch.ID == "" || w.Daemon != d.ID {
+		return row{}, host.ErrUnavailable
+	}
+	return launch, nil
+}
+
+func (d *Daemon) workerThread(w worker, launch row) (string, error) {
+	records, err := d.Store.Rows(localstore.Queue)
+	if err != nil {
+		return "", err
+	}
+	thread := launch.NativeThread
+	for _, record := range records {
+		var task row
+		if err := json.Unmarshal(record.JSON, &task); err != nil {
+			return "", err
+		}
+		if task.Worker != w.ID || task.Space != w.Space || task.Session != w.Session || task.CWD != w.CWD || task.Claim == "" {
+			continue
+		}
+		switch task.State {
+		case "starting", "running", "unknown":
+			// This task may have started before the binding was lost.
+			return "", host.ErrUnavailable
+		case "completed":
+			if launch.NativeThread != "" || task.Turn == "" {
+				continue
+			}
+			// Older launches can only be identified by an exact, durable
+			// task receipt. Workers may share a workspace directory.
+			proof, err := (hostFacts{d.Store}).Load(task.Claim)
+			if err != nil && !errors.Is(err, host.ErrUnavailable) {
+				return "", err
+			}
+			if err != nil || !proof.Verified || !proof.Owned || proof.Thread == "" ||
+				proof.Space != w.Space || proof.Session != w.Session || proof.CWD != w.CWD || proof.Launch != launch.Launch ||
+				proof.Claim != task.Claim || proof.Task != task.Task || proof.Turn != task.Turn {
+				continue
+			}
+			if thread != "" && thread != proof.Thread {
+				return "", host.ErrUnavailable
+			}
+			thread = proof.Thread
+		}
+	}
+	if thread == "" {
+		return "", host.ErrUnavailable
+	}
+	return thread, nil
 }
 
 func (d *Daemon) dispatch(ctx context.Context, w work) error {
@@ -200,6 +309,14 @@ func (d *Daemon) dispatch(ctx context.Context, w work) error {
 		return host.ErrUnavailable
 	}
 	proof, secret, err := wh.Attachment(worker.Session)
+	if errors.Is(err, host.ErrUnavailable) {
+		if _, _, liveErr := wh.WorkerGrant(worker.Session); errors.Is(liveErr, host.ErrBinding) {
+			if err := d.resumeWorker(ctx, worker); err != nil {
+				return err
+			}
+			proof, secret, err = wh.Attachment(worker.Session)
+		}
+	}
 	if err != nil || !proof.Verified || !proof.Owned || proof.Session != worker.Session || proof.Space != worker.Space ||
 		secret == "" || proof.CWD != worker.CWD || !scopeAllows(worker.CWD, task.Scope) {
 		return nil

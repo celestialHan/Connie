@@ -108,6 +108,7 @@ type binding struct {
 	replyMessageID, replyItemID  string
 	replyBuf                     strings.Builder
 	replyCapped, replyCommentary bool
+	workerFinal, workerFinalTurn string
 
 	closed        bool
 	retired       bool
@@ -209,7 +210,7 @@ func newRuntime(ctx context.Context, home, cwd, backend, role string, mock bool)
 		r.caps.Reason = "native_policy_unverified"
 		return r
 	}
-	_, err = newNativeThread(handshake, rpc, cwd, map[string]any{"ephemeral": true, "dynamicTools": []any{}})
+	_, err = r.newNativeThread(handshake, rpc, cwd, map[string]any{"ephemeral": true, "dynamicTools": []any{}})
 	rpc.Close()
 	if err != nil {
 		r.caps.Reason = "native_thread_unverified"
@@ -323,10 +324,19 @@ var workerPolicy = []string{
 }
 
 var routerPolicy = []string{
-	"-c", `approval_policy="never"`, "-c", `sandbox_mode="read-only"`,
+	"-c", `approval_policy="never"`, "-c", `sandbox_mode="workspace-write"`,
+	"-c", "sandbox_workspace_write.writable_roots=[]", "-c", "sandbox_workspace_write.network_access=false",
+	"-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true", "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
 	"-c", "features.shell_tool=true", "-c", "features.unified_exec=false", "-c", "features.hooks=false",
 	"-c", `web_search="disabled"`, "-c", "mcp_servers={}",
 	"-c", "features.apps=false", "-c", "features.remote_plugin=false", "-c", "features.tool_suggest=false",
+}
+
+func (r *Runtime) sandboxMode() string {
+	if r.role == "router" {
+		return "workspace-write"
+	}
+	return "read-only"
 }
 
 func (r *Runtime) ConfigureServerOrigin(origin string) { r.serverOrigin = origin }
@@ -379,7 +389,7 @@ func (r *Runtime) open(ctx context.Context, cwd string, extraEnv []string, reque
 		return nil, err
 	}
 	applied := response.Config
-	if applied.Approval != "never" || applied.Sandbox != "read-only" || applied.Search != "disabled" || len(applied.MCP) != 0 {
+	if applied.Approval != "never" || applied.Sandbox != r.sandboxMode() || applied.Search != "disabled" || len(applied.MCP) != 0 {
 		return nil, ErrBinding
 	}
 	for _, name := range []string{"unified_exec", "hooks", "apps"} {
@@ -406,6 +416,18 @@ func (r *Runtime) StartRouter(ctx context.Context, s Spec) (Evidence, error) {
 	if s.CWD == "" {
 		s.CWD = r.cwd
 	}
+	if r.mode == "real" && r.caps.Backend == "app-server" {
+		if s.CWD != r.cwd || !nativeID.MatchString(s.Session) || privatefs.CheckDirectory(r.cwd) != nil {
+			return Evidence{}, ErrBinding
+		}
+		s.CWD = filepath.Join(r.cwd, s.Session)
+		if err := os.Mkdir(s.CWD, 0700); err != nil && !os.IsExist(err) {
+			return Evidence{}, err
+		}
+		if err := privatefs.CheckDirectory(s.CWD); err != nil {
+			return Evidence{}, err
+		}
+	}
 	r.mu.Lock()
 	if r.closed || r.binding[s.Claim] != nil {
 		r.mu.Unlock()
@@ -425,7 +447,37 @@ func (r *Runtime) StartRouter(ctx context.Context, s Spec) (Evidence, error) {
 	if r.caps.Backend == "exec" {
 		return r.execTurn(ctx, b, "Read the Connie space goal and coordinate the requested work.")
 	}
-	proof, err := r.openBinding(ctx, b, s.CWD, "router")
+	proof, err := r.openBinding(ctx, b, s.CWD, "router", nil)
+	if err != nil {
+		r.closeBinding(b)
+	}
+	return proof, err
+}
+
+// ResumeRouter rebinds an existing native thread in the Router workspace.
+func (r *Runtime) ResumeRouter(ctx context.Context, s Spec, thread string) (Evidence, error) {
+	if r.mode != "real" || r.role != "router" || r.caps.Backend != "app-server" || !r.caps.Resume {
+		return Evidence{}, ErrUnavailable
+	}
+	if !nativeID.MatchString(s.Session) || s.Claim == "" || s.Space == "" || s.Credential == "" ||
+		thread != "" && !nativeID.MatchString(thread) {
+		return Evidence{}, ErrBinding
+	}
+	cwd := filepath.Join(r.cwd, s.Session)
+	if privatefs.CheckDirectory(cwd) != nil || (s.CWD != "" && s.CWD != cwd) {
+		return Evidence{}, ErrBinding
+	}
+	s.CWD = cwd
+	b := &binding{proof: Evidence{Spec: s, State: "starting"}, token: s.Credential}
+	b.proof.Credential = ""
+	r.mu.Lock()
+	if r.closed || r.binding[s.Claim] != nil {
+		r.mu.Unlock()
+		return Evidence{}, ErrBinding
+	}
+	r.binding[s.Claim] = b
+	r.mu.Unlock()
+	proof, err := r.openBinding(ctx, b, cwd, "router", &thread)
 	if err != nil {
 		r.closeBinding(b)
 	}

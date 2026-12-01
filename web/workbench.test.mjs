@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   approvalMachine, approvalPhase, completionNote, createAPI, createSpaceErrorMessage, isPinnedToBottom, listState,
-  loadView, memberAgent, memberGroups, memberMode, memberName, memberStatus, memberUser,
+  loadView, memberAgent, memberGroups, memberName, memberStatus, memberUser,
   normalizeTheme, parseRoute, pinBottomThreshold, requestGate, resolveTheme, returnRoute,
   routeHash, startWorkbench, themeStorageKey,
 } from './workbench.js';
@@ -384,6 +384,7 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
   const worker = { worker_id: workerID, session_name: name, display_name: userName, tool: 'codex',
     activity_state: 'offline', attach_mode: 'cooperative', state: 'attached', last_seen_at: 5 };
   const space = { space_id: 'space-a', project_id: 'space-a', goal: 'project' };
+  const messageTime = Date.UTC(2026, 11, 1, 8, 44, 8);
   const paths = {
     '/spaces': { items: [space] },
     '/spaces/space-a': { space, tasks: [task] },
@@ -397,8 +398,8 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
     '/spaces/space-a/log?after=0': { items: [
       { cursor: 1, seq: 1, kind: 'progress', data: { task_id: task.task_id } },
       { cursor: 2, seq: 1, kind: 'reply', data: { reply_id: 'reply-a', text: '用户回复', delivery_state: 'queued' } },
-      { cursor: 3, kind: 'message', data: { message_id: 'message-a', text: '请检查结果' } },
-      { cursor: 4, kind: 'reply', data: { reply_id: 'reply-b', item_id: 'message-a', text: '检查完毕' } },
+      { cursor: 3, kind: 'message', data: { message_id: 'message-a', text: '请检查结果', created_at: messageTime } },
+      { cursor: 4, kind: 'reply', data: { reply_id: 'reply-b', item_id: 'message-a', text: '检查完毕', created_at: messageTime + 19000 } },
       { cursor: 5, kind: 'question', data: { work_id: 'question-a', question: '需要复查吗？', worker_id: workerID } },
       { cursor: 6, kind: 'wake', data: { instruction: '等待唤醒' } },
       { cursor: 7, kind: 'reply', data: { work_id: 'reply-c', item_id: 'question-a', text: '请复查', worker_id: workerID } },
@@ -406,13 +407,18 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
       { cursor: 9, kind: 'blocked', data: { task_id: task.task_id, summary: '等待确认访问权限' } },
       { cursor: 10, kind: 'failed', data: { task_id: task.task_id, reason: '任务执行失败' } },
       { cursor: 11, kind: 'wake', data: { instruction: '请求重新检查', delivery_state: 'failed', delivery_reason: 'host_rejected' } },
+      { cursor: 12, kind: 'reconcile', data: { instruction: '内部对账' } },
+      { cursor: 13, kind: 'started', data: { instruction: '内部启动记录' } },
+      { cursor: 14, kind: 'message', data: { message_id: 'message-b', text: '再检查一下', delivery_id: 'delivery-b' } },
+      { cursor: 15, kind: 'delivery_receipt', data: { delivery_id: 'delivery-b', delivery_state: 'failed',
+        delivery_reason: 'host_rejected', instruction: '内部回执' } },
+      { cursor: 16, kind: 'result', data: { task_id: task.task_id, summary: '任务结果正文' } },
     ] },
     '/approvals': { items: [{ spawn_id: 'spawn-a', space_id: space.space_id, worker_id: workerID, state: 'pending',
       binding_hash: 'cd'.repeat(32), cwd: '/fixture/project', tool: 'codex', reason: '检查结果', expires_at: 1000 }] },
   };
   const requests = [];
   let completeDecision, intercept;
-  let scrollX = 0, scrollY = 0;
   let pendingPoll, nextTimer = 0;
   const windowEvents = {}, documentEvents = {};
   let documentElement;
@@ -430,6 +436,8 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
     attributes = {};
     dataset = {};
     style = {};
+    scrollLeft = 0;
+    scrollTop = 0;
     listeners = {};
     setAttribute(key, value) {
       this.attributes[key] = value;
@@ -452,7 +460,6 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
       if (this !== document.activeElement && this.contains(document.activeElement)) document.activeElement = null;
       this.children = [];
       this.append(...children);
-      if (this.tag === 'main') scrollX = scrollY = 0;
     }
     addEventListener(event, listener) { this.listeners[event] = listener; }
     showModal() { this.open = true; }
@@ -481,6 +488,8 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
     if (!nodes.has(id)) nodes.set(id, new Element(id));
     return nodes.get(id);
   };
+  get('project-picker').append(get('projects'), get('project-menu'));
+  get('task-drawer').append(get('task-drawer-close'), get('task-drawer-content'));
   const location = { origin: serverId, host: '127.0.0.1:8080' };
   const globals = {
     document,
@@ -488,15 +497,14 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
     history: { replaceState: (_state, _title, hash) => { location.hash = hash; } },
     addEventListener: (event, listener) => { windowEvents[event] = listener; },
     matchMedia: () => ({ addEventListener() {} }),
-    scrollTo(x, y) { scrollX = x; scrollY = y; },
     setTimeout(callback, delay) {
+      if (delay === 0) return setImmediate(callback);
       assert.equal(pendingPoll, undefined);
       pendingPoll = { callback, delay, id: ++nextTimer };
       return nextTimer;
     },
     clearTimeout(id) { if (id === pendingPoll?.id) pendingPoll = undefined; },
     fetch: async (url, options) => {
-      if (url === '/workbench/host.json') return response(null, 404);
       const path = url.replace('/v1/collab/workbench', '');
       requests.push({ path, ...options });
       const intercepted = intercept?.(path);
@@ -506,12 +514,8 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
       return data ? response(data) : response(null, 404);
     },
   };
-  const restore = Object.fromEntries([...Object.keys(globals), 'scrollX', 'scrollY'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  const restore = Object.fromEntries(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, value });
-  Object.defineProperties(globalThis, {
-    scrollX: { configurable: true, get: () => scrollX },
-    scrollY: { configurable: true, get: () => scrollY },
-  });
   const settle = () => new Promise(resolve => setImmediate(resolve));
   const poll = async (delay = 2000) => {
     const { callback } = pendingPoll;
@@ -530,28 +534,28 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
     await settle();
     noRefresh(get('main'));
     noRefresh(get('members'));
-    const elements = [...get('main').walk()];
-    assert.ok([...elements, ...get('members').walk()].every(element => element.tag !== 'img' && element.tag !== 'script'));
+    const elements = [...get('main').walk(), ...(get('task-drawer').open ? get('task-drawer').walk() : [])];
+    assert.ok([...elements, ...get('members').walk()].every(element => element.tag !== 'script' &&
+      (element.tag !== 'img' || element.attributes.src === '/workbench/agent-icons/codex.svg')));
     return elements;
   };
   const classIs = (node, name) => node.attributes.class?.split(' ').includes(name);
+  const projectScroll = () => [...get('main').walk()].find(node => classIs(node, 'project-scroll'));
   try {
     const timeline = await show({ tab: 'pmo' });
 
-    // Project detail page exposes left member rail grouped by user with agent icon, status dot, and session name.
+    // The sole user's session is shown directly with its Agent icon, status, and name.
     assert.equal(get('workspace').dataset.page, 'project');
     assert.equal(get('rail').hidden, false);
+    const [routerSection, workerSection] = get('members').children;
+    assert.deepEqual(get('members').children.map(node => node.attributes['aria-label']), ['Router', 'Worker']);
+    assert.equal(routerSection.textContent, 'Router离线Codex');
+    assert.equal([...routerSection.walk()].find(element => classIs(element, 'router-agent')).children[0].attributes.title, '离线');
+    assert.equal([...routerSection.walk()].find(element => element.tag === 'img').attributes.src, '/workbench/agent-icons/codex.svg');
     const railElements = [...get('members').walk()];
-    const memberGroup = railElements.find(element => classIs(element, 'member-group'));
-    assert.ok(memberGroup);
-    const groupHead = [...memberGroup.walk()].find(element => element.tag === 'button' && classIs(element, 'member-group-head'));
-    const groupName = [...groupHead.walk()].find(element => classIs(element, 'member-group-name'));
-    const groupCount = [...groupHead.walk()].find(element => classIs(element, 'member-group-count'));
-    const groupSessions = [...memberGroup.walk()].find(element => classIs(element, 'member-group-sessions'));
-    assert.equal(groupHead.attributes['aria-expanded'], 'true');
-    assert.equal(groupHead.attributes['aria-controls'], groupSessions.attributes.id);
-    assert.equal(groupName.textContent, userName);
-    assert.equal(groupCount.textContent, '1');
+    const memberList = [...workerSection.walk()].find(element => classIs(element, 'member-list'));
+    assert.equal(memberList.attributes.role, 'list');
+    assert.equal(railElements.some(element => classIs(element, 'member-group-head')), false);
     const memberRow = railElements.find(element => classIs(element, 'member-row'));
     assert.ok(memberRow);
     const rowMain = [...memberRow.walk()].find(element => classIs(element, 'member-row-main'));
@@ -564,18 +568,20 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
     assert.equal(agentIcon.attributes['aria-label'], 'Codex');
     assert.equal(agentIcon.attributes.title, 'Codex');
     assert.ok(classIs(statusDot, 'offline'));
+    assert.equal(rowMain.children[0], statusDot);
+    assert.equal(rowMain.children[1], agentIcon);
     assert.equal(statusDot.textContent, '离线');
     assert.equal([...rowMain.walk()].some(element => classIs(element, 'badge')), false);
     assert.equal(railElements.some(element => element.tag === 'dt' && element.textContent === '所属 Agent'), false);
     assert.equal(railElements.some(element => element.tag === 'dt' && element.textContent === '所属用户'), false);
-    assert.ok(railElements.some(element => element.tag === 'dd' && element.textContent === '自主协作 · cooperative'));
-    assert.ok(railElements.some(element => element.tag === 'dd' && classIs(element, 'mono') && element.textContent === workerID));
+    assert.equal(railElements.some(element => element.tag === 'details'), false);
+    assert.ok(!get('members').textContent.includes(workerID));
     assert.ok(!get('members').textContent.includes('电脑不可达'));
 
     // Right top tab bar has strictly the two target tabs with exact names and no legacy navigation.
     const tabBar = timeline.find(element => element.tag === 'nav' && classIs(element, 'tab-bar'));
     const tabLinks = [...tabBar.walk()].filter(element => element.tag === 'a');
-    assert.deepEqual(tabLinks.map(link => link.textContent), ['PMO对话', '任务视图']);
+    assert.deepEqual(tabLinks.map(link => link.textContent), ['会话', '任务', '设置']);
     assert.equal(tabLinks[0].attributes['aria-current'], 'page');
     assert.equal(tabLinks[1].attributes['aria-current'], undefined);
     for (const legacy of ['Router 视角', '资料库', '会话流', 'Router 子视图']) {
@@ -588,29 +594,31 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
     assert.equal(get('layer').open, true);
     assert.equal(get('layer').dataset.mode, 'nav');
     assert.equal(get('layer-title').textContent, '成员列表');
+    assert.deepEqual(get('layer-content').children.map(node => node.attributes['aria-label']), ['Router', 'Worker']);
     assert.ok(get('layer-content').textContent.includes(name));
     assert.ok(get('layer-content').textContent.includes('Codex'));
-    assert.ok(get('layer-content').textContent.includes(userName));
+    assert.ok(!get('layer-content').textContent.includes(userName));
+    assert.equal([...get('layer-content').walk()].some(element => classIs(element, 'member-group-head')), false);
     get('layer').close();
 
     // Task detail renders member name, completion basis, inline artifact metadata, and back link.
     const tasks = await show({ tab: 'tasks', item: task.task_id, from: 'pmo' });
     assert.ok(tasks.some(element => element.tag === 'dd' && element.textContent === name));
-    assert.ok(get('main').textContent.includes('已结束（会话自报）'));
-    assert.ok(!get('main').textContent.includes('等待执行停止证据'));
-    assert.ok(!get('main').textContent.includes(workerID));
-    assert.ok(get('main').textContent.includes('report.md'));
-    assert.ok(get('main').textContent.includes('当前仅提供元数据。正文与下载尚未接通。'));
-    const backLink = tasks.find(element => element.tag === 'a' && element.textContent.includes('返回PMO对话'));
+    assert.ok(get('task-drawer-content').textContent.includes('已结束（会话自报）'));
+    assert.ok(!get('task-drawer-content').textContent.includes('等待执行停止证据'));
+    assert.ok(!get('task-drawer-content').textContent.includes(workerID));
+    assert.ok(get('task-drawer-content').textContent.includes('report.md'));
+    assert.ok(get('task-drawer-content').textContent.includes('当前仅提供元数据。正文与下载尚未接通。'));
+    const backLink = tasks.find(element => element.tag === 'a' && element.textContent.includes('返回会话'));
     assert.equal(backLink?.attributes.href, routeHash({ ...base, tab: 'pmo' }));
     assert.equal(tasks.some(element => element.attributes.href?.includes('tab/library')), false);
 
-    // PMO conversation shows member names in events and approval cards without raw worker IDs.
+    // Pending approvals show the session name.
     const pmoStream = await show({ tab: 'pmo' });
-    for (const kind of ['entry', 'approval']) {
-      const card = pmoStream.find(element => classIs(element, kind));
-      assert.ok([...card.walk()].some(element => element.tag === 'dd' && element.textContent === name));
-    }
+    const entryWith = body => pmoStream.find(element => classIs(element, 'entry') && element.textContent.includes(body));
+    const pendingApproval = pmoStream.find(element => classIs(element, 'approval'));
+    assert.ok([...pendingApproval.walk()].some(element => element.tag === 'dd' && element.textContent === name));
+    assert.ok(pendingApproval.children.some(element => classIs(element, 'form-actions')));
     assert.ok(!get('main').textContent.includes(workerID));
 
     const replyBadge = elements => elements.find(element => classIs(element, 'entry') &&
@@ -619,19 +627,52 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
     paths['/spaces/space-a/log?after=0'].items[1].data.delivery_state = 'read';
     assert.equal(replyBadge(await show({ tab: 'pmo' })).textContent, '成员已确认接收');
 
-    const entryWith = body => pmoStream.find(element => classIs(element, 'entry') && element.textContent.includes(body));
     await t.test('user messages and replies use right-side bubbles, Router and Worker messages use left-side bubbles', () => {
       for (const body of ['请检查结果', '用户回复']) {
         assert.ok(classIs(entryWith(body), 'chat-bubble') && classIs(entryWith(body), 'chat-user'));
+        assert.ok(entryWith(body).children.every(element => element.tag !== 'details'));
       }
+      assert.ok(!entryWith('请检查结果').textContent.includes('已收到回复'));
       for (const body of ['检查完毕', '需要复查吗？', '请复查', '确认范围？']) {
         assert.ok(classIs(entryWith(body), 'chat-bubble') && classIs(entryWith(body), 'chat-agent'));
       }
-      assert.ok(entryWith('检查完毕').textContent.includes('Router 回复'));
+      assert.ok(entryWith('检查完毕').attributes['aria-label'].startsWith('Router 回复'));
       assert.ok(entryWith('需要复查吗？').textContent.includes('已回复'));
-      assert.ok([...entryWith('确认范围？').walk()].some(element => element.tag === 'textarea'));
+      const decision = [...entryWith('确认范围？').walk()];
+      assert.ok(decision.some(element => element.tag === 'textarea'));
+      assert.ok(decision.some(element => classIs(element, 'form-actions')));
     });
-    await t.test('blocked, failed and delivery failure entries show their details and link to tasks with from=pmo', () => {
+    await t.test('every bubble omits event records and task results retain the task link', () => {
+      const bubbles = pmoStream.filter(element => classIs(element, 'chat-bubble'));
+      assert.ok(bubbles.length > 0);
+      for (const bubble of bubbles) {
+        assert.ok(![...bubble.walk()].some(element => element.tag === 'details'));
+        assert.doesNotMatch(bubble.textContent, /事件记录/);
+      }
+      const resultLink = entryWith('任务结果正文').children.find(element => element.tag === 'a');
+      assert.equal(resultLink.textContent, '查看任务');
+      assert.equal(resultLink.attributes.href, routeHash({ ...base, tab: 'tasks', item: task.task_id, from: 'pmo' }));
+    });
+    await t.test('user and Router bubbles show a timestamp on hover without inline metadata', () => {
+      const hint = get('message-time');
+      hint.getBoundingClientRect = () => ({ width: 140, height: 26 });
+      documentElement.clientWidth = 1000;
+      documentElement.clientHeight = 800;
+      for (const [body, time] of [['请检查结果', messageTime], ['检查完毕', messageTime + 19000]]) {
+        const entry = entryWith(body);
+        assert.equal(entry.textContent, body);
+        assert.ok(entry.children.every(element => element.tag !== 'details'));
+        const timestamp = new Date(time).toLocaleString('zh-CN');
+        assert.ok(entry.attributes['aria-label'].includes(timestamp));
+        assert.equal(hint.hidden, true);
+        entry.listeners.pointerenter({ pointerType: 'mouse', clientX: 650, clientY: 700 });
+        assert.equal(hint.textContent, timestamp);
+        assert.equal(hint.hidden, false);
+        entry.listeners.pointerleave();
+        assert.equal(hint.hidden, true);
+      }
+    });
+    await t.test('blocked, failed and delivery failure entries show their messages and link to tasks with from=pmo', () => {
       for (const [body, title] of [
         ['等待确认访问权限', '任务受阻'],
         ['任务执行失败', '失败记录'],
@@ -648,26 +689,23 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
       assert.ok(delivery.some(element => classIs(element, 'badge') && element.textContent === '投递失败'));
       assert.ok(delivery.some(element => element.tag === 'p' && element.textContent === '宿主拒绝投递'));
     });
-    await t.test('wake and member activity use collapsed system notices with accessible details', () => {
-      const activity = pmoStream.find(element => classIs(element, 'chat-system') && element.textContent.includes('任务进展'));
-      for (const entry of [entryWith('等待唤醒'), activity]) {
-        assert.ok(classIs(entry, 'chat-system') && !classIs(entry, 'chat-bubble') && !classIs(entry, 'card'));
-        const [details] = entry.children;
-        assert.equal(details.tag, 'details');
-        assert.equal(details.open, false);
-        assert.equal(details.children[0].tag, 'summary');
+    await t.test('system events stay out of the conversation and failed receipts update their message', () => {
+      for (const hidden of ['等待唤醒', '任务进展', '内部对账', '内部启动记录', '内部回执', '宿主投递回执']) {
+        assert.ok(!get('main').textContent.includes(hidden), hidden);
       }
-      assert.ok(activity.children[0].children[0].textContent.includes(name));
+      assert.match(entryWith('再检查一下').textContent, /投递失败.*宿主拒绝投递/);
     });
-    await t.test('approval card retains binding, decision controls, failure and status lookup', async () => {
+    await t.test('approval card shows the name and reason and updates decisions automatically', async () => {
       const approval = () => [...get('main').walk()].find(element => classIs(element, 'approval'));
       const control = action => [...approval().walk()].find(element => element.attributes['data-focus'] === 'approval:spawn-a:' + action);
       const spawn = paths['/approvals'].items[0];
-      for (const value of ['待审批', spawn.binding_hash, spawn.cwd, spawn.tool, spawn.reason, '期限']) {
-        assert.ok(approval().textContent.includes(value));
+      for (const value of ['待审批', name, spawn.reason]) {
+        assert.ok(approval().textContent.includes(value), value);
       }
+      assert.deepEqual([...approval().walk()].filter(element => element.tag === 'dt').map(element => element.textContent), ['会话名', '原因']);
+      assert.doesNotMatch(approval().textContent, /回查状态|绑定摘要|期限/);
+      assert.ok(!approval().textContent.includes(spawn.binding_hash));
       assert.equal(control('reject').textContent, '拒绝');
-      assert.equal(control('verify').textContent, '回查状态');
       const approve = control('approve').listeners.click();
       assert.ok(approval().textContent.includes('正在提交'));
       for (const action of ['approve', 'reject', 'verify']) assert.equal(control(action), undefined);
@@ -682,12 +720,13 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
       assert.ok(approval().textContent.includes('读取失败'));
       assert.equal(control('approve').textContent, '重试批准');
       assert.equal(control('reject'), undefined);
-      paths['/spaces/space-a/spawns/spawn-a'] = { ...spawn, state: 'approved', launch_state: 'started' };
-      await control('verify').listeners.click();
+      paths['/spaces/space-a/spawns/spawn-a'] = { ...spawn, state: 'approved', launch_state: 'claimed' };
+      paths['/approvals'].items = [];
+      await poll();
       assert.equal(requests.at(-1).path, '/spaces/space-a/spawns/spawn-a');
       assert.equal(requests.at(-1).method, 'GET');
       assert.ok(approval().textContent.includes('已批准'));
-      assert.ok(approval().textContent.includes('已启动'));
+      assert.ok(!approval().textContent.includes('已启动'));
       assert.equal(control('approve'), undefined);
     });
 
@@ -710,7 +749,7 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
       }
       paths['/approvals'].items = [];
       await poll();
-      for (const id of Object.keys(outcomes)) assert.equal(count(id), 1, id);
+      for (const id of Object.keys(outcomes)) assert.equal(count(id), id === 'spawn-a' ? 2 : 1, id);
 
       let finishSlow;
       intercept = path => path === spawnPath('spawn-slow') && new Promise(resolve => { finishSlow = resolve; });
@@ -721,17 +760,13 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
       assert.match(get('main').textContent, /已认领，等待启动证据/);
       await poll();
       assert.equal(count('spawn-slow'), 2);
-      for (const id of Object.keys(outcomes).filter(id => id !== 'spawn-slow')) assert.equal(count(id), 1, id);
+      for (const id of Object.keys(outcomes).filter(id => id !== 'spawn-slow')) assert.equal(count(id), id === 'spawn-a' ? 2 : 1, id);
       finishSlow(response({ ...paths[spawnPath('spawn-slow')], launch_state: 'started', worker_id: workerID, reason: '回查完成' }));
       await settle();
       assert.match(get('main').textContent, /回查完成/);
       await poll();
       assert.equal(count('spawn-slow'), 2);
       intercept = undefined;
-
-      const verify = [...get('main').walk()].find(element => element.dataset.focus === 'approval:spawn-a:verify');
-      await verify.listeners.click();
-      assert.equal(count('spawn-a'), 2);
 
       const lateID = 'spawn-late';
       log.push({ cursor: log.length + 1, kind: 'spawn', data: { spawn_id: lateID } });
@@ -755,7 +790,7 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
     await t.test('historical approvals keep polling after started without a worker', async () => {
       const log = paths['/spaces/space-a/log?after=0'].items;
       const outcomes = [
-        ['started', { worker_id: workerID }, '已启动', 2],
+        ['started', { worker_id: workerID }, name, 2],
         ['bound', { worker_id: workerID }, name, 2],
         ['failed', {}, '启动失败', 2],
         ['unknown', {}, '已批准，启动结果未知', 3],
@@ -779,7 +814,7 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
         const id = 'spawn-transition-' + launchState;
         assert.equal(count('/spaces/space-a/spawns/' + id), 2, launchState);
         const card = [...get('main').walk()].find(element => classIs(element, 'approval') &&
-          [...element.walk()].some(control => control.dataset.focus === 'approval:' + id + ':verify'));
+          element.dataset.focus === 'approval:' + id);
         assert.ok(card?.textContent.includes(label), launchState);
         if (fields.worker_id) assert.ok(card.textContent.includes(name), launchState);
       }
@@ -798,8 +833,8 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
       draft.setSelectionRange(1, 4, 'backward');
       draft.scrollTop = 12;
       draft.listeners.input();
-      scrollX = 7;
-      scrollY = 320;
+      projectScroll().scrollLeft = 7;
+      projectScroll().scrollTop = 320;
       draft.listeners.compositionstart();
       paths['/spaces/space-a/log?after=0'].items.push({
         cursor: 9, kind: 'message', data: { message_id: 'message-b', text: '后台收到的新消息' },
@@ -814,7 +849,7 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
       assert.equal(document.activeElement, editor());
       assert.equal(editor().value, '正在写的草稿');
       assert.deepEqual([editor().selectionStart, editor().selectionEnd, editor().selectionDirection], [1, 4, 'backward']);
-      assert.deepEqual([editor().scrollTop, scrollX, scrollY], [12, 7, 320]);
+      assert.deepEqual([editor().scrollTop, projectScroll().scrollLeft, projectScroll().scrollTop], [12, 7, 320]);
       const unchanged = editor();
       await poll();
       assert.equal(editor(), unchanged);
@@ -822,7 +857,7 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
       const taskElements = await show({ tab: 'tasks', item: task.task_id });
       const link = taskElements.find(element => element.tag === 'a');
       link?.focus();
-      scrollY = 260;
+      projectScroll().scrollTop = 260;
       task.instruction = '新任务说明';
       worker.session_name = '新成员名称';
       worker.activity_state = 'online';
@@ -831,7 +866,7 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
       assert.ok(get('members').textContent.includes('新成员名称'));
       assert.ok(get('members').textContent.includes('在线'));
       assert.ok([...get('members').walk()].some(element => classIs(element, 'status-dot') && classIs(element, 'online')));
-      assert.equal(scrollY, 260);
+      assert.equal(projectScroll().scrollTop, 260);
       if (link) assert.equal(document.activeElement.dataset.focus, link.dataset.focus);
       noRefresh(get('main'));
 
@@ -877,19 +912,22 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
       assert.ok(pendingPoll);
     });
 
-    await t.test('the project switch opens a dialog with links to each project default PMO tab', async () => {
+    await t.test('the project dropdown links to each project default PMO tab and dismisses outside', async () => {
       paths['/spaces'].items.push({ space_id: 'space-b', project_id: 'space-b', goal: '另一个项目' });
       await poll();
       get('projects').listeners.click();
-      const content = get('layer-content');
-      assert.equal(get('layer').open, true);
+      const content = get('project-menu');
+      assert.ok(!get('layer').open);
+      assert.equal(content.hidden, false);
       noRefresh(content);
       const links = [...content.walk()].filter(element => element.tag === 'a');
       assert.deepEqual(links.map(link => [link.textContent, link.attributes.href]), [
         ['project', routeHash({ ...base, tab: 'pmo' })],
         ['另一个项目', routeHash({ ...base, projectId: 'space-b', tab: 'pmo' })],
       ]);
-      get('layer').close();
+      documentEvents.pointerdown({ target: get('main') });
+      assert.equal(content.hidden, true);
+      assert.equal(get('projects').attributes['aria-expanded'], 'false');
     });
 
     delete worker.session_name;
@@ -909,7 +947,6 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
   assert.match(css, /\.tab-bar\s*\{/);
   assert.match(css, /\.chat-user\s*\{[^}]*justify-self:\s*end;/);
   assert.match(css, /\.chat-agent\s*\{[^}]*justify-self:\s*start;/);
-  assert.match(css, /\.chat-system\s*\{[^}]*justify-self:\s*center;/);
   assert.match(css, /\.badge\s*\{[^}]*flex-shrink:\s*0;[^}]*white-space:\s*nowrap;/);
   assert.match(css, /\.list-link\s*\{[^}]*display:\s*flex;[^}]*min-width:\s*0;/);
   assert.match(css, /\.list-label\s*\{[^}]*min-width:\s*0;/);
@@ -921,7 +958,7 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
   assert.doesNotMatch(source, /\b(?:innerHTML|outerHTML|insertAdjacentHTML)\b/);
 });
 
-test('member cards show display names and modes while self-reports keep their own completion basis', async () => {
+test('worker summaries retain public data and self-reports keep their own completion basis', async () => {
   const display_name = '<img src=x onerror=alert(1)> 项目';
   const api = createAPI(async path => response(path.endsWith('/workers') ? { workers: [
     { worker_id: 'coop-a', display_name, attach_mode: 'cooperative', last_seen_at: 5,
@@ -933,10 +970,9 @@ test('member cards show display names and modes while self-reports keep their ow
     membership_epoch: 4 }, result: { summary: 'checked' }, artifacts: [] }));
   const workers = (await api.workers('space-a')).value;
   assert.equal(memberName(workers[0]), display_name);
-  assert.equal(memberMode(workers[0]), '自主协作 · cooperative');
   assert.equal(memberName(workers[1]), '成员 #123456');
-  assert.equal(memberMode(workers[1]), '受控 · controlled');
-  assert.equal(memberMode(workers[2]), '模式未知');
+  assert.equal(workers[0].attach_mode, 'cooperative');
+  assert.equal(workers[1].attach_mode, 'controlled');
   assert.equal(workers[0].registration_hash, undefined);
   assert.equal(workers[0].daemon_id, undefined);
   assert.equal(workers[0].activity_reason, 'daemon_unreachable');
@@ -1029,6 +1065,10 @@ class TestNode extends EventTarget {
   }
 
   focus() { this.ownerDocument.activeElement = this; }
+  requestSubmit(submitter) {
+    if (submitter && !this.contains(submitter)) throw new Error('Submitter does not belong to this form');
+    if (!submitter?.disabled) this.dispatchEvent(new Event('submit', { cancelable: true }));
+  }
   showModal() { this.open = true; }
   close() { this.open = false; this.dispatchEvent(new Event('close')); }
 }
@@ -1041,9 +1081,13 @@ async function workbench(t, {
   fetch, hash = routeHash(base), scrollHeight, clientHeight, storage: initialStorage = {}, prefersDark = false,
 } = {}) {
   const doc = new EventTarget(), window = new EventTarget();
-  const ids = Object.fromEntries(['workspace', 'rail', 'members', 'main', 'layer', 'layer-title', 'layer-content',
-    'server-name', 'project-name', 'projects', 'menu', 'appearance', 'help', 'close', 'announcement'].map(id => [id, new TestNode(id, doc)]));
-  doc.createElement = name => new TestNode(name, doc);
+  const ids = Object.fromEntries(['workspace', 'rail', 'rail-toggle', 'members', 'main', 'layer', 'layer-title', 'layer-content',
+    'task-drawer', 'task-drawer-content', 'task-drawer-close',
+    'project-name', 'projects', 'project-picker', 'project-menu', 'menu', 'appearance', 'help', 'close', 'announcement']
+    .map(id => [id, new TestNode(id, doc)]));
+  ids['project-picker'].append(ids.projects, ids['project-menu']);
+  ids['task-drawer'].append(ids['task-drawer-close'], ids['task-drawer-content']);
+  doc.createElement = name => Object.assign(new TestNode(name, doc), { scrollHeight, clientHeight });
   doc.createElementNS = (_ns, name) => doc.createElement(name);
   doc.getElementById = id => ids[id];
   doc.scrollingElement = new TestNode('html', doc);
@@ -1097,7 +1141,7 @@ async function workbench(t, {
     setTimer: (callback, delay) => { timers.set(++timerID, { callback, delay }); return timerID; },
     clearTimer: id => timers.delete(id),
     fetcher: async (url, options) => {
-      if (url === '/workbench/host.json') return response(null, 404);
+      if (url === '/workbench/host.json') return await fetch?.(url, options) ?? response(null, 404);
       const path = url.replace('/v1/collab/workbench', '');
       calls.push({ path, options });
       const items = {
@@ -1120,6 +1164,7 @@ async function workbench(t, {
   await flush();
   return {
     doc, window, ids, calls, log, location, storage,
+    get scroll() { return [...ids.main.walk()].find(node => hasClass(node, 'project-scroll')) ?? doc.scrollingElement; },
     setPrefersDark: next => {
       darkMatches = Boolean(next);
       for (const mql of darkQueries) mql.dispatchEvent(Object.assign(new Event('change'), { matches: darkMatches }));
@@ -1148,6 +1193,56 @@ async function workbench(t, {
   };
 }
 
+test('PMO keeps the message editor across live updates and sends Enter only after IME commits', async t => {
+  const wb = await workbench(t, {
+    fetch: (path, options) => path.endsWith('/messages') && options.method === 'POST'
+      ? response({ space_id: 'space-a', message_id: 'mixed-message' }, 202)
+      : undefined,
+  });
+  const editor = () => wb.ids.main.querySelectorAll('textarea').find(node => node.attributes.get('aria-label') === '消息内容');
+  const messages = () => wb.calls.filter(call => call.path.endsWith('/messages') && call.options.method === 'POST');
+  const pressEnter = (field, init = {}) => field.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), {
+    key: 'Enter', ...init,
+  }));
+  const field = editor();
+  const form = wb.ids.main.querySelectorAll('form').at(-1);
+  const [send] = form.querySelectorAll('button');
+  assert.equal(field.attributes.get('rows'), '1');
+  assert.equal(send.attributes.get('aria-label'), '发送消息');
+  assert.equal(send.querySelectorAll('svg').length, 1);
+  assert.equal(send.disabled, true);
+  field.focus();
+  field.value = '中文 English';
+  field.dispatchEvent(new Event('input'));
+  assert.equal(send.disabled, false);
+  wb.log.push({ cursor: 2, kind: 'message', data: { message_id: 'new-activity', text: '实时更新' } });
+  await wb.tick();
+  assert.match(wb.ids.main.textContent, /实时更新/);
+  assert.equal(editor(), field);
+  assert.equal(wb.doc.activeElement, field);
+  assert.equal(field.value, '中文 English');
+
+  assert.equal(pressEnter(field, { shiftKey: true }), true);
+  assert.equal(pressEnter(field, { ctrlKey: true }), true);
+  assert.equal(pressEnter(field, { keyCode: 229 }), true);
+  field.dispatchEvent(new Event('compositionstart'));
+  assert.equal(pressEnter(field, { isComposing: true }), true);
+  field.dispatchEvent(new Event('compositionend'));
+  assert.equal(pressEnter(field), true);
+  field.value += '\n第二行';
+  field.dispatchEvent(new Event('input'));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(messages().length, 0);
+  assert.equal(editor(), field);
+
+  assert.equal(pressEnter(field, { repeat: true }), false);
+  assert.equal(messages().length, 0);
+  assert.equal(pressEnter(field), false);
+  await flush();
+  assert.deepEqual(messages().map(call => JSON.parse(call.options.body).text), ['中文 English\n第二行']);
+  assert.equal(editor().value, '');
+});
+
 test('empty project list lands on the workbench fallback page without fake projects and exposes create project', async t => {
   let spaces = [];
   const wb = await workbench(t, {
@@ -1163,12 +1258,12 @@ test('empty project list lands on the workbench fallback page without fake proje
   const actionRow = [...wb.ids.main.walk()].find(node => hasClass(node, 'row'));
   assert.ok(actionRow);
   const actionLabels = actionRow.querySelectorAll('button').map(btn => btn.textContent);
-  assert.deepEqual(actionLabels, ['选择项目', '创建项目']);
-  for (const forbidden of ['PMO对话', '任务视图', 'Router 视角', '资料库', '会话流']) {
+  assert.deepEqual(actionLabels, ['创建项目']);
+  for (const forbidden of ['会话', '任务', 'Router 视角', '资料库', '会话流']) {
     assert.ok(!wb.ids.main.textContent.includes(forbidden), forbidden);
   }
 
-  // Once a real project appears, polling enters its project detail page in default PMO对话.
+  // Once a real project appears, polling enters its project detail page in default 会话.
   spaces = [{ project_id: 'space-a', goal: '项目 A', state: 'running' }];
   await wb.tick();
   assert.equal(wb.location.hash, routeHash({ ...base, tab: 'pmo' }));
@@ -1177,11 +1272,11 @@ test('empty project list lands on the workbench fallback page without fake proje
   assert.equal(wb.ids.menu.hidden, false);
   assert.deepEqual(
     wb.ids.main.querySelectorAll('nav')[0].querySelectorAll('a').map(link => link.textContent),
-    ['PMO对话', '任务视图'],
+    ['会话', '任务', '设置'],
   );
 });
 
-test('entering a project renders left member list four fields and exact dual tabs without legacy structures', async t => {
+test('entering a project renders the single-user member list and project tabs', async t => {
   const wb = await workbench(t, { hash: '' });
   assert.equal(wb.location.hash, routeHash({ ...base, tab: 'pmo' }));
   assert.equal(wb.ids.workspace.dataset.page, 'project');
@@ -1189,8 +1284,6 @@ test('entering a project renders left member list four fields and exact dual tab
 
   const railNodes = [...wb.ids.members.walk()];
   const railText = wb.ids.members.textContent;
-  const groupName = railNodes.find(node => hasClass(node, 'member-group-name'));
-  const groupCount = railNodes.find(node => hasClass(node, 'member-group-count') && node.parentNode && hasClass(node.parentNode, 'member-group-head'));
   const rowMain = railNodes.find(node => hasClass(node, 'member-row-main'));
   const agentIcon = [...rowMain.walk()].find(node => hasClass(node, 'member-agent-icon'));
   const statusDot = [...rowMain.walk()].find(node => hasClass(node, 'status-dot'));
@@ -1199,8 +1292,8 @@ test('entering a project renders left member list four fields and exact dual tab
   assert.ok(hasClass(statusDot, 'online'));
   assert.equal(agentIcon.attributes.get('aria-label'), 'Codex');
   assert.equal(agentIcon.attributes.get('title'), 'Codex');
-  assert.equal(groupName.textContent, '张工');
-  assert.equal(groupCount.textContent, '1');
+  assert.ok(!railText.includes('张工'));
+  assert.equal(railNodes.some(node => hasClass(node, 'member-group-head')), false);
   assert.equal([...rowMain.walk()].some(node => hasClass(node, 'badge')), false);
   assert.ok(!rowMain.textContent.includes('所属 Agent'));
   assert.ok(!rowMain.textContent.includes('所属用户'));
@@ -1208,59 +1301,148 @@ test('entering a project renders left member list four fields and exact dual tab
   const navs = wb.ids.main.querySelectorAll('nav');
   assert.equal(navs.length, 1);
   const tabLinks = navs[0].querySelectorAll('a');
-  assert.deepEqual(tabLinks.map(link => link.textContent), ['PMO对话', '任务视图']);
+  assert.deepEqual(tabLinks.map(link => link.textContent), ['会话', '任务', '设置']);
   for (const legacy of ['Router 视角', '资料库', '会话流', 'Router 子视图']) {
     assert.ok(!wb.ids.main.textContent.includes(legacy), legacy);
     assert.ok(!railText.includes(legacy), legacy);
   }
 });
 
-test('tab switching clears item/from and resets scroll, and project switching enters default PMO cleanly', async t => {
+test('workbench home lists accessible projects, refreshes changes, and links to their conversations', async t => {
+  const spaces = [{ project_id: 'space-a', goal: '项目 A' }];
+  const wb = await workbench(t, {
+    hash: '#/workbench',
+    fetch: path => path === '/spaces' ? response({ items: spaces }) : undefined,
+  });
+  const links = () => wb.ids.main.querySelectorAll('nav')[0].querySelectorAll('a');
+  assert.deepEqual(links().map(link => link.textContent), ['项目 A']);
+  const [initial] = links();
+  initial.focus();
+  spaces.push({ project_id: 'space-b', goal: '项目 B' });
+  await wb.tick();
+  assert.equal(wb.location.hash, '#/workbench');
+  assert.deepEqual(links().map(link => link.textContent), ['项目 A', '项目 B']);
+  assert.equal(wb.doc.activeElement, links()[0]);
+  const href = links()[1].attributes.get('href');
+  assert.equal(href, routeHash({ serverId, projectId: 'space-b', tab: 'pmo' }));
+  await wb.goto(href);
+  assert.equal(wb.ids.workspace.dataset.page, 'project');
+  assert.equal(wb.ids['project-name'].textContent, '项目 B');
+});
+
+test('the session sidebar collapses and expands across polling and tab changes', async t => {
+  const wb = await workbench(t, { hash: routeHash({ ...base, tab: 'pmo' }) });
+  const toggle = wb.ids['rail-toggle'];
+  toggle.dispatchEvent(new Event('click'));
+  assert.equal(toggle.attributes.get('aria-expanded'), 'false');
+  assert.equal(toggle.attributes.get('aria-label'), '展开会话列表');
+  assert.equal(wb.ids.workspace.dataset.rail, 'collapsed');
+  assert.equal(wb.ids.members.hidden, true);
+  await wb.tick();
+  await wb.goto(routeHash({ ...base, tab: 'tasks' }));
+  assert.equal(wb.ids.members.hidden, true);
+  toggle.dispatchEvent(new Event('click'));
+  assert.equal(wb.ids.members.hidden, false);
+  assert.equal(toggle.attributes.get('aria-expanded'), 'true');
+  assert.equal(toggle.attributes.get('aria-label'), '收起会话列表');
+});
+
+test('the task board groups cards by status and moves them after a poll', async t => {
+  const items = [
+    { task_id: 'accepted', title: '已命名任务', instruction: '一段较长的任务描述', state: 'accepted' },
+    { task_id: 'running', instruction: '正在执行', state: 'running' },
+    { task_id: 'unknown', instruction: '待对账', state: 'unknown' },
+    { task_id: 'succeeded', instruction: '成功任务', state: 'succeeded' },
+    { task_id: 'failed', instruction: '失败任务', state: 'failed' },
+    { task_id: 'cancelled', instruction: '取消任务', state: 'cancelled' },
+  ];
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'tasks' }),
+    fetch: path => path === '/spaces/space-a/tasks' ? response({ items }) : undefined,
+  });
+  const columns = () => [...wb.ids.main.walk()].filter(node => hasClass(node, 'task-column'));
+  const counts = () => columns().map(column => column.querySelectorAll('header')[0].textContent);
+  assert.deepEqual(counts(), ['待执行1', '进行中2', '已结束3']);
+  const [first] = columns()[0].querySelectorAll('a');
+  assert.equal(first.textContent, '已命名任务');
+  assert.match(columns()[1].textContent, /状态待核实/);
+  assert.match(columns()[2].textContent, /失败.*已取消/);
+  first.focus();
+  items[0].state = 'running';
+  await wb.tick();
+  assert.deepEqual(counts(), ['待执行0', '进行中3', '已结束3']);
+  assert.equal(wb.doc.activeElement, columns()[1].querySelectorAll('a')[0]);
+});
+
+test('closing the task drawer keeps board scroll, and project switching enters default PMO cleanly', async t => {
   const wb = await workbench(t, { hash: routeHash({ ...base, tab: 'pmo' }) });
   const taskLink = wb.ids.main.querySelectorAll('a').find(link => link.textContent === '查看任务');
   assert.equal(taskLink.attributes.get('href'), routeHash({ ...base, tab: 'tasks', item: 'task-a', from: 'pmo' }));
 
-  // Enter task item from PMO对话.
+  // Enter task item from 会话.
   await wb.goto(taskLink.attributes.get('href'));
-  assert.match(wb.ids.main.textContent, /任务 A 摘要/);
-  const backLink = wb.ids.main.querySelectorAll('a').find(link => link.textContent.includes('返回PMO对话'));
+  assert.match(wb.ids['task-drawer'].textContent, /任务 A 摘要/);
+  const backLink = wb.ids['task-drawer'].querySelectorAll('a').find(link => link.textContent.includes('返回会话'));
   assert.equal(backLink.attributes.get('href'), routeHash({ ...base, tab: 'pmo' }));
 
-  // Switch to 任务视图 tab: clears item & from and resets scroll to default 0.
-  wb.doc.scrollingElement.scrollTop = 240;
-  const tasksTab = wb.ids.main.querySelectorAll('nav')[0].querySelectorAll('a')[1];
-  assert.equal(tasksTab.textContent, '任务视图');
-  tasksTab.dispatchEvent(new Event('click'));
-  await wb.goto(tasksTab.attributes.get('href'));
+  // Closing the drawer clears item & from and keeps the board position.
+  wb.scroll.scrollTop = 240;
+  wb.scroll.scrollLeft = 96;
+  const closeDrawer = new Event('cancel', { cancelable: true });
+  wb.ids['task-drawer'].dispatchEvent(closeDrawer);
+  assert.equal(closeDrawer.defaultPrevented, true);
+  await wb.goto(wb.location.hash);
   assert.equal(wb.location.hash, routeHash({ ...base, tab: 'tasks' }));
-  assert.equal(wb.doc.scrollingElement.scrollTop, 0);
-  assert.doesNotMatch(wb.ids.main.textContent, /任务 A 摘要/);
+  assert.equal(wb.scroll.scrollTop, 240);
+  assert.equal(wb.scroll.scrollLeft, 96);
+  assert.equal(wb.ids['task-drawer'].open, false);
+  assert.ok(hasClass(wb.doc.activeElement, 'task-card'));
 
   // Re-enter task with from=pmo, then switch to Project B via project switcher.
   await wb.goto(routeHash({ ...base, tab: 'tasks', item: 'task-a', from: 'pmo' }));
   wb.ids.projects.dispatchEvent(new Event('click'));
-  const projectBLink = wb.ids['layer-content'].querySelectorAll('a').find(link => link.textContent === '项目 B');
+  const projectBLink = wb.ids['project-menu'].querySelectorAll('a').find(link => link.textContent === '项目 B');
   assert.equal(projectBLink.attributes.get('href'), routeHash({ serverId, projectId: 'space-b', tab: 'pmo' }));
   projectBLink.dispatchEvent(new Event('click'));
-  assert.equal(wb.ids.layer.open, false);
+  assert.equal(wb.ids['project-menu'].hidden, true);
   await wb.goto(projectBLink.attributes.get('href'));
   assert.equal(wb.location.hash, routeHash({ serverId, projectId: 'space-b', tab: 'pmo' }));
   assert.match(wb.ids.main.textContent, /空间 B/);
   assert.doesNotMatch(wb.ids.main.textContent, /任务 A/);
   assert.ok(wb.ids.members.textContent.includes('主会话 B'));
   assert.ok(wb.ids.members.textContent.includes('离线'));
-  assert.ok(wb.ids.members.textContent.includes('Claude Code'));
-  assert.ok(wb.ids.members.textContent.includes('李工'));
+  const avatar = [...wb.ids.members.walk()].find(node => node.attributes.get('aria-label') === 'Claude Code');
+  assert.equal(avatar.querySelectorAll('img')[0].attributes.get('src'), '/workbench/agent-icons/claude.svg');
+  assert.ok(!wb.ids.members.textContent.includes('李工'));
   assert.ok(!wb.ids.members.textContent.includes('主会话 A'));
+});
+
+test('a delivered PMO message waits below the conversation until its Router reply arrives', async t => {
+  const msg = { cursor: 1, kind: 'message', data: { message_id: 'msg', delivery_id: 'msg-work', text: '在吗' } };
+  const events = [msg];
+  const wb = await workbench(t, { fetch: path => path.startsWith('/spaces/space-a/log') ? response({ items: events }) : undefined });
+  const waiting = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'reply-wait'));
+  assert.equal(waiting(), undefined);
+  events.push({ cursor: 2, kind: 'delivery_receipt', data: { delivery_id: 'msg-work', delivery_state: 'delivered' } });
+  await wb.tick();
+  assert.equal(waiting().attributes.get('role'), 'status');
+  assert.doesNotMatch(wb.ids.main.textContent, /已送入会话/);
+  events.push({ cursor: 3, kind: 'reply', data: { item_id: 'another-item', text: '另一条回复', work_id: 'other' } });
+  await wb.tick();
+  assert.ok(waiting());
+  events.push({ cursor: 4, kind: 'reply', data: { item_id: 'msg', text: '我在', work_id: 'reply' } });
+  await wb.tick();
+  assert.equal(waiting(), undefined);
+  assert.match(wb.ids.main.textContent, /我在/);
 });
 
 test('deep links, history back/forward, reload and legacy links restore state honestly', async t => {
   const deepHash = routeHash({ ...base, tab: 'tasks', item: 'task-a', from: 'pmo' });
   const wb = await workbench(t, { hash: deepHash });
-  assert.match(wb.ids.main.textContent, /任务 A 摘要/);
-  assert.ok(wb.ids.main.querySelectorAll('a').some(link => link.textContent.includes('返回PMO对话')));
+  assert.match(wb.ids['task-drawer'].textContent, /任务 A 摘要/);
+  assert.ok(wb.ids['task-drawer'].querySelectorAll('a').some(link => link.textContent.includes('返回会话')));
 
-  // Back to PMO对话 rereads server data; draft stays in memory only.
+  // Back to 会话 rereads server data; draft stays in memory only.
   const beforeBack = wb.calls.length;
   await wb.goto(routeHash({ ...base, tab: 'pmo' }));
   assert.ok(wb.calls.length > beforeBack);
@@ -1278,7 +1460,7 @@ test('deep links, history back/forward, reload and legacy links restore state ho
   const legacyTasks = '#/s/' + encodeURIComponent(serverId) + '/p/space-a/tab/router?view=tasks&item=task-a';
   await wb.goto(legacyTasks);
   assert.equal(wb.location.hash, routeHash({ ...base, tab: 'tasks', item: 'task-a' }));
-  assert.match(wb.ids.main.textContent, /任务 A 摘要/);
+  assert.match(wb.ids['task-drawer'].textContent, /任务 A 摘要/);
 
   const legacyLibrary = '#/s/' + encodeURIComponent(serverId) + '/p/space-a/tab/library?item=file&from=router-tasks&fromItem=task-a';
   await wb.goto(legacyLibrary);
@@ -1297,7 +1479,7 @@ test('deep links, history back/forward, reload and legacy links restore state ho
   assert.equal(reloaded.calls.some(call => call.options.method === 'POST'), false);
 });
 
-test('member rows show only confirmed unreachability outside collapsed details', async t => {
+test('member rows show confirmed unreachability alongside session details', async t => {
   let workers;
   const wb = await workbench(t, {
     fetch: path => {
@@ -1330,10 +1512,12 @@ test('member rows show only confirmed unreachability outside collapsed details',
 
 test('single modal layer hosts narrow-screen members, live updates, switches modes, and closes when unavailable', async t => {
   let available = true;
+  const host = deferred();
   let workers = [{ worker_id: 'worker-a', session_name: '初始会话', display_name: '张工', tool: 'codex', state: 'attached', activity_state: 'offline' }];
   const wb = await workbench(t, {
     hash: routeHash({ ...base, tab: 'pmo' }),
     fetch: path => {
+      if (path === '/workbench/host.json') return host.promise;
       if (path === '/spaces') return response({ items: available ? [{ project_id: 'space-a', goal: '项目 A', state: 'running' }] : [] });
       if (path === '/spaces/space-a/workers') return response({ workers });
     },
@@ -1345,6 +1529,14 @@ test('single modal layer hosts narrow-screen members, live updates, switches mod
   assert.equal(wb.ids.layer.dataset.mode, 'nav');
   assert.equal(wb.ids['layer-title'].textContent, '成员列表');
   assert.equal(wb.ids.menu.attributes.get('aria-expanded'), 'true');
+  host.resolve(response({ host_mode: 'mock' }));
+  await flush();
+  for (const container of [wb.ids.members, wb.ids['layer-content']]) {
+    const sections = container.querySelectorAll('section').filter(node => hasClass(node, 'member-section'));
+    assert.deepEqual(sections.map(node => node.attributes.get('aria-label')), ['Router', 'Worker']);
+    assert.equal(sections[0].textContent, 'Router离线模拟 Agent');
+    assert.match(sections[1].textContent, /初始会话/);
+  }
   assert.ok(wb.ids['layer-content'].textContent.includes('初始会话'));
   assert.ok(wb.ids['layer-content'].textContent.includes('离线'));
   assert.ok([...wb.ids['layer-content'].walk()].some(node => hasClass(node, 'status-dot') && hasClass(node, 'offline')));
@@ -1496,10 +1688,10 @@ test('poll refreshes the active task detail and drops results after switching pr
       return pending?.promise ?? response({ task: { task_id: 'task-a' }, artifacts: [], result: { summary } });
     }
   } });
-  assert.match(wb.ids.main.textContent, /原任务详情/);
+  assert.match(wb.ids['task-drawer'].textContent, /原任务详情/);
   summary = '新任务详情';
   await wb.tick();
-  assert.match(wb.ids.main.textContent, /新任务详情/);
+  assert.match(wb.ids['task-drawer'].textContent, /新任务详情/);
   pending = deferred();
   await wb.tick();
   await wb.goto(routeHash({ ...base, projectId: 'space-b', tab: 'pmo' }));
@@ -1509,6 +1701,46 @@ test('poll refreshes the active task detail and drops results after switching pr
   assert.match(wb.ids.main.textContent, /空间 B/);
   assert.doesNotMatch(wb.ids.main.textContent, /旧项目晚到/);
   assert.deepEqual(wb.delays(), [2000]);
+});
+
+test('PMO anchors the approval card in the conversation through pending and approved states', async t => {
+  let pending = true, launchState = 'claimed';
+  const spawn = { spawn_id: 'spawn-inflow', space_id: 'space-a', binding_hash: 'binding', role: '验收会话', reason: '核对结果' };
+  const wb = await workbench(t, { fetch: path => {
+    if (path === '/approvals') return response({ items: pending ? [{ ...spawn, state: 'pending' }] : [] });
+    if (path.endsWith('/spawns/spawn-inflow')) return response({ ...spawn, state: 'approved', launch_state: launchState });
+  } });
+  wb.log.splice(0, 1,
+    { cursor: 1, kind: 'message', data: { message_id: 'first', text: '发起检查', delivery_state: 'queued' } },
+    { cursor: 2, kind: 'spawn_requested', data: { spawn_id: spawn.spawn_id, reason: spawn.reason, created_at: 1700000000000 } },
+    { cursor: 3, kind: 'reply', data: { item_id: 'first', text: '审批后开始' } });
+  const stream = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'chat-stream'));
+  const ordered = () => stream().childNodes.map(element => {
+    if (hasClass(element, 'approval')) return '审批卡';
+    if (hasClass(element, 'worker-started')) return element.textContent;
+    return element.querySelectorAll('p')[0].textContent;
+  });
+  await wb.tick();
+  assert.deepEqual(ordered(), ['发起检查', '审批卡', '审批后开始']);
+  assert.match(stream().textContent, /待审批/);
+  assert.doesNotMatch(stream().textContent, /等待宿主接收/);
+  assert.equal(wb.scroll.contains(stream()), true);
+  assert.equal(wb.scroll.contains(wb.ids.main.querySelectorAll('nav')[0]), false);
+  assert.equal(wb.scroll.contains(wb.ids.main.querySelectorAll('textarea').at(-1)), false);
+
+  pending = false;
+  wb.log.push({ cursor: 4, kind: 'spawn', data: { spawn_id: spawn.spawn_id } },
+    { cursor: 5, kind: 'message', data: { text: '继续协作' } });
+  await wb.tick();
+  assert.deepEqual(ordered(), ['发起检查', '审批卡', '审批后开始', '继续协作']);
+  assert.match(stream().textContent, /已批准/);
+  assert.doesNotMatch(stream().textContent, /已启动/);
+  launchState = 'started';
+  wb.log.push({ cursor: 6, kind: 'started', data: {} },
+    { cursor: 7, kind: 'started', data: { spawn_id: spawn.spawn_id, session_name: spawn.role } },
+    { cursor: 8, kind: 'bound', data: {} });
+  await wb.tick();
+  assert.deepEqual(ordered(), ['发起检查', '审批卡', '审批后开始', '继续协作', 'Worker 已启动 · 验收会话']);
 });
 
 test('poll rereads historical approvals and displays ticket expiry before launch status', async t => {
@@ -1521,7 +1753,7 @@ test('poll rereads historical approvals and displays ticket expiry before launch
       return response({ spawn_id: 'spawn-a', space_id: 'space-a', state: 'approved', launch_state: 'started', ticket_state });
     }
   } });
-  assert.match(wb.ids.main.textContent, /已启动/);
+  assert.match(wb.ids.main.textContent, /已批准/);
   ticket_state = 'expired';
   await wb.tick();
   assert.match(wb.ids.main.textContent, /Worker 启动申请已过期/);
@@ -1559,52 +1791,52 @@ test('removing a drafted reply refreshes the timeline and unacted approval expir
 
 test('PMO conversation opens scrolled to the bottom without breaking reading position on poll or back', async t => {
   const wb = await workbench(t, { hash: routeHash({ ...base, tab: 'pmo' }), scrollHeight: 1600, clientHeight: 600 });
-  assert.equal(wb.doc.scrollingElement.scrollTop, 1000);
+  assert.equal(wb.scroll.scrollTop, 1000);
 
   // Scrolling up to read older messages is preserved when polling appends a new message.
-  wb.doc.scrollingElement.scrollTop = 240;
+  wb.scroll.scrollTop = 240;
   wb.log.push({ cursor: 2, kind: 'message', data: { message_id: 'msg-2', text: '轮询新消息' } });
   await wb.tick();
   assert.match(wb.ids.main.textContent, /轮询新消息/);
-  assert.equal(wb.doc.scrollingElement.scrollTop, 240);
+  assert.equal(wb.scroll.scrollTop, 240);
 
   // Entering a task detail and returning via history/back restores the saved PMO reading position.
   const taskLink = wb.ids.main.querySelectorAll('a').find(link => link.textContent === '查看任务');
   await wb.goto(taskLink.attributes.get('href'));
-  assert.equal(wb.doc.scrollingElement.scrollTop, 0);
-  const backLink = wb.ids.main.querySelectorAll('a').find(link => link.textContent.includes('返回PMO对话'));
+  assert.equal(wb.scroll.scrollTop, 0);
+  const backLink = wb.ids['task-drawer'].querySelectorAll('a').find(link => link.textContent.includes('返回会话'));
   await wb.goto(backLink.attributes.get('href'));
-  assert.equal(wb.doc.scrollingElement.scrollTop, 240);
+  assert.equal(wb.scroll.scrollTop, 240);
 
   // Pure hash roundtrip between tasks and PMO also restores the saved PMO reading position.
   await wb.goto(routeHash({ ...base, tab: 'tasks' }));
-  assert.equal(wb.doc.scrollingElement.scrollTop, 0);
+  assert.equal(wb.scroll.scrollTop, 0);
   await wb.goto(routeHash({ ...base, tab: 'pmo' }));
-  assert.equal(wb.doc.scrollingElement.scrollTop, 240);
+  assert.equal(wb.scroll.scrollTop, 240);
 
   // Switching to tasks tab and returning via PMO tab restores the saved PMO reading position.
   const tasksTab = wb.ids.main.querySelectorAll('nav')[0].querySelectorAll('a')[1];
   tasksTab.dispatchEvent(new Event('click'));
   await wb.goto(tasksTab.attributes.get('href'));
-  assert.equal(wb.doc.scrollingElement.scrollTop, 0);
+  assert.equal(wb.scroll.scrollTop, 0);
   const pmoTabFromTasks = wb.ids.main.querySelectorAll('nav')[0].querySelectorAll('a')[0];
   pmoTabFromTasks.dispatchEvent(new Event('click'));
   await wb.goto(pmoTabFromTasks.attributes.get('href'));
-  assert.equal(wb.doc.scrollingElement.scrollTop, 240);
+  assert.equal(wb.scroll.scrollTop, 240);
 
   // Clicking the active PMO tab resets to the default bottom position.
   const pmoTab = wb.ids.main.querySelectorAll('nav')[0].querySelectorAll('a')[0];
-  assert.equal(pmoTab.textContent, 'PMO对话');
+  assert.equal(pmoTab.textContent, '会话');
   pmoTab.dispatchEvent(new Event('click'));
-  assert.equal(wb.doc.scrollingElement.scrollTop, 1000);
+  assert.equal(wb.scroll.scrollTop, 1000);
 
   // Switching to another project enters its PMO conversation scrolled to the bottom.
-  wb.doc.scrollingElement.scrollTop = 120;
+  wb.scroll.scrollTop = 120;
   wb.ids.projects.dispatchEvent(new Event('click'));
-  const projectBLink = wb.ids['layer-content'].querySelectorAll('a').find(link => link.textContent === '项目 B');
+  const projectBLink = wb.ids['project-menu'].querySelectorAll('a').find(link => link.textContent === '项目 B');
   projectBLink.dispatchEvent(new Event('click'));
   await wb.goto(projectBLink.attributes.get('href'));
-  assert.equal(wb.doc.scrollingElement.scrollTop, 1000);
+  assert.equal(wb.scroll.scrollTop, 1000);
 
   // Entering the first project after starting on the empty fallback page also scrolls to bottom.
   let spaces = [];
@@ -1612,18 +1844,18 @@ test('PMO conversation opens scrolled to the bottom without breaking reading pos
     hash: '', scrollHeight: 1400, clientHeight: 500,
     fetch: path => path === '/spaces' ? response({ items: spaces }) : undefined,
   });
-  assert.equal(delayed.doc.scrollingElement.scrollTop, 0);
+  assert.equal(delayed.scroll.scrollTop, 0);
   spaces = [{ project_id: 'space-a', goal: '项目 A', state: 'running' }];
   await delayed.tick();
   assert.equal(delayed.location.hash, routeHash({ ...base, tab: 'pmo' }));
-  assert.equal(delayed.doc.scrollingElement.scrollTop, 900);
+  assert.equal(delayed.scroll.scrollTop, 900);
 
-  // An empty PMO log with no approvals (and no composer) stays at the top.
+  // An empty PMO log with no approvals stays at the top.
   const emptyLog = await workbench(t, {
     hash: routeHash({ ...base, tab: 'pmo' }), scrollHeight: 1200, clientHeight: 500,
     fetch: path => path === '/spaces/space-a/log?after=0' ? response({ items: [] }) : undefined,
   });
-  assert.equal(emptyLog.doc.scrollingElement.scrollTop, 0);
+  assert.equal(emptyLog.scroll.scrollTop, 0);
 
   // An empty PMO log with pending approvals opens at the bottom and keeps pinned readers at bottom on growth.
   const pendingApprovals = [
@@ -1636,18 +1868,18 @@ test('PMO conversation opens scrolled to the bottom without breaking reading pos
       if (path === '/approvals') return response({ items: pendingApprovals });
     },
   });
-  assert.equal(approvalOnly.doc.scrollingElement.scrollTop, 700);
-  Object.defineProperty(approvalOnly.doc.scrollingElement, 'scrollHeight', {
+  assert.equal(approvalOnly.scroll.scrollTop, 700);
+  Object.defineProperty(approvalOnly.scroll, 'scrollHeight', {
     configurable: true,
     get: () => 1200 + (approvalOnly.ids.main.querySelectorAll('article').length - 1) * 150,
   });
   pendingApprovals.push({ spawn_id: 'spawn-2', space_id: 'space-a', binding_hash: 'bind-2', state: 'pending', reason: '审批 2' });
   await approvalOnly.tick();
-  assert.equal(approvalOnly.doc.scrollingElement.scrollTop, 850);
-  approvalOnly.doc.scrollingElement.scrollTop = 200;
+  assert.equal(approvalOnly.scroll.scrollTop, 850);
+  approvalOnly.scroll.scrollTop = 200;
   pendingApprovals.push({ spawn_id: 'spawn-3', space_id: 'space-a', binding_hash: 'bind-3', state: 'pending', reason: '审批 3' });
   await approvalOnly.tick();
-  assert.equal(approvalOnly.doc.scrollingElement.scrollTop, 200);
+  assert.equal(approvalOnly.scroll.scrollTop, 200);
 });
 
 test('PMO conversation stays pinned to bottom within 48px threshold on poll without pulling up-scrolled readers', async t => {
@@ -1656,8 +1888,8 @@ test('PMO conversation stays pinned to bottom within 48px threshold on poll with
   assert.equal(isPinnedToBottom(951, 1000), false);
 
   const wb = await workbench(t, { hash: routeHash({ ...base, tab: 'pmo' }), scrollHeight: 1600, clientHeight: 600 });
-  assert.equal(wb.doc.scrollingElement.scrollTop, 1000);
-  Object.defineProperty(wb.doc.scrollingElement, 'scrollHeight', {
+  assert.equal(wb.scroll.scrollTop, 1000);
+  Object.defineProperty(wb.scroll, 'scrollHeight', {
     configurable: true,
     get: () => 1600 + (wb.ids.main.querySelectorAll('article').length - 1) * 150,
   });
@@ -1666,30 +1898,30 @@ test('PMO conversation stays pinned to bottom within 48px threshold on poll with
   wb.log.push({ cursor: 2, kind: 'message', data: { message_id: 'msg-2', text: '贴底跟随消息一' } });
   await wb.tick();
   assert.match(wb.ids.main.textContent, /贴底跟随消息一/);
-  assert.equal(wb.doc.scrollingElement.scrollTop, 1150);
+  assert.equal(wb.scroll.scrollTop, 1150);
 
   // Within 48px of bottom (1150 - 1102 = 48): still considered pinned and follows new messages.
-  wb.doc.scrollingElement.scrollTop = 1102;
+  wb.scroll.scrollTop = 1102;
   wb.log.push({ cursor: 3, kind: 'message', data: { message_id: 'msg-3', text: '阈值内跟随消息二' } });
   await wb.tick();
   assert.match(wb.ids.main.textContent, /阈值内跟随消息二/);
-  assert.equal(wb.doc.scrollingElement.scrollTop, 1300);
+  assert.equal(wb.scroll.scrollTop, 1300);
 
   // Within 48px of bottom without height growth: keeps exact reading offset without jumping.
-  wb.doc.scrollingElement.scrollTop = 1270;
+  wb.scroll.scrollTop = 1270;
   wb.log[0].data.question = '问题已更新但高度不变';
   await wb.tick();
-  assert.equal(wb.doc.scrollingElement.scrollTop, 1270);
+  assert.equal(wb.scroll.scrollTop, 1270);
 
   // Scrolled up beyond 48px (1300 - 1251 = 49): polling must not pull the user back to bottom.
-  wb.doc.scrollingElement.scrollTop = 1251;
+  wb.scroll.scrollTop = 1251;
   wb.log.push({ cursor: 4, kind: 'message', data: { message_id: 'msg-4', text: '上翻时不拉回消息三' } });
   await wb.tick();
   assert.match(wb.ids.main.textContent, /上翻时不拉回消息三/);
-  assert.equal(wb.doc.scrollingElement.scrollTop, 1251);
+  assert.equal(wb.scroll.scrollTop, 1251);
 });
 
-test('long project titles ellipsize in top bar and switcher while allowing project heading to wrap', async t => {
+test('long project titles ellipsize in top bar and switcher while keeping an accessible page heading', async t => {
   const longGoal = '这是一个非常长的项目标题用于验证顶栏与项目切换列表仅做纯展示截断且不修改原始数据'.repeat(3);
   const wb = await workbench(t, {
     hash: routeHash({ ...base, tab: 'pmo' }),
@@ -1702,15 +1934,15 @@ test('long project titles ellipsize in top bar and switcher while allowing proje
   assert.equal(wb.ids['project-name'].attributes.get('title'), longGoal);
   const [heading] = wb.ids.main.querySelectorAll('h1');
   assert.equal(heading.textContent, longGoal);
-  assert.equal(heading.attributes.get('class'), 'project-title');
-  assert.equal(heading.attributes.get('title'), longGoal);
+  assert.equal(heading.attributes.get('class'), 'sr-only');
+  assert.equal(heading.parentNode.textContent.includes('运行中'), false);
 
   wb.ids.projects.dispatchEvent(new Event('click'));
-  const [option] = wb.ids['layer-content'].querySelectorAll('span');
+  const [option] = wb.ids['project-menu'].querySelectorAll('span');
   assert.equal(option.textContent, longGoal);
   assert.equal(option.attributes.get('class'), 'project-option-label');
   assert.equal(option.attributes.get('title'), longGoal);
-  wb.ids.layer.close();
+  wb.ids.projects.dispatchEvent(new Event('click'));
 
   // Empty fallback omits title on the default "选择项目" button label.
   const emptyWb = await workbench(t, {
@@ -1721,12 +1953,11 @@ test('long project titles ellipsize in top bar and switcher while allowing proje
   assert.equal(emptyWb.ids['project-name'].attributes.get('title'), undefined);
 
   const css = readFileSync(new URL('./workbench.css', import.meta.url), 'utf8');
-  assert.match(css, /\.project-switch\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*min\(340px,\s*100%\);[^}]*justify-content:\s*flex-start;/);
+  assert.match(css, /\.project-picker\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*min\(340px,\s*100%\);/);
+  assert.match(css, /\.project-switch\s*\{[^}]*justify-content:\s*flex-start;/);
   assert.doesNotMatch(css, /\.project-switch\s*\{[^}]*justify-content:\s*space-between;/);
-  assert.match(css, /\.project-switch strong,\s*\.project-switch small\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/);
+  assert.match(css, /\.project-switch > strong\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/);
   assert.match(css, /\.project-option-label\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/);
-  assert.match(css, /\.project-title\s*\{[^}]*overflow-wrap:\s*anywhere;/);
-  assert.doesNotMatch(css, /\.project-title\s*\{[^}]*white-space:\s*nowrap;/);
   assert.match(css, /\.list-label\s*\{[^}]*overflow-wrap:\s*anywhere;/);
   assert.doesNotMatch(css, /\.list-label\s*\{[^}]*white-space:\s*nowrap;/);
 });
@@ -1810,6 +2041,22 @@ test('member list groups by user with unknown last, applies default expansion, a
   const afterReturn = groupsIn(wb.ids.members).map(groupInfo);
   assert.deepEqual(afterReturn.map(g => g.expanded), ['false', 'true', 'false']);
 
+  // If a poll leaves one user with several sessions, both member lists flatten and show every session.
+  workers = initialWorkers.filter(worker => worker.display_name === 'alice');
+  wb.ids.menu.dispatchEvent(new Event('click'));
+  await wb.tick();
+  for (const container of [wb.ids.members, wb.ids['layer-content']]) {
+    const list = container.querySelectorAll('div').find(node => hasClass(node, 'member-list'));
+    assert.equal(list.attributes.get('role'), 'list');
+    assert.deepEqual(list.querySelectorAll('h3').map(node => node.textContent), ['Alice-1', 'Alice-2']);
+    assert.equal(list.querySelectorAll('button').length, 0);
+  }
+  workers = initialWorkers;
+  await wb.tick();
+  assert.deepEqual(groupsIn(wb.ids.members).map(groupInfo).map(g => g.name), ['alice', 'bob', '未知用户']);
+  assert.deepEqual(groupsIn(wb.ids['layer-content']).map(groupInfo).map(g => g.name), ['alice', 'bob', '未知用户']);
+  wb.ids.layer.close();
+
   // Multi-group with zero online members expands only the first non-unknown group.
   const allOffline = await workbench(t, {
     hash: routeHash({ ...base, tab: 'pmo' }),
@@ -1828,15 +2075,6 @@ test('member list groups by user with unknown last, applies default expansion, a
     ['未知用户', 'false'],
   ]);
 
-  // Single group (even unknown and offline) defaults expanded.
-  const singleUnknown = await workbench(t, {
-    hash: routeHash({ ...base, tab: 'pmo' }),
-    fetch: path => path === '/spaces/space-a/workers' ? response({
-      workers: [{ worker_id: 'w-only', session_name: '孤立会话', activity_state: 'offline' }],
-    }) : undefined,
-  });
-  const onlyGroups = groupsIn(singleUnknown.ids.members).map(groupInfo);
-  assert.deepEqual(onlyGroups.map(g => [g.name, g.expanded]), [['未知用户', 'true']]);
 });
 
 test('polling online status changes preserves default-expanded member groups, focus, and rail scroll', async t => {
@@ -2057,7 +2295,7 @@ test('create project flow from empty fallback validates input, posts only reques
       if (path === '/spaces' && options.method === 'GET') return response({ items: spaces });
       if (path === '/spaces' && options.method === 'POST') {
         const body = JSON.parse(options.body);
-        const created = { space_id: 'space-new', project_id: 'space-new', goal: body.goal, state: 'awaiting_attach' };
+        const created = { space_id: 'space-new', project_id: 'space-new', goal: body.goal, state: 'ready' };
         spaces.push(created);
         spaceDetails[created.project_id] = created;
         return response(created, 201);
@@ -2080,7 +2318,7 @@ test('create project flow from empty fallback validates input, posts only reques
   const content = wb.ids['layer-content'];
   const labels = content.querySelectorAll('label');
   assert.equal(labels.length, 1);
-  assert.match(labels[0].textContent, /项目目标/);
+  assert.equal(labels[0].textContent, '项目名称');
   const textareas = content.querySelectorAll('textarea');
   assert.equal(textareas.length, 1);
   assert.equal(content.querySelectorAll('input').length, 0);
@@ -2089,14 +2327,15 @@ test('create project flow from empty fallback validates input, posts only reques
   assert.equal(wb.doc.activeElement, goalField);
   const submitBtn = content.querySelectorAll('button').find(btn => btn.textContent === '创建项目');
   assert.ok(submitBtn);
-  assert.doesNotMatch(content.textContent, /项目名|daemon_id|scope/i);
+  assert.ok(hasClass(submitBtn.parentNode, 'form-actions'));
+  assert.doesNotMatch(content.textContent, /项目目标|daemon_id|scope/i);
 
   // Empty and whitespace-only goals do not send any POST request.
   const [form] = content.querySelectorAll('form');
   form.dispatchEvent(new Event('submit', { cancelable: true }));
   await flush();
   assert.equal(wb.calls.some(call => call.options.method === 'POST'), false);
-  assert.match(wb.ids['layer-content'].textContent, /请输入项目目标/);
+  assert.match(wb.ids['layer-content'].textContent, /请输入项目名称/);
 
   const fieldAfterEmpty = wb.ids['layer-content'].querySelectorAll('textarea')[0];
   fieldAfterEmpty.value = '   \n\t  ';
@@ -2130,10 +2369,56 @@ test('create project flow from empty fallback validates input, posts only reques
   assert.equal(wb.ids.workspace.dataset.page, 'project');
   assert.equal(wb.ids['project-name'].textContent, '构建多 Agent 协同工作台');
   assert.equal(wb.ids.main.querySelectorAll('h1')[0].textContent, '构建多 Agent 协同工作台');
-  assert.match(wb.ids.main.textContent, /等待挂载/);
+  assert.doesNotMatch(wb.ids.main.textContent, /就绪/);
+  assert.ok(wb.ids.main.querySelectorAll('textarea').some(field => field.attributes.get('aria-label') === '消息内容'));
 });
 
-test('projects switcher layer exposes create project, reuses single layer without breaking help, and opens created project', async t => {
+test('project settings confirms deletion, retries the same request, and returns to the workbench', async t => {
+  const hash = routeHash({ serverId, projectId: 'space-a', tab: 'settings' });
+  const bodies = [];
+  const wb = await workbench(t, {
+    hash,
+    fetch: (path, options) => {
+      if (path !== '/spaces/space-a/delete') return;
+      assert.equal(options.method, 'POST');
+      bodies.push(JSON.parse(options.body));
+      return bodies.length === 1 ? response({ code: 'not_ready' }, 409) : response({ space_id: 'space-a', deleted: true });
+    },
+  });
+  const content = wb.ids['layer-content'];
+  const find = (container, name) => container.querySelectorAll('button').find(button => button.textContent === name);
+  const click = node => node.dispatchEvent(new Event('click'));
+  assert.equal(parseRoute(hash, serverId, [{ project_id: 'space-a' }]).tab, 'settings');
+  assert.deepEqual(wb.ids.main.querySelectorAll('nav')[0].querySelectorAll('a').map(tab => tab.textContent), ['会话', '任务', '设置']);
+  click(find(wb.ids.main, '删除项目'));
+  assert.match(content.textContent, /删除「项目 A」/);
+  assert.equal(wb.doc.activeElement, find(content, '取消'));
+  click(find(content, '取消'));
+  assert.equal(wb.ids.layer.open, false);
+  assert.deepEqual(bodies, []);
+
+  click(find(wb.ids.main, '删除项目'));
+  click(find(content, '确认删除'));
+  await flush();
+  assert.equal(wb.ids.layer.open, true);
+  assert.match(content.textContent, /执行中的任务/);
+  assert.equal(wb.location.hash, hash);
+  click(find(content, '确认删除'));
+  await flush();
+  assert.equal(bodies.length, 2);
+  assert.deepEqual(bodies[0], bodies[1]);
+  assert.deepEqual(Object.keys(bodies[0]), ['request_id']);
+  assert.equal(wb.ids.layer.open, false);
+  assert.equal(wb.location.hash, '#/workbench');
+  assert.equal(wb.ids.workspace.dataset.page, 'workbench');
+  assert.match(wb.ids.main.textContent, /项目工作台/);
+  assert.deepEqual(wb.ids.main.querySelectorAll('nav')[0].querySelectorAll('a').map(link => link.textContent), ['项目 B']);
+  click(wb.ids.projects);
+  assert.doesNotMatch(wb.ids['project-menu'].textContent, /项目 A/);
+  assert.match(wb.ids['project-menu'].textContent, /项目 B/);
+});
+
+test('project dropdown supports keyboard navigation and opens the create project form', async t => {
   const spaces = [
     { space_id: 'space-a', project_id: 'space-a', goal: '项目 A', state: 'running' },
     { space_id: 'space-b', project_id: 'space-b', goal: '项目 B', state: 'ready' },
@@ -2155,19 +2440,30 @@ test('projects switcher layer exposes create project, reuses single layer withou
   });
 
   // Topbar projects switcher includes a 创建项目 button alongside existing project links.
+  const menu = wb.ids['project-menu'];
+  const press = key => wb.ids['project-picker'].dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key }));
+  wb.ids.projects.focus();
+  press('ArrowDown');
+  assert.equal(menu.hidden, false);
+  assert.ok(!wb.ids.layer.open);
+  assert.equal(wb.doc.activeElement.textContent, '项目 A');
+  assert.equal(wb.doc.activeElement.attributes.get('aria-current'), 'page');
+  press('ArrowDown');
+  assert.equal(wb.doc.activeElement.textContent, '项目 B');
+  press('Escape');
+  assert.equal(menu.hidden, true);
+  assert.equal(wb.doc.activeElement, wb.ids.projects);
   wb.ids.projects.dispatchEvent(new Event('click'));
-  assert.equal(wb.ids.layer.open, true);
-  assert.equal(wb.ids.layer.dataset.mode, 'projects');
-  assert.equal(wb.ids['layer-title'].textContent, '按源站选择项目');
-  const switcherCreate = wb.ids['layer-content'].querySelectorAll('button').find(btn => btn.textContent === '创建项目');
+  const switcherCreate = menu.querySelectorAll('button').find(btn => btn.textContent === '创建项目');
   assert.ok(switcherCreate);
 
-  // Clicking 创建项目 switches the same modal layer to mode=create.
+  // Clicking 创建项目 closes the dropdown and opens the create dialog.
   switcherCreate.dispatchEvent(new Event('click'));
   assert.equal(wb.ids.layer.open, true);
   assert.equal(wb.ids.layer.dataset.mode, 'create');
   assert.equal(wb.ids['layer-title'].textContent, '创建项目');
-  assert.equal(wb.ids.projects.attributes.get('aria-expanded'), 'true');
+  assert.equal(wb.ids.projects.attributes.get('aria-expanded'), 'false');
+  assert.equal(menu.hidden, true);
 
   // Closing via Close button returns focus to the topbar projects trigger.
   wb.ids.close.dispatchEvent(new Event('click'));
@@ -2184,7 +2480,7 @@ test('projects switcher layer exposes create project, reuses single layer withou
 
   // Reopen from projects switcher and create a third project.
   wb.ids.projects.dispatchEvent(new Event('click'));
-  wb.ids['layer-content'].querySelectorAll('button').find(btn => btn.textContent === '创建项目').dispatchEvent(new Event('click'));
+  menu.querySelectorAll('button').find(btn => btn.textContent === '创建项目').dispatchEvent(new Event('click'));
   const [goalField] = wb.ids['layer-content'].querySelectorAll('textarea');
   goalField.value = '第三个项目';
   goalField.dispatchEvent(new Event('input'));
@@ -2194,6 +2490,9 @@ test('projects switcher layer exposes create project, reuses single layer withou
   assert.equal(wb.ids.layer.open, false);
   assert.equal(wb.location.hash, routeHash({ serverId, projectId: 'space-c', tab: 'pmo' }));
   assert.equal(wb.ids['project-name'].textContent, '第三个项目');
+  const workerEmpty = [...wb.ids.members.walk()].find(node => hasClass(node, 'worker-empty'));
+  assert.equal(workerEmpty.textContent, '暂无会话');
+  assert.equal(hasClass(workerEmpty, 'card'), false);
 });
 
 test('create layer handles 409 not_ready without misrouting, protects submission with whileWriting, and restores focus on backdrop close', async t => {

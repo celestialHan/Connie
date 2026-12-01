@@ -23,6 +23,43 @@ type recoveryFixture struct {
 	post  func(string, string, string, object) object
 }
 
+func TestWorkerThreadRecoveryRequiresLaunchOrMatchingTaskEvidence(t *testing.T) {
+	d := &Daemon{Store: setupStore(t), ID: "daemon"}
+	w := worker{ID: "worker", Space: "space", Session: "session", CWD: "/workspace", Daemon: d.ID}
+	launch := row{ID: "spawn", Space: w.Space, Worker: w.ID, State: "completed",
+		Spec: host.Spec{Session: w.Session, CWD: w.CWD, Launch: "launch"}}
+	if err := d.persist(localstore.Launch, launch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.workerLaunch(w); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.workerThread(w, launch); err != host.ErrUnavailable {
+		t.Fatalf("unproven Worker thread: %v", err)
+	}
+	task := row{ID: "task", Space: w.Space, Worker: w.ID, State: "completed", Turn: "turn",
+		Spec: host.Spec{Session: w.Session, CWD: w.CWD, Claim: "claim", Task: "task"}}
+	if err := d.persist(localstore.Queue, task); err != nil {
+		t.Fatal(err)
+	}
+	proof := host.Evidence{Spec: task.Spec, Thread: "native-thread", Turn: task.Turn, State: "succeeded", Verified: true, Owned: true}
+	proof.Space, proof.Launch = w.Space, launch.Launch
+	if err := (hostFacts{d.Store}).Save(proof); err != nil {
+		t.Fatal(err)
+	}
+	if thread, err := d.workerThread(w, launch); err != nil || thread != proof.Thread {
+		t.Fatalf("legacy Worker recovery: %q, %v", thread, err)
+	}
+	launch.NativeThread = proof.Thread
+	task.State = "unknown"
+	if err := d.persist(localstore.Queue, task); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.workerThread(w, launch); err != host.ErrUnavailable {
+		t.Fatalf("Worker with an unresolved turn should remain blocked: %v", err)
+	}
+}
+
 func newRecoveryFixture(t *testing.T, runtime host.Host) recoveryFixture {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())

@@ -40,6 +40,9 @@ func (c *collabCall) eligibleWork(item Object) (bool, error) {
 		return false, nil
 	}
 	space, err := collabGet(c.tx, spaces, str(item, "space_id"))
+	if err == notFound {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
@@ -102,6 +105,7 @@ func (c *collabCall) work() (Object, error) {
 		)
 		SELECT json_object('cursor',e.cursor) FROM candidates e JOIN collab_space s ON s.id=e.space_id
 		WHERE json_extract(e.data,'$.daemon_id')=? AND json_extract(s.data,'$.owner_id')=?
+		AND json_extract(s.data,'$.deleted_at') IS NULL
 		ORDER BY e.cursor LIMIT ?`, pos.Position, pos.After, pos.Upper, pos.Position, pos.Upper, pos.After,
 			c.now, pos.Position, pos.Upper, c.auth["daemon_id"], c.auth["owner_id"], limit+1)
 		if err != nil {
@@ -225,6 +229,9 @@ func (c *collabCall) workChunk(pos collabWorkPosition) (Object, error) {
 		}
 		if !c.controlsClaim(cl) || !narrower(obj(cl, "scope"), obj(c.auth, "scope")) {
 			return nil, forbidden
+		}
+		if _, err := collabGet(c.tx, spaces, str(cl, "space_id")); err != nil {
+			return nil, err
 		}
 		item = workClaimProjection(cl)
 	}

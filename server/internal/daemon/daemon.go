@@ -38,6 +38,8 @@ type Daemon struct {
 	ready           atomic.Bool
 	epoch           string
 	credentials     map[string]credential
+	routerRetryAt   map[string]time.Time
+	workerRetryAt   map[string]time.Time
 }
 
 type credential struct {
@@ -120,6 +122,7 @@ type row struct {
 	Seq               int64  `json:"seq"`
 	ControllerGrant   string `json:"controller_grant,omitempty"`
 	CredentialPending bool   `json:"credential_pending,omitempty"`
+	NativeThread      string `json:"native_thread_id,omitempty"`
 }
 
 type outgoing struct {
@@ -468,7 +471,8 @@ func (d *Daemon) recover(ctx context.Context, claims []localstore.Record) error 
 		if r.Work == w.ID && r.Claim == "" {
 			r.Claim = w.Claim
 		}
-		if table == localstore.Router && r.ControllerGrant != grant {
+		sameController := r.ControllerGrant == grant
+		if table == localstore.Router && !sameController {
 			r.ControllerGrant = grant
 			if err := d.persist(table, r); err != nil {
 				return err
@@ -486,6 +490,10 @@ func (d *Daemon) recover(ctx context.Context, claims []localstore.Record) error 
 			continue
 		}
 		proof, err := d.Host.Reconcile(ctx, r.Spec)
+		if errors.Is(err, host.ErrUnavailable) && w.Kind == "wake" && w.State == "unknown" &&
+			!w.Rewake && found && sameController && r.Claim == w.Claim && r.Session != "" && r.Session == w.Session {
+			proof, err = d.resumeRouter(ctx, r)
+		}
 		if err == nil && w.Kind == "wake" && proof.Verified && proof.Owned && proof.State == "stopped" &&
 			proof.Claim == r.Claim && r.Session != "" && proof.Session == r.Session {
 			r.State, r.CredentialPending = "completed", false
@@ -503,6 +511,9 @@ func (d *Daemon) recover(ctx context.Context, claims []localstore.Record) error 
 				continue
 			}
 			r.State, r.Session, r.CredentialPending = "running", proof.Session, true
+			if w.Kind == "wake" && proof.Thread != "" {
+				r.NativeThread = proof.Thread
+			}
 			evidence := object{"claim_id": r.Claim, "session_id": r.Session, "state": "running", "verified": true, "server_epoch": d.epoch}
 			if w.Kind == "task" {
 				r.Turn = proof.Turn
@@ -599,6 +610,31 @@ func (d *Daemon) recover(ctx context.Context, claims []localstore.Record) error 
 	}
 
 	return nil
+}
+
+func (d *Daemon) resumeRouter(ctx context.Context, r row) (host.Evidence, error) {
+	runtime, ok := d.Host.(interface {
+		ResumeRouter(context.Context, host.Spec, string) (host.Evidence, error)
+	})
+	if !ok || time.Now().Before(d.routerRetryAt[r.Claim]) {
+		return host.Evidence{}, host.ErrUnavailable
+	}
+	if d.routerRetryAt == nil {
+		d.routerRetryAt = make(map[string]time.Time)
+	}
+	d.routerRetryAt[r.Claim] = time.Now().Add(10 * time.Second)
+	deadline, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	token, err := d.role(deadline, object{"role": "router", "space_id": r.Space, "claim_id": r.Claim, "router_recovery": true})
+	if err != nil {
+		return host.Evidence{}, err
+	}
+	r.Spec.Credential = token
+	proof, err := runtime.ResumeRouter(deadline, r.Spec, r.NativeThread)
+	if err == nil {
+		delete(d.routerRetryAt, r.Claim)
+	}
+	return proof, err
 }
 
 func (d *Daemon) role(ctx context.Context, fields object) (string, error) {
@@ -789,6 +825,7 @@ func (d *Daemon) wake(ctx context.Context, w work) error {
 		return d.stage(localstore.Router, r, "unknown", object{})
 	}
 	r.State, r.Session = "running", proof.Session
+	r.NativeThread = proof.Thread
 	r.CredentialPending = d.Host.Refresh(ctx, r.Spec, token) != nil
 	if err := d.stage(localstore.Router, r, "started", object{"session_id": r.Session}); err != nil {
 		return err

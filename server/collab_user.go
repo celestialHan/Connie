@@ -20,9 +20,16 @@ var (
 	collabBearerCandidate = regexp.MustCompile(`[A-Za-z0-9._~+/-]+=*`)
 )
 
+const deleteSpaceRoute = "spaces/:space/delete"
+
 func (c *collabCall) authorizeUserSpace(space string) error {
 	var err error
-	c.space, err = collabGet(c.tx, spaces, space)
+	if c.route.path == deleteSpaceRoute {
+		// The owner can retry a deletion after losing the response.
+		c.space, err = collabRecord(c.tx, spaces, space)
+	} else {
+		c.space, err = collabGet(c.tx, spaces, space)
+	}
 	if err == notFound || err == nil && str(c.space, "owner_id") != str(c.auth, "subject") {
 		return forbidden
 	}
@@ -76,7 +83,9 @@ func (c *collabCall) userDaemonBinding(owner string) (Object, error) {
 }
 
 func publicTask(task Object) Object {
-	out := publicFields(task, "host_mode", "task_id", "space_id", "worker_id", "instruction", "state", "queued", "cancel_requested", "result_received", "execution_stopped", "result_conflict", "execution_mode", "completion_basis", "self_reported_finished")
+	out := publicFields(task, "host_mode", "task_id", "space_id", "worker_id", "title", "instruction", "state", "queued", "cancel_requested",
+		"result_received", "execution_stopped", "result_conflict", "execution_mode", "completion_basis", "self_reported_finished",
+		"created_at", "started_at", "finished_at", "result_at")
 	if str(out, "host_mode") == "" {
 		out["host_mode"] = "unknown"
 	}
@@ -94,18 +103,31 @@ func (c *collabCall) userSpaceOperation() (Object, error) {
 			}
 			return publicSpace(value), nil
 		}
-		items, err := collabRows(c.tx, "SELECT data FROM collab_space WHERE json_extract(data,'$.owner_id')=? ORDER BY id", c.auth["subject"])
+		items, err := collabRows(c.tx, `SELECT data FROM collab_space
+			WHERE json_extract(data,'$.owner_id')=? AND json_extract(data,'$.deleted_at') IS NULL ORDER BY id`, c.auth["subject"])
 		for i, item := range items {
 			items[i] = publicSpace(item)
 		}
 		return Object{"items": items}, err
+	case deleteSpaceRoute:
+		return c.deleteSpace()
 	case "spaces/:space", "spaces/:space/tasks":
 		items, err := collabList(c.tx, tasks, space)
 		for i, item := range items {
 			items[i] = publicTask(item)
 		}
 		if c.route.path == "spaces/:space" {
-			return Object{"space": publicSpace(c.space), "tasks": items}, err
+			activity := "offline"
+			if dispatchableSpace(c.space["state"]) {
+				router, err := c.latestRouterClaim(space)
+				if err != nil {
+					return nil, err
+				}
+				if str(router, "state") == "started" && id(router["session_id"]) {
+					activity, _ = c.s.collabHub.activity(str(router, "daemon_id"), c.s.now)
+				}
+			}
+			return Object{"space": publicSpace(c.space), "tasks": items, "router_activity_state": activity}, nil
 		}
 		return Object{"items": items}, err
 	case "spaces/:space/tasks/:task":
@@ -131,6 +153,45 @@ func (c *collabCall) userSpaceOperation() (Object, error) {
 		return c.userMessage()
 	}
 	return nil, notFound
+}
+
+func (c *collabCall) deleteSpace() (Object, error) {
+	if !shape(c.body, map[string]rule{"request_id": id}, nil) {
+		return nil, invalid
+	}
+	space := c.p["space"]
+	response := Object{"space_id": space, "deleted": true}
+	if has(c.space, "deleted_at") {
+		return response, nil
+	}
+	active, err := c.inFlight("")
+	if err != nil {
+		return nil, err
+	}
+	var launching bool
+	if err := c.tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM collab_spawn WHERE json_extract(data,'$.space_id')=?
+		AND json_extract(data,'$.launch_state') IN ('claimed','unknown'))`, space).Scan(&launching); err != nil {
+		return nil, err
+	}
+	if active != 0 || launching {
+		return nil, notReady
+	}
+	c.space["deleted_at"] = c.now
+	if err := c.saveSpace("finished"); err != nil {
+		return nil, err
+	}
+	if _, err := c.tx.Exec(`UPDATE collab_claim SET data=json_set(data,'$.state','completed')
+		WHERE json_extract(data,'$.space_id')=? AND json_extract(data,'$.state') NOT IN ('completed','failed')`, space); err != nil {
+		return nil, err
+	}
+	if _, err := c.tx.Exec(`UPDATE collab_worker SET data=json_set(data,'$.state','detached')
+		WHERE json_extract(data,'$.space_id')=? AND json_extract(data,'$.state')!='detached'`, space); err != nil {
+		return nil, err
+	}
+	_, err = c.tx.Exec(`UPDATE collab_spawn SET data=json_set(data,'$.state','rejected')
+		WHERE json_extract(data,'$.space_id')=? AND json_extract(data,'$.launch_state')='not_started'
+		AND json_extract(data,'$.state') IN ('pending','approved')`, space)
+	return response, err
 }
 
 // Keep candidate text within the authorized space. Choose the newest bound
@@ -229,8 +290,16 @@ func (c *collabCall) spaceArtifacts(task string) ([]Object, error) {
 }
 
 func (c *collabCall) userLog() (Object, error) {
-	items, err := collabRows(c.tx, `SELECT json_object('cursor',cursor,'kind',kind,'seq',seq,'data',json(`+cooperativeDeliveryData+`),'stream',stream)
-		FROM collab_event AS e WHERE space_id=? AND cursor>? ORDER BY cursor`, c.p["space"], c.after)
+	// Project the first verified host launch for each spawn claim. Binding and
+	// retries can follow it without adding a second announcement.
+	items, err := collabRows(c.tx, `SELECT json_object('cursor',e.cursor,'kind',e.kind,'seq',e.seq,'data',json(`+cooperativeDeliveryData+`),
+		'stream',e.stream,'worker_launch',json((SELECT json_object('spawn_id',s.id,'session_name',json_extract(s.data,'$.role'))
+			FROM collab_claim cl JOIN collab_spawn s ON s.id=json_extract(cl.data,'$.spawn_id')
+			WHERE e.kind IN ('started','bound') AND e.stream LIKE 'claim:%'
+			AND cl.id=substr(e.stream,7) AND json_extract(cl.data,'$.kind')='spawn'
+			AND json_extract(s.data,'$.space_id')=e.space_id
+			AND e.seq=(SELECT min(launch.seq) FROM collab_event launch WHERE launch.stream=e.stream AND launch.kind IN ('started','bound')))))
+		FROM collab_event AS e WHERE e.space_id=? AND e.cursor>? ORDER BY e.cursor`, c.p["space"], c.after)
 	for _, item := range items {
 		data := obj(item, "data")
 		// Claim and report evidence can contain arbitrary host fields.
@@ -242,8 +311,15 @@ func (c *collabCall) userLog() (Object, error) {
 		if stream := str(item, "stream"); strings.HasPrefix(stream, "task:") {
 			out["task_id"] = strings.TrimPrefix(stream, "task:")
 		}
+		if launch := obj(item, "worker_launch"); launch != nil {
+			out["spawn_id"] = launch["spawn_id"]
+			if name := cleanCollabName(str(launch, "session_name")); name != "" {
+				out["session_name"] = name
+			}
+		}
 		item["data"] = out
 		delete(item, "stream")
+		delete(item, "worker_launch")
 	}
 	return Object{"items": items}, err
 }
@@ -257,6 +333,16 @@ func (c *collabCall) userMessage() (Object, error) {
 	if item == "" {
 		if str(c.space, "state") == "finished" {
 			return nil, conflict
+		}
+		if c.userCreatedSpace() && enum("awaiting_attach", "ready")(c.space["state"]) {
+			if str(c.space, "state") == "awaiting_attach" {
+				if err := c.saveSpace("ready"); err != nil {
+					return nil, err
+				}
+			}
+			if err := c.queueIdleRouterWake(); err != nil {
+				return nil, err
+			}
 		}
 		key := randomCollabID()
 		data["message_id"], data["kind"] = key, "message"

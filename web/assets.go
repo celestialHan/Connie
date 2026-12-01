@@ -5,7 +5,7 @@ import (
 	"net/http"
 )
 
-//go:embed index.html app.css app.js workbench.html workbench.css workbench.js
+//go:embed index.html app.css app.js workbench.html workbench.css workbench.js agent-icons/codex.svg agent-icons/claude.svg
 var assets embed.FS
 
 // Handler mounts the observer and workbench UIs without routing other paths into the asset FS.
@@ -25,12 +25,20 @@ func Handler(next http.Handler) http.Handler {
 			file, mediaType = "workbench.css", "text/css; charset=utf-8"
 		case "/workbench/workbench.js":
 			file, mediaType = "workbench.js", "text/javascript; charset=utf-8"
+		case "/workbench/agent-icons/codex.svg":
+			file, mediaType = "agent-icons/codex.svg", "image/svg+xml"
+		case "/workbench/agent-icons/claude.svg":
+			file, mediaType = "agent-icons/claude.svg", "image/svg+xml"
 		default:
 			next.ServeHTTP(w, r)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		csp := "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+		if file == "workbench.html" {
+			csp += "; img-src 'self'"
+		}
+		w.Header().Set("Content-Security-Policy", csp)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		if r.Method != http.MethodGet {

@@ -1,12 +1,14 @@
-const tabs = ['pmo', 'tasks'];
-const labels = { pmo: 'PMO对话', tasks: '任务视图' };
+const tabs = ['pmo', 'tasks', 'settings'];
+const labels = { pmo: '会话', tasks: '任务', settings: '设置' };
+const workbenchHash = '#/workbench';
 const validID = value => typeof value === 'string' && value !== '.' && value !== '..' &&
   // biome-ignore lint/suspicious/noControlCharactersInRegex: Reject literal control characters in IDs.
   value.length > 0 && new TextEncoder().encode(value).length <= 1024 && !/[\u0000-\u001f\u007f]/u.test(value);
 const esc = encodeURIComponent;
+const approvalEntry = entry => (entry.kind === 'spawn_requested' || entry.kind === 'spawn') && validID(entry.data.spawn_id);
 
 export function routeHash({ serverId, projectId, tab = 'pmo', item, from }) {
-  const targetTab = tab === 'tasks' ? 'tasks' : 'pmo';
+  const targetTab = tabs.includes(tab) ? tab : 'pmo';
   const query = new URLSearchParams();
   if (targetTab === 'tasks' && item) {
     query.set('item', item);
@@ -16,6 +18,7 @@ export function routeHash({ serverId, projectId, tab = 'pmo', item, from }) {
 }
 
 export function parseRoute(hash, serverId, projects) {
+  if (hash === workbenchHash) return { state: 'home' };
   const first = projects[0]?.project_id;
   if (!hash || hash === '#') return first ? { state: 'ready', serverId, projectId: first, tab: 'pmo', warnings: [] } : { state: 'empty' };
   const [, serverPart, projectPart, tabPart, raw = ''] =
@@ -33,20 +36,23 @@ export function parseRoute(hash, serverId, projects) {
   if (tabPart === 'pmo') {
     result.tab = 'pmo';
     if (params.has('item') || params.has('from') || params.has('view') || params.has('fromItem')) {
-      warnings.push('PMO对话参数无效，已显示PMO对话。');
+      warnings.push('参数无效，已打开「会话」。');
     }
   } else if (tabPart === 'tasks') {
     result.tab = 'tasks';
     if (params.has('item')) {
       const item = single('item');
       if (validID(item)) result.item = item;
-      else warnings.push('条目地址无效，已显示任务视图。');
+      else warnings.push('条目地址无效，已显示任务列表。');
     }
     if (params.has('from') || params.has('fromItem')) {
       const from = single('from');
       if (result.item && from === 'pmo' && !params.has('fromItem')) result.from = 'pmo';
-      else warnings.push('返回来源无效，可返回任务视图。');
+      else warnings.push('返回来源无效，可返回任务列表。');
     }
+  } else if (tabPart === 'settings') {
+    result.tab = 'settings';
+    if (raw) warnings.push('参数无效，已打开「设置」。');
   } else if (tabPart === 'router') {
     result.canonical = true;
     if (params.has('view')) {
@@ -55,21 +61,21 @@ export function parseRoute(hash, serverId, projects) {
         if (params.has('item')) {
           const item = single('item');
           if (validID(item)) result.item = item;
-          else warnings.push('条目地址无效，已显示任务视图。');
+          else warnings.push('条目地址无效，已显示任务列表。');
         }
       } else {
-        warnings.push('视图参数无效，已显示PMO对话。');
+        warnings.push('视图参数无效，已打开「会话」。');
       }
     } else if (!params.has('item') && params.has('goal')) {
       const goal = single('goal');
       if (validID(goal)) Object.assign(result, { tab: 'tasks', item: goal });
-      else warnings.push('旧任务地址无效，已显示PMO对话。');
+      else warnings.push('旧任务地址无效，已打开「会话」。');
     }
   } else if (tabPart === 'members' || tabPart === 'library') {
     result.canonical = true;
-    warnings.push('旧视图地址已调整，已显示PMO对话。');
+    warnings.push('旧视图地址已调整，已打开「会话」。');
   } else {
-    warnings.push('视图地址无效，已显示PMO对话。');
+    warnings.push('视图地址无效，已打开「会话」。');
   }
 
   return { ...result, warnings };
@@ -99,15 +105,19 @@ export function requestGate() {
 }
 
 const spaceFields = ['space_id', 'project_id', 'goal', 'state', 'summary'];
-const taskFields = ['task_id', 'space_id', 'worker_id', 'instruction', 'state', 'queued', 'cancel_requested', 'result_received', 'execution_stopped', 'result_conflict', 'execution_mode', 'completion_basis', 'self_reported_finished'];
+const taskFields = ['task_id', 'space_id', 'worker_id', 'title', 'instruction', 'state', 'queued', 'cancel_requested',
+  'result_received', 'execution_stopped', 'result_conflict', 'execution_mode', 'completion_basis', 'self_reported_finished',
+  'created_at', 'started_at', 'finished_at', 'result_at'];
+const taskColumns = [['queued', '待执行'], ['active', '进行中'], ['finished', '已结束']];
+const taskGroups = new Map([
+  ['accepted', 'queued'], ['running', 'active'], ['unknown', 'active'],
+  ['succeeded', 'finished'], ['failed', 'finished'], ['cancelled', 'finished'],
+]);
+const primaryTaskStates = new Set(['accepted', 'running', 'succeeded']);
 const workerFields = ['session_name', 'display_name', 'worker_id', 'space_id', 'tool', 'state', 'activity_state', 'activity_reason', 'attach_mode', 'last_seen_at'];
+const agentLogos = new Map([['codex', 'codex.svg'], ['claude_code', 'claude.svg']]);
 const safeLabel = value => typeof value === 'string' && value.trim() && !/[a-f0-9]{64}/i.test(value) ? value.trim() : '';
 
-export const memberMode = worker => {
-  if (worker.attach_mode === 'controlled') return '受控 · controlled';
-  if (worker.attach_mode === 'cooperative') return '自主协作 · cooperative';
-  return '模式未知';
-};
 export const memberStatus = worker => worker?.activity_state === 'online' ? 'online' : 'offline';
 export const memberAgent = worker => {
   if (worker?.tool === 'codex') return 'Codex';
@@ -155,7 +165,7 @@ export const completionNote = task => {
 
 const artifactFields = ['artifact_id', 'task_id', 'hash', 'size', 'type', 'published'];
 const spawnFields = ['spawn_id', 'space_id', 'daemon_id', 'role', 'cwd', 'tool', 'reason', 'state', 'expires_at', 'binding_hash', 'launch_state', 'worker_id', 'ticket_state'];
-const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'space_id', 'created_at', 'text', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id', 'delivery_id', 'delivery_state', 'delivery_reason'];
+const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'space_id', 'created_at', 'text', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id', 'session_name', 'delivery_id', 'delivery_state', 'delivery_reason'];
 const writes = ['message_id', 'reply_id', 'item_id', 'space_id', 'kind', 'text', 'created_at', 'delivery_id', 'delivery_state'];
 
 export function readState(status) {
@@ -228,8 +238,13 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
       if (!validID(created.project_id)) throw new Error();
       return created;
     }, { body: { request_id, goal }, readError: true }),
+    deleteSpace: (id, { request_id }) => request(space(id) + '/delete', value => {
+      if (value?.space_id !== id || value.deleted !== true) throw new Error();
+      return value.deleted;
+    }, { body: { request_id }, readError: true }),
     overview: (id, signal) => request(space(id), value => ({
       space: pick(value.space, spaceFields), tasks: listOf('tasks', taskFields)(value),
+      router_activity_state: value.router_activity_state === 'online' ? 'online' : 'offline',
     }), { signal, detail: true }),
     log: (id, signal, after = 0) => request(space(id) + '/log?after=' + String(after), log, { signal }),
     tasks: (id, signal) => request(space(id) + '/tasks', listOf('items', taskFields), { signal }),
@@ -342,26 +357,26 @@ export function approvalMachine(api, id = () => globalThis.crypto.randomUUID()) 
 
 const iconPaths = {
   menu: 'M4 6h16M4 12h16M4 18h16',
+  railCollapse: 'M4 6h16M4 12h8M4 18h6M20 10l-4 4 4 4z',
+  railExpand: 'M4 6h16M4 12h8M4 18h6M16 10l4 4-4 4z',
   close: 'M6 6l12 12M18 6L6 18',
   appearance: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM12 3v18M12 7.5h7.8M12 12h9M12 16.5h7.8',
   help: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM9.5 9a2.5 2.5 0 1 1 4 2c-1 .7-1.5 1-1.5 2M12 16h.01',
   arrow: 'M19 12H5m7-7-7 7 7 7',
+  add: 'M12 5v14M5 12h14',
+  send: 'M12 19V5m-6 6 6-6 6 6',
   chevron: 'm6 9 6 6 6-6',
   check: 'm5 12 4.5 4.5L19 7',
   person: 'M12 11.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM5 19.5a7 7 0 0 1 14 0',
-  'agent-codex': 'M6 5h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm2 5 3 2.5L8 15m5 0h3',
-  'agent-claude': 'M12 4v16M5.1 8l13.8 8M18.9 8 5.1 16',
+  terminal: 'M6 5h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm2 5 3 2.5L8 15m5 0h3',
   unknown: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM10 8.5a2 2 0 1 1 3 2c-.7.5-1 1-1 2M12 16h.01',
   offline: 'M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z',
-  verify: 'M20 11a8 8 0 1 0-2 6m2-12v6h-6',
 };
 const themeOptions = [
   ['light', '浅色'],
   ['dark', '深色'],
   ['system', '跟随系统'],
 ];
-const agentIconName = worker => worker?.tool === 'codex' ? 'agent-codex'
-  : worker?.tool === 'claude_code' ? 'agent-claude' : 'unknown';
 const stateLabels = {
   awaiting_attach: '等待挂载', ready: '就绪', running: '运行中', waiting_user: '等待用户', finished: '已结束',
   accepted: '已受理', succeeded: '已完成', failed: '失败', cancelled: '已取消',
@@ -370,10 +385,8 @@ const stateLabels = {
   denied: '已拒绝',
 };
 const eventNames = {
-  delivery_receipt: '宿主投递回执', result_available: '任务结果已就绪', message: '用户消息', reply: '用户回复', question: 'Worker 提问', decision: 'Router 待确认项', task: '任务派发',
-  wake: 'Router 唤醒请求', spawn: 'Worker 启动审批', progress: '任务进展', result: '任务结果', blocked: '任务受阻',
-  started: '启动记录', bound: '绑定记录', stopped: '停止记录', reconcile: '对账记录', unknown: '状态未知',
-  failed: '失败记录', resumed: '恢复记录', cancel_ack: '取消回执', cancel: '取消请求', steer: '引导记录',
+  message: '用户消息', reply: '用户回复', question: 'Worker 提问', decision: 'Router 待确认项',
+  wake: 'Router 唤醒请求', result: '任务结果', blocked: '任务受阻', failed: '失败记录',
 };
 const notices = {
   loading: '正在读取…',
@@ -434,7 +447,8 @@ export function startWorkbench({
       ['offline', 'unknown'].includes(state) ? icon(state, 16) : null,
     caption ?? stateLabels[state] ?? '未知');
   const date = value => Number.isFinite(value) ? new Date(value).toLocaleString('zh-CN') : '未知';
-  const main = $('main'), layer = $('layer');
+  const main = $('main'), layer = $('layer'), messageTime = $('message-time');
+  const taskDrawer = $('task-drawer'), taskDrawerContent = $('task-drawer-content'), taskDrawerClose = $('task-drawer-close');
   const routeLink = (label, destination, attrs = {}) => {
     const { on, ...rest } = attrs;
     const href = routeHash(destination);
@@ -451,7 +465,7 @@ export function startWorkbench({
     }, label);
   };
   const back = destination => routeLink(
-    [icon('arrow'), destination.tab === 'pmo' ? '返回PMO对话' : '返回列表'],
+    [icon('arrow'), destination.tab === 'pmo' ? '返回会话' : '返回列表'],
     destination,
     { class: 'action' },
   );
@@ -478,29 +492,44 @@ export function startWorkbench({
   applyTheme();
 
   const serverId = location.origin;
-  $('server-name').textContent = location.host;
-  void fetcher('/workbench/host.json', { credentials: 'omit', signal: AbortSignal.timeout(4000) })
-    .then(response => response.ok ? response.json() : null)
-    .then(host => {
-      if (host?.host_mode === 'mock') $('server-name').textContent = location.host + ' · Mock 模拟';
-      if (host?.host_mode === 'real') $('server-name').textContent = location.host + ' · Real Codex';
-    }).catch(() => {});
-  $('projects').append(icon('chevron'));
+  const projectPicker = $('project-picker'), projectTrigger = $('projects'), projectMenu = $('project-menu');
+  projectTrigger.append(icon('chevron'));
+  setHidden(projectMenu, true);
   for (const name of ['menu', 'appearance', 'help', 'close']) $(name)?.append(icon(name, 20));
+  taskDrawerClose.append(icon('close', 20));
+  const railToggle = $('rail-toggle');
+  let railCollapsed = false;
+  railToggle?.append(icon('railCollapse', 20));
+  railToggle?.addEventListener('click', () => {
+    railCollapsed = !railCollapsed;
+    $('workspace').dataset.rail = railCollapsed ? 'collapsed' : 'expanded';
+    setHidden($('members'), railCollapsed);
+    const label = railCollapsed ? '展开会话列表' : '收起会话列表';
+    railToggle.setAttribute('aria-expanded', String(!railCollapsed));
+    railToggle.setAttribute('aria-label', label);
+    railToggle.setAttribute('title', label);
+    railToggle.replaceChildren(icon(railCollapsed ? 'railExpand' : 'railCollapse', 20));
+  });
   const reads = requestGate(), approvalReads = requestGate();
   const api = createAPI(fetcher), approvals = approvalMachine(api);
   let approvalScope;
+  let mockRouter = false;
   let projects, route, view, retainedWorkers, opener, timer, composing, paused;
-  let renderedView, renderedRail, renderedLayer, renderedPmoView, staleView;
+  let renderedView, renderedRail, renderedLayer, renderedProjectMenu, renderedPmoView, projectScroller, staleView;
+  let renderedTaskDrawer, drawerItem, drawerReturnFocus;
   const drafts = new Map(), positions = new Map(), expanded = new Map(), deliveries = new Map();
   const memberGroupRefs = { rail: new Map(), drawer: new Map() };
   const createForm = { draft: '', state: 'idle', message: '', body: undefined };
+  let deletion;
 
   const viewKey = current => routeHash(current);
+  const scrollKey = current => current.tab === 'tasks' ? routeHash({ ...current, item: undefined }) : viewKey(current);
+  const composerKey = (scope, item) => JSON.stringify([scope, item ?? 'message']);
   const base = () => ({ serverId, projectId: route.projectId });
   const projectList = () => projects?.state === 'ready' ? projects.value : [];
   const activeProject = () => projectList().find(item => item.project_id === route?.projectId);
   const currentWorkers = () => view?.workers ?? retainedWorkers;
+  const routerStatus = () => view?.overview?.value?.router_activity_state ?? 'offline';
   const list = key => view?.[key]?.state === 'ready' ? view[key].value : [];
   const workerList = () => currentWorkers()?.state === 'ready' ? currentWorkers().value : [];
   const nameOf = id => id && memberName(workerList().find(worker => worker.worker_id === id), id);
@@ -508,16 +537,7 @@ export function startWorkbench({
   const failure = (result, empty) => notice(result ? listState(result) : 'loading',
     result?.state === 'ready' ? empty : undefined);
   const visibleView = () => route?.state === 'ready' && view;
-  const activeTasks = () => view?.overview?.value?.tasks ?? [];
-  const scrollerElement = () => document.scrollingElement ?? document.documentElement;
-  const canMeasureScroll = () => Number.isFinite(scrollerElement()?.scrollHeight);
-  const bottomScrollY = () => {
-    const scroller = scrollerElement();
-    if (!scroller || !Number.isFinite(scroller.scrollHeight)) return 0;
-    const viewport = Number.isFinite(globalThis.innerHeight) ? globalThis.innerHeight
-      : Number.isFinite(scroller.clientHeight) ? scroller.clientHeight : 0;
-    return Math.max(0, scroller.scrollHeight - viewport);
-  };
+  const bottomScrollY = () => Math.max(0, (projectScroller?.scrollHeight ?? 0) - (projectScroller?.clientHeight ?? 0));
   const hasPmoBottomContent = () => Boolean(visibleView() && (
     list('log').length > 0 || list('approvals').length > 0 || approvals.forSpace(route.projectId).length > 0
   ));
@@ -532,85 +552,71 @@ export function startWorkbench({
     if (layer.open) layer.close();
   }
 
-  function details(title, key, ...children) {
-    return scopedDetails(viewKey(route) + ':' + key, title, {}, ...children);
+  function agentAvatar(tool, label) {
+    const logo = agentLogos.get(tool);
+    return make('span', {
+      class: 'member-agent-icon', role: label ? 'img' : undefined, title: label,
+      'aria-label': label, 'aria-hidden': label ? undefined : 'true',
+    }, logo ? make('img', { src: '/workbench/agent-icons/' + logo, alt: '' }) : icon('terminal', 13));
   }
 
-  function scopedDetails(id, title, attrs, ...children) {
-    const result = make('details', attrs, make('summary', { 'data-focus': 'details:' + id }, title), children);
-    result.open = expanded.get(id) ?? false;
-    result.addEventListener('toggle', () => expanded.set(id, result.open));
-    return result;
-  }
-
-  function memberRow(worker, scopePrefix) {
+  function memberRow(worker) {
     const sessionName = memberName(worker);
-    const status = memberStatus(worker);
-    const statusLabel = stateLabels[status];
     const agent = memberAgent(worker);
-    const key = scopePrefix + ':' + serverId + ':' + route.projectId + ':member:' + (worker.worker_id ?? sessionName);
-    const extraFacts = facts([
-      ['Worker ID', worker.worker_id, true],
-      ['模式', memberMode(worker)],
-      ['挂载状态', stateLabels[worker.state] ?? '未知'],
-      ['最近交互', Number.isFinite(worker.last_seen_at) ? date(worker.last_seen_at) : undefined],
-    ]);
     return make('article', { class: 'member-row', 'data-worker-id': worker.worker_id || undefined, role: 'listitem' },
       make('div', { class: 'member-row-main' },
-        make('span', { class: 'member-agent-icon', role: 'img', title: agent, 'aria-label': agent },
-          icon(agentIconName(worker), 16),
-          make('span', { class: 'sr-only' }, agent)),
-        make('span', { class: 'status-dot ' + status, title: statusLabel },
-          make('span', { class: 'sr-only' }, statusLabel)),
+        statusDot(memberStatus(worker)),
+        agentAvatar(worker.tool, agent),
         make('h3', { class: 'member-name', title: sessionName, 'data-field': 'session' }, sessionName)),
       worker.activity_state === 'offline' && worker.activity_reason === 'daemon_unreachable' &&
-        make('span', { class: 'member-activity-reason' }, '电脑不可达'),
-      scopedDetails(key, '详细信息', { class: 'member-details' },
-        make('div', { class: 'stack member-details-body' },
-          extraFacts,
-          worker.attach_mode === 'cooperative' && text('通过 CLI 自主领取任务。远程输入和强制中断不可用。', 'muted'))));
+        make('span', { class: 'member-activity-reason' }, '电脑不可达'));
   }
 
-  function memberListNodes(scopePrefix, showHeading) {
+  function statusDot(status) {
+    const label = stateLabels[status];
+    return make('span', { class: 'status-dot ' + status, title: label },
+      make('span', { class: 'sr-only' }, label));
+  }
+
+  function memberListNodes(scopePrefix) {
     memberGroupRefs[scopePrefix].clear();
+    if (view?.overview?.state === 'forbidden') return [notice('forbidden')];
     const workersResult = currentWorkers();
     const workers = workerList();
-    const nodes = [];
-    if (showHeading) {
-      nodes.push(make('header', { class: 'row spread rail-head' },
-        make('h2', {}, '成员列表'),
-        workersResult?.state === 'ready' && make('span', { class: 'member-group-count' }, String(workers.length))));
-    }
-    if (view?.overview?.state === 'forbidden') {
-      nodes.push(notice('forbidden'));
-      return nodes;
-    }
-    if (!workersResult) {
-      nodes.push(notice('loading'));
-      return nodes;
-    }
-    if (workersResult.state !== 'ready') {
-      nodes.push(failure(workersResult, '暂无成员。'));
-      return nodes;
-    }
-    if (!workers.length) {
-      nodes.push(notice('empty', '暂无成员。'));
-      return nodes;
-    }
+    return [
+      make('section', { class: 'member-section', 'aria-label': 'Router' },
+        make('h2', { class: 'member-section-head' }, 'Router'),
+        make('p', { class: 'router-agent' },
+          statusDot(routerStatus()),
+          agentAvatar(mockRouter ? undefined : 'codex'),
+          mockRouter ? '模拟 Agent' : 'Codex')),
+      make('section', { class: 'member-section', 'aria-label': 'Worker' },
+        make('header', { class: 'row spread member-section-head' },
+          make('h2', {}, 'Worker'),
+          workers.length > 0 && make('span', { class: 'member-group-count' }, String(workers.length))),
+        workerListNode(scopePrefix, workersResult, workers)),
+    ];
+  }
+
+  function workerListNode(scopePrefix, result, workers) {
+    if (!workers.length) return result?.state === 'ready'
+      ? make('p', { class: 'worker-empty muted', role: 'status' }, '暂无会话')
+      : failure(result);
     const groups = memberGroups(workers);
+    if (groups.length === 1) {
+      return make('div', { class: 'member-list', role: 'list', 'aria-label': 'Worker 会话' }, workers.map(memberRow));
+    }
     const anyOnline = groups.some(group => group.workers.some(worker => memberStatus(worker) === 'online'));
     const groupNodes = groups.map((group, index) => {
       const stateKey = serverId + ':' + route.projectId + ':member-group:' + group.key;
       let isOpen = expanded.get(stateKey);
       if (isOpen === undefined) {
-        isOpen = groups.length === 1 ? true
-          : anyOnline ? group.workers.some(worker => memberStatus(worker) === 'online')
-            : index === 0;
+        isOpen = anyOnline ? group.workers.some(worker => memberStatus(worker) === 'online') : index === 0;
         expanded.set(stateKey, isOpen);
       }
       const sessionsId = 'member-group-' + scopePrefix + '-' + index;
       const sessions = make('div', { id: sessionsId, class: 'member-group-sessions', role: 'list' },
-        group.workers.map(worker => memberRow(worker, scopePrefix)));
+        group.workers.map(memberRow));
       setHidden(sessions, !isOpen);
       const head = make('button', {
         type: 'button',
@@ -638,8 +644,7 @@ export function startWorkbench({
       memberGroupRefs[scopePrefix].set(stateKey, { head, sessions });
       return make('section', { class: 'member-group', 'data-user-key': group.key }, head, sessions);
     });
-    nodes.push(make('section', { class: 'member-list', 'aria-label': '成员列表' }, groupNodes));
-    return nodes;
+    return make('div', { class: 'member-list' }, groupNodes);
   }
 
   function tabLinks() {
@@ -652,8 +657,8 @@ export function startWorkbench({
         on: {
           click: () => {
             if (location.hash === hash) {
-              positions.delete(hash);
-              globalThis.scrollTo(0, defaultScrollY(tab));
+              positions.delete(scrollKey(destination));
+              if (projectScroller) projectScroller.scrollTop = defaultScrollY(tab);
             }
           },
         },
@@ -661,24 +666,66 @@ export function startWorkbench({
     });
   }
 
+  function renderProjectMenu() {
+    if (projectMenu.hidden) return;
+    const snapshot = JSON.stringify([projects, route?.projectId]);
+    if (renderedProjectMenu === snapshot) return;
+    renderedProjectMenu = snapshot;
+    const active = projectMenu.contains(document.activeElement) ? document.activeElement : null;
+    const scrollTop = projectMenu.scrollTop;
+    const options = projectList().map(project => {
+      const destination = { serverId, projectId: project.project_id, tab: 'pmo' };
+      const current = project.project_id === route?.projectId;
+      return routeLink([
+        make('span', { class: 'project-option-label', title: project.goal }, project.goal),
+        current && icon('check', 16),
+      ], destination, {
+        class: 'action list-link', 'aria-current': current ? 'page' : undefined,
+        on: { click: () => {
+          positions.delete(routeHash(destination));
+          setProjectMenuOpen(false);
+          projectTrigger.focus({ preventScroll: true });
+        } },
+      });
+    });
+    const canCreate = projects && !['loading', 'forbidden'].includes(projects.state);
+    projectMenu.replaceChildren(
+      options.length ? make('nav', { 'aria-label': '项目列表' }, options) : failure(projects, '此用户暂无项目。'),
+      ...(canCreate ? [make('div', { class: 'project-menu-actions' },
+        button([icon('add', 16), '创建项目'], () => showLayer('create', projectTrigger), {
+          class: 'list-link', 'data-focus': 'projects-create', 'aria-haspopup': 'dialog',
+        }))] : []),
+    );
+    restoreFocus(projectMenu, active);
+    projectMenu.scrollTop = scrollTop;
+  }
+
+  function setProjectMenuOpen(open) {
+    setHidden(projectMenu, !open);
+    projectTrigger.setAttribute('aria-expanded', String(open));
+    if (open) renderProjectMenu();
+  }
+
   function showLayer(mode, trigger) {
+    setProjectMenuOpen(false);
     if (opener !== trigger) opener?.setAttribute('aria-expanded', 'false');
     opener = trigger;
-    opener?.setAttribute('aria-expanded', 'true');
+    if (opener !== projectTrigger) opener?.setAttribute('aria-expanded', 'true');
     layer.dataset.mode = mode;
     const titles = {
       nav: '成员列表',
-      projects: '按源站选择项目',
       appearance: '外观',
       help: '工作台帮助',
       create: '创建项目',
+      delete: '删除项目',
     };
     $('layer-title').textContent = titles[mode];
     fillLayer(mode);
     if (!layer.open) layer.showModal();
-    if (mode === 'create') {
+    if (mode === 'create' || mode === 'delete') {
+      const focusKey = mode === 'create' ? 'create-name' : 'delete-cancel';
       [...$('layer-content').querySelectorAll('[data-focus]')]
-        .find(node => node.dataset.focus === 'create-goal')?.focus();
+        .find(node => node.dataset.focus === focusKey)?.focus();
     }
   }
 
@@ -688,13 +735,13 @@ export function startWorkbench({
     const goal = field.value.trim();
     if (!goal) {
       createForm.state = 'invalid';
-      createForm.message = '请输入项目目标。';
+      createForm.message = '请输入项目名称。';
       if (layer.open && layer.dataset.mode === 'create') {
         fillLayer('create');
         [...$('layer-content').querySelectorAll('[data-focus]')]
-          .find(node => node.dataset.focus === 'create-goal')?.focus();
+          .find(node => node.dataset.focus === 'create-name')?.focus();
       }
-      announce('请输入项目目标。');
+      announce(createForm.message);
       return;
     }
     const body = createForm.body && createForm.state === 'unknown' && createForm.body.goal === goal
@@ -747,15 +794,50 @@ export function startWorkbench({
     await navigate({ focus: true });
   }
 
+  async function submitDeleteProject() {
+    const current = deletion;
+    if (!current || current.state === 'submitting' || route?.projectId !== current.id) return;
+    current.requestId ??= crypto.randomUUID();
+    current.state = 'submitting';
+    current.message = '';
+    fillLayer('delete');
+    const result = await whileWriting(() => api.deleteSpace(current.id, { request_id: current.requestId }));
+    if (deletion !== current) return;
+    if (result.state !== 'ready') {
+      current.state = 'failed';
+      current.message = result.state === 'not_ready'
+        ? '项目仍有执行中的任务或 Worker 正在启动。请等待结束后再删除。'
+        : result.state === 'unknown' ? notices.unknown
+          : result.state === 'forbidden' ? '当前用户无法删除此项目。'
+            : '删除失败，请重试。';
+      if (layer.open && layer.dataset.mode === 'delete') fillLayer('delete');
+      announce(current.message);
+      return;
+    }
+
+    projects = { state: 'ready', value: projectList().filter(project => project.project_id !== current.id) };
+    deletion = undefined;
+    if (layer.open && layer.dataset.mode === 'delete') layer.close();
+    announce('项目已删除。');
+    if (route?.projectId !== current.id) {
+      render();
+      return;
+    }
+    if (typeof globalThis.history?.replaceState === 'function') globalThis.history.replaceState(null, '', workbenchHash);
+    else location.hash = workbenchHash;
+    await navigate({ focus: true });
+  }
+
   function fillLayer(mode) {
     const content = $('layer-content');
     const snapshot = JSON.stringify(
       mode === 'create'
         ? [mode, createForm.state, createForm.message]
+        : mode === 'delete' ? [mode, deletion?.id, deletion?.state, deletion?.message]
         : [
           mode,
           route,
-          mode === 'nav' ? [view?.overview?.state, currentWorkers()]
+          mode === 'nav' ? [mockRouter, view?.overview?.state, routerStatus(), currentWorkers()]
             : mode === 'appearance' ? [themePreference, resolveTheme(themePreference, Boolean(colorSchemeQuery?.matches))]
               : projects,
         ],
@@ -764,27 +846,9 @@ export function startWorkbench({
     renderedLayer = snapshot;
     const scroll = [layer.scrollLeft, layer.scrollTop];
     const active = content.contains(document.activeElement) ? document.activeElement : null;
-    if (mode === 'projects') {
-      const createAction = projects?.state !== 'forbidden' && projects?.state !== 'loading'
-        ? button('创建项目', () => showLayer('create', opener ?? $('projects')), {
-          class: 'primary',
-          'data-focus': 'projects-create',
-        })
-        : null;
-      content.replaceChildren(make('h3', {}, '当前源站'), text(serverId, 'mono muted'),
-        ...projectList().map(project => {
-          const destination = { serverId, projectId: project.project_id, tab: 'pmo' };
-          return routeLink(make('span', { class: 'project-option-label', title: project.goal }, project.goal), destination, {
-            class: 'action list-link',
-            'aria-current': project.project_id === route?.projectId ? 'page' : undefined,
-            on: { click: () => { positions.delete(routeHash(destination)); } },
-          });
-        }),
-        ...(projectList().length ? [] : [failure(projects, '此用户暂无项目。')]),
-        createAction && make('div', { class: 'row layer-actions' }, createAction));
-    } else if (mode === 'nav') {
+    if (mode === 'nav') {
       content.replaceChildren(...(route?.state === 'ready'
-        ? memberListNodes('drawer', false)
+        ? memberListNodes('drawer')
         : [text('请选择可访问的项目。')]));
     } else if (mode === 'appearance') {
       content.replaceChildren(make('div', { class: 'stack appearance-options', role: 'radiogroup', 'aria-label': '外观' },
@@ -804,12 +868,12 @@ export function startWorkbench({
     } else if (mode === 'create') {
       const submitting = createForm.state === 'submitting';
       const field = make('textarea', {
-        id: 'create-project-goal',
+        id: 'create-project-name',
         name: 'goal',
         rows: 3,
         required: true,
         readonly: submitting,
-        'data-focus': 'create-goal',
+        'data-focus': 'create-name',
         value: createForm.draft,
       });
       field.readOnly = submitting;
@@ -825,14 +889,26 @@ export function startWorkbench({
         class: 'stack create-form',
         on: { submit: event => void submitCreateProject(event, field) },
       },
-        make('label', { class: 'stack', for: 'create-project-goal' }, '项目目标', field),
+        make('label', { class: 'stack', for: 'create-project-name' }, '项目名称', field),
         createForm.message && make('p', { class: 'callout create-status', role: 'alert' }, createForm.message),
-        make('div', { class: 'row' }, submit, submitting && text('正在提交…', 'muted')));
+        submitting && text('正在提交…', 'muted'),
+        make('div', { class: 'row form-actions' }, submit));
       content.replaceChildren(form);
+    } else if (mode === 'delete') {
+      const pending = deletion.state === 'submitting';
+      $('close').disabled = pending;
+      content.replaceChildren(...[
+        make('p', { class: 'prose' }, `确定删除「${deletion.goal}」？项目及其会话和任务记录将无法再访问。`),
+        deletion.message && make('p', { class: 'callout create-status', role: 'alert' }, deletion.message),
+        pending && text('正在删除…', 'muted'),
+        make('div', { class: 'row form-actions' },
+          button('取消', () => layer.close(), { 'data-focus': 'delete-cancel', disabled: pending }),
+          button('确认删除', submitDeleteProject, { class: 'danger', 'data-focus': 'delete-confirm', disabled: pending })),
+      ].filter(Boolean));
     } else {
       content.replaceChildren(
         facts([['当前源站', serverId, true], ['项目读取', projects?.state === 'ready' ? '已连接' : notices[projects?.state ?? 'loading']]]),
-        text('批准后可回查启动状态。消息和回复保存在PMO对话中。产物仅显示元数据，下载尚未接通。'),
+        text('启动状态会自动更新。消息和回复保存在会话中。产物仅显示元数据，下载尚未接通。'),
         text('观察页使用独立认证。'), make('a', { class: 'action', href: '/observe/', 'data-focus': 'observe' }, '打开观察页'));
     }
     restoreFocus(content, active);
@@ -843,6 +919,7 @@ export function startWorkbench({
     memberGroupRefs.drawer.clear();
     $('layer-content').replaceChildren();
     renderedLayer = undefined;
+    $('close').disabled = false;
     if (createForm.state !== 'submitting' && createForm.state !== 'unknown') {
       createForm.state = 'idle';
       createForm.message = '';
@@ -859,11 +936,45 @@ export function startWorkbench({
     if (returnTarget && !returnTarget.hidden) returnTarget.focus();
     else main.focus({ preventScroll: true });
   });
-  layer.addEventListener('click', event => { if (event.target === layer) layer.close(); });
+  const deleting = () => layer.dataset.mode === 'delete' && deletion?.state === 'submitting';
+  layer.addEventListener('cancel', event => { if (deleting()) event.preventDefault(); });
+  layer.addEventListener('click', event => { if (event.target === layer && !deleting()) layer.close(); });
   $('close').addEventListener('click', () => layer.close());
-  for (const [id, mode] of [['menu', 'nav'], ['projects', 'projects'], ['appearance', 'appearance'], ['help', 'help']]) {
+  function closeTaskDrawer() {
+    drawerReturnFocus = 'link:' + routeHash({ ...base(), tab: 'tasks', item: route.item });
+    location.hash = routeHash({ ...base(), tab: 'tasks' });
+  }
+  taskDrawerClose.addEventListener('click', closeTaskDrawer);
+  taskDrawer.addEventListener('cancel', event => {
+    event.preventDefault();
+    closeTaskDrawer();
+  });
+  taskDrawer.addEventListener('click', event => { if (event.target === taskDrawer) closeTaskDrawer(); });
+  for (const [id, mode] of [['menu', 'nav'], ['appearance', 'appearance'], ['help', 'help']]) {
     $(id)?.addEventListener('click', () => showLayer(mode, $(id)));
   }
+  projectTrigger.addEventListener('click', () => setProjectMenuOpen(projectMenu.hidden));
+  projectPicker.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !projectMenu.hidden) {
+      event.preventDefault();
+      setProjectMenuOpen(false);
+      projectTrigger.focus({ preventScroll: true });
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      setProjectMenuOpen(true);
+      const items = [...projectMenu.querySelectorAll('[data-focus]')];
+      if (!items.length) return;
+      const index = items.indexOf(document.activeElement);
+      const next = event.key === 'ArrowDown' ? index + 1 : index < 0 ? items.length - 1 : index - 1;
+      items[(next + items.length) % items.length].focus();
+    }
+  });
+  projectPicker.addEventListener('focusout', event => {
+    if (!projectMenu.hidden && event.relatedTarget && !projectPicker.contains(event.relatedTarget)) setProjectMenuOpen(false);
+  });
+  document.addEventListener('pointerdown', event => {
+    if (!projectMenu.hidden && !projectPicker.contains(event.target)) setProjectMenuOpen(false);
+  });
   globalThis.matchMedia?.('(min-width: 768px)')?.addEventListener?.('change', event => {
     if (event.matches && layer.open && layer.dataset.mode === 'nav') layer.close();
   });
@@ -932,7 +1043,9 @@ export function startWorkbench({
   }
 
   async function syncView(request, poll, focus) {
-    if (!poll && route?.state === 'ready' && view) positions.set(viewKey(route), globalThis.scrollY);
+    if (!poll && route?.state === 'ready' && view && projectScroller) {
+      positions.set(scrollKey(route), [projectScroller.scrollLeft, projectScroller.scrollTop]);
+    }
     let projectFailed = false;
     if (poll || projects?.state !== 'ready') {
       if (!projects) render();
@@ -953,6 +1066,7 @@ export function startWorkbench({
     const wasProject = route?.state === 'ready';
     const sameView = next.state === 'ready' && wasProject && viewKey(next) === viewKey(route);
     const sameProject = next.state === 'ready' && wasProject && next.projectId === route.projectId;
+    const sameTasks = sameProject && next.tab === 'tasks' && route.tab === 'tasks';
     route = next;
     if (!sameProject) {
       retainedWorkers = undefined;
@@ -963,14 +1077,20 @@ export function startWorkbench({
     if (!sameView) {
       stopApprovalReads();
       if (sameProject && view?.workers?.state === 'ready') retainedWorkers = view.workers;
-      view = undefined;
+      view = sameTasks && view ? { ...view, task: undefined } : undefined;
       staleView = false;
       composing = undefined;
       render();
     }
-    if (route.state !== 'ready' && layer.open && layer.dataset.mode === 'nav') layer.close();
+    if (layer.open && (route.state !== 'ready' && layer.dataset.mode === 'nav' ||
+        layer.dataset.mode === 'delete' && route.projectId !== deletion?.id)) layer.close();
     else if (layer.open) fillLayer(layer.dataset.mode);
-    if (focus && !layer.open) main.focus({ preventScroll: true });
+    if (focus && !layer.open && !taskDrawer.open) {
+      const returnFocus = drawerReturnFocus && [...main.querySelectorAll('[data-focus]')]
+        .find(node => node.dataset.focus === drawerReturnFocus);
+      (returnFocus || main).focus({ preventScroll: true });
+      drawerReturnFocus = undefined;
+    }
     if (route.state !== 'ready') return projectFailed;
     const scope = route;
     const loaded = await loadView(api, scope, request.signal);
@@ -987,9 +1107,11 @@ export function startWorkbench({
     staleView = projectFailed || failed.length > 0;
     render();
     if (layer.open && layer.dataset.mode === 'nav') fillLayer('nav');
-    if (!sameView && (!poll || !wasProject)) globalThis.scrollTo(0, positions.get(viewKey(scope)) ?? defaultScrollY(scope.tab));
+    if (!sameView && projectScroller) {
+      [projectScroller.scrollLeft, projectScroller.scrollTop] = positions.get(scrollKey(scope)) ?? [0, defaultScrollY(scope.tab)];
+    }
     if (scope.tab === 'pmo' && loaded.overview.state !== 'forbidden') {
-      const historical = list('log').filter(entry => entry.kind === 'spawn' && validID(entry.data.spawn_id));
+      const historical = list('log').filter(approvalEntry);
       const pending = new Set(list('approvals').map(spawn => spawn.spawn_id));
       const known = new Map([
         ...historical.map(entry => [entry.data.spawn_id, { spawn_id: entry.data.spawn_id, space_id: scope.projectId }]),
@@ -1013,18 +1135,28 @@ export function startWorkbench({
 
   function composer(item) {
     const scope = viewKey(route), id = route.projectId;
-    const key = JSON.stringify([scope, item ?? 'message']);
+    const key = composerKey(scope, item);
     const delivery = deliveries.get(key);
-    const area = make('textarea', { rows: 2, required: true, 'aria-label': item ? '回复内容' : '消息内容',
-      'data-focus': key, value: drafts.get(key) ?? '' });
-    if (delivery?.state === 'submitting') area.readOnly = true;
-    const send = make('button', { class: 'primary', 'data-focus': key + ':send', disabled: delivery?.state === 'submitting' },
-      delivery?.state === 'unknown' ? '重试相同提交' : item ? '发送回复' : '发送消息');
-    const form = make('form', { class: 'card composer stack', on: { submit: async event => {
+    const area = make('textarea', {
+      rows: item ? 2 : 1, required: true, 'aria-label': item ? '回复内容' : '消息内容',
+      'aria-describedby': !item ? 'pmo-composer-shortcuts' : undefined,
+      placeholder: !item ? '发送消息给 PMO' : undefined, 'data-focus': key, value: drafts.get(key) ?? '',
+    });
+    area.readOnly = ['submitting', 'unknown'].includes(delivery?.state);
+    const sendLabel = delivery?.state === 'unknown' ? '重试相同提交' : item ? '发送回复' : '发送消息';
+    const send = make('button', {
+      type: 'submit', class: item ? 'primary' : 'primary composer-send',
+      'data-focus': key + ':send', 'aria-label': !item ? sendLabel : undefined, title: !item ? sendLabel : undefined,
+    }, item ? sendLabel : icon('send', 22));
+    send.disabled = delivery?.state === 'submitting' || (!item && !area.value.trim());
+    const status = delivery && !['ready', 'submitting'].includes(delivery.state) &&
+      make('p', { class: 'muted', role: 'status' }, notices[delivery.state] ?? notices.failed);
+    const shortcuts = 'Enter 发送 · Shift+Enter 换行';
+    const form = make('form', { class: item ? 'card composer stack' : 'pmo-composer', on: { submit: async event => {
       event.preventDefault();
       const content = area.value.trim();
       const prior = deliveries.get(key);
-      if (!content || prior?.state === 'submitting') return;
+      if (!content || composing?.area === area || prior?.state === 'submitting') return;
       if (prior?.state === 'unknown' && prior.body.text !== content) {
         announce('请先核对提交结果。');
         return;
@@ -1045,18 +1177,33 @@ export function startWorkbench({
         deliveries.set(key, { state: result.state, body });
         if (route?.state === 'ready' && scope === viewKey(route)) render();
       }
-    } } }, make('label', { class: 'stack' }, item ? '回复待确认项' : '发送消息', area),
-    make('div', { class: 'row' }, send, delivery && !['ready', 'submitting'].includes(delivery.state) &&
-      text(notices[delivery.state] ?? notices.failed, 'muted')));
-    if (delivery?.state === 'unknown') area.readOnly = true;
-    area.addEventListener('input', () => drafts.set(key, area.value));
-    area.addEventListener('compositionstart', () => { composing = area; });
-    area.addEventListener('compositionend', () => {
-      if (composing !== area) return;
-      composing = undefined;
+    } } }, item
+      ? [make('label', { class: 'stack' }, '回复待确认项', area),
+        !area.readOnly && text(shortcuts, 'meta'), status,
+        make('div', { class: 'row form-actions' }, send)]
+      : [status, make('div', { class: 'composer-bar' }, area, send),
+        make('span', { class: 'sr-only', id: 'pmo-composer-shortcuts' }, shortcuts)]);
+    area.addEventListener('input', () => {
       drafts.set(key, area.value);
-      // Let the browser dispatch the final input event before replacing the editor.
-      queueMicrotask(() => render());
+      if (!item && !area.readOnly) send.disabled = !area.value.trim();
+    });
+    area.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey ||
+        event.isComposing || event.keyCode === 229 || composing?.area === area || area.readOnly) return;
+      event.preventDefault();
+      if (!event.repeat && area.value.trim()) form.requestSubmit(send);
+    });
+    area.addEventListener('compositionstart', () => { composing = { area }; });
+    area.addEventListener('compositionend', () => {
+      const composition = composing;
+      if (composition?.area !== area) return;
+      // Let the IME commit and its Enter/input events finish before rendering.
+      setTimeout(() => {
+        if (composing !== composition) return;
+        drafts.set(key, area.value);
+        composing = undefined;
+        render();
+      }, 0);
     });
     return form;
   }
@@ -1067,10 +1214,12 @@ export function startWorkbench({
     const current = spawn.ticket_state === 'expired' || (!record?.body && recorded?.state === 'pending')
       ? spawn : recorded ?? spawn;
     const phase = approvalPhase(current);
+    const worker = current.worker_id && workerList().find(item => item.worker_id === current.worker_id);
+    const sessionName = (worker && memberName(worker)) || safeLabel(current.role) || 'Worker';
     const focusKey = 'approval:' + spawn.spawn_id;
     const update = async decision => {
       const machine = approvals, context = viewKey(route);
-      const pending = decision ? whileWriting(() => machine.submit(current, decision)) : machine.verify(current);
+      const pending = whileWriting(() => machine.submit(current, decision));
       render();
       const outcome = await pending;
       if (route?.state !== 'ready' || viewKey(route) !== context) return;
@@ -1081,36 +1230,49 @@ export function startWorkbench({
     const retry = record?.body && ['unknown', 'failed'].includes(record.state);
     const canDecide = record?.state !== 'expired' && current.ticket_state !== 'expired' && current.state === 'pending' && current.binding_hash && (!record?.body || retry);
     return make('article', { class: 'card stack approval', tabindex: '-1', 'data-focus': focusKey },
-      make('div', { class: 'row spread' }, make('h3', {}, 'Worker 启动申请'), badge(record?.state === 'expired' || current.ticket_state === 'expired' ? 'expired' : current.state)),
-      facts([['空间', current.space_id, true], ['成员', nameOf(current.worker_id)], ['角色', current.role], ['目录', current.cwd, true],
-        ['工具', current.tool], ['原因', current.reason], ['期限', date(current.expires_at)],
-        ['绑定摘要', current.binding_hash, true]]),
-      phase && text(phase),
-      phase === '已过期' && current.launch_state === 'started' && text('另有已启动记录，请核对票据与启动状态。', 'muted'),
+      make('div', { class: 'row spread' },
+        make('h3', {}, 'Worker 启动申请'),
+        current.state && badge(record?.state === 'expired' || current.ticket_state === 'expired' ? 'expired' : current.state)),
+      facts([['会话名', sessionName], ['原因', current.reason]]),
+      phase && phase !== '已启动' && phase !== '已过期' && text(phase, 'muted'),
       record && !['ready', 'submitting'].includes(record.state) && text(notices[record.state] ?? notices.failed, 'muted'),
       record?.state === 'submitting' && text('正在提交…', 'muted'),
       record?.check && record.check !== record.state && text(notices[record.check] ?? notices.failed, 'muted'),
-      make('div', { class: 'row' },
-        canDecide && (!retry || record.body?.decision === 'approve') && button(retry && record.body ? '重试批准' : '批准', () => update('approve'), { class: 'primary', 'data-focus': focusKey + ':approve' }),
-        canDecide && (!retry || record.body?.decision === 'reject') && button(retry && record.body ? '重试拒绝' : '拒绝', () => update('reject'), { 'data-focus': focusKey + ':reject' }),
-        record?.state !== 'submitting' && button([icon('verify'), '回查状态'], () => update(), { 'data-focus': focusKey + ':verify' })));
+      canDecide && make('div', { class: 'row form-actions' },
+        (!retry || record.body?.decision === 'approve') && button(retry ? '重试批准' : '批准', () => update('approve'), { class: 'primary', 'data-focus': focusKey + ':approve' }),
+        (!retry || record.body?.decision === 'reject') && button(retry ? '重试拒绝' : '拒绝', () => update('reject'), { 'data-focus': focusKey + ':reject' })));
+  }
+
+  function hideMessageTime() {
+    setHidden(messageTime, true);
+  }
+
+  function showMessageTime(event, label) {
+    if (event.pointerType === 'touch') return;
+    messageTime.textContent = label;
+    setHidden(messageTime, false);
+    const { width, height } = messageTime.getBoundingClientRect();
+    const { clientWidth, clientHeight } = document.documentElement;
+    const margin = 8, offset = 12;
+    const above = event.clientY - height - offset;
+    const top = above >= margin ? above : event.clientY + offset;
+    messageTime.style.top = Math.max(margin, Math.min(top, clientHeight - height - margin)) + 'px';
+    messageTime.style.left = Math.max(margin, Math.min(event.clientX - width / 2, clientWidth - width - margin)) + 'px';
   }
 
   function eventCard(event, allowReply, replied, chatRole) {
     const data = event.data;
     const body = data.text ?? data.question ?? data.summary ?? data.instruction ?? data.reason ?? data.task?.instruction;
-    const label = chatRole === 'agent' && event.kind === 'reply' ? 'Router 回复' : eventNames[event.kind] ?? '协作事件';
-    const timestamp = Number.isFinite(data.created_at) && make('time', { class: 'meta' }, date(data.created_at));
+    const routerReply = chatRole === 'agent' && event.kind === 'reply';
+    const message = chatRole === 'user' || routerReply;
+    const label = routerReply ? 'Router 回复' : eventNames[event.kind];
+    const timestamp = Number.isFinite(data.created_at) ? date(data.created_at) : undefined;
     const references = data.artifact_ids?.filter(validID).map(id => make('span', { class: 'badge mono' }, '产物 ' + id));
     const taskID = data.task_id ?? data.task?.task_id;
-    const workerID = data.worker_id ?? data.task?.worker_id ??
-      (taskID && activeTasks().find(task => task.task_id === taskID)?.worker_id);
-    const delivery = ({ queued: event.kind === 'reply' && !data.delivery_id ? '等待成员确认' : '等待宿主接收', read: '成员已确认接收', delivered: '已送入会话', unsupported: '宿主不支持此操作',
-      failed: '投递失败', unknown: '投递结果待核实', answered: '已收到回复' })[data.delivery_state];
+    const delivery = ({ queued: event.kind === 'reply' && !data.delivery_id ? '等待成员确认' : undefined, read: '成员已确认接收', unsupported: '宿主不支持此操作',
+      failed: '投递失败', unknown: '投递结果待核实' })[data.delivery_state];
     const reason = ({ host_unavailable: '宿主缺少投递能力', host_rejected: '宿主拒绝投递',
       host_unconfirmed: '宿主未返回可验证回执', target_stopped: '目标任务已停止' })[data.delivery_reason];
-    const member = nameOf(workerID);
-    const eventFacts = facts([['事件序号', String(event.cursor)], ['任务', taskID, true], ['成员', member]]);
     const content = [
       body && text(body),
       delivery && badge(data.delivery_state, delivery),
@@ -1119,21 +1281,18 @@ export function startWorkbench({
       taskID && routeLink('查看任务', { ...base(), tab: 'tasks', item: taskID, from: 'pmo' },
         { class: 'action', 'data-focus': 'event-task:' + event.cursor }),
     ];
-    if (chatRole === 'system') {
-      return make('article', { class: 'entry chat-system' },
-        details([make('span', {}, label), member && make('span', { class: 'member-name' }, '· ' + member),
-          delivery && make('span', {}, '· ' + delivery)], event.cursor,
-        make('div', { class: 'stack system-details' }, timestamp, content, eventFacts)));
-    }
-    const heading = chatRole
-      ? make('div', { class: 'row meta' }, make('h3', { class: 'meta' }, label), timestamp)
-      : make('div', { class: 'row spread' }, make('h3', {}, label), timestamp);
-    const entryClass = chatRole ? 'stack entry chat-bubble chat-' + chatRole :
-      'card stack entry' + (event.kind === 'message' ? ' message' : '');
-    return make('article', { class: entryClass },
-      heading, content, details('事件记录', event.cursor, eventFacts),
-      allowReply && ['question', 'decision'].includes(event.kind) && validID(data.work_id) &&
-        (replied.has(data.work_id) ? badge('ready', '已回复') : composer(data.work_id)));
+    return make('article', {
+      class: 'stack entry chat-bubble chat-' + chatRole,
+      'aria-label': message ? [label, timestamp].filter(Boolean).join('，') : undefined,
+      on: message && timestamp ? {
+        pointerenter: event => showMessageTime(event, timestamp),
+        pointerleave: hideMessageTime,
+      } : undefined,
+    }, !message && make('div', { class: 'row meta' },
+      make('h3', { class: 'meta' }, label), timestamp && make('time', { class: 'meta' }, timestamp)),
+    content,
+    allowReply && ['question', 'decision'].includes(event.kind) && validID(data.work_id) &&
+      (replied.has(data.work_id) ? badge('ready', '已回复') : composer(data.work_id)));
   }
 
   function conversation() {
@@ -1146,7 +1305,8 @@ export function startWorkbench({
     const spawns = new Map(approvals.forSpace(route.projectId).map(r => [r.spawn.spawn_id, r.spawn]));
     for (const spawn of list('approvals')) spawns.set(spawn.spawn_id, spawn);
     const receipts = new Map(events.filter(e => e.kind === 'delivery_receipt').map(e => [e.data.delivery_id, e.data]));
-    const timeline = events.filter(entry => entry.kind !== 'spawn' || !spawns.has(entry.data.spawn_id)).map(entry => {
+    const requests = new Set(events.filter(entry => entry.kind === 'spawn_requested').map(entry => entry.data.spawn_id));
+    const timeline = events.filter(entry => entry.kind !== 'spawn' || !requests.has(entry.data.spawn_id)).map(entry => {
       const receipt = entry.kind !== 'delivery_receipt' && receipts.get(entry.data.delivery_id);
       const answered = entry.kind === 'message' && replied.has(entry.data.message_id);
       if (!receipt && !answered) return entry;
@@ -1154,23 +1314,34 @@ export function startWorkbench({
         delivery_reason: answered ? undefined : receipt.delivery_reason } };
     });
     const spaceState = view.overview.value?.space.state ?? project?.state;
-    const writable = view.log.state === 'ready' && spaceState !== 'finished' && (events.length || list('approvals').length);
-    return make('div', { class: 'stack section reading' },
-      make('section', { class: 'stack', 'aria-label': '启动审批' },
-        make('h2', {}, '启动审批'), view.approvals.state !== 'ready' && failure(view.approvals),
-        spawns.size ? [...spawns.values()].map(approvalCard) : view.approvals.state === 'ready' && text('暂无待审批申请。', 'muted')),
-      make('section', { class: 'stack chat-stream', 'aria-label': '会话记录' },
-        timeline.length ? timeline.map(e => {
-          // Router replies reference a user message or use a work item without a user reply ID.
-          const routerReply = e.kind === 'reply' && (messageIDs.has(e.data.item_id) || (e.data.work_id && !e.data.reply_id));
-          const userEvent = e.kind === 'message' || (e.kind === 'reply' && !routerReply);
-          const agentEvent = routerReply || ['question', 'decision', 'result', 'blocked', 'failed'].includes(e.kind) ||
-            e.data.delivery_state === 'failed';
-          const role = userEvent ? 'user' : agentEvent ? 'agent' : 'system';
-          return eventCard(e, writable, replied, role);
-        }) :
-          failure(view.log, events.length ? '暂无其他会话记录。' : '暂无会话记录。')),
-      writable && composer());
+    const writable = view.overview.state === 'ready' && view.log.state === 'ready' && spaceState !== 'finished';
+    const awaitingReply = timeline.some(e => e.kind === 'message' && e.data.delivery_state === 'delivered' && validID(e.data.message_id));
+    const entries = timeline.flatMap(e => {
+      if (approvalEntry(e)) {
+        const { spawn_id, reason } = e.data;
+        const spawn = spawns.get(spawn_id) ?? { spawn_id, space_id: route.projectId, reason };
+        spawns.delete(spawn_id);
+        return approvalCard(spawn);
+      }
+      if (['started', 'bound'].includes(e.kind) && validID(e.data.spawn_id)) {
+        const sessionName = safeLabel(e.data.session_name);
+        return text(sessionName ? 'Worker 已启动 · ' + sessionName : 'Worker 已启动', 'worker-started muted');
+      }
+      // Router replies reference a user message or use a work item without a user reply ID.
+      const routerReply = e.kind === 'reply' && (messageIDs.has(e.data.item_id) || (e.data.work_id && !e.data.reply_id));
+      const userEvent = e.kind === 'message' || (e.kind === 'reply' && !routerReply);
+      const agentEvent = routerReply || ['question', 'decision', 'result', 'blocked', 'failed'].includes(e.kind) ||
+        (e.kind === 'wake' && e.data.delivery_state === 'failed');
+      return userEvent || agentEvent ? eventCard(e, writable, replied, userEvent ? 'user' : 'agent') : [];
+    });
+    // Older pending applications may predate the request event.
+    entries.push(...[...spawns.values()].map(spawn => approvalCard(spawn)));
+    return { writable, stream: make('section', { class: 'stack chat-stream', 'aria-label': '会话记录' },
+      entries.length ? entries : failure(view.log, '暂无会话记录。'),
+      awaitingReply && make('div', { class: 'chat-bubble chat-agent reply-wait', role: 'status' },
+        make('span', { class: 'sr-only' }, '正在等待 Router 回复'),
+        make('span', { 'aria-hidden': 'true' }), make('span', { 'aria-hidden': 'true' }), make('span', { 'aria-hidden': 'true' })),
+      view.approvals.state !== 'ready' && failure(view.approvals, '启动审批暂不可用。')) };
   }
 
   function artifactCard(asset) {
@@ -1189,19 +1360,53 @@ export function startWorkbench({
   function tasksView() {
     const dest = { ...base(), tab: 'tasks' };
     const source = view.tasks;
-    const records = list('tasks');
-    const item = view.task?.value;
+    if (source?.state !== 'ready') return failure(source);
+    const groups = { queued: [], active: [], finished: [] };
+    for (const task of source.value) groups[taskGroups.get(task.state) ?? 'active'].push(task);
+    return make('section', { class: 'task-board', 'aria-label': '任务看板' },
+      taskColumns.map(([key, label]) => make('section', { class: 'task-column', 'data-group': key, 'aria-label': label },
+        make('header', { class: 'row task-column-heading' },
+          make('h2', { class: 'task-column-label' }, label),
+          make('span', { class: 'muted', 'aria-label': groups[key].length + ' 项任务' }, String(groups[key].length))),
+        groups[key].map(task => routeLink([
+          make('span', { class: 'task-card-name' }, task.title || task.instruction),
+          !primaryTaskStates.has(task.state) && badge(task.state, task.state === 'unknown' ? '状态待核实' : undefined),
+          task.cancel_requested && key !== 'finished' && badge('pending', '已请求取消'),
+        ], { ...dest, item: task.task_id }, {
+          class: 'task-card', title: task.instruction, 'aria-current': task.task_id === route.item ? 'page' : undefined,
+        })))));
+  }
+
+  function renderTaskDrawer() {
+    const key = route?.state === 'ready' && route.tab === 'tasks' && route.item &&
+      view?.overview?.state !== 'forbidden' ? viewKey(route) : undefined;
+    if (!key) {
+      if (renderedTaskDrawer !== undefined) taskDrawerContent.replaceChildren();
+      drawerItem = renderedTaskDrawer = undefined;
+      if (taskDrawer.open) taskDrawer.close();
+      return;
+    }
+    const item = view?.task?.value;
     const detail = item?.task;
+    const worker = detail && nameOf(detail.worker_id);
     const note = detail && completionNote(detail);
-    const backTarget = returnRoute(route);
-    const content = make('section', { class: 'stack detail-pane' },
-      make('div', {}, back(backTarget)),
-      detail ? card(
-        make('div', { class: 'row spread' }, make('h2', {}, '任务详情'), badge(detail.state)),
+    const snapshot = JSON.stringify([key, view?.task, worker]);
+    if (snapshot !== renderedTaskDrawer) {
+      const y = drawerItem === key ? taskDrawerContent.scrollTop : 0;
+      const active = document.activeElement;
+      const backTarget = returnRoute(route);
+      taskDrawerContent.replaceChildren(...[
+        backTarget.tab === 'pmo' && make('div', {}, back(backTarget)),
+        detail ? card(
+        make('div', { class: 'row' }, badge(detail.state)),
         text(detail.instruction),
         facts([
           ['任务', detail.task_id, true],
-          ['成员', nameOf(detail.worker_id)],
+          ['成员', worker],
+          ['派发时间', date(detail.created_at)],
+          ['开始时间', date(detail.started_at)],
+          ['结束时间', date(detail.finished_at)],
+          ['结果回传', date(detail.result_at)],
           ['排队', detail.queued ? '等待领取' : undefined],
           ['取消请求', detail.cancel_requested ? '已请求' : undefined],
         ]),
@@ -1212,24 +1417,22 @@ export function startWorkbench({
         item.artifacts.length
           ? make('div', { class: 'stack' }, item.artifacts.map(artifactCard))
           : text('暂无关联产物。', 'muted'))
-        : failure(view.task));
-    return make('div', { class: 'split' + (route.item ? ' with-detail' : '') },
-      make('section', { class: 'stack list-pane', 'aria-label': '任务列表' },
-        records.length ? records.map(task => routeLink([
-          text(task.instruction, 'list-label'),
-          badge(task.state),
-          task.cancel_requested && badge('pending', '已请求取消'),
-        ], { ...dest, item: task.task_id }, {
-          class: 'action list-link', 'aria-current': task.task_id === route.item ? 'page' : undefined,
-        })) : failure(source, '暂无任务。')),
-      route.item
-        ? content
-        : records.length ? make('div', { class: 'detail-placeholder' }, notice('empty', '选择一条任务查看详情。')) : null);
+        : failure(view?.task),
+      ].filter(Boolean));
+      restoreFocus(taskDrawerContent, active);
+      taskDrawerContent.scrollTop = y;
+      drawerItem = key;
+      renderedTaskDrawer = snapshot;
+    }
+    if (!taskDrawer.open) {
+      taskDrawer.showModal();
+      taskDrawerClose.focus({ preventScroll: true });
+    }
   }
 
   function restoreFocus(container, active) {
     const key = active?.dataset?.focus;
-    if (!key) return;
+    if (!key || container.contains(active)) return;
     const candidates = [...container.querySelectorAll('[data-focus]')];
     const next = candidates.find(node => node.dataset.focus === key && !node.disabled) ??
       candidates.find(node => key.startsWith(node.dataset.focus + ':'));
@@ -1240,15 +1443,26 @@ export function startWorkbench({
     }
   }
 
+  function settingsView(projectTitle) {
+    const remove = button('删除项目', () => {
+      if (deletion?.id !== route.projectId) deletion = { id: route.projectId, goal: projectTitle };
+      showLayer('delete', remove);
+    }, { class: 'danger', 'data-focus': 'delete-project', 'aria-haspopup': 'dialog',
+      'aria-expanded': String(Boolean(layer.open && layer.dataset.mode === 'delete')) });
+    return make('div', { class: 'reading' }, remove);
+  }
+
   function render() {
     const active = document.activeElement;
-    const [x, y] = [globalThis.scrollX, globalThis.scrollY];
+    const [x, y] = [projectScroller?.scrollLeft ?? 0, projectScroller?.scrollTop ?? 0];
     const isProject = route?.state === 'ready';
+    renderTaskDrawer();
     const goal = isProject ? (activeProject()?.goal ?? '选择项目') : '选择项目';
     const projectName = $('project-name');
     if (projectName.textContent !== goal) projectName.textContent = goal;
     if (isProject) projectName.setAttribute('title', goal);
     else projectName.removeAttribute?.('title');
+    renderProjectMenu();
     const workspace = $('workspace');
     if (workspace) workspace.dataset.page = isProject ? 'project' : 'workbench';
     setHidden($('rail'), !isProject);
@@ -1263,12 +1477,12 @@ export function startWorkbench({
           members.replaceChildren();
         }
       } else {
-        const railSnapshot = JSON.stringify([route.projectId, view?.overview?.state, currentWorkers()]);
+        const railSnapshot = JSON.stringify([route.projectId, mockRouter, view?.overview?.state, routerStatus(), currentWorkers()]);
         if (renderedRail !== railSnapshot) {
           const railActive = members.contains(active) ? active : null;
           const railScroll = [members.scrollLeft, members.scrollTop];
           renderedRail = railSnapshot;
-          members.replaceChildren(...memberListNodes('rail', true));
+          members.replaceChildren(...memberListNodes('rail'));
           restoreFocus(members, railActive);
           [members.scrollLeft, members.scrollTop] = railScroll;
         }
@@ -1278,14 +1492,21 @@ export function startWorkbench({
     if (composing && view?.overview?.state !== 'forbidden') return;
     composing = undefined;
     const mainActive = main.contains(active) ? active : null;
-    const snapshot = JSON.stringify([route, activeProject()?.goal, view, staleView, approvals.forSpace(route?.projectId), [...deliveries]]);
+    const snapshot = JSON.stringify([route, isProject ? activeProject()?.goal : projectList(), view, staleView,
+      approvals.forSpace(route?.projectId), [...deliveries]]);
     if (renderedView === snapshot) return;
     renderedView = snapshot;
+    hideMessageTime();
     if (!isProject) {
       renderedPmoView = undefined;
+      projectScroller = undefined;
       const state = route?.state ?? 'loading';
+      const available = projectList();
       const message = ({ empty: '此用户暂无项目。', unavailable: '该源站或项目不可用，请选择有权访问的项目。',
         invalid: '工作台地址无效，请重新选择项目。' })[state];
+      const description = state === 'home'
+        ? !available.length && notice('empty', '此用户暂无项目。')
+        : notice(state, message);
       const createBtn = button('创建项目', () => showLayer('create', createBtn), {
         class: 'primary',
         'data-focus': 'create-project',
@@ -1293,41 +1514,66 @@ export function startWorkbench({
         'aria-expanded': String(Boolean(layer.open && layer.dataset.mode === 'create' && opener?.dataset?.focus === 'create-project')),
       });
       main.replaceChildren(make('section', { class: 'page workbench-fallback stack reading', 'data-page-view': 'workbench' },
-        make('h1', {}, '项目工作台'), notice(state, message),
-        state !== 'forbidden' && state !== 'loading' && make('div', { class: 'row' },
-          button('选择项目', () => showLayer('projects', $('projects')), { 'data-focus': 'choose-project' }),
-          createBtn)));
+        make('header', { class: 'row spread' }, make('h1', {}, '项目工作台'),
+          state !== 'forbidden' && state !== 'loading' && createBtn),
+        description,
+        available.length > 0 && make('nav', { class: 'workbench-projects stack', 'aria-label': '项目列表' },
+          available.map(project => routeLink([
+            make('span', { class: 'list-label' }, project.goal),
+            icon('chevron', 16),
+          ], { serverId, projectId: project.project_id }, { class: 'action list-link' })))));
       restoreFocus(main, mainActive);
-      if (globalThis.scrollX !== x || globalThis.scrollY !== y) globalThis.scrollTo(x, y);
       return;
     }
     const overview = view?.overview;
     const space = overview?.value?.space;
-    const projectTitle = space?.goal ?? activeProject()?.goal ?? route.projectId;
+    const projectTitle = activeProject()?.goal ?? space?.goal ?? route.projectId;
+    const summary = space?.summary && text(space.summary, 'project-summary prose');
     const showingPmo = Boolean(route.tab === 'pmo' && visibleView() && overview.state !== 'forbidden');
     const currentViewKey = viewKey(route);
-    const wasSamePmo = showingPmo && renderedPmoView === currentViewKey;
-    const previousBottom = wasSamePmo && canMeasureScroll() ? bottomScrollY() : undefined;
+    const wasSamePmo = showingPmo && renderedPmoView?.key === currentViewKey;
+    const previousBottom = wasSamePmo ? bottomScrollY() : undefined;
     const pinnedToBottom = previousBottom !== undefined && isPinnedToBottom(y, previousBottom);
-    const page = make('div', { class: 'page project-detail stack section', 'data-page-view': 'project' },
+    const pageAttrs = { class: 'page project-detail stack section', 'data-page-view': 'project' };
+    const heading = [
       make('header', { class: 'page-head stack' },
-        make('div', { class: 'project-meta stack' },
-          make('div', { class: 'row project-title-row' },
-            make('h1', { class: 'project-title', title: projectTitle }, projectTitle),
-            space && badge(space.state)),
-          space?.summary && text(space.summary, 'muted')),
+        make('h1', { class: 'sr-only' }, projectTitle),
         make('nav', { class: 'tab-bar', 'aria-label': '项目视图' }, tabLinks())),
-      route.warnings?.map(warning => notice('invalid', warning)),
+      ...(route.warnings ?? []).map(warning => notice('invalid', warning)),
       staleView && notice('failed', '同步失败，仍显示上次读取的数据。将自动重试。'),
       overview && overview.state !== 'ready' && notice(overview.state),
-      !visibleView() ? notice('loading') : overview.state === 'forbidden' ? null :
-        route.tab === 'pmo' ? conversation() : tasksView());
-    main.replaceChildren(page);
-    renderedPmoView = showingPmo ? currentViewKey : undefined;
+    ].filter(Boolean);
+    if (showingPmo) {
+      if (!wasSamePmo) {
+        const header = make('div', { class: 'stack' });
+        const events = make('div', { class: 'project-scroll', tabindex: '0', on: { scroll: hideMessageTime } });
+        const editor = make('div');
+        renderedPmoView = { key: currentViewKey, header, events, editor };
+        projectScroller = events;
+        main.replaceChildren(make('div', pageAttrs, header, make('div', { class: 'pmo-layout reading' }, events, editor)));
+      }
+      const { stream, writable } = conversation();
+      const delivery = deliveries.get(composerKey(currentViewKey));
+      renderedPmoView.header.replaceChildren(...heading);
+      renderedPmoView.events.replaceChildren(...[summary, stream].filter(Boolean));
+      if (renderedPmoView.writable !== writable || renderedPmoView.delivery !== delivery) {
+        renderedPmoView.editor.replaceChildren(...(writable ? [composer()] : []));
+        renderedPmoView.writable = writable;
+        renderedPmoView.delivery = delivery;
+      }
+    } else {
+      renderedPmoView = undefined;
+      const content = route.tab === 'settings'
+        ? overview?.state === 'ready' && settingsView(projectTitle)
+        : !visibleView() ? notice('loading') : overview.state !== 'forbidden' && tasksView();
+      projectScroller = make('div', { class: 'project-scroll', tabindex: '0' },
+        route.tab !== 'settings' && summary, content);
+      main.replaceChildren(make('div', pageAttrs, make('div', { class: 'stack' }, heading), projectScroller));
+    }
     restoreFocus(main, mainActive);
     const nextBottom = pinnedToBottom ? bottomScrollY() : undefined;
     const targetY = pinnedToBottom && nextBottom > previousBottom && hasPmoBottomContent() ? nextBottom : y;
-    if (globalThis.scrollX !== x || globalThis.scrollY !== targetY) globalThis.scrollTo(x, targetY);
+    [projectScroller.scrollLeft, projectScroller.scrollTop] = [x, targetY];
   }
 
   function stopApprovalReads() {
@@ -1357,6 +1603,15 @@ export function startWorkbench({
       resumePolling();
     }
   });
+  void fetcher('/workbench/host.json', { credentials: 'omit', signal: AbortSignal.timeout(4000) })
+    .then(response => response.ok ? response.json() : null)
+    .then(host => {
+      if (host?.host_mode !== 'mock') return;
+      mockRouter = true;
+      if (paused) return;
+      render();
+      if (layer.open && layer.dataset.mode === 'nav') fillLayer('nav');
+    }).catch(() => {});
   void navigate();
 }
 

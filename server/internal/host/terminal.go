@@ -309,7 +309,19 @@ func (r *Runtime) Launch(ctx context.Context, s Spec) (Evidence, error) {
 	return r.launchWorker(ctx, s, nil)
 }
 
+// ResumeWorker reopens a proven native thread for an existing background Worker.
+func (r *Runtime) ResumeWorker(ctx context.Context, s Spec, thread string) (Evidence, error) {
+	if !nativeID.MatchString(s.Session) || !nativeID.MatchString(thread) || s.Space == "" {
+		return Evidence{}, ErrBinding
+	}
+	return r.bindWorker(ctx, s, nil, &thread)
+}
+
 func (r *Runtime) launchWorker(ctx context.Context, s Spec, launchTerminal func() (*terminalSession, error)) (Evidence, error) {
+	return r.bindWorker(ctx, s, launchTerminal, nil)
+}
+
+func (r *Runtime) bindWorker(ctx context.Context, s Spec, launchTerminal func() (*terminalSession, error), resume *string) (Evidence, error) {
 	if r.worker == nil || (launchTerminal == nil && !r.caps.BackgroundSpawn) || !nativeID.MatchString(s.Launch) || !r.WithinWorkspace(s.CWD) {
 		return Evidence{}, ErrUnavailable
 	}
@@ -343,7 +355,7 @@ func (r *Runtime) launchWorker(ctx context.Context, s Spec, launchTerminal func(
 		b.terminal = term
 		wr.mu.Unlock()
 	}
-	_, err := wr.openBinding(ctx, b, s.CWD, "worker")
+	_, err := wr.openBinding(ctx, b, s.CWD, "worker", resume)
 	if err != nil {
 		wr.closeBinding(b)
 		return Evidence{}, err
