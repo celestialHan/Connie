@@ -320,6 +320,28 @@ test('collab-v1 declares all workbench routes with user-only roles', () => {
   }
 });
 
+test('workbench worker presence exposes only online, offline, and confirmed unreachability', () => {
+  const route = contract['x-http'].find(item => item.path === '/v1/collab/workbench/spaces/{space_id}/workers');
+  const worker = { worker_id: 'worker-a', space_id: 'space-a', tool: 'codex', state: 'attached' };
+  const accepts = activity => matches({ workers: [{ ...worker, ...activity }] }, route.response, contract);
+  assert.ok(accepts({ activity_state: 'online' }));
+  assert.ok(accepts({ activity_state: 'offline' }));
+  assert.ok(accepts({ activity_state: 'offline', activity_reason: 'daemon_unreachable' }));
+  assert.ok(accepts({ state: 'detaching', activity_state: 'offline', activity_reason: 'daemon_unreachable' }));
+  assert.equal(accepts({ activity_state: 'online', activity_reason: 'daemon_unreachable' }), false);
+  for (const state of ['detaching', 'detached', 'unknown']) {
+    assert.ok(accepts({ state, activity_state: 'offline' }));
+  }
+  for (const state of ['detached', 'unknown']) {
+    assert.equal(accepts({ state, activity_state: 'offline', activity_reason: 'daemon_unreachable' }), false);
+  }
+  assert.equal(accepts({}), false);
+  assert.equal(accepts({ activity_state: 'unknown' }), false);
+  assert.equal(accepts({ activity_state: 'offline', activity_reason: '' }), false);
+  assert.equal(accepts({ activity_state: 'offline', activity_reason: 'session_deleted' }), false);
+  assert.equal(accepts({ activity_state: 'online', daemon_id: 'daemon-a' }), false);
+});
+
 test('collab-v1 instance-bound spawn grant and expired ticket view', () => {
   const sample = fixtures('collab-v1');
   const { daemon_instance_id, ...missingInstance } = sample.consume;

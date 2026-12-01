@@ -100,7 +100,7 @@ export function requestGate() {
 
 const spaceFields = ['space_id', 'project_id', 'goal', 'state', 'summary'];
 const taskFields = ['task_id', 'space_id', 'worker_id', 'instruction', 'state', 'queued', 'cancel_requested', 'result_received', 'execution_stopped', 'result_conflict', 'execution_mode', 'completion_basis', 'self_reported_finished'];
-const workerFields = ['session_name', 'display_name', 'worker_id', 'space_id', 'tool', 'state', 'activity_state', 'attach_mode', 'last_seen_at'];
+const workerFields = ['session_name', 'display_name', 'worker_id', 'space_id', 'tool', 'state', 'activity_state', 'activity_reason', 'attach_mode', 'last_seen_at'];
 const safeLabel = value => typeof value === 'string' && value.trim() && !/[a-f0-9]{64}/i.test(value) ? value.trim() : '';
 
 export const memberMode = worker => {
@@ -108,8 +108,7 @@ export const memberMode = worker => {
   if (worker.attach_mode === 'cooperative') return '自主协作 · cooperative';
   return '模式未知';
 };
-export const memberStatus = worker => ['online', 'offline', 'unknown'].includes(worker?.activity_state)
-  ? worker.activity_state : 'unknown';
+export const memberStatus = worker => worker?.activity_state === 'online' ? 'online' : 'offline';
 export const memberAgent = worker => {
   if (worker?.tool === 'codex') return 'Codex';
   if (worker?.tool === 'claude_code') return 'Claude Code';
@@ -547,7 +546,7 @@ export function startWorkbench({
   function memberRow(worker, scopePrefix) {
     const sessionName = memberName(worker);
     const status = memberStatus(worker);
-    const statusLabel = stateLabels[status] ?? '未知';
+    const statusLabel = stateLabels[status];
     const agent = memberAgent(worker);
     const key = scopePrefix + ':' + serverId + ':' + route.projectId + ':member:' + (worker.worker_id ?? sessionName);
     const extraFacts = facts([
@@ -564,11 +563,12 @@ export function startWorkbench({
         make('span', { class: 'status-dot ' + status, title: statusLabel },
           make('span', { class: 'sr-only' }, statusLabel)),
         make('h3', { class: 'member-name', title: sessionName, 'data-field': 'session' }, sessionName)),
+      worker.activity_state === 'offline' && worker.activity_reason === 'daemon_unreachable' &&
+        make('span', { class: 'member-activity-reason' }, '电脑不可达'),
       scopedDetails(key, '详细信息', { class: 'member-details' },
         make('div', { class: 'stack member-details-body' },
           extraFacts,
-          worker.attach_mode === 'cooperative' && text('通过 CLI 自主领取任务。远程输入和强制中断不可用。', 'muted'),
-          status === 'unknown' && text('暂无实时活动证据。', 'muted'))));
+          worker.attach_mode === 'cooperative' && text('通过 CLI 自主领取任务。远程输入和强制中断不可用。', 'muted'))));
   }
 
   function memberListNodes(scopePrefix, showHeading) {

@@ -914,7 +914,8 @@ func TestCollabL1WorkbenchUserRoutes(t *testing.T) {
 	if len(tasks) != 1 || !same(tasks, list(overview, "tasks")) || !same(tasks[0], detail["task"]) ||
 		str(obj(detail, "result"), "summary") != "finished work" || len(assets) != 1 ||
 		assets[0].(Object)["published"] != true || !same(assets, list(detail, "artifacts")) ||
-		len(workers) != 1 || workers[0].(Object)["activity_state"] != "unknown" {
+		len(workers) != 1 || workers[0].(Object)["activity_state"] != "offline" ||
+		has(workers[0].(Object), "activity_reason") {
 		t.Fatal("incorrect task, artifact or Worker projections")
 	}
 	log := l.call("GET", wb+l.space+"/log?after=0", "user-a", nil, 200)

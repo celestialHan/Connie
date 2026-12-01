@@ -119,7 +119,14 @@
         "activity_state": {
           "type": "string",
           "enum": [
-            "unknown"
+            "online",
+            "offline"
+          ]
+        },
+        "activity_reason": {
+          "type": "string",
+          "enum": [
+            "daemon_unreachable"
           ]
         },
         "attach_mode": {
@@ -136,6 +143,15 @@
         "state",
         "activity_state"
       ],
+      "if": {
+        "required": ["activity_reason"]
+      },
+      "then": {
+        "properties": {
+          "activity_state": {"const": "offline"},
+          "state": {"enum": ["attached", "detaching"]}
+        }
+      },
       "additionalProperties": false
     },
     "user_artifact": {
