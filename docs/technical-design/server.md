@@ -32,7 +32,7 @@ flowchart TB
   subgraph Infra["持久化与日志基础设施"]
     SDB[("Server SQLite (server.db: MaxOpenConns(1) · collab_* 表组 | task / agent / artifact / feishu_nonce)")]
     BLOB[("F1 制品目录 (--artifacts: blob-* 0400 + os.OpenRoot 校验)")]
-    SLOG["结构化脱敏日志 (server/logging.go: NewJSONLogger / (*Server).log / logFailure)"]
+    SLOG["结构化脱敏日志 (server/pkg/log 与 Server 领域日志适配)"]
   end
 
   OPEN --> L3
@@ -192,7 +192,7 @@ F1 接口遵循 [contracts/v1.schema.json](../../contracts/v1.schema.json)，服
 
 ### 日志脱敏规范
 
-`server/logging.go` 默认使用 `log/slog` JSON 处理器输出 `component="server"` 与固定事件名（详见 [LOGGING.md](../../server/LOGGING.md) 与 [代码审查规范](../engineering/code-review.md#日志规范)）。F1 链路关联 `task_id_hash`、`message_id_hash`、`executor_id_hash`、`agent_id_hash`、`threadId_hash`、`turnId_hash` 与正整数 `event_seq`；Collab 链路通过 `collab.request` 记录 `space_id_hash`、`claim_id_hash`、`spawn_id_hash`、`request_id_hash`、`daemon_id_hash`、阶段（`authenticate` | `authorize` | `decode` | `transaction`）与 `elapsed_ms`，一律不写入凭据、载荷正文、本机路径或原始错误文本。
+`server/pkg/log` 默认使用 `log/slog` JSON 处理器输出 `component="server"` 与固定事件名（详见 [LOGGING.md](../../server/pkg/log/LOGGING.md) 与 [代码审查规范](../engineering/code-review.md#日志规范)）。F1 链路关联 `task_id_hash`、`message_id_hash`、`executor_id_hash`、`agent_id_hash`、`threadId_hash`、`turnId_hash` 与正整数 `event_seq`；Collab 链路通过 `collab.request` 记录 `space_id_hash`、`claim_id_hash`、`spawn_id_hash`、`request_id_hash`、`daemon_id_hash`、阶段（`authenticate` | `authorize` | `decode` | `transaction`）与 `elapsed_ms`，一律不写入凭据、载荷正文、本机路径或原始错误文本。
 
 ### 标准 HTTP 错误映射
 

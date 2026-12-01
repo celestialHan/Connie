@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"connie/server/pkg/log"
 )
 
 type collabRoute struct {
@@ -369,9 +371,7 @@ func (c *collabCall) logRequest(stage string, err error, status int, started tim
 		{"spawn_id", firstCollabID(c.p["spawn"], str(c.result, "spawn_id"))}, {"request_id", str(c.body, "request_id")},
 		{"daemon_id", firstCollabID(str(c.auth, "daemon_id"), c.p["daemon"])},
 	} {
-		if id(pair.value) {
-			fields = append(fields, pair.label+"_hash", "sha256:"+collabDigest([]byte(pair.value)))
-		}
+		fields = log.AppendID(fields, pair.label, pair.value)
 	}
 	c.s.log(level, "collab.request", logLink{}, fields...)
 }

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"connie/server/pkg/log"
+
 	"github.com/gorilla/websocket"
 )
 
@@ -67,7 +69,7 @@ func presenceRetryDelay(attempts int) time.Duration {
 }
 
 func logDaemonPresence(logger *slog.Logger, reason string) {
-	logger.Warn("daemon.presence_stopped", "component", "daemon", "event", "daemon.presence_stopped", "reason", reason)
+	log.Emit(logger, slog.LevelWarn, "daemon", "daemon.presence_stopped", "reason", reason)
 }
 
 func readPresence(ctx context.Context, conn *websocket.Conn) error {

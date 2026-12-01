@@ -12,10 +12,10 @@ import (
 	"time"
 
 	"connie/server/internal/control"
-	"connie/server/internal/diag"
 	"connie/server/internal/host"
 	"connie/server/internal/localstore"
 	"connie/server/internal/privatefs"
+	"connie/server/pkg/log"
 )
 
 type Identity struct {
@@ -89,7 +89,7 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 		return err
 	})
 	runtime.EnableWorker(filepath.Join(home, "worker-home"), d.Workspace)
-	logger := slog.New(slog.NewJSONHandler(&diag.ManagedLog{Path: filepath.Join(home, "logs", "daemon.log")}, nil))
+	logger := log.NewJSONLogger(&log.ManagedLog{Path: filepath.Join(home, "logs", "daemon.log")})
 	ipc, listener, err := control.Listen(socket, identity.User, func(ctx context.Context, raw json.RawMessage) (any, int) {
 		var command sessionCommand
 		if json.Unmarshal(raw, &command) != nil {
@@ -169,7 +169,7 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 		if ipc.Shutdown(deadline) != nil {
 			ipc.Close()
 		}
-		logger.Info("daemon.stopped", "component", "daemon", "event", "daemon.stopped")
+		log.Emit(logger, slog.LevelInfo, "daemon", "daemon.stopped")
 	}()
 	presenceDone := make(chan struct{})
 	go func() {
@@ -185,9 +185,9 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 	for {
 		ready := d.Ready()
 		if err = d.Cycle(ctx); err != nil && ctx.Err() == nil {
-			logger.Warn("daemon.failed", "component", "daemon", "event", "daemon.failed", "reason", "unavailable")
+			log.Emit(logger, slog.LevelWarn, "daemon", "daemon.failed", "reason", "unavailable")
 		} else if err == nil && !ready {
-			logger.Info("daemon.ready", "component", "daemon", "event", "daemon.ready")
+			log.Emit(logger, slog.LevelInfo, "daemon", "daemon.ready")
 		}
 		select {
 		case <-ctx.Done():
