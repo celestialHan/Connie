@@ -1071,7 +1071,7 @@ func (c *collabCall) settleSpace() error {
 func (c *collabCall) notice(kind string, data Object) (Object, error) {
 	key := randomCollabID()
 	data["work_id"], data["space_id"], data["daemon_id"], data["kind"], data["created_at"] = key, c.space["space_id"], c.space["daemon_id"], kind, c.now
-	if has(data, "delivery_state") {
+	if has(data, "delivery_state") && !has(data, "cooperative_worker_id") {
 		data["delivery_id"] = key
 	}
 	if (has(data, "cooperative_worker_id") || has(data, "question_epoch")) && len(jsonBytes(data)) > maxCooperativeInboxItem {
