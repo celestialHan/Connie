@@ -186,7 +186,7 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
   const list = (value, field, project) => value[field].map(project);
   const project = fields => value => pick(value, fields);
   const listOf = (field, fields) => value => list(value, field, project(fields));
-  async function request(path, projectValue, { signal, body, detail = false } = {}) {
+  async function request(path, projectValue, { signal, body, detail = false, readError = false } = {}) {
     const deadline = timeout();
     try {
       const response = await fetcher('/v1/collab/workbench' + path, {
@@ -194,7 +194,22 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
         signal: signal ? AbortSignal.any([deadline, signal]) : deadline,
         ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
       });
-      if (!response.ok) return safeFailure(response.status === 404 && !detail ? 'unconnected' : readState(response.status));
+      if (!response.ok) {
+        const baseState = response.status === 404 && !detail ? 'unconnected' : readState(response.status);
+        if (!readError) return safeFailure(baseState);
+        let errorBody;
+        try { errorBody = await response.json(); }
+        catch { errorBody = null; }
+        const isObject = Boolean(errorBody && typeof errorBody === 'object' && !Array.isArray(errorBody));
+        const code = isObject && typeof errorBody.code === 'string' && errorBody.code.trim() ? errorBody.code.trim() : undefined;
+        const message = isObject && typeof errorBody.message === 'string' && errorBody.message.trim() ? errorBody.message.trim() : undefined;
+        const state = response.status === 409 && code === 'not_ready' ? 'not_ready' : baseState;
+        return {
+          state,
+          ...(code ? { code } : {}),
+          ...(message ? { message } : {}),
+        };
+      }
       return { state: 'ready', value: projectValue(await response.json()) };
     } catch {
       if (signal?.aborted) return safeFailure('cancelled');
@@ -209,6 +224,11 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
   });
   return Object.freeze({
     spaces: signal => request('/spaces', listOf('items', spaceFields), { signal }),
+    createSpace: ({ request_id, goal }) => request('/spaces', value => {
+      const created = pick(value, spaceFields);
+      if (!validID(created.project_id)) throw new Error();
+      return created;
+    }, { body: { request_id, goal }, readError: true }),
     overview: (id, signal) => request(space(id), value => ({
       space: pick(value.space, spaceFields), tasks: listOf('tasks', taskFields)(value),
     }), { signal, detail: true }),
@@ -363,6 +383,14 @@ const notices = {
   empty: '暂无记录。', conflict: '发生冲突，请核对服务端现态。', expired: '服务端确认请求已过期。',
   unknown: '提交结果未知。请核对最新记录，或重试相同提交。',
 };
+export function createSpaceErrorMessage(result) {
+  if (!result || result.state === 'ready' || result.state === 'submitting') return '';
+  if (result.state === 'not_ready') {
+    const base = '无法创建项目：本机 Daemon 未就绪，或当前用户存在多台 Daemon 无法自动绑定。请检查本机 Daemon 状态后重试。';
+    return result.message ? base + '（' + result.message + '）' : base;
+  }
+  return notices[result.state] ?? notices.failed;
+}
 
 export function startWorkbench({
   now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, fetcher = globalThis.fetch,
@@ -467,6 +495,7 @@ export function startWorkbench({
   let renderedView, renderedRail, renderedLayer, renderedPmoView, staleView;
   const drafts = new Map(), positions = new Map(), expanded = new Map(), deliveries = new Map();
   const memberGroupRefs = { rail: new Map(), drawer: new Map() };
+  const createForm = { draft: '', state: 'idle', message: '', body: undefined };
 
   const viewKey = current => routeHash(current);
   const base = () => ({ serverId, projectId: route.projectId });
@@ -635,28 +664,113 @@ export function startWorkbench({
   function showLayer(mode, trigger) {
     if (opener !== trigger) opener?.setAttribute('aria-expanded', 'false');
     opener = trigger;
-    opener.setAttribute('aria-expanded', 'true');
+    opener?.setAttribute('aria-expanded', 'true');
     layer.dataset.mode = mode;
-    const titles = { nav: '成员列表', projects: '按源站选择项目', appearance: '外观', help: '工作台帮助' };
+    const titles = {
+      nav: '成员列表',
+      projects: '按源站选择项目',
+      appearance: '外观',
+      help: '工作台帮助',
+      create: '创建项目',
+    };
     $('layer-title').textContent = titles[mode];
     fillLayer(mode);
     if (!layer.open) layer.showModal();
+    if (mode === 'create') {
+      [...$('layer-content').querySelectorAll('[data-focus]')]
+        .find(node => node.dataset.focus === 'create-goal')?.focus();
+    }
+  }
+
+  async function submitCreateProject(event, field) {
+    event.preventDefault();
+    if (createForm.state === 'submitting') return;
+    const goal = field.value.trim();
+    if (!goal) {
+      createForm.state = 'invalid';
+      createForm.message = '请输入项目目标。';
+      if (layer.open && layer.dataset.mode === 'create') {
+        fillLayer('create');
+        [...$('layer-content').querySelectorAll('[data-focus]')]
+          .find(node => node.dataset.focus === 'create-goal')?.focus();
+      }
+      announce('请输入项目目标。');
+      return;
+    }
+    const body = createForm.body && createForm.state === 'unknown' && createForm.body.goal === goal
+      ? createForm.body
+      : { request_id: crypto.randomUUID(), goal };
+    createForm.state = 'submitting';
+    createForm.message = '';
+    createForm.body = body;
+    if (layer.open && layer.dataset.mode === 'create') fillLayer('create');
+
+    const result = await whileWriting(async () => {
+      const created = await api.createSpace(body);
+      if (created.state !== 'ready') return { created };
+      const refreshed = await api.spaces();
+      return { created, refreshed };
+    });
+
+    if (result.created.state !== 'ready') {
+      createForm.state = result.created.state;
+      createForm.message = createSpaceErrorMessage(result.created);
+      if (layer.open && layer.dataset.mode === 'create') fillLayer('create');
+      announce(createForm.message);
+      return;
+    }
+
+    const createdSpace = result.created.value;
+    const baseSpaces = result.refreshed?.state === 'ready' ? result.refreshed.value : projectList();
+    const mergedSpaces = baseSpaces.some(item => item.project_id === createdSpace.project_id)
+      ? baseSpaces
+      : [...baseSpaces, createdSpace];
+    projects = { state: 'ready', value: mergedSpaces };
+
+    createForm.draft = '';
+    createForm.state = 'idle';
+    createForm.message = '';
+    createForm.body = undefined;
+
+    const targetHash = routeHash({ serverId, projectId: createdSpace.project_id, tab: 'pmo' });
+    positions.delete(targetHash);
+    announce('项目已创建。');
+    if (layer.open) layer.close();
+    let pushed = false;
+    if (typeof globalThis.history?.pushState === 'function') {
+      try {
+        globalThis.history.pushState(null, '', targetHash);
+        pushed = true;
+      } catch { /* fallback to location.hash */ }
+    }
+    if (!pushed) location.hash = targetHash;
+    await navigate({ focus: true });
   }
 
   function fillLayer(mode) {
     const content = $('layer-content');
-    const snapshot = JSON.stringify([
-      mode,
-      route,
-      mode === 'nav' ? [view?.overview?.state, currentWorkers()]
-        : mode === 'appearance' ? [themePreference, resolveTheme(themePreference, Boolean(colorSchemeQuery?.matches))]
-          : projects,
-    ]);
+    const snapshot = JSON.stringify(
+      mode === 'create'
+        ? [mode, createForm.state, createForm.message]
+        : [
+          mode,
+          route,
+          mode === 'nav' ? [view?.overview?.state, currentWorkers()]
+            : mode === 'appearance' ? [themePreference, resolveTheme(themePreference, Boolean(colorSchemeQuery?.matches))]
+              : projects,
+        ],
+    );
     if (layer.open && renderedLayer === snapshot) return;
     renderedLayer = snapshot;
     const scroll = [layer.scrollLeft, layer.scrollTop];
     const active = content.contains(document.activeElement) ? document.activeElement : null;
     if (mode === 'projects') {
+      const createAction = projects?.state !== 'forbidden' && projects?.state !== 'loading'
+        ? button('创建项目', () => showLayer('create', opener ?? $('projects')), {
+          class: 'primary',
+          'data-focus': 'projects-create',
+        })
+        : null;
       content.replaceChildren(make('h3', {}, '当前源站'), text(serverId, 'mono muted'),
         ...projectList().map(project => {
           const destination = { serverId, projectId: project.project_id, tab: 'pmo' };
@@ -666,7 +780,8 @@ export function startWorkbench({
             on: { click: () => { positions.delete(routeHash(destination)); } },
           });
         }),
-        ...(projectList().length ? [] : [failure(projects, '此用户暂无项目。')]));
+        ...(projectList().length ? [] : [failure(projects, '此用户暂无项目。')]),
+        createAction && make('div', { class: 'row layer-actions' }, createAction));
     } else if (mode === 'nav') {
       content.replaceChildren(...(route?.state === 'ready'
         ? memberListNodes('drawer', false)
@@ -686,6 +801,34 @@ export function startWorkbench({
             'data-focus': 'theme:' + value,
           });
         })));
+    } else if (mode === 'create') {
+      const submitting = createForm.state === 'submitting';
+      const field = make('textarea', {
+        id: 'create-project-goal',
+        name: 'goal',
+        rows: 3,
+        required: true,
+        readonly: submitting,
+        'data-focus': 'create-goal',
+        value: createForm.draft,
+      });
+      field.readOnly = submitting;
+      field.addEventListener('input', () => { createForm.draft = field.value; });
+      const submit = make('button', {
+        type: 'submit',
+        class: 'primary',
+        'data-focus': 'create-submit',
+        disabled: submitting,
+      }, '创建项目');
+      submit.disabled = submitting;
+      const form = make('form', {
+        class: 'stack create-form',
+        on: { submit: event => void submitCreateProject(event, field) },
+      },
+        make('label', { class: 'stack', for: 'create-project-goal' }, '项目目标', field),
+        createForm.message && make('p', { class: 'callout create-status', role: 'alert' }, createForm.message),
+        make('div', { class: 'row' }, submit, submitting && text('正在提交…', 'muted')));
+      content.replaceChildren(form);
     } else {
       content.replaceChildren(
         facts([['当前源站', serverId, true], ['项目读取', projects?.state === 'ready' ? '已连接' : notices[projects?.state ?? 'loading']]]),
@@ -700,8 +843,20 @@ export function startWorkbench({
     memberGroupRefs.drawer.clear();
     $('layer-content').replaceChildren();
     renderedLayer = undefined;
+    if (createForm.state !== 'submitting' && createForm.state !== 'unknown') {
+      createForm.state = 'idle';
+      createForm.message = '';
+      createForm.body = undefined;
+    }
     opener?.setAttribute('aria-expanded', 'false');
-    if (opener && !opener.hidden) opener.focus();
+    let returnTarget = opener;
+    if (returnTarget?.dataset?.focus && !main.contains(returnTarget)) {
+      returnTarget = [...main.querySelectorAll('[data-focus]')].find(
+        node => node.dataset.focus === returnTarget.dataset.focus && !node.disabled,
+      ) ?? null;
+    }
+    if (returnTarget && returnTarget !== opener) returnTarget.setAttribute('aria-expanded', 'false');
+    if (returnTarget && !returnTarget.hidden) returnTarget.focus();
     else main.focus({ preventScroll: true });
   });
   layer.addEventListener('click', event => { if (event.target === layer) layer.close(); });
@@ -1131,10 +1286,17 @@ export function startWorkbench({
       const state = route?.state ?? 'loading';
       const message = ({ empty: '此用户暂无项目。', unavailable: '该源站或项目不可用，请选择有权访问的项目。',
         invalid: '工作台地址无效，请重新选择项目。' })[state];
+      const createBtn = button('创建项目', () => showLayer('create', createBtn), {
+        class: 'primary',
+        'data-focus': 'create-project',
+        'aria-haspopup': 'dialog',
+        'aria-expanded': String(Boolean(layer.open && layer.dataset.mode === 'create' && opener?.dataset?.focus === 'create-project')),
+      });
       main.replaceChildren(make('section', { class: 'page workbench-fallback stack reading', 'data-page-view': 'workbench' },
         make('h1', {}, '项目工作台'), notice(state, message),
         state !== 'forbidden' && state !== 'loading' && make('div', { class: 'row' },
-          button('选择项目', () => showLayer('projects', $('projects')), { 'data-focus': 'choose-project' }))));
+          button('选择项目', () => showLayer('projects', $('projects')), { 'data-focus': 'choose-project' }),
+          createBtn)));
       restoreFocus(main, mainActive);
       if (globalThis.scrollX !== x || globalThis.scrollY !== y) globalThis.scrollTo(x, y);
       return;

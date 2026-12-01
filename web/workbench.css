@@ -302,7 +302,10 @@ textarea {
   border-radius: var(--radius-md); background: var(--bg-surface-raised); resize: vertical;
 }
 textarea::placeholder { color: var(--ink-4); }
+textarea[readonly] { background: var(--bg-inset); color: var(--ink-2); }
 .composer { background: var(--bg-surface-raised); border-radius: var(--radius-xl); }
+.layer-actions { padding-top: 4px; border-top: 1px solid var(--border-hairline); }
+.create-status { padding: 10px 12px; border: 1px solid var(--border-hairline-strong); border-radius: var(--radius-md); color: var(--ink-1); }
 details summary { display: flex; align-items: center; gap: 8px; min-height: 44px; color: var(--accent); }
 .chat-bubble > details > summary { min-height: 32px; padding: 2px 0; color: var(--ink-3); font-size: 11px; line-height: 16px; }
 .chat-system summary { min-height: 32px; padding: 4px 8px; color: var(--ink-3); font-size: 12px; justify-content: center; flex-wrap: wrap; gap: 0 4px; text-align: center; }
