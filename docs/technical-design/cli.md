@@ -1,282 +1,211 @@
-# CLI 模块设计
+# Connie 命令行
 
-本文基于当前源码（`server/cmd/connie/main.go`、`server/internal/cli/` 及所调用的 `internal/app/`、`internal/lifecycle/`、`internal/control/`、`internal/daemon/`、`internal/host/`）说明单二进制 `connie` 的命令行入口、分发与标志解析模型、输出与退出码约定、环境变量、角色分流与安全拦截，以及当前保留的全部子命令和内部隐藏入口。跨组件总图与核心流程见 [architecture.md](architecture.md)，受管生命周期实现、Unix Socket 控制协议、Daemon 主循环与宿主运行时见 [daemon.md](daemon.md)，协调服务端协议与启动门禁见 [server.md](server.md)，两端数据库与 `$CONNIE_HOME` 私有文件字段见 [storage.md](storage.md)。
+Connie 提供一个无需 CGO 的 Go 可执行文件 `connie`。同一个文件既能执行日常命令，也能启动本机守护进程（Daemon）和协调服务端（Server）。Daemon 管理本机 Agent 会话，Server 维护空间、审批和任务等协作状态。
 
-## 入口、命令分发与组件边界
+跨组件流程见[系统架构](architecture.md)。组件内部细节见[本机守护进程](daemon.md)、[协调服务端](server.md)和[存储设计](storage.md)。
 
-Connie 编译为单个零 CGO 的 Go 可执行文件 `connie`，唯一 `main` 函数位于 `server/cmd/connie/main.go`，直接以 `os.Exit(cli.Run(os.Args[1:]))` 移交分发。版本号默认 `dev`（`server/internal/cli/cli.go`），发行构建经 `scripts/build-release.sh` 通过 `-ldflags "-X connie/server/internal/cli.version=<version>"` 注入。
+## 一条命令怎么走
 
-CLI **未使用** `cobra` 等第三方命令行框架，由 `server/internal/cli/` 内的自定义分发器与解析器组成（`cli.go`、`native.go`、`collaboration.go`、`session.go`、`artifact.go`、`logs.go`），按命令职责分别走向受管生命周期管理（`lifecycle`）、独立进程入口（`app.Run` / `daemon.Run`）、本机 Daemon Unix Socket 控制通道（`POST /control`）或 Server HTTP 协作接口（`/v1/collab/*`）：
+先看命令要操作什么。查版本、读日志可以在本机直接完成。启停和健康检查交给本机实例管理。打开本机会话由 Daemon 处理，审批和 Router 的操作则发往 Server。有些自主会话命令会先向 Daemon 取凭据，再用它向 Server 发请求。
 
 ```mermaid
 flowchart TB
-  subgraph Entry["单二进制入口与命令分发 (server/cmd/connie · internal/cli)"]
-    MAIN["connie main -> cli.Run (--json 归一化 / 顶层分流)"]
-    META["元命令与日志直达 (help / version / logs)"]
-    NAT["native() 分发层 (二词拼接 / options() / emitNative)"]
-    COLLAB["collaboration() 角色分流 (user / worker / router)"]
-    SESS["localSession 本地会话 (binding.json / 三态 claim / 重放 report)"]
-    ART["artifact.go 制品上传 (O_NOFOLLOW / 敏感路径拦截 / SHA-256)"]
-    MAIN --> META
-    MAIN --> NAT
-    NAT --> COLLAB
-    COLLAB --> SESS
-    COLLAB --> ART
-    SESS --> ART
-  end
-
-  subgraph ProcEntry["受管 / 独立进程与隐藏入口"]
-    APP["app.Run (connie server [run] · 6 个隐藏诊断入口)"]
-    DMNRUN["daemon.Run (connie daemon [run])"]
-    TERM["host.RunTerminal (隐藏 worker-terminal，主路径未接入)"]
-  end
-
-  subgraph LocalState["本机生命周期与私有状态 ($CONNIE_HOME)"]
-    LIFE["lifecycle (up / stop / status / doctor / ReadLogs / InstallSkill)"]
-    FILES[("私有文件 (user.json / run/instance.json / config/identity.json / sessions/.../binding.json)")]
-  end
-
-  subgraph Targets["跨进程调用边界"]
-    SOCK["Daemon Unix Socket (control.Call: POST /control, Bearer user)"]
-    SHTTP["Server HTTP (/v1/collab/* · /healthz · /_connie/shutdown)"]
-  end
-
-  MAIN -- "server [run] / 6 个诊断参数" --> APP
-  MAIN -- "worker-terminal" --> TERM
-  META -- "logs -> ReadLogs" --> LIFE
-  NAT -- "up / stop / status / doctor / daemon start·stop·status / skill install" --> LIFE
-  NAT -- "daemon [run]" --> DMNRUN
-  NAT -- "status --worker [--intervene]" --> SOCK
-  LIFE --> FILES
-  LIFE -- "HMAC /healthz 与 /_connie/shutdown" --> SHTTP
-  LIFE -- "status 与 shutdown" --> SOCK
-  COLLAB -- "读写 user.json / 读取 instance.json·identity.json" --> FILES
-  COLLAB -- "session open (open_session)" --> SOCK
-  COLLAB -- "user / router / 显式 Token worker (daemon.HTTP + scrub 脱敏)" --> SHTTP
-  SESS -- "会话锁 / binding.json / 读取 identity.json" --> FILES
-  SESS -- "受控操作 / 自主登记·认领·短时凭据" --> SOCK
-  SESS -- "自主协作直连 (daemon.HTTP，401 或 Stale 403 续签重试)" --> SHTTP
-  ART -- "两步 POST 元数据 + PUT 原始字节 (daemon.HTTP)" --> SHTTP
+  CLI["你在终端输入 connie 命令"]
+  CLI -->|帮助、版本、日志| LOCAL["直接显示信息或读取本机文件"]
+  CLI -->|启停、状态、诊断| LIFE["管理本机实例"]
+  CLI -->|打开本机会话、处理会话绑定或认领| DAEMON["通过本机套接字联系 Daemon"]
+  CLI -->|登录、审批、Router 操作| SERVER["通过 HTTP 联系协调 Server"]
+  CLI -->|直接运行 server 或 daemon| RUN["当前进程作为 Server 或 Daemon 运行"]
+  LIFE -->|查询或停止守护进程| DAEMON
+  LIFE -->|检查或停止本机服务端| SERVER
+  DAEMON -->|自主会话取到凭据后由 CLI 发请求| SERVER
 ```
 
-### 分发规则与标志解析差异
+## 在终端怎么传参数、读结果
 
-1. **全局 `--json` 前置归一化与帮助入口（`cli.go`）**：
-   - 若首个参数为 `--json`，`cli.Run` 将其移除并在剩余参数非空时重新插入至索引 `1`（如 `connie --json status` 归一为 `connie status --json`；`connie --json daemon status` 归一为 `connie daemon --json status`，后续二词拼接会跳过 `--json`）。
-   - 若归一化后参数为空（包括无参调用或仅传 `connie --json`），或首个参数为 `help`、`--help`、`-h`，向标准输出打印摘要帮助文本并返回退出码 `0`。该帮助文本仅为命令缩写清单，并未展开所有已实现二级命令（例如实现了 `collab log`、`collab finish`，帮助中仅列出 `collab`），也未列出隐藏内部入口。
-   - 除顶层 `help`/`--help`/`-h` 与 `connie server -h/--help` 外，其余子命令均未提供独立 `--help` 开关，传入 `--help` 会被拒绝为 `invalid_options`（退出码 `2`）。
-2. **顶层分流与二词子命令拼接（`cli.go`、`native.go`）**：
-   - `cli.Run` 优先拦截 `worker-terminal`、`server`（可选剥离紧随的 `run`）、六个隐藏诊断参数（`--check-pidfd` 等）、`logs` 与 `version`。
-   - 其余命令必须在 `localCommands` 白名单内才进入 `native()`，否则返回 `unknown_command`（退出码 `2`）。
-   - 进入 `native()` 后，对 11 个复合前缀（`daemon`、`session`、`skill`、`approvals`、`collab`、`space`、`workers`、`worker`、`decision`、`artifact`、`artifacts`），先剔除 `--json` 后检查剩余首项是否不以 `-` 开头：若是则拼接为 `<前缀> <二级词>` 并从参数切片中删除该二级词；若前缀为 `daemon` 且无二级词（如 `connie daemon` 或 `connie daemon --mock`），默认映射为 `daemon run`；其余复合前缀缺位、前置其他标志或二级词未定义时落入 `collaboration()` 查找失败，返回 `invalid_options`（退出码 `2`）。
-3. **三套标志解析器差异**：
-
-| 解析器 | 覆盖命令 | 标志格式与约束 |
-| --- | --- | --- |
-| 自定义 `options()`（`native.go`） | `up`、`stop`、`status`、`doctor`、`skill install`、`daemon *` 及全部协作命令 | **仅接受长选项 `--name`（布尔）与 `--name value` / `--name=value`（字符串）**，不支持单横线短选项（非 `--` 开头参数均计入位置参数）；通用布尔 `--json` 始终允许；布尔开关**不接受** `--flag=value` 内联赋值；字符串值不可为空且后继不可为 `--*`；拒绝重复选项与未声明选项；支持 `--` 结束选项；位置参数个数必须精确匹配。特例：`context --watch` 由 `native()` 在调用 `collaboration()` 前通过精确匹配 `"--watch"` 拦截剔除。 |
-| Go 标准库 `flag`（`logs.go`） | `logs` | 接受单横线与双横线（如 `-component` / `--component`、`--tail=50`）；通过统计 `-` 前缀参数数与 `flags.Visit` 数量比对拒绝重复传入同一标志；不接受任何位置参数；`--component` 仅允许 `all\|server\|daemon`（默认 `all`），`--tail` 范围 `0..100000`（默认 `100`）。 |
-| Go 标准库 `flag`（`app/server.go`） | `server [run]` | 接受单横线与双横线；传入 `-h`/`--help` 打印 Go `flag` 用法至 stdout 并退出 `0`；缺必需参数或存在位置参数时记录结构化日志 `process.failed`（`reason="arguments"`）并以退出码 `1` 退出。 |
-
-## 输出格式、退出码与环境变量
+- 直接运行 `connie`，或传 `help`、`--help`、`-h`，会在标准输出显示命令摘要并以 `0` 退出。只传 `--json` 也会显示摘要。摘要省略了部分二级命令和内部入口。子命令中只有 `server [run]` 提供独立帮助，其他命令一般会把 `--help` 当作非法参数。需要一个位置参数的命令会把单横线参数当成位置参数。
+- 对支持 `--json` 的命令，可以写成 `connie --json status` 或 `connie status --json`。像 `daemon status` 这样的两词命令也允许把 `--json` 放在两个词之间，其他选项应放在完整命令名之后。省略 `daemon` 的第二个词时默认执行 `daemon run`。未知的顶层命令返回 `unknown_command`，缺少或写错第二个词通常返回 `invalid_options`。
+- 多数命令使用长选项。开关直接写 `--watch` 这类名字，带值的选项可以写 `--session ID` 或 `--session=ID`。开关不能写成 `--watch=true`，值不能为空，分开写的值不能以 `--` 开头。命令会拒绝未知或重复的选项，并检查位置参数的个数。用 `--` 可以结束选项读取。`context --watch` 只识别单独出现的 `--watch`。
+- `logs` 和 `server [run]` 也接受单横线长选项和等号写法，两者都不接受位置参数。`logs` 会拒绝重复选项。`server run` 的 `run` 必须紧跟 `server`，服务端启动参数不含 `--json`。
 
 ### 输出格式
 
-- **`native()` 成功输出（`emitNative`，`native.go`）**：
-  - 除 `daemon [run]` 外，均向 stdout 输出 JSON 对象，自动注入 `"schema_version": 1` 与 `"command": "<顶层命令名>"`（注意：二词命令如 `daemon status`、`collab start`、`approvals list` 写入的是顶层词 `"daemon"`、`"collab"`、`"approvals"`），并将缺省的 `"checks"`、`"warnings"`、`"errors"` 补全为空数组 `[]`。
-  - 未传 `--json` 时采用 2 空格缩进美化 JSON；传入 `--json` 时输出单行紧凑 JSON。写入 stdout 失败且非 `EPIPE` 时向 stderr 输出 `output failed`。
-  - 例外：`daemon` / `daemon run` 虽经 `native()` 分发，但运行期间不调用 `emitNative` 向 stdout 输出 JSON，结构化日志通过 `diag.ManagedLog` 写入 `$CONNIE_HOME/logs/daemon.log`，正常退出直接返回 `0`（仅在参数或运行失败时经 `failure()` 输出错误）。
-  - 长驻/轮询输出：`up --foreground`（及 `daemon start --foreground`）在启动就绪后先输出一次 JSON，收到 `SIGINT`/`SIGTERM` 时再停机退出；`status`/`daemon status`/`doctor`/`context` 带 `--watch` 时每秒输出一帧 JSON，直至信号中断返回 `0` 或中途请求失败退出。
-- **失败输出（`failure`，`cli.go`）**：
-  - 若命令参数中含 `--json`，向 stdout 输出单行 JSON：`{"schema_version":1,"command":"<command>","state":"error","checks":[],"warnings":[],"errors":["<reason>"]}`。
-  - 未含 `--json` 时仅向 stderr 输出 `<reason>\n`。
-- **直达入口输出**：
-  - `version`：纯文本 `<version>\n`；传 `--json` 输出单行 `{"schema_version":1,"version":"<version>"}`。
-  - `logs`：快照模式（默认）带 `--json` 输出单行 `{"schema_version":1,"command":"logs","state":"logs","entries":[...],"checks":[],"warnings":[],"errors":[]}`，不带 `--json` 先输出首行 `logs logs` 再逐行输出单条日志 JSON；跟随模式（`--follow`）以 250 ms 轮询流式输出 NDJSON（带 `--json` 时为每条注入 `schema_version=1` 与 `command="logs"`）。字段过滤白名单见 [daemon.md](daemon.md#状态查询健康诊断与日志白名单)。
-  - `server [run]`：默认向 stderr 输出 `log/slog` JSON 日志；当 `CONNIE_MANAGED_INSTANCE` 与 `CONNIE_MANAGED_LOG` 均非空时写入 `CONNIE_MANAGED_LOG` 指定路径（受管拉起时由 `lifecycle` 设为 `$CONNIE_HOME/logs/server.log`，见 [server.md](server.md#启动参数与受管门禁)）。
-  - `--hold-lock <path>`：成功持锁后向 stdout 打印 `locked\n` 并等待 stdin 关闭；其余五个隐藏诊断入口无标准输出。
+启停、诊断和协作命令通常将 JSON 写到标准输出，默认缩进两格，带 `--json` 时压成单行。对象含 `schema_version: 1` 和顶层 `command` 名，例如 `daemon status` 的 `command` 为 `daemon`。缺少的 `checks`、`warnings`、`errors` 会补成空数组。写入失败时会向标准错误输出 `output failed`，管道已关闭（`EPIPE`）时省略这条提示。
 
-### 退出码与错误码提升
+这些命令失败时，默认只在标准错误输出原因。带 `--json` 时，标准输出会得到单行 JSON，包含 `state: "error"` 和 `errors: ["<reason>"]`，以及版本、命令和空的 `checks`、`warnings`。版本查询、日志和常驻进程的输出见下方各命令的说明。
 
-| 退出码 | 触发场景与说明 |
+### 退出码
+
+| 退出码 | 你可以怎样理解 |
 | --- | --- |
-| `0` | 正常成功，包含 `help` / `version`、`connie status` 处于 `running`、`degraded` 或 `unhealthy`，以及 `--watch` / `--foreground` / `logs --follow` 收到 `SIGINT`/`SIGTERM` 正常结束。 |
-| `1` | `connie server [run]`（`app.Run`）启动、监听、运行或关闭失败（或向六个隐藏诊断入口传入非 2 个参数导致回落到 `app.run` 参数校验失败）。不是 `cli.failure()` 的常规退出路径。 |
-| `2` | 命令或参数非法：`unknown_command`、`invalid_options`，以及 `daemon run` 的 `invalid_socket`、`invalid_server`。 |
-| `3` | 各类运行时、环境、配置、IPC 或 HTTP 请求失败（默认 `unavailable`，或 `invalid_home`、`home_unavailable`、`logs_unavailable`、`invalid_instance`、`server_unavailable`、`startup_cancelled`、`daemon_failed`、`shutdown_failed`，以及下方被提升的业务错误码）；也包含 `worker-terminal` 失败、内部诊断入口常规失败及 macOS 上的 `--check-pidfd`。 |
-| `4` | 锁冲突：`privatefs.ErrLocked`（`native()` 路径输出 `reason="locked"`，覆盖 `lifecycle.lock` 与会话目录 `lock`；`--hold-lock` 静默返回 `4`）以及 `--check-sqlite` 的 `localstore.ErrLocked`（静默返回 `4`）。 |
-| `5` | 内部诊断专属码：`--check-sqlite` 检测到库损坏（`localstore.ErrDamaged`）；Linux `--signal-managed` 参数/进程身份/命令行哈希校验或发信号失败；macOS 上 `--signal-managed` 固定返回 `5`。 |
-| `6` | 仅 `connie status` 且返回 `state == "stopped"` 时（`daemon status` 与 `doctor` 不返回 `6`）。 |
+| `0` | 命令成功或持续运行的命令收到 `SIGINT` / `SIGTERM` 后正常结束。`status` 返回 `running`、`degraded` 或 `unhealthy` 时也使用此码。 |
+| `1` | Server 的参数检查、启动、监听、运行或关闭失败。内部诊断入口参数个数错误时也可能落到这里。 |
+| `2` | 命令或选项无法识别，常见原因为 `unknown_command`、`invalid_options`。`daemon run` 也可能返回 `invalid_socket` 或 `invalid_server`。 |
+| `3` | 命令执行失败，通常显示 `unavailable`。也可能给出更具体的原因，如 `invalid_home`、`home_unavailable`、`logs_unavailable`、`invalid_instance`、`server_unavailable`、`startup_cancelled`、`daemon_failed` 或 `shutdown_failed`。隐藏诊断和终端入口也使用此码。 |
+| `4` | 生命周期锁或会话锁已被占用（`locked`）。内部持锁和数据库检查也可能返回此码。 |
+| `5` | 内部检查发现数据库损坏，或无法核验进程并发信号。 |
+| `6` | 只有顶层 `status` 报告 `stopped` 时使用。`daemon status` 和 `doctor` 没有这个退出码。 |
 
-当 `native()` 捕获到 `*daemon.HTTPError`（Server HTTP）或 `*control.ResponseError`（Daemon Unix Socket）时，若错误体 `code` 属于以下 9 项白名单，CLI 会将失败 `reason` 从 `"unavailable"` 提升为该业务码（退出码仍为 `3`）：
+Server 或 Daemon 返回下列错误时，CLI 会显示具体原因，退出码仍为 `3`。其他业务错误，例如 `not_intervenable`、`capability_unavailable` 和 `task_cancel_pending`，会显示为 `unavailable`。
 
-- `unauthorized`、`not_ready`、`invalid_request`、`invalid_binding`、`conflict`、`request_conflict`、`expired`、`not_found`、`claim_outcome_unknown`。
+`unauthorized`、`not_ready`、`invalid_request`、`invalid_binding`、`conflict`、`request_conflict`、`expired`、`not_found`、`claim_outcome_unknown`。
 
-未列入上述白名单的错误码（例如 Daemon `intervene` 返回的 `not_intervenable`、Server 返回的 `capability_unavailable` / `task_cancel_pending`）在 CLI 侧统一收敛为 `reason="unavailable"`、退出码 `3`。
+### 常用环境变量
 
-### 环境变量
-
-下表仅列出 CLI 代码实际读取的环境变量：
-
-| 变量名 | 读取位置与作用 |
+| 变量 | 什么时候用 |
 | --- | --- |
-| `CONNIE_HOME` | 本机主目录。`native()` 经 `lifecycle.Home()` 读取：未设置或为空串时回退 `~/.connie` 并做 `filepath.Abs`。`connie logs` 单独通过 `os.LookupEnv("CONNIE_HOME")` 读取：未设置时回退 `~/.connie`，**显式设为空串时直接报 `home_unavailable`（退出码 `3`）**，不经过 `lifecycle.Home()`（之后由 `lifecycle.ReadLogs` 内部执行 `filepath.Abs`）。 |
-| `CONNIE_SERVER` | 覆盖协作命令的目标 Server origin；未设置时从 `$CONNIE_HOME/run/instance.json` 推导 `http://127.0.0.1:<port>`。 |
-| `CONNIE_USER_TOKEN`、`CONNIE_WORKER_TOKEN`、`CONNIE_ROUTER_TOKEN` | 按命令角色拼接 `CONNIE_<ROLE>_TOKEN` 读取显式角色 Bearer 凭据。 |
-| `CONNIE_SESSION_ID` | 本地会话路径（`localSession`）的默认 `session_id`（优先级低于 `--session`）；对 `worker` 角色非强制本地命令，在未设置 `CONNIE_WORKER_TOKEN` 时也作为触发 `localSession` 的条件之一。 |
-| `CONNIE_SESSION` | 直连 HTTP 路径的 JSON 角色上下文，最大 `64 KiB`（超长或非法 JSON 返回 `invalid_options`），可包含字段：`space_id`、`worker_id`、`task_id`、`session_id`、`scope`（`dispatch` 必填）、`evidence`、`seq`、`artifact_ids`（直连 `report` 使用）。若传 `--session` 且与 `session_id` 不等（含未设置 `CONNIE_SESSION`），拒绝执行。 |
-| `CONNIE_SPACE_ID` | 直连 HTTP 路径的 `space_id` 回退（优先级：`--space` > `CONNIE_SESSION.space_id` > `CONNIE_SPACE_ID`）。 |
-| `CONNIE_TASK_ID` | 直连 HTTP 路径的 `task_id` 回退（优先级：`--task` > `CONNIE_SESSION.task_id` > `CONNIE_TASK_ID`）。 |
-| `CONNIE_WORKER_ID` | 直连 HTTP 路径 `detach` 的 `worker_id` 回退（优先级：`CONNIE_SESSION.worker_id` > `CONNIE_WORKER_ID`）。 |
+| `CONNIE_HOME` | 指定本机数据目录，CLI 会转为绝对路径。默认是 `~/.connie`。给空字符串通常也用默认值，但 `logs` 会报 `home_unavailable`（退出码 `3`）。 |
+| `CONNIE_SERVER` | 指定协作命令要连接的 Server 地址。未设置时，从 `$CONNIE_HOME/run/instance.json` 中的端口得到 `http://127.0.0.1:<port>`。 |
+| `CONNIE_USER_TOKEN`、`CONNIE_WORKER_TOKEN`、`CONNIE_ROUTER_TOKEN` | 分别提供用户、Worker 和 Router 的 Bearer 凭据。用户命令使用已保存登录信息时，以保存的凭据为准。 |
+| `CONNIE_SESSION_ID` | 选择本机会话，优先使用命令行的 `--session`。部分 Worker 命令在没有 Worker Token 时会据此选择本机会话。 |
+| `CONNIE_SESSION` | 给直连 Server 的 Router 或 Worker 命令提供 JSON 上下文，支持 `space_id`、`worker_id`、`task_id`、`session_id`、`scope`、`evidence`、`seq`、`artifact_ids`。上限是 64 KiB，超长或格式错误返回 `invalid_options`。如果还传了 `--session`，它必须与其中的 `session_id` 一致。 |
+| `CONNIE_SPACE_ID`、`CONNIE_TASK_ID` | 直连时补充空间或任务 ID。优先使用 `--space` 或 `--task`，其次读 `CONNIE_SESSION`，最后读这两个变量。 |
+| `CONNIE_WORKER_ID` | 直连执行 `detach` 时，如果 `CONNIE_SESSION.worker_id` 为空，就用此值。 |
 
-**受管子进程与宿主运行环境（非日常 CLI 用户开关）**：
+## 按要做的事找命令
 
-- `CONNIE_MANAGED_INSTANCE`、`CONNIE_MANAGED_LOG`、`CONNIE_HOST_MODE`：由 `lifecycle.Instance.start` 在拉起受管 `connie server` 时注入，分别用于启用受管门禁与 HMAC 校验、受管日志轮转文件及 `/workbench/host.json` 宿主模式响应（详见 [server.md](server.md#启动参数与受管门禁)）。
-- `CONNIE_CODEX_BIN`：由 `lifecycle.Instance.start` 按白名单透传给受管 Daemon 并在 `host.New` 中读取，用于指定真实模式下的 Codex 可执行文件（默认 `codex`，详见 [daemon.md](daemon.md#codex-宿主运行时与-json-rpc-适配)）。受管拉起时仅透传 `PATH`、`HOME`、`LANG`、`LC_ALL`、`LC_CTYPE`、`TERM`、`CONNIE_CODEX_BIN`、`DISPLAY`、`WAYLAND_DISPLAY`、`XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS`、`TMUX`。
-
-## 角色分流、脱敏与制品安全拦截
-
-### 四类调用路由规则
-
-1. **受管生命周期与诊断路径（`lifecycle`）**：`up`、`daemon start`、`stop`、`daemon stop`、`status`、`daemon status`、`doctor`、`logs`、`skill install` 均不走 `collaboration()`；启停门禁、进程身份核验、SQLite 检查与日志白名单实现详见 [daemon.md](daemon.md#受管生命周期安装与诊断)。其中 `status` / `daemon status` / `doctor` 在传入 `--worker` 时直接以 `config/identity.json` 的 `identity.User` 经 Unix Socket 调用 `worker_status` 或 `intervene`。
-2. **本地会话路径（`localSession`，`session.go`）**：
-   - **进入条件**：`attach`、`collab start`、`inbox`、`claim` **强制**进入本路径；其余 `worker` 角色命令（`detach`、`context`、`ask-router`、`report`、`artifact add`）当未设置 `CONNIE_WORKER_TOKEN` 且提供了 `--session` 或 `CONNIE_SESSION_ID` 时，同样进入本路径。
-   - **前置条件与锁**：要求本机 `run/instance.json` 存在存活配置的 `daemon` 条目且解析出的 `origin` 等于 `instance.Origin()`（否则报错）。操作全程持有 `$CONNIE_HOME/sessions/<daemon_id>/<session_id>/lock` 互斥锁，读写同目录 `binding.json`（字段见 [storage.md](storage.md#本机私有文件与磁盘制品实体)）。
-   - **`controlled` 模式**：全部经 Unix Socket 调 Daemon（`start_controlled`、`attach`、`controlled_context`、`controlled_question`、`detach_controlled`），使用 `identity.User` 鉴权；在受控绑定上调用 `inbox`、`claim`、`report`、`artifact add` 会直接被本地拒绝（需原生宿主证据）。
-   - **`cooperative` 模式**：
-     - `attach` / `collab start` 先写 `pending_attach` 到 `binding.json`，再经 IPC 调 `attach_cooperative` / `start_cooperative` 登记本地密钥摘要（Daemon 桥接细节见 [daemon.md](daemon.md#已有会话自主协作链路)）。
-     - `claim` 先将 `pending_claim` 与 `claim_request` 落盘，再经 IPC 调 `claim_cooperative`。失败按三态处置：首次建连失败（`control.DialError`）、服务端/Daemon 明确未发出（`claim_outcome="not_sent"` 且非待决重试或状态 `404`）、或明确业务拒绝（`claim_outcome="rejected"`）时清空 `pending_claim`；其余未决错误（如 `claim_outcome_unknown` 或非结构化拒绝）**保留** `pending_claim` 与原 `claim_request`，阻止认领其他任务或 `detach`，要求对同一任务幂等重放。
-     - `inbox`、`context`、`ask-router`、`detach`、`report`、`artifact add` 不落盘 Bearer 凭据，每次先经 IPC 向 Daemon 申请 `member_credential`（任务相关命令 `report` / `artifact add` 申请 `task_credential`），再通过 `daemon.HTTP` 直连 Server `/v1/collab/*`；若 Server 返回 `401` 或携带 `X-Connie-Credential-Stale: true` 的 `403`，自动以 `refresh=true` 重签一次凭据并重试请求。
-     - `report` 在发送前将含序号的请求体持久化到 `pending_report`，收到 `last_seq >= seq` 后才清空并推进本地 `seq`（`result` 同时清空 `task_id`/`claim_id`，若状态为 `detaching` 则推进至 `detached`）。
-3. **用户角色路径（`role="user"`，`collaboration.go`）**：
-   - 除 `login` 外，优先读取 `$CONNIE_HOME/user.json`：若文件存在且当前解析出的 `origin` 非空并与 `saved.Server` 不一致，拒绝执行；否则直接使用 `saved.Server` 与 `saved.Token`（覆盖 `CONNIE_USER_TOKEN`）。
-   - 若仍无 token（无 `user.json` 或执行 `login` 且未设 `CONNIE_USER_TOKEN`），且目标 `origin` 等于本机受管 `instance.Origin()`，先调 `instance.VerifyServer` 做 HMAC 验身，再回退读取 `config/identity.json` 的 `identity.User`。
-   - 例外：`session open` 虽按 `user` 角色解析 origin 与 token，但要求本地受管 Daemon 存在且 `origin == instance.Origin()`，实际经 Unix Socket 调用 `{"op":"open_session"}`，不请求 `/v1/collab/*`。
-   - `login` 校验 `GET /v1/collab/approvals` 通过后将 `{server, token}` 原子写入 `$CONNIE_HOME/user.json`（`0600`）。
-4. **角色直连 HTTP 路径（`router` 全部命令与显式携带 `CONNIE_WORKER_TOKEN` 的非强制本地 `worker` 命令）**：
-   - 要求 `origin` 与对应 `CONNIE_<ROLE>_TOKEN` 均非空，通过无代理、无压缩、15 秒超时且禁用重定向的 `daemon.HTTP` 直连 `/v1/collab/*`。
-   - 所有 `POST` 请求自动填充 `request_id`（优先 `--request-id`，否则 `host.ID()`）；本地 `localSession` 路径则按命令各自生成或持久化确定性 `request_id`（如 `inbox --ack` 为 `inbox:<id>`、`detach` 为 `<attach_request>:detach`）。
-
-### CLI 侧输出脱敏（`scrub`）
-
-所有经 `collabRequest`（`collaboration.go`）发出的 Server HTTP JSON 响应均限制单响应 `<= 4 MiB`、使用 `UseNumber()` 保留整型精度，并在返回给 `emitNative` 前执行递归脱敏 `scrub(out, token)`：
-
-- 递归删除对象中键名为 `token`、`approval_ticket`、`attach_proof`、`lease` 的字段。
-- 将任意字符串值中出现的当前请求 `token` 原文及匹配 `(?i)Bearer [A-Za-z0-9._~+/=-]+` 的文本替换为 `[redacted]`。
-- 该脱敏覆盖全部直连 HTTP 角色命令以及 `cooperative` 模式中 CLI 直连 Server 的命令；经 Unix Socket `control.Call` 返回的载荷由 Daemon 侧控制，不经过 `scrub()`。
-
-### 制品上传与敏感路径拦截（`artifact add`）
-
-`server/internal/cli/artifact.go` 在读取和上传本地文件前执行严格文件类型与路径安全检查：
-
-1. **普通文件与大小门禁**：先以 `os.Lstat` 确认目标为普通文件且大小 `<= 32 MiB`；随后以 `unix.Open(..., O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC)` 打开，并用 `fstat` + `os.SameFile` 二次校验未在检查与打开之间被替换且读取字节不超过 `32 MiB`。
-2. **敏感文件与目录拦截（`checkArtifactPath`）**：
-   - 通过 `os.SameFile` 阻断已知私有文件及其任意硬链接别名：`$CONNIE_HOME` 下的 `user.json`、`daemon.json`、`config/identity.json`、`config/server.json`、`run/instance.json`、`router-home/auth.json`、`worker-home/auth.json`、`router-home/config.toml`、`worker-home/config.toml`、`daemon-token`、`run/daemon-token`、`runtime/daemon-token`，用户目录下的 `~/.codex/auth.json`，以及枚举 `$CONNIE_HOME/sessions/*/binding.json` 与 `$CONNIE_HOME/sessions/*/*/binding.json`（兼容旧扁平布局）。
-   - 对输入绝对路径及其 `EvalSymlinks` 真实路径、以及 `$CONNIE_HOME` 与其真实路径逐对判定归属：落入 `config/`、`sessions/`、`router-home/`、`worker-home/` 任意深度的文件一律拒绝；落入 `run/`、`runtime/`（任意深度）或 `$CONNIE_HOME` 首级路径段（含直接子文件及其子树）中，若路径段（忽略大小写）为 `auth`、`auth.json`、`credential`、`credentials`、`credential.json`、`credentials.json`、`daemon-token`、`daemon-token.json`、`connection.json`、`daemon.json`、`user.json` 一律拒绝。位于 `$CONNIE_HOME/data/workspace/` 下的正常业务文件允许发布。
-3. **两步上传协议**：计算全文 SHA-256 十六进制串同时作为 `artifact_id` 与 `hash`，先 `POST /v1/collab/spaces/{space}/tasks/{task}/artifacts` 登记元数据（`type="application/octet-stream"`），再 `PUT .../artifacts/{artifact_id}` 上传原始字节（响应上限 `64 KiB`），成功返回 `{"state": "published", "artifact_id": "<sha256>"}`。自主会话模式下两步均经 `task_credential` 并在认证失效时自动续签重试一次。
-
-## 当前保留的 CLI 子命令清单
-
-以下按源码分组列出当前实现的全部命令、参数与调用边界（所有经 `options()` 的命令均可额外传入通用布尔开关 `--json`）。
-
-### 元命令与进程入口
-
-| 命令 | 关键标志与位置参数 | 用途及与 Server/Daemon 关系 |
-| --- | --- | --- |
-| `help` / `--help` / `-h`（及空参、仅 `--json`） | 无 | 向 stdout 打印命令摘要帮助文本并退出 `0`。 |
-| `version` | `[--json]` | 打印内嵌构建版本号（默认 `dev`）；不访问 Server/Daemon。 |
-| `server` / `server run` | Go `flag`：必需 `--listen`、`--db`、`--artifacts`、`--config`；可选 `--managed-generation`；支持 `-h`/`--help` | 直接进入 `app.Run` 启动协调服务端进程。当 `CONNIE_MANAGED_INSTANCE` 非空时进入受管 stdin 单字节门禁（与 `--managed-generation` 均须为 64 位小写十六进制）。服务端内部装配与门禁见 [server.md](server.md#启动参数与受管门禁)。 |
-| `daemon` / `daemon run` | `[--mock]` `[--managed]` `[--server <origin>]` `[--socket <path>]` `[--generation <id>]` `[--router-backend app-server\|exec]` | 进入 `daemon.Run` 运行协作守护进程（无二级词 `connie daemon` 默认等效 `daemon run`）。`--router-backend` 默认 `app-server`；`--socket` 默认 `$CONNIE_HOME/run/control.sock` 且父目录必须精确为 `$CONNIE_HOME/run`；未传 `--server` 时从 `run/instance.json` 读取 origin；`--managed` 阻塞读取 stdin 单字节 `0x01` 并强制 `--server` 为 `http://127.0.0.1:<port>` 回环地址；进程统一设 `umask(0077)`，结构化日志写 `$CONNIE_HOME/logs/daemon.log` 且正常退出不输出 stdout JSON。守护进程主循环见 [daemon.md](daemon.md#daemon-主循环扫描对账恢复工作处理与出站队列)。 |
+下表省略共同的 `connie` 前缀。方括号表示可以省略的参数。上文的长选项命令都支持 `--json`。
 
 ### 受管生命周期、诊断与技能命令
 
-| 命令 | 关键标志与位置参数 | 用途及与 Server/Daemon 关系 |
+| 你要做的事 | 命令和选项 | 行为 |
 | --- | --- | --- |
-| `up` | `[--port 1..65535]` `[--mock]` `[--router-backend app-server\|exec]` `[--foreground]` `[--force-skill]` `[--no-skill-sync]` `[--no-open]` | 调 `lifecycle.Instance.Up` 持 `run/lifecycle.lock` 初始化目录/身份并按门禁协议拉起或复用受管 Server 与 Daemon，成功后输出 `Instance.Status`。默认端口 `8787`、宿主模式 `real`、后端 `app-server`。互斥：`--mock` 与 `--router-backend`；`--force-skill` 与 `--no-skill-sync`。除非 `--no-skill-sync`，会调用 `InstallSkill`。`--foreground` 就绪后阻塞至终止信号，再调 `StopStarted` 仅停本次新拉起的组件代次。`--no-open` 为无效果兼容开关（见下文）。启停门禁表见 [daemon.md](daemon.md#实例启停与门禁协议connie-up--connie-stop)。 |
-| `daemon start` | 与 `up` 共用全部标志与互斥约束 | 等效 `up` 但设置 `DaemonOnly=true`：仅拉起或复用受管 Daemon，要求受管 Server 已通过 HMAC 健康校验，不自动启动 Server。 |
-| `stop` | `[--component server\|daemon\|all]` | 调 `lifecycle.Instance.Stop`（省略 `--component` 等效 `all`）先经 Unix Socket `shutdown` 停 Daemon（兼容无清单时的 `run/control.sock`），再经 HMAC `POST /_connie/shutdown` 停 Server，输出 `state="stopped"`。 |
-| `daemon stop` | 接受 `[--component ...]` 但强制覆盖为 `daemon` | 仅停止 Daemon，不影响 Server。 |
-| `status` | `[--watch]` `[--worker <id>]` `[--intervene]` | 无 `--worker` 时调 `Instance.Status` 汇总 Server `/healthz` HMAC 与 Daemon IPC `status`（`stopped` 时退出码 `6`）；带 `--worker` 时经 Unix Socket 调 `worker_status` 或 `intervene`（`--intervene` 必须配合 `--worker` 且不能与 `--watch` 共用，当前主路径不可介入，见下文）。`--watch` 每秒刷新。 |
-| `daemon status` | 与 `status` 共用标志 | 无 `--worker` 时仅调 `Instance.DaemonStatus`（Daemon Unix Socket `status`），不探测 Server，且不返回退出码 `6`。带 `--worker` 行为同 `status`。 |
-| `doctor` | 与 `status` 共用标志 | 先调 `Instance.Doctor` 校验 `$CONNIE_HOME` 与 `data/` 目录权限、对已存在的 `server.db`/`daemon.db` 做只读 `quick_check(1)` 并探测临时库写入（`ProbeWrite`）。若 `instance.json` 无受管端口则直接返回 `state="ready"`；否则继续按 `status` 逻辑读取运行态（支持 `--watch`/`--worker`），不返回退出码 `6`。 |
-| `logs` | Go `flag`：`[--component all\|server\|daemon]` `[--tail 0..100000]` `[--follow]` `[--json]` | 不经过 `native()`，直接调 `lifecycle.ReadLogs` 读取 `$CONNIE_HOME/logs/{server,daemon}.log[.1]` 并应用字段白名单（默认 `--component all`、`--tail 100`）；不连接 Server/Daemon。 |
-| `skill install` | `[--force]` | 调 `lifecycle.InstallSkill` 将内置 `skills/collab/SKILL.md` 写入 `$CONNIE_HOME/skills/collab/SKILL.md`（若已被用户修改且未传 `--force` 则拒绝覆盖）。**注意**：当前 Go 实现**仅**写入 `$CONNIE_HOME/skills/collab/SKILL.md`，**不会**同步到 `~/.codex/skills/connie-collab`。 |
+| 启动本机实例 | `up [--port 1..65535] [--mock] [--router-backend app-server\|exec] [--foreground] [--force-skill] [--no-skill-sync] [--no-open]` | 在 `run/lifecycle.lock` 保护下准备目录和身份，启动或复用 Server 与 Daemon，随后输出实例状态。默认端口 `8787`、真实宿主和 `app-server` 后端。`--mock` 与 `--router-backend` 互斥，`--force-skill` 与 `--no-skill-sync` 互斥。默认安装技能，`--no-open` 是兼容开关。 |
+| 只启动守护进程 | `daemon start`，选项和互斥规则同 `up` | 要求 Server 已通过 HMAC 健康校验，只启动或复用 Daemon。 |
+| 停止本机实例或其中一个组件 | `stop [--component server\|daemon\|all]` | 默认停两者，先通过本机套接字请求 Daemon 退出，再向 Server 发带 HMAC 的停机请求。没有实例清单时仍可使用 `run/control.sock` 停 Daemon。成功返回 `state: "stopped"`。 |
+| 只停止守护进程 | `daemon stop [--component <value>]` | 始终选择 Daemon。 |
+| 看本机运行情况 | `status [--watch] [--worker <id>] [--intervene]` | 默认检查 Server 的 HMAC 健康响应和 Daemon 状态。指定 Worker 时用本机身份向 Daemon 查询。`--intervene` 需要 `--worker`，且不能与 `--watch` 共用，当前受控 Worker 无法介入。 |
+| 只看守护进程状态 | `daemon status`，选项同 `status` | 只查询 Daemon。指定 Worker 时与 `status --worker` 相同。 |
+| 检查本机数据目录 | `doctor`，选项同 `status` | 检查主目录和 `data/` 的权限，对已有的 `server.db`、`daemon.db` 做只读 `quick_check(1)`，并尝试写入临时库。实例清单没有受管端口时直接报告 `ready`，否则继续查运行状态。 |
+| 看本机日志 | `logs [--component all\|server\|daemon] [--tail 0..100000] [--follow] [--json]` | 读取 `$CONNIE_HOME/logs/` 下的 `server.log`、`daemon.log` 及其 `.1` 轮转文件，并只输出允许公开的字段。默认读取两类日志、尾部 100 条。 |
+| 安装协作技能 | `skill install [--force]` | 把内置技能写到 `$CONNIE_HOME/skills/collab/SKILL.md`。文件有本地修改时，必须传 `--force` 才会覆盖。 |
 
-### 用户角色命令
+用 `up --foreground` 或 `daemon start --foreground` 时，命令在就绪后先输出一次状态，然后等终止信号。退出时只停止这次新启动的组件代次。带 `--watch` 的 `status`、`daemon status`、`doctor` 和 `context` 每秒输出一份状态，直到信号中断或查询失败。实例清单没有受管端口时，`doctor` 直接返回一次诊断结果。启停细节见[实例启停与门禁协议](daemon.md#实例启停与门禁协议connie-up--connie-stop)。
 
-非 `login` 命令在 `$CONNIE_HOME/user.json` 存在时优先采用其中保存的 `server` 与 `token`（否则读取 `CONNIE_USER_TOKEN`）；仍无 token 且指向本机受管实例时，经 Server HMAC 验身后回退 `config/identity.json` 的 `identity.User`：
+`logs` 默认先输出一行 `logs logs`，再逐行输出日志 JSON。快照带 `--json` 时输出一个对象，包含 `schema_version: 1`、`command: "logs"`、`state: "logs"`、`entries` 和空的 `checks`、`warnings`、`errors`。跟随模式每 250 ms 检查一次，以逐行 JSON 输出，带 `--json` 时每条增加版本和命令字段。字段规则见[状态查询、健康诊断与日志白名单](daemon.md#状态查询健康诊断与日志白名单)。
 
-| 命令 | 关键标志与位置参数 | 用途及与 Server/Daemon 关系 |
-| --- | --- | --- |
-| `login` | 无 | 调 `GET /v1/collab/approvals` 校验 `origin` 与用户 Token 有效后，写入 `$CONNIE_HOME/user.json`（`0600`），返回 `state="authenticated"`。 |
-| `session open` | `--cwd <abs_path>` `--tool codex` | 要求本机受管 Daemon 存在且 `origin == instance.Origin()`；经 Unix Socket 发 `{"op":"open_session","cwd":...,"tool":"codex"}` 由 Daemon 在后台无窗拉起受控会话（不请求 `/v1/collab/*`）。 |
-| `approvals list` | 无 | 直连 Server `GET /v1/collab/approvals` 列出待审批受控 Worker 派生请求（结果经 `scrub` 脱敏）。 |
-| `approvals approve` | `--binding-hash <64hex>` `[--request-id <id>]` + 1 位置参数 `<approval_id>` | 直连 Server `POST /v1/collab/approvals/{id}` 提交 `decision="approve"` 与 `binding_hash`。 |
-| `approvals reject` | `--binding-hash <64hex>` `[--request-id <id>]` + 1 位置参数 `<approval_id>` | 直连 Server `POST /v1/collab/approvals/{id}` 提交 `decision="reject"` 与 `binding_hash`。 |
+### 以用户身份登录、打开会话和审批
 
-### Worker 与本地会话协作命令
+| 命令和选项 | 行为 |
+| --- | --- |
+| `login` | 用 Server 的 `GET /v1/collab/approvals` 验证凭据，再原子写入 `$CONNIE_HOME/user.json`（权限 `0600`），返回 `authenticated`。 |
+| `session open --cwd <绝对路径> --tool codex` | 请本机 Daemon 在后台打开一个无窗的受控会话。 |
+| `approvals list` | 向 Server 查询待审批的受控 Worker 创建请求。 |
+| `approvals approve --binding-hash <64位小写十六进制> [--request-id <id>] <approval_id>` | 向 Server 提交同意决定及绑定哈希。 |
+| `approvals reject --binding-hash <64位小写十六进制> [--request-id <id>] <approval_id>` | 向 Server 提交拒绝决定及绑定哈希。 |
 
-本组命令（`role="worker"`）存在**本地会话路径（`localSession`）**与**显式 `CONNIE_WORKER_TOKEN` 直连 HTTP 路径**两条实现通道：
+除 `login` 外，用户命令优先用 `user.json` 中保存的地址和 Token。已有目标地址与保存地址不一致时，命令会拒绝执行。没有保存的登录信息时，可用 `CONNIE_USER_TOKEN`。如果仍无 Token 且目标是本机受管 Server，CLI 会先通过 HMAC 校验 Server 身份，再读取 `config/identity.json` 中的本机用户凭据。`session open` 也需要用户凭据，但目标必须是本机受管实例，并且本机 Daemon 已配置。
 
-| 命令 | 关键标志与位置参数 | 路由与行为边界 |
-| --- | --- | --- |
-| `collab start` | `[--goal <text>]` `[--session <id>]` `[--request-id <id>]` `[--mode controlled\|cooperative]` `[--cwd <abs>]` `[--name <display>]` | **强制走本地会话**（两种模式均由 Daemon 要求非空 `--goal`）。`controlled` 要求显式提供已有受控会话 `--session`（或 `CONNIE_SESSION_ID`，匹配 `^[a-zA-Z0-9_-]{1,100}$`）并调 IPC `start_controlled`（返回 `state="wake_accepted"`，默认 `request_id` 为 `<session>:create`，`--cwd`/`--name` 不生效）；`cooperative`（默认）未传 `--session` 时自动生成 `cs_<32hex>`（显式传入须匹配 `^cs_[A-Za-z0-9_-]{1,80}$`），`--cwd` 默认当前目录、`--name` 默认 `session`，先落盘 `pending_attach` 再调 IPC `start_cooperative`。 |
-| `attach` | `[--space <id>]` `[--mode controlled\|cooperative]` `[--session <id>]` `[--name <display>]` `[--cwd <abs>]` `[--request-id <id>]` | **强制走本地会话**（两种模式均由 Daemon 要求非空 `--space`）。`controlled` 要求显式提供已有受控会话 `--session`（或 `CONNIE_SESSION_ID`）并调 IPC `attach`（默认 `request_id` 为 `<session>:attach:<space>`，`--cwd`/`--name` 不生效）；`cooperative`（默认）未传 `--session` 自动生成 `cs_<32hex>`，先落盘 `pending_attach` 再调 IPC `attach_cooperative`（已挂载且参数一致时直接返回绑定视图）。 |
-| `inbox` | `[--session <id>]` `[--ack <item_id>]` `[--after <cursor>=0]` | **强制走本地会话**（仅 `cooperative` 允许；`controlled` 拒绝）。通过 IPC 取 `member_credential` 后直连 Server：带 `--ack` 调 `POST .../workers/{worker}/inbox/{id}/ack`（`request_id="inbox:<id>"`，同时传 `--after` 时优先执行 `--ack`），否则调 `GET .../workers/{worker}/inbox?after=<after>`。 |
-| `claim` | `[--session <id>]` `[--request-id <id>]` + 1 位置参数 `<task_id>` | **强制走本地会话**（仅 `cooperative` 且 `state=="attached"`、当前无已认领任务时允许）。先落盘 `pending_claim` 与 `claim_request`，再经 IPC 调 `claim_cooperative`；按 `not_sent` / `rejected` / `unknown` 三态决定清空或保留 `pending_claim`（详见上文与 [daemon.md](daemon.md#已有会话自主协作链路)）。 |
-| `detach` | `[--session <id>]` | **本地 `controlled`**：IPC `detach_controlled`（`request_id=<attach_req>:detach`）并更新 `binding.json`。<br>**本地 `cooperative`**：有 `pending_claim` 时拒绝；已 `detached` 直接返回视图；否则凭 `member_credential` 调 `POST .../workers/{worker}/detach` 并落盘 `detached`/`detaching`。<br>**HTTP 直连**（设 `CONNIE_WORKER_TOKEN`）：取 `CONNIE_SESSION.worker_id` 或 `CONNIE_WORKER_ID` 调 `POST .../workers/{worker}/detach`。 |
-| `context` | `[--session <id>]` `[--watch]` | 支持 `native()` 层 `--watch` 每秒刷新。**本地 `controlled`**：IPC `controlled_context`；**本地 `cooperative`**：凭 `member_credential` 调 `GET /v1/collab/spaces/{space}`；**HTTP 直连**：直接 `GET /v1/collab/spaces/{space}`。 |
-| `ask-router` | `[--session <id>]` + 1 位置参数 `<question>` | **本地 `controlled`**：IPC `controlled_question`；**本地 `cooperative`**：凭 `member_credential` 调 `POST .../spaces/{space}/questions`；**HTTP 直连**：直接 `POST .../spaces/{space}/questions`。均使用 `host.ID()` 作为 `request_id`。 |
-| `report` | `[--session <id>]` `[--task <id>]` `[--seq <n>]` `[--summary <text>]` `[--evidence <json>]` `[--request-id <id>]` `[--state <s\|f\|c>]` `[--outcome <s\|f\|c>]` + 1 位置参数 `progress\|blocked\|result` | **两条路径行为不同**：<br>1. **本地 `cooperative`（`session.go`）**：仅允许已认领匹配任务；**禁止传入 `--evidence`**；非 `result` 禁止 `--state`/`--outcome`；`result` 时 `outcome`/`state`（优先级 `--outcome` > `--state` > 默认 `succeeded`）仅允许 `succeeded\|failed\|cancelled` 并自动附带 `self_report` 证据（`work_finished=true`）；`--seq` 若指定须等于 `binding.seq + 1`；先写 `pending_report` 落盘再凭 `task_credential` 调 `POST .../tasks/{task}/reports`。<br>2. **本地 `controlled`**：直接拒绝。<br>3. **HTTP 直连（`collaboration.go`）**：需 `seq >= 1`（`--seq` 或 `CONNIE_SESSION.seq`）；接受合法 JSON 的 `--evidence`（或 `CONNIE_SESSION.evidence`）与 `CONNIE_SESSION.artifact_ids`；**解析但忽略 `--state`/`--outcome`**。 |
-| `artifact add` | `[--session <id>]` `[--request-id <id>]` + 1 位置参数 `<file_path>` | **本地 `controlled`**：直接拒绝。<br>**本地 `cooperative`**：要求已认领任务，凭 `task_credential` 执行安全路径拦截与两步 `POST`+`PUT` 上传。<br>**HTTP 直连**：要求从 `CONNIE_SESSION.task_id` 或 `CONNIE_TASK_ID` 解析出 `task`，以 `CONNIE_WORKER_TOKEN` 执行相同安全拦截与两步上传。 |
+### 让 Worker 或本机会话参与协作
 
-### Router 角色命令
+| 命令和选项 | 行为 |
+| --- | --- |
+| `collab start --goal <text> [--session <id>] [--request-id <id>] [--mode controlled\|cooperative] [--cwd <abs>] [--name <display>]` | 为本机会话发起协作。受控模式接受创建请求后返回 `wake_accepted`，默认请求 ID 为 `<session>:create`。 |
+| `attach --space <id> [--mode controlled\|cooperative] [--session <id>] [--name <display>] [--cwd <abs>] [--request-id <id>]` | 把本机会话加入已有空间。受控模式默认请求 ID 为 `<session>:attach:<space>`。自主模式下，已经加入且参数一致时直接返回当前绑定。 |
+| `inbox [--session <id>] [--ack <item_id>] [--after <cursor>]` | 自主会话可从游标之后读取收件箱，或确认指定条目。游标默认 `0`，必须非负。同时传入时优先确认，确认请求 ID 为 `inbox:<id>`。 |
+| `claim [--session <id>] [--request-id <id>] <task_id>` | 自主会话加入空间后可以认领任务，同一时间只能认领一个。认领结果不明时须用同一任务重试。 |
+| `detach [--session <id>]` | 退出协作。受控会话由 Daemon 解绑并更新本地记录，请求 ID 为 `<attach_req>:detach`。自主会话须先处理待确认的认领，已退出时直接返回当前绑定，否则向 Server 申请退出并记录 `detached` 或 `detaching`。直连时按 Worker ID 退出。 |
+| `context [--session <id>] [--watch]` | 查看空间上下文，可每秒刷新。受控会话问 Daemon，自主会话和直连调用向 Server 查询。 |
+| `ask-router [--session <id>] <question>` | 向 Router 提问，CLI 生成请求 ID。受控会话由 Daemon 转交，自主会话和直连调用向 Server 提交。 |
+| `report [--session <id>] [--task <id>] [--seq <n>] [--summary <text>] [--evidence <json>] [--request-id <id>] [--state <值>] [--outcome <值>] <progress\|blocked\|result>` | 反馈进展、阻塞或结果。自主会话与直连的参数规则见下文。受控会话由宿主提供执行证据，不能用这条命令自报。 |
+| `artifact add [--session <id>] [--request-id <id>] <file_path>` | 发布任务文件。自主会话需要先认领任务，直连时用 `CONNIE_SESSION.task_id` 或 `CONNIE_TASK_ID` 选择任务。受控会话不能用此命令上传。 |
 
-本组命令（`role="router"`）均走直连 Server HTTP（`/v1/collab/*`），需配置目标 `origin`、`CONNIE_ROUTER_TOKEN` 及 `space`（`--space`、`CONNIE_SESSION.space_id` 或 `CONNIE_SPACE_ID`）：
+`collab start` 和 `attach` 默认使用自主模式 `cooperative`。自主会话 ID 省略时生成 `cs_<32位十六进制>`，显式指定时须匹配 `^cs_[A-Za-z0-9_-]{1,80}$`。首次登记时，工作目录默认取当前目录，显式指定时须为绝对路径。省略 `--name` 时用会话 ID 作显示名。受控模式 `controlled` 需要通过 `--session` 或 `CONNIE_SESSION_ID` 指定已有会话，ID 须匹配 `^[a-zA-Z0-9_-]{1,100}$`，目录与显示名沿用已有会话。
 
-| 命令 | 关键标志与位置参数 | 用途及目标 Server 路由 |
-| --- | --- | --- |
-| `space view` | `[--space <id>]` | `GET /v1/collab/spaces/{space}` 查看空间详情。 |
-| `workers list` | `[--space <id>]` | `GET /v1/collab/spaces/{space}/workers` 查看空间成员与能力。 |
-| `collab log` | `[--space <id>]` | `GET /v1/collab/spaces/{space}/log` 读取空间协作日志（**已实现，顶层帮助文本未展开**）。 |
-| `artifacts list` | `[--space <id>]` | `GET /v1/collab/spaces/{space}/artifacts` 列出空间制品清单。 |
-| `dispatch` | `[--space <id>]` `--worker <id>` `--instruction <text>` `[--request-id <id>]` | `POST /v1/collab/spaces/{space}/tasks` 派发任务；**强制要求 `CONNIE_SESSION` 中提供非空 `scope`**，否则报 `invalid_options`。 |
-| `steer` | `[--space <id>]` `[--task <id>]` `--instruction <text>` `[--request-id <id>]` | `POST /v1/collab/spaces/{space}/tasks/{task}/steer` 引导在途受控任务（`task` 可回退 `CONNIE_SESSION.task_id` / `CONNIE_TASK_ID`）。 |
-| `cancel` | `[--space <id>]` `[--task <id>]` `--reason <text>` `[--request-id <id>]` | `POST /v1/collab/spaces/{space}/tasks/{task}/cancel` 取消任务。 |
-| `decision request` | `[--space <id>]` `--question <text>` `[--request-id <id>]` | `POST /v1/collab/spaces/{space}/decisions` 向用户发起决策请求。 |
-| `reply` | `[--space <id>]` `--message <id>` `--text <text>` `[--request-id <id>]` | `POST /v1/collab/spaces/{space}/messages/{message}/replies` 回复用户消息或自主提问（当前实现仍保留）。 |
-| `collab finish` | `[--space <id>]` `--summary <text>` `[--request-id <id>]` | `POST /v1/collab/spaces/{space}/finish` 提交结案摘要并结束空间（`--summary` 必填；**已实现，顶层帮助文本未展开**）。 |
-| `worker spawn` | `[--space <id>]` `--role <role>` `--cwd <abs_path>` `--tool codex` `--reason <text>` `[--request-id <id>]` | `POST /v1/collab/spaces/{space}/spawns` 发起受控 Worker 派生审批申请（`--tool` 仅允许 `codex`，`--cwd` 须为绝对路径）。 |
+自主会话的 `report` 只能针对已认领且匹配的任务，不接受 `--evidence`。如果指定 `--seq`，它必须等于本地记录的序号加一。只有 `result` 接受 `--outcome` 或 `--state`，取值为 `succeeded`、`failed`、`cancelled`。优先使用 `--outcome`，其次是 `--state`，默认 `succeeded`。`result` 会附上 `self_report` 证据和 `work_finished=true`。
 
-## 隐藏、内部诊断、仅测试覆盖与兼容入口
+直连的 `report` 要求 `--seq` 或 `CONNIE_SESSION.seq` 至少为 `1`。可用 `--evidence` 或 `CONNIE_SESSION.evidence` 提供合法 JSON，并通过 `CONNIE_SESSION.artifact_ids` 附带制品 ID。`--state` 和 `--outcome` 在这条路径上无效。
 
-以下入口或标志虽存在于当前二进制代码中，但**不属于**普通用户现行功能，使用时须按代码边界区分：
+### 以 Router 身份协调空间
 
-1. **六个隐藏内部诊断辅助入口（`cli.go` -> `app.Run` -> `app/managed.go:managementUtility`）**：
-   - 均未出现在帮助文本中，且 `managementUtility` 严格要求 `len(args) == 2`（若传入非 2 个参数，包括前置 `--json` 导致变为 3 个参数，会穿透到 `app.run` 并以 `connie server` 参数错误退出 `1`；同样 `connie server <flag> <arg>` 若恰好 2 个参数也会命中此分支）：
-     - `--check-pidfd <arg>`：`<arg>` 仅作 2 参数占位；Linux 探测 `pidfd_open`/`pidfd_send_signal` 可用性返回 `0`/`3`；macOS 固定返回 `3`。
-     - `--signal-managed <pid,boot_id:start_time,cmdline_sha256,SIGTERM|SIGKILL[,expected_arg]>`：Linux 通过 `pidfd` 核验进程启动标识、`/proc/<pid>/cmdline` SHA-256 及可选参数后发信号，进程已退出或发送成功返回 `0`，校验/发送失败返回 `5`；macOS 固定返回 `5`。
-     - `--check-sqlite <path>`：调用 `localstore.Check` 校验数据库及 `-wal`/`-shm`/`-journal` 私有权限并执行只读 `PRAGMA quick_check(1)`；返回 `0`（正常）、`4`（`ErrLocked`）、`5`（`ErrDamaged`）、`3`（其他错误）。
-     - `--probe-sqlite-write <dir>`：调用 `localstore.ProbeWrite` 在目录内建临时库写表并复查；返回 `0` 或 `3`。
-     - `--check-config <path>`：读取并调用 `server.ParseConfig` 校验服务端配置 JSON；返回 `0` 或 `3`。
-     - `--hold-lock <path>`：以 `privatefs.Lock(path, true)` 持锁，成功后向 stdout 打印 `locked` 并阻塞读 stdin 至 EOF；返回 `0`、`4`（锁冲突）或 `3`。
-2. **隐藏且主路径未接入入口：`worker-terminal <socket_path>`（`cli.go` -> `host.RunTerminal`）**：
-   - 未出现在帮助文本中，要求传入恰好 1 个 Unix Socket 路径，校验 stdin/stdout 均为 TTY（`TIOCGWINSZ`）且 socket 权限 `0600` 后发送握手字节 `0x01` 并双向透传标准输入输出（失败无文本提示，直接返回退出码 `3`）。
-   - 主路径 `host.Runtime.Launch` 固定以空终端启动器拉起后台无窗受控 Worker（`visible=false`、`intervenable=false`），唯一构造 `worker-terminal` 参数的 `terminalLauncher.launch`（`server/internal/host/terminal.go:117`）在主路径不可达；`host/terminal.go` 中的终端发现、`terminalLauncher.launch` 缺失目录错误分支、`launchWorker` 注入终端分支与 `Takeover` 仅在单元测试（`server/internal/host/host_test.go`）中覆盖，`worker-terminal` 子命令及 `host.RunTerminal` 本身在仓库内无生产调用方，也无直接单测覆盖（详见 [daemon.md](daemon.md#codex-宿主运行时与-json-rpc-适配)）。
-3. **现行不可用的介入开关：`status --worker <id> --intervene`**（`daemon status` / `doctor` 共用解析）：
-   - 会向 Daemon 发送 `{"op":"intervene","worker_id":"<id>"}`，但因主路径受控 Worker 均不可见且不可介入，Daemon 固定返回 `409 not_intervenable`；CLI 侧未提升 `not_intervenable`，对外表现为 `unavailable`、退出码 `3`。
-4. **兼容保留的无效果开关与静默覆盖参数**：
-   - `up --no-open` / `daemon start --no-open`：`options()` 解析该布尔开关但从未写入 `lifecycle.UpOptions`，当前实现无自动打开浏览器行为，该开关无任何效果。
-   - `daemon stop --component <any>`：与 `stop` 共用选项表，但在合法性校验前被无条件覆盖为 `component="daemon"`，传入值实际不生效。
-   - 直连 HTTP 路径的 `report --state` / `--outcome`：被解析但未写入请求体。
-   - `controlled` 模式的 `attach` / `collab start` 传入 `--cwd` / `--name`：被解析但未发送到 Daemon。
+Router 命令全部直连 Server，需要目标地址、`CONNIE_ROUTER_TOKEN` 和空间 ID。每条都接受 `--space <id>`，省略时按上文的空间 ID 顺序取值。有任务参数的命令也可以从环境变量补齐任务 ID。
+
+| 命令和其他选项 | 行为 |
+| --- | --- |
+| `space view` | 查看空间详情。 |
+| `workers list` | 查看成员及能力。 |
+| `collab log` | 读取空间协作日志。顶层帮助只列出 `collab`。 |
+| `artifacts list` | 查看空间制品清单。 |
+| `dispatch --worker <id> --instruction <text> [--request-id <id>]` | 派发任务。`CONNIE_SESSION` 必须提供 `scope`，缺少时返回 `invalid_options`。 |
+| `steer [--task <id>] --instruction <text> [--request-id <id>]` | 给正在执行的受控任务发指导。 |
+| `cancel [--task <id>] --reason <text> [--request-id <id>]` | 请求取消任务。 |
+| `decision request --question <text> [--request-id <id>]` | 请用户做决定。 |
+| `reply --message <id> --text <text> [--request-id <id>]` | 回复用户消息或自主会话提问。 |
+| `collab finish --summary <text> [--request-id <id>]` | 提交结案摘要并结束空间。顶层帮助只列出 `collab`。 |
+| `worker spawn --role <role> --cwd <绝对路径> --tool codex --reason <text> [--request-id <id>]` | 申请创建受控 Worker，等待用户审批。 |
+
+### 元命令与进程入口
+
+- `help`、`--help`、`-h` 显示命令摘要。`version [--json]` 显示版本号，默认是 `dev`，由发布脚本在构建时写入。带 `--json` 时输出单行 JSON，字段为 `schema_version` 和 `version`。这两类命令都直接在本机完成。
+- `server [run] --listen <addr> --db <path> --artifacts <dir> --config <path> [--managed-generation <id>]` 让当前进程运行协调服务端。`-h` 和 `--help` 会在标准输出显示用法。参数缺失或多出位置参数时会记录 `process.failed`（`reason="arguments"`）并退出 `1`。服务端通常把 JSON 日志写到标准错误，受管启动且设置日志路径时改写指定文件。受管模式启动时会等待标准输入的门禁字节，实例和代次标识各须为 64 位小写十六进制。详见[启动参数与受管门禁](server.md#启动参数与受管门禁)。
+- `daemon [run] [--mock] [--managed] [--server <origin>] [--socket <path>] [--generation <id>] [--router-backend app-server|exec]` 让当前进程运行守护进程。默认后端是 `app-server`，默认套接字是 `$CONNIE_HOME/run/control.sock`，自定义路径的父目录也必须正好是 `$CONNIE_HOME/run`。未给 `--server` 时从实例清单取地址。带 `--managed` 时会等标准输入的 `0x01`，并要求 Server 地址为 `http://127.0.0.1:<port>`。进程使用 `umask(0077)`，日志写入 `$CONNIE_HOME/logs/daemon.log`，正常退出时标准输出没有 JSON。详见 [Daemon 主循环](daemon.md#daemon-主循环扫描对账恢复工作处理与出站队列)。
+
+受管 Server 启动时会收到 `CONNIE_MANAGED_INSTANCE`、`CONNIE_MANAGED_LOG` 和 `CONNIE_HOST_MODE`，分别用于门禁与 HMAC 校验、指定受管日志路径（默认 `$CONNIE_HOME/logs/server.log`）和工作台 `/workbench/host.json` 的宿主模式。受管启动仅透传 `PATH`、`HOME`、`LANG`、`LC_ALL`、`LC_CTYPE`、`TERM`、`CONNIE_CODEX_BIN`、`DISPLAY`、`WAYLAND_DISPLAY`、`XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS`、`TMUX`。其中 `CONNIE_CODEX_BIN` 指定 Daemon 在真实模式下使用的 Codex 可执行文件，默认是 `codex`。
+
+<a id="四类调用路由规则"></a>
+
+## 命令实际会找谁
+
+本机实例管理使用本地文件、Daemon 的 Unix Socket 和 Server 的管理接口。`status` 用 `/healthz` 检查 Server，`stop` 向 `/_connie/shutdown` 发停机请求。需要联系 Daemon 时，CLI 通过本机套接字调用 `POST /control`，以用户 Bearer 凭据鉴权。详见[本机控制通道](daemon.md#本机控制通道unix-socket)。
+
+### 什么时候使用本机会话
+
+`collab start`、`attach`、`inbox`、`claim` 始终从本机会话开始。其余 Worker 命令在没有 `CONNIE_WORKER_TOKEN` 且给了 `--session` 或 `CONNIE_SESSION_ID` 时也走本地。目标地址必须是本机实例的地址，实例清单中也必须有 Daemon。CLI 在会话目录 `$CONNIE_HOME/sessions/<daemon_id>/<session_id>/` 持有 `lock`，在同一目录读写绑定记录 `binding.json`。文件字段见[本机私有文件与磁盘制品实体](storage.md#本机私有文件与磁盘制品实体)。
+
+- **受控会话**由 Daemon 管理。发起协作、加入、查上下文、提问和退出都交给 Daemon。对应的控制操作依次为 `start_controlled`、`attach`、`controlled_context`、`controlled_question`、`detach_controlled`。任务由宿主执行并提供原生证据，受控会话不能用 `inbox`、`claim`、`report` 或 `artifact add`。
+- **自主会话**由已有会话自行认领任务并汇报。发起协作或加入空间时，CLI 先把待加入的记录 `pending_attach` 存到本地，再请 Daemon 登记本地密钥的摘要（`start_cooperative` 或 `attach_cooperative`）。查收件箱、看上下文、提问和退出时，CLI 从 Daemon 取成员凭据，再向 Server 发请求。汇报和上传改用任务凭据。凭据只在请求时使用，不写入磁盘。Server 返回 `401`，或返回带 `X-Connie-Credential-Stale: true` 的 `403` 时，CLI 会刷新一次凭据并重试。详见[已有会话自主协作链路](daemon.md#已有会话自主协作链路)。
+
+### 认领或汇报中断后怎么继续
+
+发出认领前，CLI 会把任务和请求 ID 保存为 `pending_claim` 和 `claim_request`，然后调用 Daemon 的 `claim_cooperative`。第一次尝试认领时连不上 Daemon，或收到明确的业务拒绝（`rejected`）时，会清除这两项。收到明确未发出（`not_sent`）时，只有本次是首次尝试或同时收到 `404` 才会清除。重试时连不上、收到无法判断结果的错误，或收到其他仅能说明本次未发出的错误，都会保留原记录。此时要对同一任务重试，CLI 会沿用原请求 ID。在结果明确前，CLI 会阻止认领其他任务或退出协作。
+
+发送自主会话的 `report` 前，CLI 会把请求和序号保存为 `pending_report`。Server 确认的 `last_seq` 达到这次的序号后，CLI 才清掉待发送记录并推进本地序号。确认 `result` 时，也会清除当前任务和认领 ID。若会话正在退出（`detaching`），此时进入 `detached`。
+
+### 什么时候直接请求 Server
+
+登录、审批和 Router 操作都请求 Server 的 `/v1/collab/*`。接口与状态机见[服务端协作协议](server.md#协作协议面v1collab-与-v1collabworkbench)。设置 `CONNIE_WORKER_TOKEN` 后，`detach`、`context`、`ask-router`、`report`、`artifact add` 也可直接使用该凭据请求 Server。直连需要目标地址和相应角色的凭据。HTTP 客户端设置 15 秒超时，禁用代理、压缩和重定向。直连命令发送 POST 时会优先用提供的 `--request-id`，省略时生成 ID。本机会话则按命令生成或保存请求 ID，以便重放。
+
+## 输出和文件上传的保护
+
+CLI 读取协作接口的 JSON 响应时，单份响应上限是 4 MiB，并保留整数精度。输出前会递归移除名为 `token`、`approval_ticket`、`attach_proof`、`lease` 的字段，并将字符串中的当前请求 Token 和匹配的 Bearer 凭据换成 `[redacted]`。这也适用于自主会话直接请求 Server 的 JSON 输出。本机套接字返回的数据由 Daemon 控制。
+
+`artifact add` 只接受不超过 32 MiB 的普通文件。CLI 不会跟随作为上传目标的符号链接，打开后还会复查文件身份和读取大小。检查目录归属时，会看传入路径和解析符号链接后的实际位置，也会检查 Connie 主目录的实际位置。
+
+- `$CONNIE_HOME/config/`、`sessions/`、`router-home/` 和 `worker-home/` 下任意深度的文件都会被拒绝。
+- 在 `run/`、`runtime/` 下的任意深度，或在主目录的首级路径段，遇到以下名字会拒绝上传，比较时忽略大小写。`auth`、`auth.json`、`credential`、`credentials`、`credential.json`、`credentials.json`、`daemon-token`、`daemon-token.json`、`connection.json`、`daemon.json`、`user.json`。
+- 已知私有文件的硬链接也会被识别。检查范围包括主目录下的 `user.json`、`daemon.json`、身份和 Server 配置、实例清单、Router 和 Worker 的 `auth.json` 与 `config.toml`、主目录及 `run/`、`runtime/` 中的 `daemon-token`、新旧会话目录中的 `binding.json`，以及 `~/.codex/auth.json`。工作区 `$CONNIE_HOME/data/workspace/` 内的正常业务文件可以上传。
+
+上传分两步。CLI 先向 `/v1/collab/spaces/{space}/tasks/{task}/artifacts` 发 POST，登记元数据和 `application/octet-stream` 类型。文件的 SHA-256 十六进制值同时用作 `artifact_id` 和 `hash`。再向同一路径下的 `{artifact_id}` 发 PUT 上传原始内容，该响应上限为 64 KiB。成功后返回 `state: "published"` 和 `artifact_id`。自主会话两步都使用任务凭据，认证失效时按前述规则刷新并重试一次。
+
+<a id="隐藏内部诊断仅测试覆盖与兼容入口"></a>
+
+## 日常用不到或当前不可用的入口
+
+### 隐藏的内部诊断
+
+以下六项不出现在帮助中。诊断入口要求一个诊断选项和一个值，前置 `--json` 会多出一个参数并落入 Server 参数检查，退出 `1`。在 `server` 后恰好传一个诊断选项和一个值也会进入同一个处理分支。除持锁成功会输出 `locked` 外，其余诊断没有标准输出。
+
+| 入口 | 行为和退出码 |
+| --- | --- |
+| `--check-pidfd <arg>` | 参数值仅作占位。Linux 检查是否支持 `pidfd_open` 和 `pidfd_send_signal`，返回 `0` 或 `3`。macOS 返回 `3`。 |
+| `--signal-managed <pid,boot_id:start_time,cmdline_sha256,SIGTERM\|SIGKILL[,expected_arg]>` | Linux 核对进程启动标识、命令行哈希及可选参数，再用 pidfd 发信号。进程已退出或发送成功返回 `0`，失败返回 `5`。macOS 返回 `5`。 |
+| `--check-sqlite <path>` | 检查数据库及其 `-wal`、`-shm`、`-journal` 文件的私有权限，并做只读 `quick_check(1)`。正常返回 `0`，被锁返回 `4`，损坏返回 `5`，其他错误返回 `3`。 |
+| `--probe-sqlite-write <dir>` | 在目录里建临时库、写表并复查，返回 `0` 或 `3`。 |
+| `--check-config <path>` | 验证服务端配置 JSON，返回 `0` 或 `3`。 |
+| `--hold-lock <path>` | 取得锁后输出 `locked`，等标准输入关闭后返回 `0`。锁冲突返回 `4`，其他错误返回 `3`。 |
+
+### 当前用不了的终端功能和无效参数
+
+- 隐藏入口 `worker-terminal <socket_path>` 要求恰好一个 Unix Socket 路径，标准输入和输出都要连接终端，套接字权限须为 `0600`。通过检查后发送 `0x01` 并双向转发输入输出，失败时静默返回 `3`。生产启动路径只创建后台无窗的受控 Worker，因此没有生产调用方。终端发现、启动和接管的部分逻辑只有单元测试覆盖，入口本身没有直接单测。详见[Codex 宿主运行时](daemon.md#codex-宿主运行时与-json-rpc-适配)。
+- `status --worker <id> --intervene` 及 `daemon status`、`doctor` 的同类调用可以向 Daemon 发介入请求。当前受控 Worker 不可见也不可介入，Daemon 会返回 `409 not_intervenable`，CLI 显示 `unavailable` 并退出 `3`。
+- `up --no-open` 和 `daemon start --no-open` 是兼容开关。当前没有自动打开浏览器的行为，此开关无效果。
+- `daemon stop --component <value>` 接受任意非空值，但实际总选 `daemon`。直连执行 `report` 时，`--state` 和 `--outcome` 不会发给 Server。受控模式使用 `attach` 或 `collab start` 时，`--cwd` 和 `--name` 不会发给 Daemon。
 
 ## 未决事项
 
-以下边界在当前源码中无注释或显式配置说明，仅记录现状与源码位置：
-
-1. **技能模板文档与 Go CLI 实现存在两处漂移**：`skills/collab/SKILL.md` 提及环境变量 `CONNIE_COLLAB_SESSION` 与 `connie up` 同步到 `~/.codex/skills/connie-collab`，而当前 Go 实现实际读取 `CONNIE_SESSION_ID`/`CONNIE_SESSION`（`server/internal/cli/collaboration.go:78`、`session.go:49`），且 `lifecycle.InstallSkill` 仅写入 `$CONNIE_HOME/skills/collab/SKILL.md`（`server/internal/lifecycle/instance.go:166-193`）。后续以哪一侧对齐未决。
-2. **Daemon 控制通道 `op="approvals"` 未被 CLI 调用**：`server/internal/daemon/run.go:105-110` 实现了 `approvals` IPC 操作，但当前 `connie approvals list` 始终直连 Server HTTP（`server/internal/cli/collaboration.go:147-148`），该 IPC 操作是否保留或复用未决。
-3. **六个隐藏内部诊断入口的现行调用方**：`server/internal/cli/cli.go:52-53` 与 `server/internal/app/managed.go:65-115` 保留了 `--check-pidfd` 等六个命令行入口，但仓库内 `lifecycle`、`scripts/` 与 `tests/` 均未以子进程方式调用它们（进程内直接调 `localstore`/`process`），是否继续作为独立子命令维护未决。
-4. **`connie logs` 与 `lifecycle.Home()` 对空串 `CONNIE_HOME=""` 处理不一致**：`server/internal/cli/logs.go:42-52` 对显式空串返回 `home_unavailable`，而 `server/internal/lifecycle/instance.go:56-66` 回退 `~/.connie`，是否统一未决。
-5. **业务错误码提升白名单范围**：`server/internal/cli/native.go:288-291` 仅提升 9 个错误码，未包含 `not_intervenable`、`capability_unavailable`、`task_cancel_pending` 等，是否扩展白名单未决。
-6. **兼容保留与主路径未接入入口的去留**：`--no-open`（`server/internal/cli/native.go:93`，集成测试 `tests/integration/lifecycle_test.go:66,70,86` 仍传入）、`worker-terminal`（`server/internal/cli/cli.go:42-46`、`server/internal/host/terminal.go:117,179`）与 `--intervene`（`server/internal/daemon/worker.go:381-392`）后续是重新接通还是清理未决。
+1. 协作技能模板提到 `CONNIE_COLLAB_SESSION` 和同步到 `~/.codex/skills/connie-collab`。当前 CLI 读取 `CONNIE_SESSION_ID` 或 `CONNIE_SESSION`，只把技能写到 `$CONNIE_HOME/skills/collab/SKILL.md`。模板和实现以哪一侧为准仍待确认。见 [技能模板](../../skills/collab/SKILL.md)、[协作命令](../../server/internal/cli/collaboration.go)、[本机会话](../../server/internal/cli/session.go)和[技能安装实现](../../server/internal/lifecycle/instance.go)。
+2. `approvals list` 直接查询 Server。Daemon 已实现的 `approvals` 控制操作是否保留或复用仍待确认。见 [Daemon 控制入口](../../server/internal/daemon/run.go)和[协作命令](../../server/internal/cli/collaboration.go)。
+3. 生命周期代码直接调用存储和进程检查，仓库的生命周期代码、脚本和测试均未以子进程调用六个隐藏诊断入口。是否继续维护这些入口仍待确认。见 [CLI 入口](../../server/internal/cli/cli.go)和[诊断实现](../../server/internal/app/managed.go)。
+4. `CONNIE_HOME` 显式为空字符串时，`logs` 报错，其他常规命令回退到默认目录。是否统一仍待确认。见 [日志命令](../../server/internal/cli/logs.go)和[主目录解析](../../server/internal/lifecycle/instance.go)。
+5. CLI 目前只直接显示九种业务错误。是否扩展到 `not_intervenable`、`capability_unavailable`、`task_cancel_pending` 等仍待确认。见 [CLI 错误处理](../../server/internal/cli/native.go)。
+6. `--no-open`、`worker-terminal` 和 `--intervene` 后续是否接入可用功能或清理仍待确认。`--no-open` 仍由集成测试传入。见 [生命周期测试](../../tests/integration/lifecycle_test.go)、[终端实现](../../server/internal/host/terminal.go)和[Worker 介入实现](../../server/internal/daemon/worker.go)。
