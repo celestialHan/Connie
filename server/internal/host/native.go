@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -46,13 +47,13 @@ func (r *Runtime) Configure(tools ToolHandler, facts Facts) { r.tools, r.store =
 
 const routerBaseInstruction = "You are the Connie Router. Use Connie coordination tools to read the space and coordinate work."
 
-const routerSkillInstruction = "Before coordinating or replying, read and follow the installed Connie `collab` skill (`$CODEX_HOME/skills/collab/SKILL.md` in your isolated `router-home`).\n\n" +
+const routerSkillInstruction = "Use the collaboration instructions below from the start of each turn. The installed Connie `collab` skill (`$CODEX_HOME/skills/collab/SKILL.md`) is available for additional details. Your shell can write in your working directory.\n\n" +
 	"Follow these Router rules strictly:\n" +
 	"- Use the 8 registered Connie coordination tools (`space`, `workers`, `log`, `spawn`, `dispatch`, `steer`, `cancel`, `finish`) to inspect live space state and manage Workers and tasks. There is no `reply` dynamic tool.\n" +
 	"- Check live state with `space`, `workers`, and `log` before acting or reporting status. Never invent tool or CLI outcomes, task progress, or approval decisions.\n" +
 	"- When a turn is triggered by a user message in PMO, Connie automatically writes your final assistant response at the end of the turn back to the PMO conversation bound to that message. Do not call `connie reply` for PMO user messages; finish such turns with a clear, concise final response directly addressing the user.\n" +
 	"- Do not emit pre-tool narration or status filler (such as \"Let me check the space first\" or \"I will call the tool now\") before invoking tools or CLI commands. Execute needed calls silently first, then output only the final user-facing response after all calls complete.\n" +
-	"- When you call `spawn`, pass `tool=\"codex\"` and an absolute `cwd` within the space scope. Spawn requests appear as structured approval cards in the Workbench (`启动审批`); in your final response, briefly confirm that the Worker launch request was submitted and awaits user approval in the approval card, without copying the full approval parameters into chat.\n" +
+	"- To request a Worker, call `spawn` with all four arguments: a short `role` describing the Worker, an absolute `cwd` inside the space scope, `tool=\"codex\"`, and a `reason` for the launch. When the request succeeds, tell the user that it awaits approval in the PMO conversation without copying the approval payload into chat.\n" +
 	"- Agent-to-agent handoffs—including Worker questions and Router answers—use existing `connie` CLI commands rather than dedicated dynamic tools, and Worker questions are not automatically written back by PMO. When a cooperative Worker asks a question (via `connie ask-router`, recorded in `log` as `kind=\"question\"` with `question_epoch` and `work_id`), answer it by running `connie reply --space <SPACE_ID> --message <QUESTION_WORK_ID> --text \"<ANSWER>\" --json` (for a running controlled Worker task without `question_epoch`, guide it with `steer`).\n" +
 	"- Do not claim unimplemented or disconnected capabilities (such as `claude_code` Workers, production Feishu HTTP callbacks, `/observe/` observer policy in the default binary, or Workbench artifact downloads) as available.\n" +
 	"- Never print, echo, or expose credentials, bearer tokens (including `CONNIE_ROUTER_TOKEN`), approval tickets, or auth/binding file contents in commands, tool arguments, or responses."
@@ -106,6 +107,8 @@ func (r *Runtime) RetryRouterReplies() {
 }
 
 const maxRouterReplyBytes = 64 * 1024
+const maxWorkerResultBytes = 64 * 1024
+const workerResultTruncated = "\n\n[回答过长，已截断]"
 
 func (b *binding) clearReplyText() {
 	b.replyItemID, b.replyCapped, b.replyCommentary = "", false, false
@@ -132,7 +135,7 @@ func (b *binding) appendReplyDelta(item, delta string) {
 	b.replyBuf.WriteString(delta)
 }
 
-func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string) (Evidence, error) {
+func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string, resume *string) (Evidence, error) {
 	keys := toolKeys
 	instruction := routerBaseInstruction + "\n\n" + routerSkillInstruction
 	if role == "worker" {
@@ -173,8 +176,13 @@ func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string)
 	b.rpc = rpc
 	r.mu.Unlock()
 
-	params := map[string]any{"dynamicTools": specs(keys), "developerInstructions": instruction}
-	thread, err := newNativeThread(ctx, rpc, cwd, params)
+	var thread string
+	if resume == nil {
+		params := map[string]any{"dynamicTools": specs(keys), "developerInstructions": instruction}
+		thread, err = r.newNativeThread(ctx, rpc, cwd, params)
+	} else {
+		thread, err = r.resumeNativeThread(ctx, rpc, cwd, *resume, instruction)
+	}
 	if err != nil {
 		return Evidence{}, err
 	}
@@ -196,21 +204,76 @@ func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string)
 	return proof, nil
 }
 
-func newNativeThread(ctx context.Context, rpc *codexrpc.Client, cwd string, params map[string]any) (string, error) {
+func (r *Runtime) newNativeThread(ctx context.Context, rpc *codexrpc.Client, cwd string, params map[string]any) (string, error) {
+	if r.role == "router" {
+		// Omit environments to keep Codex's default local shell environment.
+		params["runtimeWorkspaceRoots"] = []string{cwd}
+	} else {
+		params["environments"] = []string{}
+	}
+	return r.callNativeThread(ctx, rpc, cwd, "thread/start", params)
+}
+
+func (r *Runtime) resumeNativeThread(ctx context.Context, rpc *codexrpc.Client, cwd, thread, instruction string) (string, error) {
+	if thread == "" {
+		// Old installs did not store the native ID. Only adopt a unique,
+		// non-ephemeral thread in this claim's private Router directory.
+		var page struct {
+			Data []struct {
+				ID, CWD   string
+				Ephemeral bool
+			}
+			NextCursor string
+		}
+		if err := rpc.Call(ctx, "thread/list", map[string]any{"cwd": cwd, "limit": 2, "archived": false}, &page); err != nil {
+			return "", err
+		}
+		if page.NextCursor != "" || len(page.Data) != 1 || page.Data[0].CWD != cwd ||
+			page.Data[0].Ephemeral || !nativeID.MatchString(page.Data[0].ID) {
+			return "", ErrBinding
+		}
+		thread = page.Data[0].ID
+	}
+	return r.callNativeThread(ctx, rpc, cwd, "thread/resume", map[string]any{
+		"threadId": thread, "excludeTurns": true, "developerInstructions": instruction,
+	})
+}
+
+func (r *Runtime) callNativeThread(ctx context.Context, rpc *codexrpc.Client, cwd, method string, params map[string]any) (string, error) {
 	var response struct {
-		Thread              struct{ ID string }
-		CWD, ApprovalPolicy string
-		Sandbox             struct {
-			Type          string
-			NetworkAccess bool
+		Thread struct {
+			ID, CWD string
+			Status  struct{ Type string }
+		}
+		CWD, ApprovalPolicy   string
+		RuntimeWorkspaceRoots []string
+		Sandbox               struct {
+			Type                string
+			NetworkAccess       bool
+			WritableRoots       []string
+			ExcludeTmpdirEnvVar bool
+			ExcludeSlashTmp     bool
 		}
 	}
-	params["cwd"], params["sandbox"], params["approvalPolicy"], params["environments"] = cwd, "read-only", "never", []string{}
-	if err := rpc.Call(ctx, "thread/start", params, &response); err != nil {
+	params["cwd"], params["sandbox"], params["approvalPolicy"] = cwd, r.sandboxMode(), "never"
+	if err := rpc.Call(ctx, method, params, &response); err != nil {
 		return "", err
 	}
 	if !nativeID.MatchString(response.Thread.ID) || response.CWD != cwd || response.ApprovalPolicy != "never" ||
-		response.Sandbox.Type != "readOnly" || response.Sandbox.NetworkAccess {
+		response.Sandbox.NetworkAccess {
+		return "", ErrBinding
+	}
+	if method == "thread/resume" && (response.Thread.ID != params["threadId"] || response.Thread.CWD != cwd ||
+		response.Thread.Status.Type != "idle") {
+		return "", ErrBinding
+	}
+	if r.role == "router" {
+		if response.Sandbox.Type != "workspaceWrite" || len(response.Sandbox.WritableRoots) != 0 ||
+			!response.Sandbox.ExcludeTmpdirEnvVar || !response.Sandbox.ExcludeSlashTmp ||
+			!slices.Equal(response.RuntimeWorkspaceRoots, []string{cwd}) {
+			return "", ErrBinding
+		}
+	} else if response.Sandbox.Type != "readOnly" {
 		return "", ErrBinding
 	}
 	return response.Thread.ID, nil
@@ -301,6 +364,7 @@ func (r *Runtime) startTurn(ctx context.Context, b *binding, text, replyMessageI
 	b.startingTurn = true
 	b.replyMessageID = replyMessageID
 	b.clearReplyText()
+	b.workerFinal, b.workerFinalTurn = "", ""
 	b.interrupting = false
 	b.proof.Turn, b.terminalTurn, b.terminalState, b.summary = "", "", "", ""
 	r.mu.Unlock()
@@ -348,7 +412,7 @@ func (r *Runtime) startTurn(ctx context.Context, b *binding, text, replyMessageI
 func (r *Runtime) notification(b *binding, method string, raw json.RawMessage) {
 	var event struct {
 		ThreadID, TurnID, ItemID, Delta string
-		Item                            struct{ Type, Phase string }
+		Item                            struct{ Type, Phase, Text string }
 		Turn                            struct{ ID, Status string }
 	}
 	if json.Unmarshal(raw, &event) != nil {
@@ -358,6 +422,19 @@ func (r *Runtime) notification(b *binding, method string, raw json.RawMessage) {
 	defer r.mu.Unlock()
 	if b.proof.Thread != event.ThreadID || (!b.active && !b.startingTurn) {
 		return
+	}
+	if method == "item/completed" && b.proof.Task != "" && event.Item.Type == "agentMessage" &&
+		event.Item.Phase == "final_answer" && nativeID.MatchString(event.TurnID) &&
+		(b.proof.Turn == "" || b.proof.Turn == event.TurnID) {
+		answer := strings.TrimSpace(event.Item.Text)
+		if len(answer) > maxWorkerResultBytes {
+			end := maxWorkerResultBytes - len(workerResultTruncated)
+			for !utf8.RuneStart(answer[end]) {
+				end--
+			}
+			answer = answer[:end] + workerResultTruncated
+		}
+		b.workerFinal, b.workerFinalTurn = answer, event.TurnID
 	}
 	if b.replyMessageID != "" && b.proof.Task == "" &&
 		(b.proof.Turn == "" || b.proof.Turn == event.TurnID) {
@@ -419,6 +496,10 @@ func (r *Runtime) complete(b *binding, state string) {
 	if b.proof.Task != "" {
 		proof := b.proof
 		proof.State, proof.Summary = state, b.summary
+		if state == "succeeded" && proof.Summary == "" && b.workerFinalTurn == proof.Turn {
+			proof.Summary = b.workerFinal
+		}
+		b.workerFinal, b.workerFinalTurn = "", ""
 		if r.store != nil && r.store.Save(proof) == nil {
 			b.proof = proof
 		} else {

@@ -106,6 +106,20 @@
     },
     {
       "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/delete",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:common#/$defs/request_only"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/deleted_space"
+      }
+    },
+    {
+      "method": "POST",
       "path": "/v1/collab/spaces/{space_id}/attachments",
       "roles": [
         "worker"
@@ -622,6 +636,20 @@
       "status": 200,
       "response": {
         "$ref": "urn:connie:collab:v1:workbench#/$defs/user_space_view"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/workbench/spaces/{space_id}/delete",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:common#/$defs/request_only"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/deleted_space"
       }
     },
     {

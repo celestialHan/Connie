@@ -25,6 +25,18 @@
         "title": {
           "$ref": "urn:connie:collab:v1:space#/$defs/member_label"
         },
+        "created_at": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/millis"
+        },
+        "started_at": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/millis"
+        },
+        "finished_at": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/millis"
+        },
+        "result_at": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/millis"
+        },
         "instruction": {
           "$ref": "urn:connie:collab:v1:common#/$defs/text"
         },
@@ -182,8 +194,14 @@
       },
       "required": [
         "request_id",
-        "seq",
         "kind"
+      ],
+      "anyOf": [
+        { "required": ["seq"] },
+        {
+          "properties": { "kind": { "const": "result" } },
+          "required": ["evidence"]
+        }
       ],
       "additionalProperties": false
     },

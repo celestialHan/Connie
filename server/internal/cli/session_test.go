@@ -16,6 +16,66 @@ import (
 	"connie/server/internal/privatefs"
 )
 
+func TestAttachReplacesBindingAfterConfirmedDetach(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(home, "config"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	identity := daemon.Identity{Version: 1, User: "ipc-token", Control: "control-token", Daemon: "daemon"}
+	if err := privatefs.WriteJSON(filepath.Join(home, "config", "identity.json"), identity); err != nil {
+		t.Fatal(err)
+	}
+	i := lifecycle.Instance{Home: home, Port: 8080, Daemon: &lifecycle.Component{Generation: "0123456789abcdef"}}
+	var oldRegistration string
+	state := "attached"
+	call := func(_ context.Context, _ string, _ string, payload, out any) error {
+		req := payload.(map[string]string)
+		switch req["op"] {
+		case "cooperative_status":
+			if req["space_id"] != "old" || req["session_id"] != "cs_switch" ||
+				req["registration"] != oldRegistration || req["membership_epoch"] != "1" {
+				t.Fatalf("status did not use the old membership: %v", req["space_id"])
+			}
+			raw, err := json.Marshal(map[string]string{"state": state})
+			if err != nil {
+				return err
+			}
+			return json.Unmarshal(raw, out)
+		case "attach_cooperative":
+			if req["space_id"] == "old" {
+				oldRegistration = req["registration"]
+			} else if state != "detached" || req["space_id"] != "new" || req["registration"] == oldRegistration {
+				t.Fatalf("attachment did not use a new registration after detach: %s", req["space_id"])
+			}
+			raw, err := json.Marshal(map[string]any{"session_id": "cs_switch", "space_id": req["space_id"],
+				"worker_id": "worker-" + req["space_id"], "attach_mode": "cooperative", "membership_epoch": 1})
+			if err != nil {
+				return err
+			}
+			return json.Unmarshal(raw, out)
+		default:
+			t.Fatalf("unexpected IPC operation %q", req["op"])
+			return nil
+		}
+	}
+	options := values{"session": "cs_switch", "space": "old", "cwd": home}
+	if _, err := localSession(t.Context(), i, "attach", options, nil, call, nil); err != nil {
+		t.Fatal(err)
+	}
+	options["space"] = "new"
+	if _, err := localSession(t.Context(), i, "attach", options, nil, call, nil); err == nil {
+		t.Fatal("switched projects while the prior membership was still attached")
+	}
+	state = "detached"
+	out, err := localSession(t.Context(), i, "attach", options, nil, call, nil)
+	if err != nil || out["space_id"] != "new" || out["state"] != "attached" {
+		t.Fatalf("attach to new project: %v, %v", out, err)
+	}
+}
+
 func TestCooperativeRequestRefresh(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

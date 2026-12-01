@@ -11,14 +11,21 @@
   <header class="topbar">
     <button id="menu" class="icon-button mobile" type="button" aria-label="打开成员列表" aria-haspopup="dialog" aria-expanded="false" hidden></button>
     <span class="brand">Connie</span>
-    <button id="projects" class="project-switch" type="button" aria-haspopup="dialog" aria-expanded="false">
-      <span><strong id="project-name">选择项目</strong><small id="server-name"></small></span>
-    </button>
+    <div id="project-picker" class="project-picker">
+      <button id="projects" class="project-switch" type="button" aria-controls="project-menu" aria-expanded="false">
+        <strong id="project-name">选择项目</strong>
+      </button>
+      <div id="project-menu" class="project-menu" hidden></div>
+    </div>
     <button id="appearance" class="icon-button" type="button" aria-label="外观" aria-haspopup="dialog" aria-expanded="false"></button>
     <button id="help" class="icon-button" type="button" aria-label="帮助" aria-haspopup="dialog" aria-expanded="false"></button>
   </header>
   <div id="workspace" class="workspace" data-page="workbench">
     <aside id="rail" class="rail" aria-label="成员列表" hidden>
+      <header class="rail-header">
+        <h2>成员列表</h2>
+        <button id="rail-toggle" class="icon-button rail-toggle" type="button" aria-label="收起会话列表" title="收起会话列表" aria-expanded="true" aria-controls="members"></button>
+      </header>
       <div id="members" class="rail-inner stack"></div>
     </aside>
     <main id="main" tabindex="-1"></main>
@@ -27,6 +34,11 @@
     <header class="dialog-head"><h2 id="layer-title"></h2><button id="close" class="icon-button" type="button" aria-label="关闭"></button></header>
     <div id="layer-content" class="stack"></div>
   </dialog>
+  <dialog id="task-drawer" aria-labelledby="task-drawer-title">
+    <header class="dialog-head"><h2 id="task-drawer-title">任务详情</h2><button id="task-drawer-close" class="icon-button" type="button" aria-label="关闭任务详情"></button></header>
+    <div id="task-drawer-content" class="stack"></div>
+  </dialog>
+  <time id="message-time" class="meta message-time" hidden aria-hidden="true"></time>
   <div id="announcement" class="sr-only" role="status"></div>
 </body>
 </html>

@@ -113,29 +113,8 @@ func (c *collabCall) cooperativeRegistration() (Object, error) {
 		if err := c.saveSpace("ready"); err != nil {
 			return nil, err
 		}
-		prior, err := c.latestRouterClaim(c.p["space"])
-		if err != nil {
+		if err := c.queueIdleRouterWake(); err != nil {
 			return nil, err
-		}
-		var pendingWake bool
-		if err := c.tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM collab_event
-   WHERE space_id=? AND kind='wake' AND COALESCE(json_extract(data,'$.notification_only'),0)=0
-   AND COALESCE(json_extract(data,'$.previous_claim_id'),'')=?
-   AND NOT EXISTS(SELECT 1 FROM collab_claim WHERE json_extract(collab_claim.data,'$.work_id')=json_extract(collab_event.data,'$.work_id')))`,
-			c.p["space"], str(prior, "claim_id")).Scan(&pendingWake); err != nil {
-			return nil, err
-		}
-		if !pendingWake && (prior == nil || prior["state"] == "completed") {
-			work := Object{"scope": c.space["scope"]}
-			if prior != nil {
-				work["previous_claim_id"] = prior["claim_id"]
-				if prior["session_id"] != nil {
-					work["session_id"] = prior["session_id"]
-				}
-			}
-			if _, err := c.notice("wake", work); err != nil {
-				return nil, err
-			}
 		}
 	}
 	return c.registrationView(w)
@@ -212,6 +191,9 @@ func (c *collabCall) cooperativePrepare() (Object, error) {
 		return nil, err
 	}
 	if c.task == nil {
+		if has(c.space, "deleted_at") && w["state"] != "detached" {
+			return nil, notFound
+		}
 		return c.registrationView(w)
 	}
 	t := c.task
@@ -319,6 +301,7 @@ func (c *collabCall) cooperativeClaim(w Object) (Object, error) {
 	}
 	key := randomCollabID()
 	t["claim_id"], t["state"], t["queued"], t["session_id"] = key, "running", false, w["session_id"]
+	t["started_at"] = c.now
 	delete(t, "execution_checked_until")
 	cl := Object{"claim_id": key, "kind": "task", "state": "started", "execution_mode": cooperative,
 		"daemon_id": w["daemon_id"], "space_id": w["space_id"], "worker_id": w["worker_id"], "membership_epoch": w["membership_epoch"], "task_id": tid}
@@ -350,6 +333,7 @@ func (c *collabCall) finishCooperative(e Object) error {
 		return err
 	}
 	t["state"], t["completion_basis"], t["self_reported_finished"] = e["state"], "self_report", true
+	t["finished_at"] = c.now
 	return nil
 }
 
@@ -357,6 +341,7 @@ func (c *collabCall) cancelCooperative(t Object, reason any) (Object, error) {
 	t["cancel_requested"] = true
 	if str(t, "claim_id") == "" {
 		t["state"], t["queued"], t["revoked_before_start"] = "cancelled", false, true
+		t["finished_at"] = c.now
 	}
 	if err := collabSave(c.tx, tasks, str(t, "task_id"), t); err != nil {
 		return nil, err

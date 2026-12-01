@@ -416,6 +416,9 @@
                 "router"
               ]
             },
+            "router_recovery": {
+              "const": true
+            },
             "space_id": {
               "$ref": "urn:connie:collab:v1:common#/$defs/id"
             },

@@ -62,6 +62,19 @@ UPDATE collab_task SET data=json_set(data,'$.execution_stopped',json('true'))
  WHERE NOT COALESCE(json_extract(data,'$.execution_stopped'),0) AND EXISTS(
  SELECT 1 FROM collab_event WHERE stream='claim:'||json_extract(collab_task.data,'$.claim_id') AND
  (kind='stopped' OR (kind='reconcile' AND json_extract(data,'$.evidence.state') IN ('succeeded','failed','cancelled'))));
+WITH dispatch_times AS (
+ SELECT json_extract(data,'$.task.task_id') AS task_id, MIN(json_extract(data,'$.created_at')) AS at
+ FROM collab_event WHERE kind='task' AND json_type(data,'$.created_at')='integer' GROUP BY 1
+)
+UPDATE collab_task AS t SET data=json_set(t.data,'$.created_at', dispatch_times.at)
+ FROM dispatch_times WHERE t.id=dispatch_times.task_id AND json_extract(t.data,'$.created_at') IS NULL;
+WITH result_times AS (
+ SELECT json_extract(data,'$.task_id') AS task_id, MIN(json_extract(data,'$.created_at')) AS at
+ FROM collab_event WHERE kind='result_available' AND json_type(data,'$.created_at')='integer' GROUP BY 1
+)
+UPDATE collab_task AS t SET data=json_set(t.data,'$.result_at', result_times.at)
+ FROM result_times WHERE t.id=result_times.task_id AND json_extract(t.data,'$.result_at') IS NULL
+ AND json_extract(t.data,'$.result_received')=1;
 UPDATE collab_spawn SET data=json_set(data,'$.launch_state','unknown')
  WHERE json_extract(data,'$.launch_state')='claimed';
 UPDATE collab_space SET data=json_set(data,'$.state','unknown')
@@ -95,6 +108,14 @@ func collabObject(raw []byte) (Object, error) {
 }
 
 func collabGet(tx *sql.Tx, table collabTable, key string) (Object, error) {
+	value, err := collabRecord(tx, table, key)
+	if err == nil && table == spaces && has(value, "deleted_at") {
+		return nil, notFound
+	}
+	return value, err
+}
+
+func collabRecord(tx *sql.Tx, table collabTable, key string) (Object, error) {
 	var raw []byte
 	err := tx.QueryRow("SELECT data FROM "+string(table)+" WHERE id=?", key).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {

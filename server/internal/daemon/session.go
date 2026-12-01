@@ -78,10 +78,8 @@ func (d *Daemon) coop(ctx context.Context, c sessionCommand) (value any, resultE
 		if c.Op != "attach_cooperative" && c.Op != "start_cooperative" {
 			return nil, host.ErrBinding
 		}
-		var prior membership
-		if err = d.post(ctx, Route("spaces", saved.Space, "cooperative-membership"), host.ID(), object{
-			"session_id": saved.Session, "membership_epoch": saved.Epoch, "registration_hash": saved.Hash,
-		}, &prior); err != nil {
+		prior, err := d.cooperativeMembership(ctx, saved)
+		if err != nil {
 			return nil, err
 		}
 		if prior.State != "detached" {
@@ -146,6 +144,8 @@ func (d *Daemon) coop(ctx context.Context, c sessionCommand) (value any, resultE
 		}
 		member.Hash = ""
 		return member, nil
+	case "cooperative_status":
+		return d.cooperativeMembership(ctx, saved)
 	case "member_credential":
 		return d.coopRole(ctx, saved, "", "", c.Refresh)
 	case "claim_cooperative":
@@ -200,6 +200,21 @@ func (d *Daemon) coop(ctx context.Context, c sessionCommand) (value any, resultE
 	default:
 		return nil, errors.New("unknown session operation")
 	}
+}
+
+func (d *Daemon) cooperativeMembership(ctx context.Context, saved membership) (membership, error) {
+	var current membership
+	err := d.post(ctx, Route("spaces", saved.Space, "cooperative-membership"), host.ID(), object{
+		"session_id": saved.Session, "membership_epoch": saved.Epoch, "registration_hash": saved.Hash,
+	}, &current)
+	if err != nil {
+		return membership{}, err
+	}
+	if current.ID != saved.ID || current.Space != saved.Space || current.Session != saved.Session ||
+		current.Epoch != saved.Epoch || current.Mode != "cooperative" {
+		return membership{}, host.ErrBinding
+	}
+	return current, nil
 }
 
 func (d *Daemon) coopRole(ctx context.Context, w membership, task, claim string, refresh bool) (credential, error) {

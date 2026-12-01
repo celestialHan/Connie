@@ -26,6 +26,21 @@ func TestSyntheticCodexProcess(t *testing.T) {
 	if home == "" || os.Getenv("HOME") != home || os.Getenv("CONNIE_USER_TOKEN") != "" || os.Getenv("CONNIE_HOME") != "" {
 		os.Exit(9)
 	}
+	shell := slices.Contains(os.Args, "features.shell_tool=true")
+	sandboxMode := "read-only"
+	sandbox := map[string]any{"type": "readOnly", "networkAccess": false}
+	if shell {
+		sandboxMode = "workspace-write"
+		sandbox = map[string]any{"type": "workspaceWrite", "networkAccess": false,
+			"writableRoots": []string{}, "excludeTmpdirEnvVar": true, "excludeSlashTmp": true}
+		for _, arg := range []string{`sandbox_mode="workspace-write"`, "sandbox_workspace_write.writable_roots=[]",
+			"sandbox_workspace_write.network_access=false", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+			"sandbox_workspace_write.exclude_slash_tmp=true"} {
+			if !slices.Contains(os.Args, arg) {
+				os.Exit(14)
+			}
+		}
+	}
 	for scanner.Scan() {
 		var frame struct {
 			ID     json.RawMessage
@@ -42,10 +57,15 @@ func TestSyntheticCodexProcess(t *testing.T) {
 		case "initialized":
 			continue
 		case "config/read":
-			result = map[string]any{"config": map[string]any{"approval_policy": "never", "sandbox_mode": "read-only",
-				"web_search": "disabled", "features": map[string]bool{"shell_tool": slices.Contains(os.Args, "features.shell_tool=true"), "unified_exec": false, "hooks": false, "apps": false}}}
+			result = map[string]any{"config": map[string]any{"approval_policy": "never", "sandbox_mode": sandboxMode,
+				"web_search": "disabled", "features": map[string]bool{"shell_tool": shell, "unified_exec": false, "hooks": false, "apps": false}}}
 		case "thread/start":
-			shell := slices.Contains(os.Args, "features.shell_tool=true")
+			environments, hasEnvironments := frame.Params["environments"]
+			if frame.Params["sandbox"] != sandboxMode || frame.Params["approvalPolicy"] != "never" ||
+				shell && (hasEnvironments || !reflect.DeepEqual(frame.Params["runtimeWorkspaceRoots"], []any{frame.Params["cwd"]})) ||
+				!shell && !reflect.DeepEqual(environments, []any{}) {
+				os.Exit(15)
+			}
 			instruction := "You are a Connie Worker. Work within the task scope and call report with a short summary before ending a delegated turn."
 			wantTools := []string{"ask", "context", "report", "workspace_list"}
 			origin, space, token := os.Getenv("CONNIE_SERVER"), os.Getenv("CONNIE_SPACE_ID"), os.Getenv("CONNIE_ROUTER_TOKEN")
@@ -79,7 +99,30 @@ func TestSyntheticCodexProcess(t *testing.T) {
 				cwd = filepath.Dir(cwd)
 			}
 			result = map[string]any{"thread": map[string]string{"id": "native-thread"}, "cwd": cwd,
-				"approvalPolicy": "never", "sandbox": map[string]any{"type": "readOnly", "networkAccess": false}}
+				"approvalPolicy": "never", "sandbox": sandbox, "runtimeWorkspaceRoots": []string{cwd}}
+		case "thread/list":
+			cwd, _ := os.Getwd()
+			if !shell || frame.Params["cwd"] != cwd {
+				os.Exit(16)
+			}
+			data := []map[string]any{{"id": "native-thread", "cwd": cwd, "ephemeral": false}}
+			if filepath.Base(cwd) == "ambiguous" {
+				data = append(data, map[string]any{"id": "other-thread", "cwd": cwd, "ephemeral": false})
+			}
+			result = map[string]any{"data": data, "nextCursor": nil}
+		case "thread/resume":
+			cwd, _ := os.Getwd()
+			if frame.Params["threadId"] != "native-thread" || frame.Params["cwd"] != cwd ||
+				frame.Params["excludeTurns"] != true || frame.Params["sandbox"] != sandboxMode ||
+				frame.Params["approvalPolicy"] != "never" ||
+				shell && os.Getenv("CONNIE_ROUTER_TOKEN") != "test-router-grant" ||
+				!shell && !slices.Contains(os.Args, "features.shell_tool=false") {
+				os.Exit(17)
+			}
+			result = map[string]any{
+				"thread": map[string]any{"id": "native-thread", "cwd": cwd, "status": map[string]string{"type": "idle"}},
+				"cwd":    cwd, "approvalPolicy": "never", "sandbox": sandbox, "runtimeWorkspaceRoots": []string{cwd},
+			}
 		case "turn/start":
 			result = map[string]any{"turn": map[string]string{"id": "native-turn"}}
 		case "turn/interrupt":
@@ -95,6 +138,39 @@ func TestSyntheticCodexProcess(t *testing.T) {
 		}
 	}
 	os.Exit(0)
+}
+
+func TestResumeBackgroundWorker(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	picker := filepath.Join(base, "router-home")
+	work := filepath.Join(base, "work")
+	workerHome := filepath.Join(base, "worker-home")
+	for _, dir := range []string{picker, work, workerHome} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installSyntheticCodex(t, base)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	runtime := New(ctx, picker, work, "app-server", false)
+	defer runtime.Close()
+	runtime.EnableWorker(workerHome, work)
+	spec := Spec{Launch: "launch", Session: "session", Space: "space", CWD: work}
+	if _, err := runtime.ResumeWorker(ctx, spec, ""); err != ErrBinding {
+		t.Fatalf("worker recovery accepted missing thread ID: %v", err)
+	}
+	proof, err := runtime.ResumeWorker(ctx, spec, "native-thread")
+	if err != nil || proof.Session != spec.Session || proof.Space != spec.Space || proof.Thread != "native-thread" ||
+		!proof.Owned || !proof.Verified || proof.Visible || proof.Intervenable || proof.Turn != "" {
+		t.Fatalf("resume background Worker: %+v, %v", proof, err)
+	}
+	if err := runtime.Reserve(ctx, Spec{Session: spec.Session, Task: "queued-task"}); err != nil {
+		t.Fatalf("recovered Worker cannot accept a queued task: %v", err)
+	}
 }
 
 func installSyntheticCodex(t *testing.T, base string) {
@@ -146,8 +222,15 @@ func TestRealHostVerifiesPolicyAndNativeIdentity(t *testing.T) {
 	runtime.ConfigureServerOrigin("http://127.0.0.1:8080")
 	spec := Spec{Claim: "claim", Session: "session", Space: "space", Credential: "test-router-grant"}
 	proof, err := runtime.StartRouter(ctx, spec)
-	if err != nil || !proof.Owned || !proof.Verified || proof.Source != "codex_rpc" || proof.Thread != "native-thread" {
+	if err != nil || !proof.Owned || !proof.Verified || proof.Source != "codex_rpc" || proof.Thread != "native-thread" ||
+		proof.CWD != filepath.Join(cwd, spec.Session) {
 		t.Fatalf("start: %+v, %v", proof, err)
+	}
+	if err := os.Symlink(base, filepath.Join(cwd, "symlink")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtime.StartRouter(ctx, Spec{Claim: "unsafe", Session: "symlink"}); err == nil {
+		t.Fatal("Router accepted a symlink working directory")
 	}
 	spec.Work, spec.ReplyMessageID = "message", "message"
 	receipt, err := runtime.Input(ctx, spec, "synthetic input")
@@ -161,6 +244,23 @@ func TestRealHostVerifiesPolicyAndNativeIdentity(t *testing.T) {
 	runtime.Close()
 	if _, err = runtime.Reconcile(ctx, spec); err == nil {
 		t.Fatal("closed RPC yielded trusted stopping evidence")
+	}
+	reopened := New(ctx, isolated, cwd, "app-server", false)
+	defer reopened.Close()
+	spec.Claim = "restored"
+	recovered, err := reopened.ResumeRouter(ctx, spec, "")
+	if err != nil || !recovered.Owned || !recovered.Verified || recovered.Thread != proof.Thread || recovered.Session != proof.Session {
+		t.Fatalf("recover legacy Router: %+v, %v", recovered, err)
+	}
+	if replay, err := reopened.Reconcile(ctx, spec); err != nil || replay.Turn != "" {
+		t.Fatalf("recovery started an unexpected turn: %+v, %v", replay, err)
+	}
+	if err := os.Mkdir(filepath.Join(cwd, "ambiguous"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	spec.Claim, spec.Session = "second", "ambiguous"
+	if _, err := reopened.ResumeRouter(ctx, spec, ""); err != ErrBinding {
+		t.Fatalf("ambiguous history should not be adopted: %v", err)
 	}
 }
 
@@ -351,6 +451,69 @@ func TestCloseDuringWorkerTerminalLaunch(t *testing.T) {
 }
 
 type replyRecorder struct{ replies []RouterReply }
+
+type workerResultRecorder struct{ proof Evidence }
+
+func (r *workerResultRecorder) Save(proof Evidence) error {
+	r.proof = proof
+	return nil
+}
+
+func (r *workerResultRecorder) Load(string) (Evidence, error) {
+	return r.proof, nil
+}
+
+func TestWorkerResultUsesBoundFinalAnswerWhenReportIsMissing(t *testing.T) {
+	for _, test := range []struct{ report, status, want string }{
+		{"", "completed", "final answer"},
+		{"explicit report", "completed", "explicit report"},
+		{"", "failed", ""},
+	} {
+		recorder := &workerResultRecorder{}
+		runtime := &Runtime{store: recorder}
+		b := &binding{active: true, summary: test.report, proof: Evidence{
+			Spec: Spec{Task: "task"}, Thread: "thread", Turn: "turn",
+		}}
+		runtime.notification(b, "item/completed", json.RawMessage(`{"threadId":"thread","turnId":"turn","item":{"type":"agentMessage","phase":"final_answer","text":"final answer"}}`))
+		runtime.notification(b, "item/completed", json.RawMessage(`{"threadId":"thread","turnId":"turn","item":{"type":"agentMessage","phase":"commentary","text":"commentary"}}`))
+		runtime.notification(b, "item/completed", json.RawMessage(`{"threadId":"thread","turnId":"other-turn","item":{"type":"agentMessage","phase":"final_answer","text":"incorrect turn"}}`))
+		runtime.notification(b, "turn/completed", json.RawMessage(`{"threadId":"thread","turn":{"id":"turn","status":"`+test.status+`"}}`))
+		if recorder.proof.Summary != test.want || recorder.proof.Turn != "turn" {
+			t.Fatalf("status %s, report %q: got %+v, expected %q", test.status, test.report, recorder.proof, test.want)
+		}
+	}
+}
+
+func TestLongWorkerFinalAnswerRetainsValidText(t *testing.T) {
+	for _, size := range []int{maxWorkerResultBytes, maxWorkerResultBytes + 1} {
+		recorder := &workerResultRecorder{}
+		runtime := &Runtime{store: recorder}
+		b := &binding{active: true, proof: Evidence{Spec: Spec{Task: "task"}, Thread: "thread", Turn: "turn"}}
+		prefix := strings.Repeat("x", size%3)
+		answer := prefix + strings.Repeat("中", size/3)
+		event, err := json.Marshal(map[string]any{
+			"threadId": "thread", "turnId": "turn",
+			"item": map[string]string{"type": "agentMessage", "phase": "final_answer", "text": answer},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runtime.notification(b, "item/completed", event)
+		runtime.notification(b, "turn/completed", json.RawMessage(`{"threadId":"thread","turn":{"id":"turn","status":"completed"}}`))
+		got := recorder.proof.Summary
+		if size == maxWorkerResultBytes {
+			if got != answer {
+				t.Fatalf("an answer at the byte limit changed: %d bytes", len(got))
+			}
+			continue
+		}
+		clipped, marked := strings.CutSuffix(got, workerResultTruncated)
+		if !marked || !utf8.ValidString(got) || !strings.HasPrefix(answer, clipped) ||
+			len(got) > maxWorkerResultBytes || len(got) < maxWorkerResultBytes-2 {
+			t.Fatalf("invalid preview: %d bytes, marked=%t", len(got), marked)
+		}
+	}
+}
 
 func (r *replyRecorder) SaveRouterReply(reply RouterReply) error {
 	r.replies = append(r.replies, reply)

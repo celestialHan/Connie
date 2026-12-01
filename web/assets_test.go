@@ -16,6 +16,8 @@ func TestWorkbenchAndObserverAssets(t *testing.T) {
 		{"/workbench/", "workbench.html", "text/html; charset=utf-8"},
 		{"/workbench/workbench.css", "workbench.css", "text/css; charset=utf-8"},
 		{"/workbench/workbench.js", "workbench.js", "text/javascript; charset=utf-8"},
+		{"/workbench/agent-icons/codex.svg", "agent-icons/codex.svg", "image/svg+xml"},
+		{"/workbench/agent-icons/claude.svg", "agent-icons/claude.svg", "image/svg+xml"},
 		{"/observe/", "index.html", "text/html; charset=utf-8"},
 		{"/observe/app.css", "app.css", "text/css; charset=utf-8"},
 		{"/observe/app.js", "app.js", "text/javascript; charset=utf-8"},
@@ -30,9 +32,13 @@ func TestWorkbenchAndObserverAssets(t *testing.T) {
 			if w.Code != 200 || w.Body.String() != string(want) {
 				t.Fatal("asset did not match the embedded file", w.Code)
 			}
+			csp := "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+			if asset.path == "/workbench/" {
+				csp += "; img-src 'self'"
+			}
 			for name, expected := range map[string]string{
 				"Content-Type": asset.mediaType, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
-				"Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+				"Content-Security-Policy": csp,
 			} {
 				if got := w.Header().Get(name); got != expected {
 					t.Errorf("%s = %q, want %q", name, got, expected)
@@ -40,7 +46,7 @@ func TestWorkbenchAndObserverAssets(t *testing.T) {
 			}
 		})
 	}
-	for _, path := range []string{"/workbench", "/workbench/../index.html", "/workbench/index.html", "/workbench/missing", "/workbench/%77orkbench.js", "/observe/workbench.js"} {
+	for _, path := range []string{"/workbench", "/workbench/../index.html", "/workbench/index.html", "/workbench/missing", "/workbench/%77orkbench.js", "/workbench/agent-icons/missing.svg", "/observe/workbench.js"} {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != 404 || w.Body.String() != "fallback\n" {
