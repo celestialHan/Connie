@@ -461,12 +461,15 @@ func (r *Runtime) Attachment(session string) (Evidence, string, error) {
 	}
 	wr := r.worker
 	wr.mu.Lock()
-	defer wr.mu.Unlock()
 	b := wr.binding[session]
 	if !b.workerBinding(session) || b.active || b.startingTurn || b.reserved != "" {
+		wr.mu.Unlock()
 		return Evidence{}, "", ErrUnavailable
 	}
-	return b.proof, b.attachProof, nil
+	proof, secret := b.proof, b.attachProof
+	wr.mu.Unlock()
+	proof.SessionName = CodexThreadName(wr.home, proof.Thread)
+	return proof, secret, nil
 }
 
 func (r *Runtime) Takeover(ctx context.Context, session string) error {

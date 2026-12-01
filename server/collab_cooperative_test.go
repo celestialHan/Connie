@@ -211,7 +211,7 @@ func TestCooperativeRegistrationNormalizesDisplayName(t *testing.T) {
 		"a" + strings.Repeat("\u0301", 40): "á" + strings.Repeat("\u0301", 39),
 		"\u0344":                           "\u0308\u0301",
 	} {
-		if actual, valid := normalizedDisplayName(input); !valid || actual != expected {
+		if actual, valid := NormalizeDisplayName(input); !valid || actual != expected {
 			t.Errorf("%q: got %q (%v), want %q", input, actual, valid, expected)
 		}
 	}

@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 
+	"connie/server"
 	"connie/server/internal/control"
 	"connie/server/internal/daemon"
 	"connie/server/internal/host"
@@ -101,7 +102,7 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 			return nil, errors.New("session binding mode mismatch")
 		}
 		var result map[string]any
-		err := call(map[string]string{"op": op, "session_id": session, "space_id": v["space"], "request_id": request, "goal": v["goal"]}, &result)
+		err := call(map[string]string{"op": op, "session_id": session, "space_id": v["space"], "request_id": request, "goal": v["goal"], "display_name": v["name"]}, &result)
 		if err != nil {
 			return nil, err
 		}
@@ -146,8 +147,19 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 			if !filepath.IsAbs(cwd) {
 				return nil, flag.ErrHelp
 			}
+			displayName := v["name"]
+			if displayName == "" {
+				codexHome := os.Getenv("CODEX_HOME")
+				if codexHome == "" {
+					if home, err := os.UserHomeDir(); err == nil {
+						codexHome = filepath.Join(home, ".codex")
+					}
+				}
+				title, _ := server.NormalizeDisplayName(host.CodexThreadName(codexHome, os.Getenv("CODEX_THREAD_ID")))
+				displayName = first(title, b.Name, session)
+			}
 			registration := host.ID() + host.ID()
-			b = sessionBinding{Session: session, Origin: i.Origin(), CWD: cwd, Mode: "cooperative", State: "pending_attach", Name: first(v["name"], session),
+			b = sessionBinding{Session: session, Origin: i.Origin(), CWD: cwd, Mode: "cooperative", State: "pending_attach", Name: displayName,
 				Request: first(v["request-id"], host.ID()), Registration: registration, Space: v["space"]}
 			if err = save(); err != nil {
 				return nil, err

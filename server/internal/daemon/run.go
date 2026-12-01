@@ -139,7 +139,7 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 			if !d.ready.Load() {
 				return object{"code": "not_ready"}, 409
 			}
-			w, err := d.attachment(ctx, command.Space, command.Request, command.Session, nil)
+			w, err := d.attachment(ctx, command.Space, command.Request, command.Session, command.Name, nil)
 			if err != nil {
 				return object{"code": "not_ready"}, 409
 			}

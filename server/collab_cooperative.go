@@ -19,7 +19,8 @@ var (
 	capabilityUnavailable = &responseError{409, "capability_unavailable", "member does not support this operation"}
 )
 
-func normalizedDisplayName(v any) (string, bool) {
+// NormalizeDisplayName applies the collaboration contract for explicit member names.
+func NormalizeDisplayName(v any) (string, bool) {
 	s, ok := v.(string)
 	if !ok || !utf8.ValidString(s) {
 		return "", false

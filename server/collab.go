@@ -285,7 +285,7 @@ func (c *collabCall) execute() (Object, error) {
 	}
 	nameRequest := has(c.body, "display_name") && (c.route.path == "spaces/:space/cooperative-registrations" || c.route.path == "spaces/:space/attachments")
 	if nameRequest {
-		name, ok := normalizedDisplayName(c.body["display_name"])
+		name, ok := NormalizeDisplayName(c.body["display_name"])
 		if !ok {
 			return nil, invalidDisplayName
 		}
@@ -909,8 +909,15 @@ func (c *collabCall) attach() (Object, error) {
 	if name == "" {
 		name = str(c.auth, "session_name")
 	}
-	if strings.Contains(name, str(b, "attach_proof")) {
-		name = ""
+	displayName := str(b, "display_name")
+	if displayName != "" {
+		name, err = c.safeCollabName(displayName)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if strings.Contains(name, str(b, "attach_proof")) || strings.Contains(displayName, str(b, "attach_proof")) {
+		name, displayName = "", ""
 	}
 	caps := obj(b, "capabilities")
 	caps["self_pull"], caps["self_report"] = false, true
@@ -918,6 +925,12 @@ func (c *collabCall) attach() (Object, error) {
 	existing, err := collabGet(c.tx, workers, key)
 	if existing["attach_mode"] == cooperative {
 		return nil, forbidden
+	}
+	if displayName == "" {
+		displayName = str(existing, "display_name")
+		if displayName != "" || name == "" {
+			name = str(existing, "session_name")
+		}
 	}
 	if err == nil && str(existing, "state") != "detached" {
 		previousCaps := obj(existing, "capabilities")
@@ -932,7 +945,11 @@ func (c *collabCall) attach() (Object, error) {
 		if update {
 			existing["attach_mode"], existing["identity_source"], existing["membership_epoch"] = "controlled", "host_verified", int64(1)
 		}
-		if name != "" && name != str(existing, "session_name") {
+		if displayName != "" && displayName != str(existing, "display_name") {
+			existing["display_name"] = displayName
+			update = true
+		}
+		if name != str(existing, "session_name") {
 			existing["session_name"] = name
 			update = true
 		}
@@ -943,9 +960,6 @@ func (c *collabCall) attach() (Object, error) {
 	}
 	if err != nil && err != notFound {
 		return nil, err
-	}
-	if name == "" {
-		name = str(existing, "session_name")
 	}
 	var n int
 	if err = c.tx.QueryRow(`SELECT count(*) FROM collab_worker WHERE json_extract(data,'$.daemon_id')=? AND
@@ -963,8 +977,8 @@ func (c *collabCall) attach() (Object, error) {
 	}
 	epoch := num(c.auth, "membership_epoch")
 	w["attach_mode"], w["identity_source"], w["membership_epoch"] = "controlled", "host_verified", epoch
-	if has(b, "display_name") {
-		w["display_name"] = b["display_name"]
+	if displayName != "" {
+		w["display_name"] = displayName
 	}
 	if err := collabSave(c.tx, workers, key, w); err != nil {
 		return nil, err

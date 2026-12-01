@@ -57,7 +57,8 @@ type Spec struct {
 }
 
 type Evidence struct {
-	Summary string `json:"summary,omitempty"`
+	Summary     string `json:"summary,omitempty"`
+	SessionName string `json:"-"`
 	Spec
 	Thread       string `json:"thread_id,omitempty"`
 	Turn         string `json:"turn_id,omitempty"`

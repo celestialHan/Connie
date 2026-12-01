@@ -1782,8 +1782,13 @@ func TestCollabWorkbenchMemberNames(t *testing.T) {
 	attach["session_name"] = " Connie 主会话 "
 	l.write(l.space+"/attachments", str(credential, "token"), "name-from-attach", attach, 201)
 	check("Connie 主会话")
+	attach["display_name"] = "我的受控成员"
+	l.write(l.space+"/attachments", str(credential, "token"), "explicit-name", attach, 201)
+	check("我的受控成员")
+	delete(attach, "display_name")
+	l.write(l.space+"/attachments", str(credential, "token"), "preserve-explicit-name", attach, 201)
 	l.reopen()
-	check("Connie 主会话")
+	check("我的受控成员")
 }
 
 func TestCollabWorkbenchMemberNameFromSafeDirectory(t *testing.T) {

@@ -56,7 +56,7 @@ func (d *Daemon) asRole(ctx context.Context, token, method, path, id string, bod
 	return json.Unmarshal(response, out)
 }
 
-func (d *Daemon) attachment(ctx context.Context, space, id, session string, scope json.RawMessage) (worker, error) {
+func (d *Daemon) attachment(ctx context.Context, space, id, session, name string, scope json.RawMessage) (worker, error) {
 	wh, ok := d.Host.(workerHost)
 	if !ok {
 		return worker{}, host.ErrUnavailable
@@ -71,10 +71,14 @@ func (d *Daemon) attachment(ctx context.Context, space, id, session string, scop
 		return worker{}, err
 	}
 	caps := object{"bind_existing": true, "input_busy": true, "exclusive_turn": true}
+	body := object{"tool": "codex", "session_id": session, "cwd": proof.CWD, "attach_proof": secret, "capabilities": caps}
+	if name != "" {
+		body["display_name"] = name
+	} else if proof.SessionName != "" {
+		body["session_name"] = proof.SessionName
+	}
 	var w worker
-	if err = d.asRole(ctx, token, http.MethodPost, Route("spaces", space, "attachments"), id, object{
-		"tool": "codex", "session_id": session, "cwd": proof.CWD, "attach_proof": secret, "capabilities": caps,
-	}, &w); err != nil {
+	if err = d.asRole(ctx, token, http.MethodPost, Route("spaces", space, "attachments"), id, body, &w); err != nil {
 		return worker{}, err
 	}
 	if w.ID == "" || w.Session != session || w.CWD != proof.CWD || w.Daemon != d.ID || w.Space != space {
@@ -163,7 +167,7 @@ func (d *Daemon) spawn(ctx context.Context, w work) error {
 	if err = d.flush(ctx); err != nil {
 		return err
 	}
-	attached, err := d.attachment(ctx, w.Space, "attach-spawn:"+w.Spawn, r.Session, claim.Scope)
+	attached, err := d.attachment(ctx, w.Space, "attach-spawn:"+w.Spawn, r.Session, "", claim.Scope)
 	if err != nil {
 		r.State = "failed"
 		return d.stage(localstore.Launch, r, "failed", object{"launch_id": r.Launch})

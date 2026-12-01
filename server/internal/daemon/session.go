@@ -254,7 +254,7 @@ func (d *Daemon) startControlled(ctx context.Context, c sessionCommand) (any, er
 		}
 		space = created.Space
 	}
-	member, err := d.attachment(ctx, space, c.Request+":attach", c.Session, scope)
+	member, err := d.attachment(ctx, space, c.Request+":attach", c.Session, c.Name, scope)
 	if err != nil {
 		return nil, err
 	}
