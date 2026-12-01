@@ -246,6 +246,12 @@ main { min-width: 0; padding: 20px 32px 40px; overflow-wrap: anywhere; }
 .project-summary { margin-bottom: 12px; color: var(--ink-2); }
 .row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .form-actions { justify-content: flex-end; }
+.member-attach { align-self: flex-start; margin: 6px; }
+.session-options { min-inline-size: 0; padding: 0; border: 0; max-height: min(50vh, 28rem); overflow: auto; }
+.session-option { min-width: 0; gap: 0.75rem; padding: 0.65rem; border-radius: 0.5rem; cursor: pointer; }
+.session-option:hover, .session-option:focus-within { background: var(--bg-accent-soft); }
+.session-option-label { min-width: 0; gap: 0.15rem; overflow-wrap: anywhere; }
+.session-handoff { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .spread { justify-content: space-between; }
 
 .page-head { gap: 12px; padding-bottom: 0; border-bottom: 1px solid var(--border-hairline-strong); }

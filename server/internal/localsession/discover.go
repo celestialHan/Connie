@@ -1,0 +1,188 @@
+package localsession
+
+import (
+	"bufio"
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"golang.org/x/sys/unix"
+)
+
+const MaxCandidates = 24
+
+var nativeID = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+type Candidate struct {
+	ID      string `json:"id"`
+	Tool    string `json:"tool"`
+	Name    string `json:"name"`
+	Updated int64  `json:"updated_at"`
+	CWD     string `json:"-"`
+}
+
+type transcript struct {
+	path, tool, native string
+	updated            time.Time
+}
+
+// Discover reads a bounded prefix of recent native transcripts. It returns no
+// prompt or transcript text, even when the provider stores it next to metadata.
+func Discover(ctx context.Context, home, codexHome, claudeHome, traeHome string) []Candidate {
+	var files []transcript
+	for _, entry := range []struct {
+		tool, root, pattern string
+	}{
+		{"codex", filepath.Join(firstHome(codexHome, home, ".codex"), "sessions"), "*/*/*/rollout-*.jsonl"},
+		{"claude_code", filepath.Join(firstHome(claudeHome, home, ".claude"), "projects"), "*/*.jsonl"},
+		{"trae", filepath.Join(firstHome(traeHome, home, ".trae"), "cli", "sessions"), "*/*/*/rollout-*.jsonl"},
+	} {
+		root, err := filepath.EvalSymlinks(entry.root)
+		if err != nil || root != entry.root {
+			continue
+		}
+		matches, err := filepath.Glob(filepath.Join(root, entry.pattern))
+		if err != nil {
+			continue
+		}
+		for _, path := range matches {
+			if ctx.Err() != nil {
+				return nil
+			}
+			id := nativeID.FindString(strings.TrimSuffix(filepath.Base(path), ".jsonl"))
+			if id == "" {
+				continue
+			}
+			info, err := os.Lstat(path)
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			files = append(files, transcript{path, entry.tool, strings.ToLower(id), info.ModTime()})
+		}
+	}
+	slices.SortFunc(files, func(a, b transcript) int {
+		if byTime := b.updated.Compare(a.updated); byTime != 0 {
+			return byTime
+		}
+		return cmp.Compare(a.path, b.path)
+	})
+	out := make([]Candidate, 0, MaxCandidates)
+	seen := make(map[string]bool)
+	for _, file := range files {
+		if ctx.Err() != nil || len(out) == MaxCandidates {
+			break
+		}
+		id := logicalID(file.tool, file.native)
+		if seen[id] {
+			continue
+		}
+		cwd := file.workingDirectory()
+		if cwd == "" {
+			continue
+		}
+		seen[id] = true
+		out = append(out, Candidate{id, file.tool, sessionName(cwd, file.native), file.updated.UnixMilli(), cwd})
+	}
+	return out
+}
+
+// FromEnvironment matches the identity selected in the Workbench when a CLI
+// command runs inside that native Agent session.
+func FromEnvironment(getenv func(string) string) (string, string) {
+	traeDir := filepath.Clean(getenv("TRAECLI_SESSION_INBOX"))
+	var trae string
+	if filepath.IsAbs(traeDir) && filepath.Base(traeDir) == "inbox.d" {
+		artifacts := filepath.Base(filepath.Dir(traeDir))
+		if strings.HasSuffix(artifacts, ".artifacts") {
+			trae = nativeID.FindString(strings.TrimSuffix(strings.TrimSuffix(artifacts, ".artifacts"), ".jsonl"))
+		}
+	}
+	for _, entry := range []struct{ tool, id string }{
+		{"claude_code", getenv("CLAUDE_CODE_SESSION_ID")}, {"trae", trae}, {"codex", getenv("CODEX_THREAD_ID")},
+	} {
+		if len(entry.id) == 36 && nativeID.MatchString(entry.id) {
+			return logicalID(entry.tool, entry.id), entry.tool
+		}
+	}
+	return "", ""
+}
+
+func logicalID(tool, native string) string {
+	key := sha256.Sum256([]byte(tool + ":" + strings.ToLower(native)))
+	return "cs_" + hex.EncodeToString(key[:])
+}
+
+func firstHome(configured, home, fallback string) string {
+	if filepath.IsAbs(configured) {
+		return filepath.Clean(configured)
+	}
+	return filepath.Join(home, fallback)
+}
+
+func (t transcript) workingDirectory() string {
+	resolved, err := filepath.EvalSymlinks(t.path)
+	if err != nil || resolved != t.path {
+		return ""
+	}
+	fd, err := unix.Open(t.path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return ""
+	}
+	file := os.NewFile(uintptr(fd), t.path)
+	defer file.Close()
+	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	scanner := bufio.NewScanner(io.LimitReader(file, 256*1024))
+	scanner.Buffer(make([]byte, 4096), 128*1024)
+	for scanner.Scan() {
+		var row struct {
+			Type, CWD, SessionID string
+			Payload              struct{ ID, CWD string }
+		}
+		if json.Unmarshal(scanner.Bytes(), &row) != nil {
+			continue
+		}
+		recordID, cwd := row.Payload.ID, row.Payload.CWD
+		if t.tool == "claude_code" {
+			recordID, cwd = row.SessionID, row.CWD
+		} else if row.Type != "session_meta" {
+			return ""
+		}
+		if strings.EqualFold(recordID, t.native) && filepath.IsAbs(cwd) {
+			canonical, err := filepath.EvalSymlinks(cwd)
+			if err != nil {
+				return ""
+			}
+			if info, err := os.Stat(canonical); err == nil && info.IsDir() {
+				return canonical
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
+func sessionName(cwd, native string) string {
+	base := []rune(strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) || strings.ContainsRune(" -_.()", r) {
+			return r
+		}
+		return ' '
+	}, filepath.Base(cwd)))
+	name := strings.TrimSpace(string(base[:min(len(base), 40)]))
+	if name == "" {
+		name = "会话"
+	}
+	return name + " · " + native[len(native)-8:]
+}

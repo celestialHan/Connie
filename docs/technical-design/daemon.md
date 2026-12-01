@@ -180,6 +180,12 @@ flowchart TD
 | **`cancel`** | 锁存 `CollabQueue.cancel_requested=true`；若正处于 `running` 且有 `turn_id`，调 `Host.Interrupt` 发送 `turn/interrupt` 并入队一次 `cancel_ack`。 |
 | **投递类（`steer` / `message` / `reply` / `result_available` / `question` / 通知型 `wake`）** | 调用 `Host.Steer` 或 `Host.Input` 前**先将 `CollabInbox.delivery_state` 落盘为 `"dispatching"`**（崩溃重启后见到 `"dispatching"` 直接回执 `unknown` + `host_unconfirmed`，不重复注入；宿主返回 `ErrBusy` 则退回 `"queued"` 下轮重试）。 |
 
+## 工作台接入本机会话
+
+本机工作台在确认项目所有权后，经受管 Server 的私有 Unix Socket 访问 Daemon。Daemon 从 Codex 和 TRAE CLI 的 rollout 元数据、Claude Code 的项目记录读取原会话和工作目录，返回最近的候选及 Agent 名称。浏览器和协调服务只使用 Connie 的逻辑会话 ID，原生 ID 和会话正文留在本机。
+
+选中后，Daemon 使用 CLI 的同一份私有 `binding.json` 和文件锁保存登记，并通过已有自主协作接口确认成员。重复提交复用该登记。原会话可用 Connie CLI 领取待办并回传结果，认领时仍核对项目和控制端授权的工作目录。原目录在授权范围外的会话可以加入成员列表，执行资格保持为不可领取。
+
 ## 已有会话自主协作链路
 
 自主协作与受控宿主在会话归属、凭据续签及轮次驱动上完全分离：

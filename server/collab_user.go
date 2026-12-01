@@ -258,7 +258,7 @@ func workerSessionName(worker, candidates Object) string {
 	cwd := str(candidates, "cwd")
 	if cwd != "" && !strings.Contains(cwd, "[redacted]") {
 		dir := cleanCollabName(path.Base(strings.ReplaceAll(cwd, `\`, "/")))
-		tool := map[string]string{"codex": "Codex", "claude_code": "Claude Code"}[str(worker, "tool")]
+		tool := map[string]string{"codex": "Codex", "claude_code": "Claude Code", "trae": "TRAE"}[str(worker, "tool")]
 		if tool != "" && dir != "" {
 			return tool + " · " + dir
 		}

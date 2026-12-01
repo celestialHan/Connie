@@ -888,7 +888,7 @@ func collabCapabilities(b Object, names ...string) bool {
 
 func (c *collabCall) attach() (Object, error) {
 	b := c.body
-	if str(b, "tool") == "claude_code" {
+	if enum("claude_code", "trae")(b["tool"]) {
 		return nil, notReady
 	}
 	if (has(b, "attach_mode") && b["attach_mode"] != "controlled") || str(b, "tool") != "codex" || !collabPath(b["cwd"]) || !id(b["session_id"]) || !text(b["attach_proof"]) {
@@ -2007,7 +2007,7 @@ func CollabSpawnBinding(spawn, space, daemon, role, cwd, tool, reason string, ex
 
 func (c *collabCall) requestSpawn() (Object, error) {
 	b := c.body
-	if str(b, "tool") == "claude_code" {
+	if enum("claude_code", "trae")(b["tool"]) {
 		return nil, notReady
 	}
 	if str(b, "tool") != "codex" || !id(b["role"]) || !text(b["reason"]) || !collabPath(b["cwd"]) {

@@ -9,7 +9,7 @@ Use `--json` when consuming CLI output programmatically. An accepted write (`202
 
 ## Capabilities and Current Boundaries
 
-- **Supported agent runtime**: `codex` only (`>= 0.165.0` release build). Requesting `tool=claude_code` (via `spawn` or `attach`) returns `409 not_ready`.
+- **Supported agents**. Controlled Workers use `codex` (`>= 0.165.0` release build). Existing Codex, Claude Code (`claude_code`) and TRAE CLI (`trae`) sessions can join in cooperative mode.
 - **Background Router**: runs inside an isolated `$CONNIE_HOME/router-home` (`HOME`, `CODEX_HOME`, and `XDG_*` point to `router-home`, never `~/.codex`). Its app-server shell uses `workspace-write` in its own `$CONNIE_HOME/router-work/<session_id>` directory, with network access and approval prompts disabled. Hooks, unified exec, web search, MCP, and apps are disabled. It coordinates space state and tasks via 8 Connie dynamic tools, relies on automatic system writeback for PMO user-message turns, and uses existing `connie` CLI commands (such as `connie reply`) when answering cooperative Worker questions.
 - **Worker attach modes**:
   - `cooperative` (default for `connie attach` and `connie collab start`): an existing external local session joins via Daemon Unix Socket IPC with a `cs_*` logical session ID, pulls work and replies from its dedicated inbox (`connie inbox`), claims tasks (`connie claim`), asks the Router questions (`connie ask-router`), and self-reports progress/blocked/result (`completion_basis=self_report`). Remote `steer` is unsupported (`409 capability_unavailable`), and native turn input or forced host interruption is outside cooperative controls.
@@ -19,7 +19,6 @@ Use `--json` when consuming CLI output programmatically. An accepted write (`202
   - Production Feishu HTTP ingress and card action routes are not mounted (`Server.VerifyFeishu` is library-only).
   - The read-only `/observe/` page returns `503 observer_disabled` in the default CLI binary unless a host injects a production HTTPS observer policy.
   - Artifact byte download and body preview in the Workbench are not connected (metadata only).
-  - `claude_code` Worker launch and attachment are not ready.
 
 ## Background Router Coordination
 

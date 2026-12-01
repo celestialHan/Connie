@@ -146,6 +146,8 @@ Router 命令全部直连 Server，需要目标地址、`CONNIE_ROUTER_TOKEN` �
 
 ## 命令实际会找谁
 
+工作台接入本机 Codex、Claude Code 或 TRAE CLI 后，原会话中的 Connie Worker 命令可根据 Agent 导出的会话环境识别本地绑定。也可以显式传入工作台给出的 `--session`。用 CLI 新登记时，`attach` 和 `collab start` 的 `--tool` 支持 `codex`、`claude_code`、`trae`。
+
 本机实例管理使用本地文件、Daemon 的 Unix Socket 和 Server 的管理接口。`status` 用 `/healthz` 检查 Server，`stop` 向 `/_connie/shutdown` 发停机请求。需要联系 Daemon 时，CLI 通过本机套接字调用 `POST /control`，以用户 Bearer 凭据鉴权。详见[本机控制通道](daemon.md#本机控制通道unix-socket)。
 
 ### 什么时候使用本机会话

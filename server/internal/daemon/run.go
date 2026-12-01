@@ -113,6 +113,8 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 			return value, 200
 		case "attach_cooperative", "start_cooperative", "cooperative_status", "member_credential", "claim_cooperative", "task_credential":
 			return d.cooperativeControl(ctx, command)
+		case "list_local_sessions", "attach_local_session":
+			return d.localSessions(ctx, home, command)
 		case "open_session":
 			value, err := d.openSession(ctx, command.CWD)
 			if err != nil {

@@ -1136,6 +1136,24 @@ func TestCollabL1LoopbackWorkbench(t *testing.T) {
 	binding := items[0].(Object)["binding_hash"]
 	decision := Object{"request_id": "local-approval", "decision": "approve", "binding_hash": binding}
 	sameOrigin := http.Header{"Origin": {"http://" + host}}
+	l.app.workbenchSessions = func(_ context.Context, space, session string) (Object, string) {
+		if space != strings.TrimPrefix(l.space, "/spaces/") {
+			t.Fatalf("local session request for unauthorized project %q", space)
+		}
+		return Object{"session_id": session}, ""
+	}
+	listSessions := "/workbench" + l.space + "/local-sessions"
+	sessionBody := Object{"request_id": "inventory"}
+	request("POST", listSessions, host, loopback, http.Header{}, sessionBody, 403)
+	request("POST", listSessions, host, "0.0.0.0", sameOrigin, sessionBody, 403)
+	request("POST", listSessions, host, loopback, http.Header{"Origin": {"http://" + host}, "Authorization": {"Bearer user-a"}}, sessionBody, 403)
+	request("POST", listSessions, host, loopback, sameOrigin, sessionBody, 200)
+	session := "cs_" + strings.Repeat("a", 64)
+	attached := request("POST", listSessions+"/attach", host, loopback, sameOrigin, Object{"request_id": "attach", "session_id": session}, 200)
+	if attached["session_id"] != session {
+		t.Fatal(attached)
+	}
+	request("POST", listSessions+"/attach", host, loopback, sameOrigin, Object{"request_id": "attach", "session_id": "../bad"}, 400)
 	for _, tc := range []struct {
 		name   string
 		header http.Header

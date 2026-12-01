@@ -46,6 +46,47 @@
       ],
       "additionalProperties": false
     },
+    "local_sessions": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "$ref": "urn:connie:collab:v1:common#/$defs/logical_session" },
+              "tool": { "$ref": "urn:connie:collab:v1:common#/$defs/tool" },
+              "name": { "$ref": "urn:connie:collab:v1:space#/$defs/member_label" },
+              "updated_at": { "$ref": "urn:connie:collab:v1:common#/$defs/millis" }
+            },
+            "required": ["id", "tool", "name", "updated_at"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["items"],
+      "additionalProperties": false
+    },
+    "attach_local_session": {
+      "type": "object",
+      "properties": {
+        "request_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "session_id": { "$ref": "urn:connie:collab:v1:common#/$defs/logical_session" }
+      },
+      "required": ["request_id", "session_id"],
+      "additionalProperties": false
+    },
+    "attached_local_session": {
+      "type": "object",
+      "properties": {
+        "session_id": { "$ref": "urn:connie:collab:v1:common#/$defs/logical_session" },
+        "worker_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "state": { "const": "attached" },
+        "execution_eligible": { "type": "boolean" }
+      },
+      "required": ["session_id", "worker_id", "state", "execution_eligible"],
+      "additionalProperties": false
+    },
     "user_task": {
       "type": "object",
       "properties": {

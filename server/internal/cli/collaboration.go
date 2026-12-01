@@ -17,6 +17,7 @@ import (
 	"connie/server/internal/daemon"
 	"connie/server/internal/host"
 	"connie/server/internal/lifecycle"
+	"connie/server/internal/localsession"
 	"connie/server/internal/privatefs"
 )
 
@@ -29,7 +30,7 @@ var collaborationCommands = map[string]collaborationCommand{
 	"login": {"user", "", 0}, "session open": {"user", "cwd tool", 0},
 	"approvals list": {"user", "", 0}, "approvals approve": {"user", "binding-hash request-id", 1},
 	"approvals reject": {"user", "binding-hash request-id", 1},
-	"collab start":     {"worker", "goal session request-id mode cwd name", 0}, "attach": {"worker", "space mode session name cwd request-id", 0},
+	"collab start":     {"worker", "goal session request-id mode cwd name tool", 0}, "attach": {"worker", "space mode session name cwd request-id tool", 0},
 	"inbox": {"worker", "session ack after", 0}, "claim": {"worker", "session request-id", 1},
 	"detach": {"worker", "session", 0}, "context": {"worker", "session", 0}, "ask-router": {"worker", "session", 1},
 	"report": {"worker", "session task seq summary evidence request-id state outcome", 1}, "artifact add": {"worker", "session request-id", 1},
@@ -74,6 +75,16 @@ func collaboration(ctx context.Context, home, name string, args []string) (map[s
 		origin = instance.Origin()
 	}
 	token := os.Getenv("CONNIE_" + strings.ToUpper(spec.role) + "_TOKEN")
+	if spec.role == "worker" && token == "" && v["mode"] != "controlled" &&
+		first(v["session"], os.Getenv("CONNIE_SESSION_ID")) == "" {
+		session, tool := localsession.FromEnvironment(os.Getenv)
+		if session != "" {
+			v["session"] = session
+			if v["tool"] == "" {
+				v["tool"] = tool
+			}
+		}
+	}
 	if name == "attach" || name == "collab start" || name == "inbox" || name == "claim" ||
 		spec.role == "worker" && token == "" && first(v["session"], os.Getenv("CONNIE_SESSION_ID")) != "" {
 		if loadErr != nil || instance.Daemon == nil || origin != instance.Origin() {

@@ -653,6 +653,22 @@
       }
     },
     {
+      "method": "POST",
+      "path": "/v1/collab/workbench/spaces/{space_id}/local-sessions",
+      "roles": ["user"],
+      "status": 200,
+      "request": { "$ref": "urn:connie:collab:v1:common#/$defs/request_only" },
+      "response": { "$ref": "urn:connie:collab:v1:workbench#/$defs/local_sessions" }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/workbench/spaces/{space_id}/local-sessions/attach",
+      "roles": ["user"],
+      "status": 200,
+      "request": { "$ref": "urn:connie:collab:v1:workbench#/$defs/attach_local_session" },
+      "response": { "$ref": "urn:connie:collab:v1:workbench#/$defs/attached_local_session" }
+    },
+    {
       "method": "GET",
       "path": "/v1/collab/workbench/spaces/{space_id}/workers",
       "roles": [

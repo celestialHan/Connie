@@ -55,7 +55,8 @@ func (c *collabCall) checkCooperativeToken(auth Object, allowDetached bool) erro
 
 func (c *collabCall) cooperativeRegistration() (Object, error) {
 	b := c.body
-	if !shape(b, map[string]rule{"request_id": id, "session_id": id, "cwd": collabPath, "display_name": text, "registration_hash": hash}, nil) ||
+	if !shape(b, map[string]rule{"request_id": id, "session_id": id, "cwd": collabPath, "display_name": text, "registration_hash": hash},
+		map[string]rule{"tool": enum("codex", "claude_code", "trae")}) ||
 		!logicalSession.MatchString(str(b, "session_id")) {
 		return nil, invalid
 	}
@@ -63,6 +64,10 @@ func (c *collabCall) cooperativeRegistration() (Object, error) {
 		return nil, notReady
 	}
 	session := str(b, "session_id")
+	tool := str(b, "tool")
+	if tool == "" {
+		tool = "codex"
+	}
 	key := collabWorkerSubject(str(c.auth, "daemon_id"), str(c.auth, "owner_id"), session, c.p["space"])
 	old, err := collabGet(c.tx, workers, key)
 	if err != nil && err != notFound {
@@ -74,7 +79,7 @@ func (c *collabCall) cooperativeRegistration() (Object, error) {
 	grant := collabDigest([]byte(c.secret))
 	if str(old, "state") == "attached" {
 		if old["cwd"] != b["cwd"] || normalizeNFC(str(old, "display_name")) != b["display_name"] ||
-			old["registration_hash"] != b["registration_hash"] || old["registration_grant"] != grant {
+			old["registration_hash"] != b["registration_hash"] || old["registration_grant"] != grant || old["tool"] != tool {
 			return nil, bindingConflict
 		}
 		return c.registrationView(old)
@@ -83,7 +88,7 @@ func (c *collabCall) cooperativeRegistration() (Object, error) {
 	var active int
 	err = c.tx.QueryRow(`SELECT COALESCE(MAX(json_extract(data,'$.membership_epoch')),0),
  COALESCE(SUM(json_extract(data,'$.state')!='detached'),0) FROM collab_worker
- WHERE json_extract(data,'$.daemon_id')=? AND json_extract(data,'$.tool')='codex' AND json_extract(data,'$.session_id')=?`,
+ WHERE json_extract(data,'$.daemon_id')=? AND json_extract(data,'$.session_id')=?`,
 		c.auth["daemon_id"], session).Scan(&epoch, &active)
 	if err != nil {
 		return nil, err
@@ -103,7 +108,7 @@ func (c *collabCall) cooperativeRegistration() (Object, error) {
 		return nil, err
 	}
 	w := Object{"worker_id": key, "space_id": c.p["space"], "daemon_id": c.auth["daemon_id"], "session_id": session,
-		"tool": "codex", "cwd": b["cwd"], "display_name": b["display_name"], "attach_mode": cooperative, "membership_epoch": epoch + 1,
+		"tool": tool, "cwd": b["cwd"], "display_name": b["display_name"], "attach_mode": cooperative, "membership_epoch": epoch + 1,
 		"state": "attached", "identity_source": "local_registration", "registration_hash": b["registration_hash"], "registration_grant": grant,
 		"last_seen_at": c.now, "execution_eligible": within(str(b, "cwd"), obj(c.space, "scope")),
 		"capabilities": Object{"bind_existing": false, "input_busy": false, "exclusive_turn": false, "steer_supported": false, "self_pull": true, "self_report": true}}
@@ -122,7 +127,7 @@ func (c *collabCall) cooperativeRegistration() (Object, error) {
 }
 
 func (c *collabCall) registrationView(w Object) (Object, error) {
-	out := publicFields(w, "worker_id", "space_id", "session_id", "cwd", "display_name", "attach_mode", "membership_epoch", "state", "execution_eligible", "identity_source", "capabilities")
+	out := publicFields(w, "worker_id", "space_id", "session_id", "cwd", "display_name", "attach_mode", "membership_epoch", "state", "execution_eligible", "identity_source", "capabilities", "tool")
 	out["display_name"] = normalizeNFC(str(w, "display_name"))
 	out["router_state"] = "unavailable"
 	cl, err := c.latestRouterClaim(c.p["space"])

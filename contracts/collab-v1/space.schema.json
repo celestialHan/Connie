@@ -508,6 +508,9 @@
     "cooperative_register": {
       "type": "object",
       "properties": {
+        "tool": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/tool"
+        },
         "request_id": {
           "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },
@@ -623,6 +626,9 @@
     "cooperative_member": {
       "type": "object",
       "properties": {
+        "tool": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/tool"
+        },
         "worker_id": {
           "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },

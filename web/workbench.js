@@ -190,6 +190,7 @@ export const memberStatus = worker => worker?.activity_state === 'online' ? 'onl
 export const memberAgent = worker => {
   if (worker?.tool === 'codex') return 'Codex';
   if (worker?.tool === 'claude_code') return 'Claude Code';
+  if (worker?.tool === 'trae') return 'TRAE CLI';
   return safeLabel(worker?.tool) || '未知';
 };
 export const memberUser = worker => {
@@ -310,6 +311,12 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
       if (value?.space_id !== id || value.deleted !== true) throw new Error();
       return value.deleted;
     }, { body: { request_id }, readError: true }),
+    localSessions: (id, requestId, signal) => request(space(id) + '/local-sessions',
+      listOf('items', ['id', 'tool', 'name', 'updated_at']), { body: { request_id: requestId }, signal, readError: true }),
+    attachLocalSession: (id, { request_id, session_id }) => request(space(id) + '/local-sessions/attach', value => {
+      if (value?.session_id !== session_id || value.state !== 'attached' || !validID(value.worker_id)) throw new Error();
+      return pick(value, ['session_id', 'worker_id', 'execution_eligible']);
+    }, { body: { request_id, session_id }, readError: true }),
     overview: (id, signal) => request(space(id), value => ({
       space: pick(value.space, spaceFields), tasks: listOf('tasks', taskFields)(value),
       router_activity_state: value.router_activity_state === 'online' ? 'online' : 'offline',
@@ -643,6 +650,7 @@ export function startWorkbench({
   const memberGroupRefs = { rail: new Map(), drawer: new Map() };
   const createForm = { draft: '', state: 'idle', message: '', body: undefined };
   let deletion;
+  let sessionPicker;
 
   const viewKey = current => routeHash(current);
   const scrollKey = current => current.tab === 'tasks' ? routeHash({ ...current, item: undefined }) : viewKey(current);
@@ -716,8 +724,18 @@ export function startWorkbench({
         make('header', { class: 'row spread member-section-head' },
           make('h2', {}, 'Worker'),
           workers.length > 0 && make('span', { class: 'member-group-count' }, String(workers.length))),
-        workerListNode(scopePrefix, workersResult, workers)),
+        workerListNode(scopePrefix, workersResult, workers),
+        view?.overview?.state === 'ready' && attachSessionButton(scopePrefix)),
     ];
+  }
+
+  function attachSessionButton(scopePrefix) {
+    const entry = button('接入已有会话', () => void showSessionPicker(entry), {
+      class: 'member-attach',
+      'data-focus': 'attach-session:' + scopePrefix,
+      'aria-haspopup': 'dialog',
+    });
+    return entry;
   }
 
   function workerListNode(scopePrefix, result, workers) {
@@ -840,6 +858,7 @@ export function startWorkbench({
       help: '工作台帮助',
       create: '创建项目',
       delete: '删除项目',
+      attach: '接入已有会话',
     };
     $('layer-title').textContent = titles[mode];
     fillLayer(mode);
@@ -849,6 +868,95 @@ export function startWorkbench({
       [...$('layer-content').querySelectorAll('[data-focus]')]
         .find(node => node.dataset.focus === focusKey)?.focus();
     }
+  }
+
+  async function showSessionPicker(trigger) {
+    if (sessionPicker?.state === 'submitting') return;
+    sessionPicker?.controller.abort();
+    const current = { id: route.projectId, state: 'loading', controller: new AbortController() };
+    sessionPicker = current;
+    showLayer('attach', trigger);
+    const result = await api.localSessions(current.id, crypto.randomUUID(), current.controller.signal);
+    if (sessionPicker !== current) return;
+    current.state = result.state;
+    current.items = result.value?.filter(session => /^cs_[a-f0-9]{64}$/.test(session.id)) ?? [];
+    fillLayer('attach');
+  }
+
+  async function attachSession(event) {
+    event.preventDefault();
+    const current = sessionPicker;
+    if (!current?.selected || current.state !== 'ready' || route?.projectId !== current.id) return;
+    current.state = 'submitting';
+    current.message = '';
+    current.requestId ??= crypto.randomUUID();
+    fillLayer('attach');
+    const result = await whileWriting(() => api.attachLocalSession(current.id, {
+      request_id: current.requestId, session_id: current.selected,
+    }));
+    if (sessionPicker !== current) return;
+    if (result.state === 'ready') {
+      current.state = 'attached';
+      current.member = result.value;
+      announce('会话已接入。');
+      void navigate();
+    } else {
+      current.state = 'ready';
+      current.message = result.code === 'binding_conflict' ? '该会话已有项目绑定，请先退出原项目。'
+        : result.code === 'not_found' ? '未找到该会话，请重新打开会话列表。'
+        : result.state === 'unknown' ? '暂未确认接入结果，可重试。'
+          : '无法接入该会话。请确认本机 Daemon 正在运行且原会话仍可用。';
+    }
+    fillLayer('attach');
+  }
+
+  function sessionPickerContent(current) {
+    if (current.state === 'loading') return text('正在查找本机会话…', 'muted');
+    if (current.state === 'attached') {
+      const session = current.member.session_id;
+      const instructions = [
+        '查看 Connie 项目待办，领取成功后按任务范围执行，并汇报结果。',
+        `connie inbox --session ${session} --json`,
+        `connie claim TASK_ID --session ${session} --json`,
+        `connie report result --task TASK_ID --session ${session} --summary "实际结果" --json`,
+      ].join('\n');
+      return make('div', { class: 'stack' },
+        text('会话已接入。请把以下指令发到原 Agent 会话中。'),
+        current.member.execution_eligible === false && text('此会话目录在项目授权范围外，暂时无法领取任务。', 'muted'),
+        make('pre', { class: 'session-handoff' }, instructions),
+        make('div', { class: 'row form-actions' },
+          button('完成', () => layer.close()),
+          button('复制指令', async () => {
+            try {
+              await navigator.clipboard.writeText(instructions);
+              announce('已复制协作指令。');
+            } catch {
+              announce('复制失败，可手动选中指令复制。');
+            }
+          }, { class: 'primary' })));
+    }
+    if (!current.items.length) {
+      return text(current.state === 'ready'
+        ? '未找到本机已保存的 Codex、Claude Code 或 TRAE CLI 会话。'
+        : '无法读取本机会话。请在启动 Connie 的电脑上打开工作台。', 'muted');
+    }
+    const pending = current.state === 'submitting';
+    const submit = make('button', { type: 'submit', class: 'primary', 'data-focus': 'attach-confirm',
+      disabled: pending || !current.selected }, pending ? '正在接入…' : '接入项目');
+    return make('form', { class: 'stack', on: { submit: event => void attachSession(event) } },
+      make('fieldset', { class: 'session-options stack' },
+        make('legend', { class: 'sr-only' }, '本机会话'),
+        current.items.map(item => make('label', { class: 'row session-option' },
+          make('input', { type: 'radio', name: 'local-session', value: item.id,
+            'data-focus': 'session:' + item.id, checked: item.id === current.selected, disabled: pending,
+            on: { change: () => { current.selected = item.id; current.requestId = undefined; submit.disabled = false; } } }),
+          agentAvatar(item.tool),
+          make('span', { class: 'stack session-option-label' },
+            make('strong', {}, item.name),
+            make('small', { class: 'muted' }, memberAgent(item) + ' · ' + date(item.updated_at)))))),
+      current.message && make('p', { class: 'callout', role: 'alert' }, current.message),
+      make('div', { class: 'row form-actions' },
+        button('取消', () => layer.close(), { disabled: pending }), submit));
   }
 
   async function submitCreateProject(event, field) {
@@ -956,6 +1064,7 @@ export function startWorkbench({
       mode === 'create'
         ? [mode, createForm.state, createForm.message]
         : mode === 'delete' ? [mode, deletion?.id, deletion?.state, deletion?.message]
+        : mode === 'attach' ? [mode, sessionPicker?.id, sessionPicker?.state, sessionPicker?.message]
         : [
           mode,
           route,
@@ -1027,6 +1136,9 @@ export function startWorkbench({
           button('取消', () => layer.close(), { 'data-focus': 'delete-cancel', disabled: pending }),
           button('确认删除', submitDeleteProject, { class: 'danger', 'data-focus': 'delete-confirm', disabled: pending })),
       ].filter(Boolean));
+    } else if (mode === 'attach') {
+      $('close').disabled = sessionPicker.state === 'submitting';
+      content.replaceChildren(sessionPickerContent(sessionPicker));
     } else {
       content.replaceChildren(
         facts([['当前源站', serverId, true], ['项目读取', projects?.state === 'ready' ? '已连接' : notices[projects?.state ?? 'loading']]]),
@@ -1038,6 +1150,8 @@ export function startWorkbench({
   }
 
   layer.addEventListener('close', () => {
+    sessionPicker?.controller.abort();
+    sessionPicker = undefined;
     memberGroupRefs.drawer.clear();
     $('layer-content').replaceChildren();
     renderedLayer = undefined;
@@ -1058,9 +1172,10 @@ export function startWorkbench({
     if (returnTarget && !returnTarget.hidden) returnTarget.focus();
     else main.focus({ preventScroll: true });
   });
-  const deleting = () => layer.dataset.mode === 'delete' && deletion?.state === 'submitting';
-  layer.addEventListener('cancel', event => { if (deleting()) event.preventDefault(); });
-  layer.addEventListener('click', event => { if (event.target === layer && !deleting()) layer.close(); });
+  const layerWriting = () => layer.dataset.mode === 'delete' && deletion?.state === 'submitting' ||
+    layer.dataset.mode === 'attach' && sessionPicker?.state === 'submitting';
+  layer.addEventListener('cancel', event => { if (layerWriting()) event.preventDefault(); });
+  layer.addEventListener('click', event => { if (event.target === layer && !layerWriting()) layer.close(); });
   $('close').addEventListener('click', () => layer.close());
   function closeTaskDrawer() {
     drawerReturnFocus = 'link:' + routeHash({ ...base(), tab: 'tasks', item: route.item });
@@ -1211,7 +1326,8 @@ export function startWorkbench({
       render();
     }
     if (layer.open && (route.state !== 'ready' && layer.dataset.mode === 'nav' ||
-        layer.dataset.mode === 'delete' && route.projectId !== deletion?.id)) layer.close();
+        layer.dataset.mode === 'delete' && route.projectId !== deletion?.id ||
+        layer.dataset.mode === 'attach' && route.projectId !== sessionPicker?.id)) layer.close();
     else if (layer.open) fillLayer(layer.dataset.mode);
     if (focus && !layer.open && !taskDrawer.open) {
       const returnFocus = drawerReturnFocus && [...main.querySelectorAll('[data-focus]')]

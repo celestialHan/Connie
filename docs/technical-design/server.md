@@ -165,7 +165,7 @@ Daemon 传 `after` 与可选 `limit`（默认 `50`，`1..100`）或 HMAC 签名�
 
 自主模式（`attach_mode="cooperative"`）固定声明 `self_pull=true`、`self_report=true`，其余宿主受控能力均为 `false`（调用 `steer` 返回 `409 capability_unavailable`）：
 
-1. **本地登记（`POST /spaces/:space/cooperative-registrations`）**：`daemon` 提交 `cs_` 逻辑会话 ID、`cwd`、`registration_hash` 与经 UAX #15 NFC 归一化的 `display_name`（`<= 64` 码点、`<= 256` 字节）；`collab_retained_registration` 永久拦截同一 `(daemon_id, session_id)` 重用历史密钥。若空间处于 `awaiting_attach`，自动推进至 `ready` 并按需补发 `wake`。
+1. **本地登记（`POST /spaces/:space/cooperative-registrations`）**。`daemon` 提交 `cs_` 逻辑会话 ID、`cwd`、`registration_hash` 与经 UAX #15 NFC 归一化的 `display_name`（最多 64 码点、256 字节）。可选 `tool` 为 `codex`、`claude_code` 或 `trae`，旧请求默认 `codex`。`collab_retained_registration` 拦截同一 `(daemon_id, session_id)` 重用历史密钥。若空间处于 `awaiting_attach`，自动推进至 `ready` 并按需补发 `wake`。
 2. **专属收件箱与已读确认**：目标事件附带 `cooperative_worker_id` 与 `membership_epoch`；成员通过 `GET .../workers/:worker/inbox?after=N` 拉取（每页 `<= 50` 条且 `< 255 KiB`），经 `POST .../inbox/:item/ack` 写入 `cooperative-ack:<stream>` 将回复投影为 `delivery_state="read"`，并在每次有效访问时刷新 `last_seen_at`。
    Router 写入自主 Worker 的提问回复前，校验提问对应 Worker 的 `space_id` 与当前空间一致、`attach_mode="cooperative"`、`state` 为 `attached` 或 `detaching`，且 `membership_epoch` 等于提问的 `question_epoch`。校验失败返回 `409 not_ready`，包括同一 Worker 退出后重新加入、再以新请求回答旧资格下的提问。校验通过的回复以 `delivery_state="queued"` 入队，不生成宿主 `delivery_id`。
 3. **两阶段认领准备与自报结案**：Daemon 先两次调用 `POST .../tasks/:task/cooperative-prepare` 读取并回传校验通过的 `cwd`，开启 60 秒 `execution_checked_until` 窗口；成员在窗口内调 `POST .../workers/:worker/claims` 认领（单成员至多 1 项在途任务）直接进入 `running`，最终凭 `self_report`（`work_finished=true`）报告结算终态并记 `completion_basis="self_report"`。

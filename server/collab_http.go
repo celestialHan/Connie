@@ -25,6 +25,8 @@ const workbenchRoutePrefix = "workbench/"
 
 const daemonConnectRoute = "daemons/:daemon/connect"
 const cooperativeMembershipRoute = "spaces/:space/cooperative-membership"
+const localSessionsRoute = "spaces/:space/local-sessions"
+const localSessionAttachRoute = localSessionsRoute + "/attach"
 
 var collabRoutes = []collabRoute{
 	{"POST", "spaces", "worker user", 201},
@@ -74,6 +76,8 @@ var collabRoutes = []collabRoute{
 	{"GET", workbenchRoutePrefix + "spaces", "user", 200},
 	{"GET", workbenchRoutePrefix + "spaces/:space", "user", 200},
 	{"POST", workbenchRoutePrefix + deleteSpaceRoute, "user", 200},
+	{"POST", workbenchRoutePrefix + localSessionsRoute, "user", 200},
+	{"POST", workbenchRoutePrefix + localSessionAttachRoute, "user", 200},
 	{"GET", workbenchRoutePrefix + "spaces/:space/workers", "user", 200},
 	{"GET", workbenchRoutePrefix + "spaces/:space/log", "user", 200},
 	{"GET", workbenchRoutePrefix + "spaces/:space/artifacts", "user", 200},
@@ -191,6 +195,10 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 	workbench := strings.HasPrefix(c.route.path, workbenchRoutePrefix)
 	_, hasAuthorization := r.Header["Authorization"]
 	localUser := workbench && !hasAuthorization && loopbackWorkbench(r)
+	localSessions := c.route.path == workbenchRoutePrefix+localSessionsRoute || c.route.path == workbenchRoutePrefix+localSessionAttachRoute
+	if localSessions && (!localUser || s.workbenchSessions == nil) {
+		return forbidden
+	}
 	if c.secret == "" && !localUser {
 		return forbidden
 	}
@@ -228,6 +236,16 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 		}
 		stage = "transaction"
 		status = c.route.status
+		if localSessions {
+			required := map[string]rule{"request_id": id}
+			if c.route.path == localSessionAttachRoute {
+				required["session_id"] = func(v any) bool { return id(v) && logicalSession.MatchString(v.(string)) }
+			}
+			if !shape(c.body, required, nil) {
+				return invalid
+			}
+			return nil
+		}
 		result, err := c.execute()
 		if err == expired {
 			rejection = err
@@ -257,6 +275,24 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 	}
 	if rejection != nil {
 		return rejection
+	}
+	if localSessions {
+		// The Daemon calls the coordination API to register the member.
+		// This must happen after releasing the authorization transaction.
+		result, code := s.workbenchSessions(r.Context(), c.p["space"], str(c.body, "session_id"))
+		switch code {
+		case "":
+			c.result = result
+		case "session_not_found":
+			return notFound
+		case "binding_conflict":
+			return bindingConflict
+		default:
+			return notReady
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, status, c.result)
+		return nil
 	}
 	if status == 204 {
 		w.WriteHeader(status)

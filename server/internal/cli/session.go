@@ -17,31 +17,14 @@ import (
 	"connie/server/internal/daemon"
 	"connie/server/internal/host"
 	"connie/server/internal/lifecycle"
+	"connie/server/internal/localsession"
 	"connie/server/internal/privatefs"
 )
 
 var cooperativeSessionID = regexp.MustCompile(`^cs_[A-Za-z0-9_-]{1,80}$`)
 var localSessionID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,100}$`)
 
-type sessionBinding struct {
-	Epoch        int64           `json:"membership_epoch,omitempty"`
-	Session      string          `json:"session_id"`
-	Space        string          `json:"space_id,omitempty"`
-	Worker       string          `json:"worker_id,omitempty"`
-	Origin       string          `json:"server"`
-	Registration string          `json:"registration"`
-	CWD          string          `json:"cwd"`
-	Name         string          `json:"display_name,omitempty"`
-	Mode         string          `json:"attach_mode"`
-	State        string          `json:"state"`
-	Request      string          `json:"request_id"`
-	Task         string          `json:"task_id,omitempty"`
-	Claim        string          `json:"claim_id,omitempty"`
-	Seq          int64           `json:"seq"`
-	Pending      json.RawMessage `json:"pending_report,omitempty"`
-	PendingClaim string          `json:"pending_claim,omitempty"`
-	ClaimRequest string          `json:"claim_request,omitempty"`
-}
+type sessionBinding = localsession.Binding
 
 func localSession(ctx context.Context, i lifecycle.Instance, name string, v values, pos []string,
 	controlCall func(context.Context, string, string, any, any) error,
@@ -67,24 +50,11 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 	call := func(payload any, out any) error {
 		return controlCall(ctx, sock, identity.User, payload, out)
 	}
-	dir := filepath.Join(i.Home, "sessions")
-	for _, path := range []string{dir, filepath.Join(dir, identity.Daemon), filepath.Join(dir, identity.Daemon, session)} {
-		if attaching {
-			if err := os.Mkdir(path, 0700); err != nil && !os.IsExist(err) {
-				return nil, err
-			}
-		}
-		if err := privatefs.CheckDirectory(path); err != nil {
-			return nil, err
-		}
-		dir = path
-	}
-	lock, err := privatefs.Lock(filepath.Join(dir, "lock"), false)
+	path, lock, err := localsession.LockBinding(i.Home, identity.Daemon, session, attaching)
 	if err != nil {
 		return nil, err
 	}
 	defer lock.Close()
-	path := filepath.Join(dir, "binding.json")
 	var b sessionBinding
 	err = privatefs.ReadJSON(path, &b)
 	if err != nil && (!attaching || !os.IsNotExist(err)) {
@@ -92,6 +62,9 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 	}
 	save := func() error { return privatefs.WriteJSON(path, b) }
 	if attaching && mode == "controlled" {
+		if localsession.Tool(v["tool"]) != "codex" {
+			return nil, flag.ErrHelp
+		}
 		request := first(v["request-id"], session+":attach:"+v["space"])
 		op := "attach"
 		if name == "collab start" {
@@ -119,6 +92,10 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 		return out, save()
 	}
 	if attaching {
+		tool := localsession.Tool(v["tool"])
+		if tool == "" {
+			return nil, flag.ErrHelp
+		}
 		if b.Session != "" && b.Mode != "cooperative" {
 			return nil, errors.New("session binding mode mismatch")
 		}
@@ -148,7 +125,7 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 				return nil, flag.ErrHelp
 			}
 			displayName := v["name"]
-			if displayName == "" {
+			if displayName == "" && tool == "codex" {
 				codexHome := os.Getenv("CODEX_HOME")
 				if codexHome == "" {
 					if home, err := os.UserHomeDir(); err == nil {
@@ -156,17 +133,19 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 					}
 				}
 				title, _ := server.NormalizeDisplayName(host.CodexThreadName(codexHome, os.Getenv("CODEX_THREAD_ID")))
-				displayName = first(title, b.Name, session)
+				displayName = title
 			}
+			displayName = first(displayName, b.Name, session)
 			registration := host.ID() + host.ID()
 			b = sessionBinding{Session: session, Origin: i.Origin(), CWD: cwd, Mode: "cooperative", State: "pending_attach", Name: displayName,
-				Request: first(v["request-id"], host.ID()), Registration: registration, Space: v["space"]}
+				Request: first(v["request-id"], host.ID()), Registration: registration, Space: v["space"], Tool: v["tool"]}
 			if err = save(); err != nil {
 				return nil, err
 			}
 		}
 		if b.Session != session || b.Origin != i.Origin() || b.Mode != "cooperative" ||
-			v["space"] != "" && v["space"] != b.Space || v["cwd"] != "" && v["cwd"] != b.CWD {
+			v["space"] != "" && v["space"] != b.Space || v["cwd"] != "" && v["cwd"] != b.CWD ||
+			v["tool"] != "" && tool != localsession.Tool(b.Tool) {
 			return nil, errors.New("session binding mismatch")
 		}
 		if b.State == "attached" {
@@ -184,7 +163,7 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 			op = "start_cooperative"
 		}
 		if err = call(map[string]string{"op": op, "session_id": session, "space_id": b.Space, "cwd": b.CWD,
-			"request_id": b.Request, "registration": b.Registration, "display_name": b.Name, "goal": v["goal"]}, &result); err != nil {
+			"request_id": b.Request, "registration": b.Registration, "display_name": b.Name, "goal": v["goal"], "tool": b.Tool}, &result); err != nil {
 			return nil, err
 		}
 		if result.Session != session || result.Mode != "cooperative" || result.Space == "" || result.Worker == "" || result.Epoch < 1 {
