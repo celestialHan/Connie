@@ -184,8 +184,8 @@ button:disabled, [aria-disabled="true"] { color: var(--ink-3); background: var(-
 }
 .status-dot.online { background: var(--status-online); border: 0; }
 .status-dot.offline { background: transparent; border: 1.5px solid var(--status-offline); }
-.status-dot.unknown { background: transparent; border: 1.5px dashed var(--status-unknown); }
 .member-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.member-activity-reason { padding-inline-start: 24px; font-size: 12px; color: var(--ink-3); }
 .member-details { min-width: 0; }
 .member-details > summary { min-height: 40px; padding: 0 2px 0 24px; font-size: 12px; line-height: 18px; color: var(--ink-3); }
 .member-details > summary::before {

@@ -119,7 +119,14 @@
         "activity_state": {
           "type": "string",
           "enum": [
-            "unknown"
+            "online",
+            "offline"
+          ]
+        },
+        "activity_reason": {
+          "type": "string",
+          "enum": [
+            "daemon_unreachable"
           ]
         },
         "attach_mode": {

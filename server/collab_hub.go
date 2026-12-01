@@ -10,10 +10,11 @@ import (
 )
 
 const (
-	daemonPingInterval = 20 * time.Second
-	daemonPongTimeout  = 60 * time.Second
-	daemonWriteTimeout = 5 * time.Second
-	daemonCloseTimeout = time.Second
+	daemonPingInterval    = 20 * time.Second
+	daemonPongTimeout     = 60 * time.Second
+	daemonWriteTimeout    = 5 * time.Second
+	daemonCloseTimeout    = time.Second
+	daemonReconnectWindow = 30 * time.Second
 )
 
 type collabPeer struct {
@@ -35,6 +36,8 @@ type collabHub struct {
 	order  atomic.Uint64
 	mu     sync.Mutex
 	peers  map[string]*collabPeer
+	// Only unexpected disconnects can establish unreachability.
+	lostAt map[string]time.Time
 	closed bool
 }
 
@@ -47,29 +50,54 @@ func (h *collabHub) register(daemon string, peer *collabPeer) bool {
 	}
 	h.mu.Lock()
 	old := h.peers[daemon]
-	h.mu.Unlock()
-	if old != nil {
-		if old.order > peer.order {
-			peer.close(4002, "daemon_replaced")
-			return false
-		}
-		old.close(4002, "daemon_replaced")
+	if old != nil && old.order > peer.order {
+		h.mu.Unlock()
+		peer.close(4002, "daemon_replaced")
+		return false
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	if h.peers == nil {
 		h.peers = make(map[string]*collabPeer)
 	}
 	h.peers[daemon] = peer
+	delete(h.lostAt, daemon)
+	h.mu.Unlock()
+	if old != nil {
+		old.close(4002, "daemon_replaced")
+	}
 	return true
 }
 
-func (h *collabHub) remove(daemon string, peer *collabPeer) {
+func (h *collabHub) remove(daemon string, peer *collabPeer, lost bool, now func() time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.peers[daemon] == peer {
-		delete(h.peers, daemon)
+	if h.peers[daemon] != peer {
+		return
 	}
+	delete(h.peers, daemon)
+	if lost {
+		if h.lostAt == nil {
+			h.lostAt = make(map[string]time.Time)
+		}
+		h.lostAt[daemon] = now()
+	}
+}
+
+func (h *collabHub) activity(daemon string, now func() time.Time) (state, reason string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.peers[daemon] != nil {
+		return "online", ""
+	}
+	if lostAt, ok := h.lostAt[daemon]; ok && now().Sub(lostAt) >= daemonReconnectWindow {
+		return "offline", "daemon_unreachable"
+	}
+	return "offline", ""
+}
+
+func (h *collabHub) forgetLoss(daemon string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.lostAt, daemon)
 }
 
 func (h *collabHub) CloseAll(reason string) {
@@ -79,6 +107,7 @@ func (h *collabHub) CloseAll(reason string) {
 	h.mu.Lock()
 	peers := h.peers
 	h.peers = nil
+	h.lostAt = nil
 	h.mu.Unlock()
 
 	var closed sync.WaitGroup
@@ -103,6 +132,7 @@ func (c *collabCall) connectDaemon(w http.ResponseWriter, r *http.Request, start
 	if has(c.auth, "expires_at") {
 		expires = num(c.auth, "expires_at")
 		if expires <= c.s.now().UnixMilli() {
+			c.s.collabHub.forgetLoss(daemon)
 			return forbidden
 		}
 	}
@@ -137,14 +167,17 @@ func (c *collabCall) connectDaemon(w http.ResponseWriter, r *http.Request, start
 	defer c.logRequest("disconnect", nil, http.StatusSwitchingProtocols, started)
 	peer := &collabPeer{conn: conn, order: order}
 	if c.s.collabHub.register(daemon, peer) {
-		defer c.s.collabHub.remove(daemon, peer)
-		peer.serve(expires, c.s.now)
+		defer func() { _ = conn.Close() }()
+		lost, expired := peer.serve(expires, c.s.now)
+		c.s.collabHub.remove(daemon, peer, lost, c.s.now)
+		if expired {
+			peer.close(4004, "credential_expired")
+		}
 	}
 	return nil
 }
 
-func (p *collabPeer) serve(expires int64, now func() time.Time) {
-	defer p.conn.Close()
+func (p *collabPeer) serve(expires int64, now func() time.Time) (lost, expired bool) {
 	var expiry <-chan time.Time
 	if expires != 0 {
 		timer := time.NewTimer(time.UnixMilli(expires).Sub(now()))
@@ -157,11 +190,11 @@ func (p *collabPeer) serve(expires int64, now func() time.Time) {
 	}
 	_ = extend("")
 	p.conn.SetPongHandler(extend)
-	done := make(chan struct{})
+	done := make(chan error, 1)
 	go func() {
-		defer close(done)
 		for {
 			if _, _, err := p.conn.ReadMessage(); err != nil {
+				done <- err
 				return
 			}
 		}
@@ -170,14 +203,13 @@ func (p *collabPeer) serve(expires int64, now func() time.Time) {
 	defer ticker.Stop()
 	for {
 		select {
-		case <-done:
-			return
+		case err := <-done:
+			return !websocket.IsCloseError(err, websocket.CloseNormalClosure), false
 		case <-expiry:
-			p.close(4004, "credential_expired")
-			return
+			return false, true
 		case <-ticker.C:
 			if p.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(daemonWriteTimeout)) != nil {
-				return
+				return true, false
 			}
 		}
 	}

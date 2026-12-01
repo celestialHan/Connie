@@ -141,7 +141,7 @@ test('workbench loads genuine view data and submits only the user API shapes', a
     '/v1/collab/workbench/spaces/space-a/log?after=0': { items: [{ cursor: 1, kind: 'message', seq: 1, data: { text: '<script>plain</script>' } }] },
     '/v1/collab/workbench/spaces/space-a/tasks': { items: [{ task_id: 'task-a', state: 'running' }] },
     '/v1/collab/workbench/spaces/space-a/tasks/task-a': { task: { task_id: 'task-a' }, artifacts: [{ artifact_id: 'file', published: true }], result: { summary: 'done' } },
-    '/v1/collab/workbench/spaces/space-a/workers': { workers: [{ worker_id: 'worker-a', session_name: '主会话', display_name: '张工', tool: 'codex', state: 'attached', activity_state: 'unknown' }] },
+    '/v1/collab/workbench/spaces/space-a/workers': { workers: [{ worker_id: 'worker-a', session_name: '主会话', display_name: '张工', tool: 'codex', state: 'attached', activity_state: 'offline' }] },
     '/v1/collab/workbench/approvals': { items: [{ space_id: 'space-a', spawn_id: 'spawn-a' }, { space_id: 'space-b', spawn_id: 'spawn-b' }] },
     '/v1/collab/workbench/spaces/space-a/messages': { message_id: 'message-a', text: 'hello' },
     '/v1/collab/workbench/spaces/space-a/inbox/item-a/replies': { reply_id: 'reply-a', item_id: 'item-a' },
@@ -158,7 +158,7 @@ test('workbench loads genuine view data and submits only the user API shapes', a
   const pmo = await loadView(api, { ...base, tab: 'pmo' });
   assert.deepEqual(pmo.approvals.value.map(item => item.spawn_id), ['spawn-a']);
   assert.equal(pmo.log.value[0].data.text, '<script>plain</script>');
-  assert.equal(pmo.workers.value[0].activity_state, 'unknown');
+  assert.equal(pmo.workers.value[0].activity_state, 'offline');
   const task = await loadView(api, { ...base, tab: 'tasks', item: 'task-a' });
   assert.equal(task.task.value.result.summary, 'done');
   assert.equal(task.task.value.artifacts[0].published, true);
@@ -360,8 +360,9 @@ test('member helpers map session name, online status, agent, user and mode hones
 
   assert.equal(memberStatus({ activity_state: 'online' }), 'online');
   assert.equal(memberStatus({ activity_state: 'offline' }), 'offline');
-  assert.equal(memberStatus({ activity_state: 'unknown' }), 'unknown');
-  assert.equal(memberStatus({}), 'unknown');
+  assert.equal(memberStatus({ activity_state: 'unknown' }), 'offline');
+  assert.equal(memberStatus({ activity_state: 'invalid' }), 'offline');
+  assert.equal(memberStatus({}), 'offline');
 
   assert.equal(memberAgent({ tool: 'codex' }), 'Codex');
   assert.equal(memberAgent({ tool: 'claude_code' }), 'Claude Code');
@@ -381,7 +382,7 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
   const task = { task_id: 'task-a', worker_id: workerID, instruction: 'review', execution_mode: 'cooperative',
     completion_basis: 'self_report', self_reported_finished: true, result_received: true };
   const worker = { worker_id: workerID, session_name: name, display_name: userName, tool: 'codex',
-    activity_state: 'unknown', attach_mode: 'cooperative', state: 'attached', last_seen_at: 5 };
+    activity_state: 'offline', attach_mode: 'cooperative', state: 'attached', last_seen_at: 5 };
   const space = { space_id: 'space-a', project_id: 'space-a', goal: 'project' };
   const paths = {
     '/spaces': { items: [space] },
@@ -562,14 +563,14 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
     assert.ok(!classIs(heading, 'mono'));
     assert.equal(agentIcon.attributes['aria-label'], 'Codex');
     assert.equal(agentIcon.attributes.title, 'Codex');
-    assert.ok(classIs(statusDot, 'unknown'));
-    assert.equal(statusDot.textContent, '未知');
+    assert.ok(classIs(statusDot, 'offline'));
+    assert.equal(statusDot.textContent, '离线');
     assert.equal([...rowMain.walk()].some(element => classIs(element, 'badge')), false);
     assert.equal(railElements.some(element => element.tag === 'dt' && element.textContent === '所属 Agent'), false);
     assert.equal(railElements.some(element => element.tag === 'dt' && element.textContent === '所属用户'), false);
     assert.ok(railElements.some(element => element.tag === 'dd' && element.textContent === '自主协作 · cooperative'));
     assert.ok(railElements.some(element => element.tag === 'dd' && classIs(element, 'mono') && element.textContent === workerID));
-    assert.ok(get('members').textContent.includes('暂无实时活动证据。'));
+    assert.ok(!get('members').textContent.includes('电脑不可达'));
 
     // Right top tab bar has strictly the two target tabs with exact names and no legacy navigation.
     const tabBar = timeline.find(element => element.tag === 'nav' && classIs(element, 'tab-bar'));
@@ -912,6 +913,9 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
   assert.match(css, /\.badge\s*\{[^}]*flex-shrink:\s*0;[^}]*white-space:\s*nowrap;/);
   assert.match(css, /\.list-link\s*\{[^}]*display:\s*flex;[^}]*min-width:\s*0;/);
   assert.match(css, /\.list-label\s*\{[^}]*min-width:\s*0;/);
+  assert.match(css, /\.status-dot\.online\s*\{[^}]*background:\s*var\(--status-online\);[^}]*border:\s*0;/);
+  assert.match(css, /\.status-dot\.offline\s*\{[^}]*background:\s*transparent;[^}]*border:[^}]*solid/);
+  assert.doesNotMatch(css, /\.status-dot\.unknown/);
   assert.match(css, /\.member-name\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/);
   const source = readFileSync(new URL('./workbench.js', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /\b(?:innerHTML|outerHTML|insertAdjacentHTML)\b/);
@@ -921,7 +925,7 @@ test('member cards show display names and modes while self-reports keep their ow
   const display_name = '<img src=x onerror=alert(1)> 项目';
   const api = createAPI(async path => response(path.endsWith('/workers') ? { workers: [
     { worker_id: 'coop-a', display_name, attach_mode: 'cooperative', last_seen_at: 5,
-      registration_hash: 'private', activity_state: 'unknown' },
+      registration_hash: 'private', daemon_id: 'private', activity_state: 'offline', activity_reason: 'daemon_unreachable' },
     { worker_id: 'ab'.repeat(29) + '123456', attach_mode: 'controlled' },
     { worker_id: 'old-public-id' },
   ] } : { task: { task_id: 'task', state: 'succeeded', result_received: true,
@@ -934,6 +938,8 @@ test('member cards show display names and modes while self-reports keep their ow
   assert.equal(memberMode(workers[1]), '受控 · controlled');
   assert.equal(memberMode(workers[2]), '模式未知');
   assert.equal(workers[0].registration_hash, undefined);
+  assert.equal(workers[0].daemon_id, undefined);
+  assert.equal(workers[0].activity_reason, 'daemon_unreachable');
   assert.equal(workers[0].last_seen_at, 5);
   const task = (await api.task('space-a', 'task')).value.task;
   assert.equal(task.membership_epoch, undefined);
@@ -1289,6 +1295,37 @@ test('deep links, history back/forward, reload and legacy links restore state ho
   const reloaded = await workbench(t, { hash: routeHash({ ...base, tab: 'pmo' }) });
   assert.equal(reloaded.ids.main.querySelectorAll('textarea').at(-1).value, '');
   assert.equal(reloaded.calls.some(call => call.options.method === 'POST'), false);
+});
+
+test('member rows show only confirmed unreachability outside collapsed details', async t => {
+  let workers;
+  const wb = await workbench(t, {
+    fetch: path => {
+      if (path === '/spaces/space-a/workers' && workers) return response({ workers });
+    },
+  });
+  for (const [activity_state, activity_reason, status, unreachable] of [
+    ['online', undefined, 'online', false],
+    ['offline', undefined, 'offline', false],
+    ['offline', 'daemon_unreachable', 'offline', true],
+    ['offline', 'invalid', 'offline', false],
+    ['unknown', 'daemon_unreachable', 'offline', false],
+    ['invalid', 'daemon_unreachable', 'offline', false],
+    [undefined, undefined, 'offline', false],
+    ['online', 'daemon_unreachable', 'online', false],
+  ]) {
+    workers = [{ worker_id: 'worker-a', session_name: '主会话', activity_state, activity_reason }];
+    await wb.tick();
+    const row = [...wb.ids.members.walk()].find(node => hasClass(node, 'member-row'));
+    const dot = [...row.walk()].find(node => hasClass(node, 'status-dot'));
+    const reason = [...row.walk()].find(node => hasClass(node, 'member-activity-reason'));
+    assert.ok(hasClass(dot, status));
+    assert.ok(!hasClass(dot, 'unknown'));
+    assert.equal(dot.textContent, status === 'online' ? '在线' : '离线');
+    assert.equal(reason?.textContent, unreachable ? '电脑不可达' : undefined);
+    if (reason) assert.equal(reason.parentNode, row);
+    assert.doesNotMatch(row.textContent, /会话已删除|agent 已退出|暂无实时活动证据/);
+  }
 });
 
 test('single modal layer hosts narrow-screen members, live updates, switches modes, and closes when unavailable', async t => {
@@ -1696,10 +1733,10 @@ test('long project titles ellipsize in top bar and switcher while allowing proje
 
 test('member list groups by user with unknown last, applies default expansion, and syncs wide and narrow views', async t => {
   const initialWorkers = [
-    { worker_id: 'w-unk-1', session_name: '未归属会话 1', tool: 'custom-tool', state: 'attached', activity_state: 'unknown' },
+    { worker_id: 'w-unk-1', session_name: '未归属会话 1', tool: 'custom-tool', state: 'attached', activity_state: 'offline' },
     { worker_id: 'w-alice-1', session_name: 'Alice-1', display_name: 'alice', tool: 'codex', state: 'attached', activity_state: 'offline' },
     { worker_id: 'w-bob-1', session_name: 'Bob-1', display_name: 'bob', tool: 'claude_code', state: 'attached', activity_state: 'online' },
-    { worker_id: 'w-alice-2', session_name: 'Alice-2', display_name: 'alice', tool: 'codex', state: 'attached', activity_state: 'unknown' },
+    { worker_id: 'w-alice-2', session_name: 'Alice-2', display_name: 'alice', tool: 'codex', state: 'attached', activity_state: 'offline' },
     { worker_id: 'w-unk-2', session_name: '未归属会话 2', display_name: '未归属会话 2', tool: 'codex', state: 'attached', activity_state: 'offline' },
   ];
 
@@ -1780,7 +1817,7 @@ test('member list groups by user with unknown last, applies default expansion, a
       workers: [
         { worker_id: 'w-u', session_name: '未知会话', tool: 'codex', activity_state: 'offline' },
         { worker_id: 'w-a', session_name: 'A-1', display_name: 'alice', tool: 'codex', activity_state: 'offline' },
-        { worker_id: 'w-b', session_name: 'B-1', display_name: 'bob', tool: 'claude_code', activity_state: 'unknown' },
+        { worker_id: 'w-b', session_name: 'B-1', display_name: 'bob', tool: 'claude_code', activity_state: 'offline' },
       ],
     }) : undefined,
   });

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -163,9 +165,12 @@ func TestCollabDaemonConnect(t *testing.T) {
 
 func TestCollabDaemonConnectExpires(t *testing.T) {
 	l := newCollabL1(t)
-	l.opts.Now = time.Now
-	l.config.collab[collabDigest([]byte("daemon-b"))]["expires_at"] = json.Number(strconv.FormatInt(time.Now().Add(-time.Second).UnixMilli(), 10))
-	expiry := time.Now().Add(time.Second)
+	l.setup()
+	var clock atomic.Int64
+	clock.Store(l.now.UnixMilli())
+	l.opts.Now = func() time.Time { return time.UnixMilli(clock.Load()) }
+	l.config.collab[collabDigest([]byte("daemon-b"))]["expires_at"] = json.Number(strconv.FormatInt(l.opts.Now().Add(-time.Second).UnixMilli(), 10))
+	expiry := l.opts.Now().Add(time.Second)
 	l.config.collab[collabDigest([]byte("daemon-a"))]["expires_at"] = json.Number(strconv.FormatInt(expiry.UnixMilli(), 10))
 	l.reopen()
 	_, listener := startDaemonTestServer(t, l.app, time.Second)
@@ -173,5 +178,138 @@ func TestCollabDaemonConnectExpires(t *testing.T) {
 	const path = "/daemons/daemon-a/connect"
 	conn := dialDaemonTest(t, listener, "daemon-a", path, nil, 101)
 	expectDaemonClose(t, conn, 4004, "credential_expired")
+	clock.Add(time.Minute.Milliseconds())
+	rows := list(l.call("GET", "/workbench"+l.space+"/workers", "user-a", nil, 200), "workers")
+	if len(rows) != 1 || rows[0].(Object)["activity_state"] != "offline" || has(rows[0].(Object), "activity_reason") {
+		t.Fatal(rows)
+	}
 	dialDaemonTest(t, listener, "daemon-a", path, nil, 403)
+}
+
+func TestWorkbenchWorkerPresence(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	var clock atomic.Int64
+	clock.Store(l.now.UnixMilli())
+	l.app.now = func() time.Time { return time.UnixMilli(clock.Load()) }
+
+	// Seed the other attachment states without involving host execution.
+	active := []string{l.workerID, "coop-detaching", "controlled-attached", "controlled-detaching"}
+	inactive := []string{"detached", "unknown", "no-daemon", "other-daemon"}
+	tx, err := l.app.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, row := range []struct{ id, daemon, mode, state string }{
+		{"coop-detaching", "daemon-a", "cooperative", "detaching"},
+		{"controlled-attached", "daemon-a", "controlled", "attached"},
+		{"controlled-detaching", "daemon-a", "controlled", "detaching"},
+		{"detached", "daemon-a", "controlled", "detached"},
+		{"unknown", "daemon-a", "cooperative", "unknown"},
+		{"no-daemon", "", "cooperative", "attached"},
+		{"other-daemon", "daemon-b", "cooperative", "attached"},
+	} {
+		worker := Object{"worker_id": row.id, "space_id": l.space[len("/spaces/"):], "tool": "codex",
+			"attach_mode": row.mode, "state": row.state}
+		if row.daemon != "" {
+			worker["daemon_id"] = row.daemon
+		}
+		if err := collabSave(tx, workers, row.id, worker); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(state, reason string) {
+		t.Helper()
+		rows := list(l.call("GET", "/workbench"+l.space+"/workers", "user-a", nil, 200), "workers")
+		if len(rows) != len(active)+len(inactive) {
+			t.Fatalf("member rows changed: %v", rows)
+		}
+		byID := make(map[string]Object, len(rows))
+		for _, row := range rows {
+			worker := row.(Object)
+			if has(worker, "daemon_id") {
+				t.Fatalf("internal daemon ID in projection: %v", worker)
+			}
+			byID[str(worker, "worker_id")] = worker
+		}
+		for _, ids := range [][]string{active, inactive} {
+			for _, id := range ids {
+				wantState, wantReason := state, reason
+				if slices.Contains(inactive, id) {
+					wantState, wantReason = "offline", ""
+				}
+				worker := byID[id]
+				if worker["activity_state"] != wantState || str(worker, "activity_reason") != wantReason ||
+					has(worker, "activity_reason") != (wantReason != "") {
+					t.Fatalf("worker %s: expected %s / %q, got %v", id, wantState, wantReason, worker)
+				}
+			}
+		}
+	}
+
+	_, listener := startDaemonTestServer(t, l.app, time.Second)
+	const path = "/daemons/daemon-a/connect"
+	check("offline", "")
+	dialDaemonTest(t, listener, "daemon-b", path, nil, 403)
+	clock.Add(time.Minute.Milliseconds())
+	check("offline", "")
+
+	connect := func(secret string) *websocket.Conn {
+		t.Helper()
+		conn := dialDaemonTest(t, listener, secret, path, nil, 101)
+		waitDaemonActivity(t, l.app, "online")
+		return conn
+	}
+	drop := func(conn *websocket.Conn) {
+		t.Helper()
+		if err := conn.Close(); err != nil {
+			t.Fatal(err)
+		}
+		waitDaemonActivity(t, l.app, "offline")
+	}
+	first := connect("daemon-a")
+	check("online", "")
+	second := connect("daemon-peer")
+	expectDaemonClose(t, first, 4002, "daemon_replaced")
+	check("online", "")
+
+	drop(second)
+	check("offline", "")
+	clock.Add((30*time.Second - time.Millisecond).Milliseconds())
+	check("offline", "")
+	third := connect("daemon-a")
+	check("online", "")
+
+	drop(third)
+	check("offline", "")
+	clock.Add((30 * time.Second).Milliseconds())
+	check("offline", "daemon_unreachable")
+	fourth := connect("daemon-a")
+	check("online", "")
+
+	shutdown := make(chan struct{})
+	go func() {
+		l.app.CloseDaemonConnections()
+		close(shutdown)
+	}()
+	expectDaemonClose(t, fourth, 4005, "service_shutdown")
+	<-shutdown
+	clock.Add(time.Minute.Milliseconds())
+	check("offline", "")
+}
+
+func waitDaemonActivity(t *testing.T, app *Server, want string) {
+	t.Helper()
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
+		if state, _ := app.collabHub.activity("daemon-a", app.now); state == want {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("daemon-a did not become %s", want)
 }

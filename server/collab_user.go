@@ -165,7 +165,14 @@ func (c *collabCall) userWorkers(space string) (Object, error) {
 		if !enum("attached", "detaching", "detached")(out["state"]) {
 			out["state"] = "unknown"
 		}
-		out["activity_state"] = "unknown"
+		out["activity_state"] = "offline"
+		if enum("attached", "detaching")(out["state"]) {
+			state, reason := c.s.collabHub.activity(str(worker, "daemon_id"), c.s.now)
+			out["activity_state"] = state
+			if reason != "" {
+				out["activity_reason"] = reason
+			}
+		}
 		workers[i] = out
 	}
 	return Object{"workers": workers}, nil
