@@ -20,11 +20,13 @@ flowchart TB
     members["左栏：成员列表"]
     pmo["右侧 Tab：会话"]
     tasks["右侧 Tab：任务"]
+    settings["右侧 Tab：设置"]
   end
 
   detail --> members
   detail --> pmo
   detail --> tasks
+  detail --> settings
 ```
 
 - **项目工作台（`#/workbench`）**列出可访问的项目。点击项目进入「会话」，也可以直接创建项目。没有项目时显示空态。
@@ -45,6 +47,7 @@ flowchart TB
   projects["项目下拉列表"]
   subgraph layers["模态浮层"]
     createLayer["创建项目：输入项目名称，创建后进入会话"]
+    deleteLayer["确认删除项目"]
     navLayer["窄屏浮层：小于 768px 承载左栏成员列表"]
     helpLayer["帮助：当前源站、项目读取状态与能力边界"]
   end
@@ -60,13 +63,15 @@ flowchart TB
   rightPane --> tabPmo["会话"]
   rightPane --> tabTasks["任务"]
   rightPane --> tabSettings["设置"]
+  tabSettings -->|"删除项目"| deleteLayer
+  deleteLayer -->|"删除成功"| workbench["项目工作台"]
 ```
 
 - **项目选择器**：顶栏单行显示项目名，点击展开下拉列表。当前项目带选中标记，列表底部提供「创建项目」入口。源站地址显示在「帮助」中。
 - **左栏成员列表**：上方显示一个 Router 及其使用的 Agent，下方展示 Worker 会话。只有一位 Worker 用户时直接显示其会话。有多位用户时按「所属用户」分组，组可展开或收起，折叠状态保留在当前页内存中。会话行展示 Session 名称、在线状态圆点和所属 Agent 图标。
 - **右侧 Tab 切换**时清除当前条目并恢复目标视图的滚动位置。首次打开「会话」定位到底部，「任务」和「设置」从顶部开始。通过项目选择器进入新项目时打开「会话」。
 - **设置**提供「删除项目」。确认弹窗显示项目名，默认聚焦「取消」。删除成功后，从项目列表移除该项目并返回工作台（`#/workbench`）。
-- **PMO 会话滚动**：会话记录在切换栏和消息输入框之间独立滚动。Worker 启动申请按发起顺序嵌在会话中，后续状态更新显示在原卡片上。
+- **会话滚动**：会话记录在切换栏和消息输入框之间独立滚动。Worker 启动申请按发起顺序嵌在会话中，后续状态更新显示在原卡片上。
 - **任务**按「待执行」「进行中」「已结束」分栏展示。点击任务卡片打开右侧详情抽屉，关闭后回到看板原位置。
 - **宽屏与窄屏**：宽屏下左栏与右侧内容区并排展示。左栏顶端显示「成员列表」和收起按钮，下方依次展示 Router 和 Worker。收起后在窄栏保留展开按钮。视口小于 768px 时，从顶栏打开成员列表浮层，任务看板可横向滚动。
 
@@ -96,7 +101,9 @@ flowchart TB
 ```mermaid
 flowchart LR
   pmo["会话"] -->|"切到任务"| tasks["任务"]
-  tasks -->|"切到 会话"| pmo
+  tasks -->|"切到会话"| pmo
+  pmo <-->|"切换 Tab"| settings["设置"]
+  tasks <-->|"切换 Tab"| settings
   tasks -->|"进入条目"| taskItem["任务条目"]
   taskItem -->|"回到列表"| tasks
   pmo -->|"带来源进入任务条目"| taskFromPmo["来自「会话」的任务条目"]
@@ -108,5 +115,6 @@ flowchart LR
 | --- | --- | --- |
 | 会话（默认） | `#/s/{源站}/p/{项目}/tab/pmo` | 进入项目默认落点；不同项目以源站与项目段隔离 |
 | 任务 | `#/s/{源站}/p/{项目}/tab/tasks` | 切换到右侧「任务」Tab |
+| 设置 | `#/s/{源站}/p/{项目}/tab/settings` | 切换到右侧「设置」Tab |
 | 任务指定条目 | `#/s/{源站}/p/{项目}/tab/tasks?item={任务}` | 定位当前项目内的具体任务条目 |
 | 从「会话」进入任务条目 | `#/s/{源站}/p/{项目}/tab/tasks?item={任务}&from=pmo` | 保留同项目返回来源；切换项目或切 Tab 时清除 |

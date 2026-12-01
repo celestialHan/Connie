@@ -126,12 +126,49 @@ Daemon 在后台向配置的 Server 建立 `GET /v1/collab/daemons/{daemon_id}/c
 
 ### 对账恢复与出站队列
 
-- **恢复顺序与不盲目重跑（`recover`）**：活动认领稳定按「`task`/`spawn` 在前、`wake`（Router）在后」排序，配合服务端先消除 `unknown` 任务再结算 Router 的约束：
-  - **未越过启动边界（`CollabQueue.state == "claiming"`）**：证明从未调用 `Host.Start`；先释放本地预留，若受控 Worker 仍有效挂载且未取消则保留 `claiming` 重试认领，否则入队 `failed(not_started=true)` 结案。
-  - **已进入启动或运行态**：调用 `Host.Reconcile`。同一控制端重启后，若原 Router 的内存连接已失效，Daemon 使用本地保存的原生线程 ID 接回 Codex app-server 会话。旧版本的记录允许按该 Router 的私有工作目录查找唯一匹配的线程。恢复时校验线程、目录、空闲状态及沙箱策略，且不启动轮次。恢复凭据在同一认领恢复前不可使用。确认会话已接回后，入队带当前 `server_epoch` 的 `reconcile(state=running)`。服务端确认并刷新凭据后，Daemon 继续投递排队消息。已投递及投递结果未知的消息保持原状态。如果无法确认原会话或服务端要求重新唤醒，则保留 `unknown`。
-  - **退休已结案 Router**：本轮完整扫描未再出现且 `controller_grant` 匹配的本地活跃 `CollabRouter`，判定已在服务端结案，标记 `completed` 并调 `RetireRouter` 释放容量（单 Daemon 上限 3 个活跃 Router）。
-- **恢复后台 Worker**：排队任务发现原宿主绑定已失效时，仅为已完成挂载的后台启动记录接回相同的 Codex 线程。新记录保存原生线程 ID，旧记录须有与 Worker、启动、任务和轮次逐项匹配的持久执行凭据。恢复通过原只读沙箱按正常流程认领排队任务。启动结果不明的任务保留对账状态，且同一 Worker 在此期间不接新任务。
-- **分组保序出站队列（`ReadyOutbox` / `flush`）**：按 `COALESCE(claim_id, work_id, id)` 分组，每组仅取最早未隔离队头（单批 `<= 24` 条），同认领严格保序、跨认领互不阻塞。收到 ACK 水位确认后在同一本地事务内写入 `LocalEvent` 并删除 Outbox 行；临时错误指数退避（`500ms * 2^attempts`，封顶 `30s`，遵守 `Retry-After`）；`400`/`403`/`404`/`410`/`413`/`422` 及确定性 `409`（非 `not_ready`/`sequence_gap`）置为 `quarantined` 并记入 `LocalDiagnostic`。
+#### 活动认领恢复
+
+`recover` 先处理 `task` 和 `spawn`，再处理 Router 的 `wake`，让服务端先对账同一空间内结果未知的任务。
+
+```mermaid
+flowchart TD
+  scan["扫描到活动认领"] --> boundary{"是仍处于 claiming 的任务？"}
+  boundary -->|"是，尚未调用 Host.Start"| release["释放本地预留"]
+  release --> retryable{"认领及 Worker 绑定有效且未取消？"}
+  retryable -->|"是"| retry["保留 claiming，重试认领"]
+  retryable -->|"否"| unstarted["入队 failed，附 not_started=true"]
+  boundary -->|"否"| inspect["调用 Host.Reconcile 核实宿主状态"]
+  inspect -->|"Router 宿主不可达且满足恢复条件"| resume["接回原 Codex 线程"]
+  inspect --> result["按宿主证据对账"]
+  resume --> result
+  result -->|"确认原认领仍在运行且可以恢复"| running["入队 reconcile，附当前 server_epoch"]
+  result -->|"确认终态"| stopped["沿终态处理流程结案"]
+  result -->|"无法确认"| unknown["标记或保留 unknown"]
+  running --> ack["服务端确认并刷新角色凭据"]
+  ack --> deliver["继续投递仍在排队的 Router 消息"]
+```
+
+- **Router** 仅在控制端授权、认领和会话均匹配，服务端状态为 `unknown` 且没有要求重新唤醒时尝试接回。优先使用保存的原生线程 ID，旧记录可按私有工作目录查找唯一匹配的线程。接回时校验线程、目录、空闲状态和沙箱策略，且不启动新轮次。恢复凭据在服务端确认同一认领前不可使用。已投递或结果未知的消息维持原状态。
+- **Router 结案**后，如果本轮完整扫描已无对应认领且本地 `controller_grant` 匹配，Daemon 标记 `completed` 并调用 `RetireRouter` 释放容量。单 Daemon 最多维持 3 个活跃 Router。
+- **后台 Worker** 在处理排队任务时发现原宿主绑定失效，可凭已完成挂载的启动记录接回同一 Codex 线程。旧记录需要与 Worker、启动、任务、轮次匹配的持久执行证据。接回后沿用原只读沙箱认领任务。上一任务启动结果不明时继续对账，该 Worker 暂停接收新任务。
+
+#### 分组保序出站队列
+
+`ReadyOutbox` 按 `COALESCE(claim_id, work_id, id)` 分组，跳过已隔离记录。每组只检查最早一条记录是否已到重试时间，等待中的队头只阻塞本组。`flush` 每轮最多发送 24 条。
+
+```mermaid
+flowchart TD
+  head["从各组取已到期的最早记录"] --> send["发送事件或投递回执"]
+  send --> outcome{"发送结果"}
+  outcome -->|"ACK 覆盖事件序号或匹配工作 ID"| commit["同一事务写入 LocalEvent 并删除队列记录"]
+  outcome -->|"暂时失败或 ACK 无法确认"| retry["保存重试时间和诊断"]
+  outcome -->|"确定性 HTTP 错误"| quarantine["隔离记录并保存诊断"]
+  commit --> next["继续检查可发送的队头"]
+  retry --> next
+  quarantine --> next
+```
+
+重试间隔按 `500ms * 2^attempts` 指数增长，本地退避上限为 30 秒，并遵守更长的 `Retry-After`。HTTP `400`、`403`、`404`、`410`、`413`、`422` 进入隔离。HTTP `409` 中 `not_ready` 和 `sequence_gap` 进入重试，其余进入隔离。重试和隔离均写入 `LocalDiagnostic`。
 
 ### 工作处理与消息投递
 
