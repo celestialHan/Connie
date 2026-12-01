@@ -1,6 +1,6 @@
 # 存储设计
 
-本文按当前代码实现说明 Connie 在协调服务端（Server）与本机执行及控制端（Daemon / CLI）的数据实体定义、实体关系图、存储选型及精确 SQL 表结构设计。架构全貌见 [architecture.md](architecture.md)，两端状态推进与事务逻辑分别见 [server.md](server.md) 与 [daemon.md](daemon.md)。
+本文按当前代码实现说明 Connie 在协调服务端（Server）与本机执行及控制端（Daemon / CLI）的数据实体定义、实体关系图、存储选型及精确 SQL 表结构设计。架构全貌见 [architecture.md](architecture.md)，两端状态推进、CLI 读写边界与事务逻辑分别见 [server.md](server.md)、[cli.md](cli.md) 与 [daemon.md](daemon.md)。
 
 ## 实体定义
 
