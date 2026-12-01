@@ -131,7 +131,7 @@ sequenceDiagram
 
 ### PMO 最终回复写回流程
 
-仅用户消息触发的 Router `app-server` 回合会自动写回最终回复。宿主在回合成功结束后交接文本，Daemon 在后续 `Cycle` 中调用 `flushRouterReplies` 异步写回。后台 Router 已移除 `reply` 动态工具，主动回复由协作 skill 指引使用 `connie reply`。`--router-backend exec` 后备无法执行 Shell CLI 或写回 PMO 自然语言回复。宿主适配见 [daemon.md](daemon.md#codex-宿主运行时与-json-rpc-适配)。
+仅用户消息触发的 Router `app-server` 回合会自动写回最终回复。宿主在回合成功结束后交接文本，Daemon 在后续 `Cycle` 中调用 `flushRouterReplies` 异步写回。后台 Router 已移除 `reply` 动态工具，主动回复由协作 skill 指引使用 `connie reply`。`--router-backend exec` 后备无法执行 Shell CLI 或写回 PMO 自然语言回复。宿主适配见 [Daemon 如何运行 Codex](daemon.md#daemon-如何运行-codex)。
 
 ```mermaid
 sequenceDiagram
@@ -303,7 +303,7 @@ sequenceDiagram
 
 ### 跨端重启与状态对账恢复流程
 
-Server 重启时在初始化事务内将受控在途空间、认领、任务与已认领启动置为 `unknown` 并生成新 `server_epoch`；Daemon 检测到新代次或自身重启后，从最后完整扫描水位重新拉取工作页与在途认领，按「先 Worker 任务、后 Router」顺序向宿主核对原生证据并经 Outbox 补报对账事件、刷新短时凭据。两端恢复规则分别见 [server.md](server.md#重启降级与状态对账) 与 [daemon.md](daemon.md#对账恢复与出站队列)。
+Server 重启时在初始化事务内将受控在途空间、认领、任务与已认领启动置为 `unknown` 并生成新 `server_epoch`。Daemon 检测到新代次或自身重启后，从最后完整扫描水位重新拉取工作页与在途认领，按「先 Worker 任务、后 Router」顺序向宿主核对原生证据并经 Outbox 补报对账事件、刷新短时凭据。两端恢复规则分别见 [server.md](server.md#重启降级与状态对账) 与 [重启后恢复策略](daemon.md#重启后恢复策略)。
 
 ```mermaid
 sequenceDiagram
