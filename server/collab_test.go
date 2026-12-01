@@ -1034,7 +1034,7 @@ func TestCollabL1WorkbenchUserRoutes(t *testing.T) {
 	for _, entry := range stream {
 		kinds[str(entry.(Object), "kind")]++
 	}
-	if kinds["message"] != 1 || kinds["reply"] != 1 ||
+	if kinds["message"] != 1 || kinds["reply"] != 4 ||
 		len(list(l.call("GET", fmt.Sprintf("%s/log?after=%d", wb+l.space, num(stream[len(stream)-1].(Object), "cursor")), "user-a", nil, 200), "items")) != 0 {
 		t.Fatal("unexpected stream events or cursor")
 	}
@@ -1075,7 +1075,7 @@ func TestCollabL1WorkbenchUserRoutes(t *testing.T) {
 	l.expect(cookieResponse, 403)
 	var writes, eventsCount int
 	err = l.app.db.QueryRow("SELECT (SELECT count(*) FROM collab_request WHERE request_id IN ('denied-write','cross-approval','bad-binding')), (SELECT count(*) FROM collab_event WHERE kind IN ('message','reply'))").Scan(&writes, &eventsCount)
-	if err != nil || writes != 0 || eventsCount != 2 {
+	if err != nil || writes != 0 || eventsCount != 5 {
 		t.Fatal(writes, eventsCount, err)
 	}
 }
@@ -1961,6 +1961,26 @@ func TestCollabL1CreateProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.space = "/spaces/" + spaceID
+	var introductions []string
+	for _, entry := range list(l.call("GET", "/workbench"+l.space+"/log", "user-a", nil, 200), "items") {
+		event := entry.(Object)
+		if event["kind"] != "reply" {
+			continue
+		}
+		data := obj(event, "data")
+		if !id(data["work_id"]) || has(data, "reply_id") || has(data, "delivery_id") {
+			t.Fatalf("introduction is not a log-only Router reply: %v", event)
+		}
+		introductions = append(introductions, str(data, "text"))
+	}
+	want := []string{
+		"我是这个项目的 Router。我可以查看项目、成员和协作日志，给已加入的 Worker 分派任务。受控 Worker 由 Daemon 自动认领并启动任务，自主 Worker 需要自己认领。",
+		"我可以申请启动受控 Worker，待你批准后在后台启动。后台 Worker 没有终端窗口，也不能接管。我可以指导正在运行的受控任务、请求取消任务，并在任务结清后结束项目。",
+		"使用 app-server 运行时，你在这里发来的消息会在本轮成功结束后自动收到我的最终回复。",
+	}
+	if !slices.Equal(introductions, want) {
+		t.Fatalf("unexpected Router introductions after create replay: %v", introductions)
+	}
 	l.caps()
 	message := l.write("/workbench"+l.space+"/messages", "user-a", "hello", Object{"text": "hello Router"}, 202)
 	if message["delivery_state"] != "queued" {

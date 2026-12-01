@@ -133,6 +133,7 @@ stateDiagram-v2
 ```
 
 - **空间并发上限**：每个 `daemon_id` 处于 `running`、`waiting_user`、`unknown` 的空间总数上限为 `3`；`POST /spaces/:space/finish` 提交后将空间全部 `wake` 认领置为 `completed`。
+- **项目引导**：创建空间时在同一事务内将固定的 Router 引导写入协作日志，工作台将其呈现为 Router 消息。引导无需等待宿主启动。
 - **用户创建空间**：服务端在同一事务内保存 `ready` 空间并排入 Router 的 `wake` 工作项。用户可在 Router 启动期间发消息，投递在 Router 就绪后进行。旧版创建后停在 `awaiting_attach` 的用户空间，在下一条 PMO 消息入队前补发一次唤醒。
 - **受控成员挂载（`POST /spaces/:space/attachments`）**：当前仅开放 `tool="codex"`（`claude_code` 返回 `409 not_ready`），要求 Daemon 已申报 `bind_existing`、`input_busy`、`exclusive_turn` 与 `codex`，且 `SHA256(attach_proof)` 匹配凭据；同一 `(daemon_id, tool, session_id)` 至多一个非 `detached` 成员，重挂载递增 `membership_epoch`。
 - **发起人唤醒与成员退出**：`POST /spaces/:space/wake` 仅限已挂载的空间 `initiator` 在 `ready`/`running` 下调用（若前序 Router 尚未 `completed` 则置 `notification_only=true`）。`POST .../detach` 在仍有已认领未结任务时置 `detaching`（任务清空后自动转 `detached`），否则直接置 `detached`。
