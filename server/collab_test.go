@@ -1472,6 +1472,15 @@ func TestCollabWorkbenchDeliveryReceiptsRetainMessageAndReplyBindings(t *testing
 		l.write(url, "daemon-a", "record-"+key, body, 200)
 	}
 	answer := l.write(l.space+"/messages/"+str(msg, "message_id")+"/replies", l.router, "router-answer", Object{"text": "done"}, 202)
+	replyPath := l.space + "/messages/" + str(msg, "message_id") + "/replies"
+	replay := l.write(replyPath, l.router, "router-answer", Object{"text": "done"}, 202)
+	if replay["reply_id"] != answer["reply_id"] {
+		t.Fatal("idempotent retry returned a new reply")
+	}
+	conflict := l.write(replyPath, l.router, "other-answer", Object{"text": "duplicate"}, 409)
+	if conflict["code"] != "event_conflict" {
+		t.Fatal(conflict)
+	}
 	if answer["item_id"] != msg["message_id"] {
 		t.Fatal(answer)
 	}

@@ -164,6 +164,13 @@ func (i *Instance) identity() (daemon.Identity, error) {
 }
 
 func InstallSkill(home string, force bool) error {
+	if err := installSkillAt(home, force); err != nil {
+		return err
+	}
+	return installSkillAt(filepath.Join(home, "router-home"), force)
+}
+
+func installSkillAt(home string, force bool) error {
 	if err := createDir(home); err != nil {
 		return err
 	}

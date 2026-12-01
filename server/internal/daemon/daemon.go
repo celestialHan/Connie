@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -102,6 +103,8 @@ type work struct {
 	LastSeq      int64           `json:"last_seq"`
 	Text         string          `json:"text"`
 	Instruction  string          `json:"instruction"`
+
+	QuestionEpoch int64 `json:"question_epoch"`
 }
 
 type row struct {
@@ -132,6 +135,9 @@ type outgoing struct {
 func (d *Daemon) Cycle(ctx context.Context) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if runtime, ok := d.Host.(interface{ RetryRouterReplies() }); ok {
+		runtime.RetryRouterReplies()
+	}
 	if !d.ready.Load() {
 		c := d.Host.Probe()
 		caps := object{"ws_wakeup": false, "http_fallback": true, "resume": c.Resume,
@@ -158,6 +164,9 @@ func (d *Daemon) Cycle(ctx context.Context) error {
 		return err
 	}
 	if err = d.completeTasks(ctx); err != nil {
+		return err
+	}
+	if err = d.flushRouterReplies(ctx); err != nil {
 		return err
 	}
 	if err = d.refreshPending(ctx); err != nil {
@@ -828,6 +837,18 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 	spec := target.Spec
 	spec.Work = w.ID
 	text := w.Text
+	switch {
+	case w.Kind == "message" && w.TargetRole == "router" && !w.Notification:
+		spec.ReplyMessageID = w.ID
+	case w.Kind == "question":
+		text = fmt.Sprintf("Worker question: space_id=%s, work_id=%s, worker_id=%s, question_epoch=%d. ", w.Space, w.ID, w.Worker, w.QuestionEpoch)
+		if w.QuestionEpoch > 0 {
+			text += fmt.Sprintf("The Worker is cooperative (attach_mode=cooperative). Check live state, then answer its inbox using connie reply --space %s --message %s --text \"<answer>\" --json.", w.Space, w.ID)
+		} else {
+			text += "The Worker is controlled (attach_mode=controlled). Use steer or dispatch for guidance. Do not use connie reply."
+		}
+		text += "\n\n" + w.Text
+	}
 	if text == "" {
 		text = w.Instruction
 	}

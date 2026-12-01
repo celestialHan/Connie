@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
-  approvalMachine, approvalPhase, completionNote, createAPI, listState, loadView,
-  memberAgent, memberMode, memberName, memberStatus, memberUser,
-  parseRoute, requestGate, returnRoute, routeHash, startWorkbench,
+  approvalMachine, approvalPhase, completionNote, createAPI, isPinnedToBottom, listState, loadView,
+  memberAgent, memberGroups, memberMode, memberName, memberStatus, memberUser,
+  normalizeTheme, parseRoute, pinBottomThreshold, requestGate, resolveTheme, returnRoute,
+  routeHash, startWorkbench, themeStorageKey,
 } from './workbench.js';
 
 const serverId = 'http://127.0.0.1:8080';
@@ -413,7 +414,9 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
   let scrollX = 0, scrollY = 0;
   let pendingPoll, nextTimer = 0;
   const windowEvents = {}, documentEvents = {};
+  let documentElement;
   const document = {
+    get documentElement() { return documentElement; },
     getElementById: id => get(id), createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag),
     activeElement: null, hidden: false,
     addEventListener: (event, listener) => { documentEvents[event] = listener; },
@@ -425,12 +428,22 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
     children = [];
     attributes = {};
     dataset = {};
+    style = {};
     listeners = {};
     setAttribute(key, value) {
       this.attributes[key] = value;
-      if (key === 'data-focus') this.dataset.focus = value;
+      if (key.startsWith('data-')) {
+        const prop = key.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+        this.dataset[prop] = value;
+      }
     }
-    removeAttribute(key) { delete this.attributes[key]; }
+    removeAttribute(key) {
+      delete this.attributes[key];
+      if (key.startsWith('data-')) {
+        const prop = key.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+        delete this.dataset[prop];
+      }
+    }
     append(...children) {
       this.children.push(...children.map(child => child instanceof Element ? child : String(child)));
     }
@@ -461,6 +474,7 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
     }
   }
 
+  documentElement = new Element('html');
   const nodes = new Map();
   const get = id => {
     if (!nodes.has(id)) nodes.set(id, new Element(id));
@@ -523,23 +537,39 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
   try {
     const timeline = await show({ tab: 'pmo' });
 
-    // Project detail page exposes left member rail with all four required fields.
+    // Project detail page exposes left member rail grouped by user with agent icon, status dot, and session name.
     assert.equal(get('workspace').dataset.page, 'project');
     assert.equal(get('rail').hidden, false);
     const railElements = [...get('members').walk()];
-    const memberCard = railElements.find(element => classIs(element, 'member-card'));
-    assert.ok(memberCard);
-    const heading = [...memberCard.walk()].find(element => element.tag === 'h3' && classIs(element, 'member-name'));
-    const statusBadge = [...memberCard.walk()].find(element => classIs(element, 'badge'));
+    const memberGroup = railElements.find(element => classIs(element, 'member-group'));
+    assert.ok(memberGroup);
+    const groupHead = [...memberGroup.walk()].find(element => element.tag === 'button' && classIs(element, 'member-group-head'));
+    const groupName = [...groupHead.walk()].find(element => classIs(element, 'member-group-name'));
+    const groupCount = [...groupHead.walk()].find(element => classIs(element, 'member-group-count'));
+    const groupSessions = [...memberGroup.walk()].find(element => classIs(element, 'member-group-sessions'));
+    assert.equal(groupHead.attributes['aria-expanded'], 'true');
+    assert.equal(groupHead.attributes['aria-controls'], groupSessions.attributes.id);
+    assert.equal(groupName.textContent, userName);
+    assert.equal(groupCount.textContent, '1');
+    const memberRow = railElements.find(element => classIs(element, 'member-row'));
+    assert.ok(memberRow);
+    const rowMain = [...memberRow.walk()].find(element => classIs(element, 'member-row-main'));
+    const heading = [...rowMain.walk()].find(element => element.tag === 'h3' && classIs(element, 'member-name'));
+    const agentIcon = [...rowMain.walk()].find(element => classIs(element, 'member-agent-icon'));
+    const statusDot = [...rowMain.walk()].find(element => classIs(element, 'status-dot'));
     assert.equal(heading.textContent, name);
+    assert.equal(heading.attributes.title, name);
     assert.ok(!classIs(heading, 'mono'));
-    assert.equal(statusBadge.textContent, '未知');
-    assert.ok(railElements.some(element => element.tag === 'dt' && element.textContent === '所属 Agent'));
-    assert.ok(railElements.some(element => element.tag === 'dd' && element.textContent === 'Codex'));
-    assert.ok(railElements.some(element => element.tag === 'dt' && element.textContent === '所属用户'));
-    assert.ok(railElements.some(element => element.tag === 'dd' && element.textContent === userName));
+    assert.equal(agentIcon.attributes['aria-label'], 'Codex');
+    assert.equal(agentIcon.attributes.title, 'Codex');
+    assert.ok(classIs(statusDot, 'unknown'));
+    assert.equal(statusDot.textContent, '未知');
+    assert.equal([...rowMain.walk()].some(element => classIs(element, 'badge')), false);
+    assert.equal(railElements.some(element => element.tag === 'dt' && element.textContent === '所属 Agent'), false);
+    assert.equal(railElements.some(element => element.tag === 'dt' && element.textContent === '所属用户'), false);
     assert.ok(railElements.some(element => element.tag === 'dd' && element.textContent === '自主协作 · cooperative'));
     assert.ok(railElements.some(element => element.tag === 'dd' && classIs(element, 'mono') && element.textContent === workerID));
+    assert.ok(get('members').textContent.includes('暂无实时活动证据。'));
 
     // Right top tab bar has strictly the two target tabs with exact names and no legacy navigation.
     const tabBar = timeline.find(element => element.tag === 'nav' && classIs(element, 'tab-bar'));
@@ -799,6 +829,7 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
       assert.ok(get('main').textContent.includes('新任务说明'));
       assert.ok(get('members').textContent.includes('新成员名称'));
       assert.ok(get('members').textContent.includes('在线'));
+      assert.ok([...get('members').walk()].some(element => classIs(element, 'status-dot') && classIs(element, 'online')));
       assert.equal(scrollY, 260);
       if (link) assert.equal(document.activeElement.dataset.focus, link.dataset.focus);
       noRefresh(get('main'));
@@ -915,6 +946,7 @@ class TestNode extends EventTarget {
   childNodes = [];
   attributes = new Map();
   dataset = {};
+  style = {};
   value = '';
   parentNode = null;
   scrollLeft = 0;
@@ -936,13 +968,20 @@ class TestNode extends EventTarget {
 
   setAttribute(name, value) {
     this.attributes.set(name, value);
-    if (name === 'data-focus') this.dataset.focus = value;
+    if (name.startsWith('data-')) {
+      const prop = name.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+      this.dataset[prop] = value;
+    }
     if (name === 'value') this.value = value;
     if (name === 'hidden') this.hidden = true;
   }
 
   removeAttribute(name) {
     this.attributes.delete(name);
+    if (name.startsWith('data-')) {
+      const prop = name.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+      delete this.dataset[prop];
+    }
     if (name === 'hidden') this.hidden = false;
   }
 
@@ -978,31 +1017,63 @@ class TestNode extends EventTarget {
     ]);
   }
 
+  *walk() {
+    yield this;
+    for (const child of this.childNodes) yield* child.walk();
+  }
+
   focus() { this.ownerDocument.activeElement = this; }
   showModal() { this.open = true; }
   close() { this.open = false; this.dispatchEvent(new Event('close')); }
 }
 
+const hasClass = (node, name) => Boolean(node?.attributes?.get?.('class')?.split(' ').includes(name));
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => Promise.withResolvers();
 
-async function workbench(t, { fetch, hash = routeHash(base) } = {}) {
+async function workbench(t, {
+  fetch, hash = routeHash(base), scrollHeight, clientHeight, storage: initialStorage = {}, prefersDark = false,
+} = {}) {
   const doc = new EventTarget(), window = new EventTarget();
   const ids = Object.fromEntries(['workspace', 'rail', 'members', 'main', 'layer', 'layer-title', 'layer-content',
-    'server-name', 'project-name', 'projects', 'menu', 'help', 'close', 'announcement'].map(id => [id, new TestNode(id, doc)]));
+    'server-name', 'project-name', 'projects', 'menu', 'appearance', 'help', 'close', 'announcement'].map(id => [id, new TestNode(id, doc)]));
   doc.createElement = name => new TestNode(name, doc);
   doc.createElementNS = (_ns, name) => doc.createElement(name);
   doc.getElementById = id => ids[id];
   doc.scrollingElement = new TestNode('html', doc);
+  doc.documentElement = doc.scrollingElement;
+  if (Number.isFinite(scrollHeight)) doc.scrollingElement.scrollHeight = scrollHeight;
+  if (Number.isFinite(clientHeight)) doc.scrollingElement.clientHeight = clientHeight;
   doc.scrollingElement.append(ids.workspace);
   ids.workspace.append(ids.rail, ids.main);
   ids.rail.append(ids.members);
   doc.visibilityState = 'visible';
+  const storage = new Map(Object.entries(initialStorage));
+  const localStorage = {
+    get length() { return storage.size; },
+    key: index => [...storage.keys()][index] ?? null,
+    getItem: key => storage.has(key) ? storage.get(key) : null,
+    setItem: (key, value) => { storage.set(String(key), String(value)); },
+    removeItem: key => { storage.delete(key); },
+    clear: () => { storage.clear(); },
+  };
+  let darkMatches = prefersDark;
+  const darkQueries = [];
+  const matchMedia = query => {
+    const mql = new EventTarget();
+    mql.media = query;
+    Object.defineProperty(mql, 'matches', {
+      configurable: true,
+      get: () => query === '(prefers-color-scheme: dark)' ? darkMatches : false,
+    });
+    if (query === '(prefers-color-scheme: dark)') darkQueries.push(mql);
+    return mql;
+  };
   const location = { origin: serverId, host: new URL(serverId).host, hash };
   const globals = {
-    document: doc, location, history: { replaceState: (_state, _title, nextHash) => { location.hash = nextHash; } },
+    document: doc, location, localStorage, history: { replaceState: (_state, _title, nextHash) => { location.hash = nextHash; } },
     addEventListener: window.addEventListener.bind(window), removeEventListener: window.removeEventListener.bind(window),
-    matchMedia: () => new EventTarget(), scrollX: 0,
+    matchMedia, scrollX: 0,
     get scrollY() { return doc.scrollingElement.scrollTop; },
     scrollTo: (_x, y) => { doc.scrollingElement.scrollTop = y; },
   };
@@ -1042,7 +1113,11 @@ async function workbench(t, { fetch, hash = routeHash(base) } = {}) {
   t.after(() => window.dispatchEvent(new Event('pagehide')));
   await flush();
   return {
-    doc, window, ids, calls, log, location,
+    doc, window, ids, calls, log, location, storage,
+    setPrefersDark: next => {
+      darkMatches = Boolean(next);
+      for (const mql of darkQueries) mql.dispatchEvent(Object.assign(new Event('change'), { matches: darkMatches }));
+    },
     advance: ms => { clock += ms; },
     delays: () => [...timers.values()].map(timer => timer.delay),
     goto: async nextHash => {
@@ -1103,13 +1178,23 @@ test('entering a project renders left member list four fields and exact dual tab
   assert.equal(wb.ids.workspace.dataset.page, 'project');
   assert.equal(wb.ids.rail.hidden, false);
 
+  const railNodes = [...wb.ids.members.walk()];
   const railText = wb.ids.members.textContent;
+  const groupName = railNodes.find(node => hasClass(node, 'member-group-name'));
+  const groupCount = railNodes.find(node => hasClass(node, 'member-group-count') && node.parentNode && hasClass(node.parentNode, 'member-group-head'));
+  const rowMain = railNodes.find(node => hasClass(node, 'member-row-main'));
+  const agentIcon = [...rowMain.walk()].find(node => hasClass(node, 'member-agent-icon'));
+  const statusDot = [...rowMain.walk()].find(node => hasClass(node, 'status-dot'));
   assert.ok(railText.includes('主会话 A'));
   assert.ok(railText.includes('在线'));
-  assert.ok(railText.includes('所属 Agent'));
-  assert.ok(railText.includes('Codex'));
-  assert.ok(railText.includes('所属用户'));
-  assert.ok(railText.includes('张工'));
+  assert.ok(hasClass(statusDot, 'online'));
+  assert.equal(agentIcon.attributes.get('aria-label'), 'Codex');
+  assert.equal(agentIcon.attributes.get('title'), 'Codex');
+  assert.equal(groupName.textContent, '张工');
+  assert.equal(groupCount.textContent, '1');
+  assert.equal([...rowMain.walk()].some(node => hasClass(node, 'badge')), false);
+  assert.ok(!rowMain.textContent.includes('所属 Agent'));
+  assert.ok(!rowMain.textContent.includes('所属用户'));
 
   const navs = wb.ids.main.querySelectorAll('nav');
   assert.equal(navs.length, 1);
@@ -1222,17 +1307,27 @@ test('single modal layer hosts narrow-screen members, live updates, switches mod
   assert.equal(wb.ids.menu.attributes.get('aria-expanded'), 'true');
   assert.ok(wb.ids['layer-content'].textContent.includes('初始会话'));
   assert.ok(wb.ids['layer-content'].textContent.includes('离线'));
+  assert.ok([...wb.ids['layer-content'].walk()].some(node => hasClass(node, 'status-dot') && hasClass(node, 'offline')));
 
   // Poll updates the open narrow-screen member drawer live.
   workers = [{ worker_id: 'worker-a', session_name: '更新会话', display_name: '张工', tool: 'codex', state: 'attached', activity_state: 'online' }];
   await wb.tick();
   assert.ok(wb.ids['layer-content'].textContent.includes('更新会话'));
   assert.ok(wb.ids['layer-content'].textContent.includes('在线'));
+  assert.ok([...wb.ids['layer-content'].walk()].some(node => hasClass(node, 'status-dot') && hasClass(node, 'online')));
 
-  // Opening help reuses the same single modal layer and updates aria-expanded.
+  // Opening appearance and help reuses the same single modal layer and updates aria-expanded.
+  wb.ids.appearance.dispatchEvent(new Event('click'));
+  assert.equal(wb.ids.layer.open, true);
+  assert.equal(wb.ids.layer.dataset.mode, 'appearance');
+  assert.equal(wb.ids['layer-title'].textContent, '外观');
+  assert.equal(wb.ids.menu.attributes.get('aria-expanded'), 'false');
+  assert.equal(wb.ids.appearance.attributes.get('aria-expanded'), 'true');
+
   wb.ids.help.dispatchEvent(new Event('click'));
   assert.equal(wb.ids.layer.open, true);
   assert.equal(wb.ids.layer.dataset.mode, 'help');
+  assert.equal(wb.ids.appearance.attributes.get('aria-expanded'), 'false');
   assert.equal(wb.ids.menu.attributes.get('aria-expanded'), 'false');
   assert.equal(wb.ids.help.attributes.get('aria-expanded'), 'true');
   assert.doesNotMatch(wb.ids['layer-content'].textContent, /资料库|会话流/);
@@ -1420,4 +1515,430 @@ test('removing a drafted reply refreshes the timeline and unacted approval expir
   assert.ok(!buttons().includes('批准') && !buttons().includes('拒绝'));
   assert.equal(wb.calls.filter(call => call.path.endsWith('/spawns/spawn-a')).length, 1);
   assert.ok(wb.calls.every(call => call.options.method !== 'POST'));
+});
+
+test('PMO conversation opens scrolled to the bottom without breaking reading position on poll or back', async t => {
+  const wb = await workbench(t, { hash: routeHash({ ...base, tab: 'pmo' }), scrollHeight: 1600, clientHeight: 600 });
+  assert.equal(wb.doc.scrollingElement.scrollTop, 1000);
+
+  // Scrolling up to read older messages is preserved when polling appends a new message.
+  wb.doc.scrollingElement.scrollTop = 240;
+  wb.log.push({ cursor: 2, kind: 'message', data: { message_id: 'msg-2', text: '轮询新消息' } });
+  await wb.tick();
+  assert.match(wb.ids.main.textContent, /轮询新消息/);
+  assert.equal(wb.doc.scrollingElement.scrollTop, 240);
+
+  // Entering a task detail and returning via history/back restores the saved PMO reading position.
+  const taskLink = wb.ids.main.querySelectorAll('a').find(link => link.textContent === '查看任务');
+  await wb.goto(taskLink.attributes.get('href'));
+  assert.equal(wb.doc.scrollingElement.scrollTop, 0);
+  const backLink = wb.ids.main.querySelectorAll('a').find(link => link.textContent.includes('返回PMO对话'));
+  await wb.goto(backLink.attributes.get('href'));
+  assert.equal(wb.doc.scrollingElement.scrollTop, 240);
+
+  // Pure hash roundtrip between tasks and PMO also restores the saved PMO reading position.
+  await wb.goto(routeHash({ ...base, tab: 'tasks' }));
+  assert.equal(wb.doc.scrollingElement.scrollTop, 0);
+  await wb.goto(routeHash({ ...base, tab: 'pmo' }));
+  assert.equal(wb.doc.scrollingElement.scrollTop, 240);
+
+  // Switching to tasks tab and returning via PMO tab restores the saved PMO reading position.
+  const tasksTab = wb.ids.main.querySelectorAll('nav')[0].querySelectorAll('a')[1];
+  tasksTab.dispatchEvent(new Event('click'));
+  await wb.goto(tasksTab.attributes.get('href'));
+  assert.equal(wb.doc.scrollingElement.scrollTop, 0);
+  const pmoTabFromTasks = wb.ids.main.querySelectorAll('nav')[0].querySelectorAll('a')[0];
+  pmoTabFromTasks.dispatchEvent(new Event('click'));
+  await wb.goto(pmoTabFromTasks.attributes.get('href'));
+  assert.equal(wb.doc.scrollingElement.scrollTop, 240);
+
+  // Clicking the active PMO tab resets to the default bottom position.
+  const pmoTab = wb.ids.main.querySelectorAll('nav')[0].querySelectorAll('a')[0];
+  assert.equal(pmoTab.textContent, 'PMO对话');
+  pmoTab.dispatchEvent(new Event('click'));
+  assert.equal(wb.doc.scrollingElement.scrollTop, 1000);
+
+  // Switching to another project enters its PMO conversation scrolled to the bottom.
+  wb.doc.scrollingElement.scrollTop = 120;
+  wb.ids.projects.dispatchEvent(new Event('click'));
+  const projectBLink = wb.ids['layer-content'].querySelectorAll('a').find(link => link.textContent === '项目 B');
+  projectBLink.dispatchEvent(new Event('click'));
+  await wb.goto(projectBLink.attributes.get('href'));
+  assert.equal(wb.doc.scrollingElement.scrollTop, 1000);
+
+  // Entering the first project after starting on the empty fallback page also scrolls to bottom.
+  let spaces = [];
+  const delayed = await workbench(t, {
+    hash: '', scrollHeight: 1400, clientHeight: 500,
+    fetch: path => path === '/spaces' ? response({ items: spaces }) : undefined,
+  });
+  assert.equal(delayed.doc.scrollingElement.scrollTop, 0);
+  spaces = [{ project_id: 'space-a', goal: '项目 A', state: 'running' }];
+  await delayed.tick();
+  assert.equal(delayed.location.hash, routeHash({ ...base, tab: 'pmo' }));
+  assert.equal(delayed.doc.scrollingElement.scrollTop, 900);
+
+  // An empty PMO log with no approvals (and no composer) stays at the top.
+  const emptyLog = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }), scrollHeight: 1200, clientHeight: 500,
+    fetch: path => path === '/spaces/space-a/log?after=0' ? response({ items: [] }) : undefined,
+  });
+  assert.equal(emptyLog.doc.scrollingElement.scrollTop, 0);
+
+  // An empty PMO log with pending approvals opens at the bottom and keeps pinned readers at bottom on growth.
+  const pendingApprovals = [
+    { spawn_id: 'spawn-1', space_id: 'space-a', binding_hash: 'bind-1', state: 'pending', reason: '审批 1' },
+  ];
+  const approvalOnly = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }), scrollHeight: 1200, clientHeight: 500,
+    fetch: path => {
+      if (path === '/spaces/space-a/log?after=0') return response({ items: [] });
+      if (path === '/approvals') return response({ items: pendingApprovals });
+    },
+  });
+  assert.equal(approvalOnly.doc.scrollingElement.scrollTop, 700);
+  Object.defineProperty(approvalOnly.doc.scrollingElement, 'scrollHeight', {
+    configurable: true,
+    get: () => 1200 + (approvalOnly.ids.main.querySelectorAll('article').length - 1) * 150,
+  });
+  pendingApprovals.push({ spawn_id: 'spawn-2', space_id: 'space-a', binding_hash: 'bind-2', state: 'pending', reason: '审批 2' });
+  await approvalOnly.tick();
+  assert.equal(approvalOnly.doc.scrollingElement.scrollTop, 850);
+  approvalOnly.doc.scrollingElement.scrollTop = 200;
+  pendingApprovals.push({ spawn_id: 'spawn-3', space_id: 'space-a', binding_hash: 'bind-3', state: 'pending', reason: '审批 3' });
+  await approvalOnly.tick();
+  assert.equal(approvalOnly.doc.scrollingElement.scrollTop, 200);
+});
+
+test('PMO conversation stays pinned to bottom within 48px threshold on poll without pulling up-scrolled readers', async t => {
+  assert.equal(pinBottomThreshold, 48);
+  assert.equal(isPinnedToBottom(952, 1000), true);
+  assert.equal(isPinnedToBottom(951, 1000), false);
+
+  const wb = await workbench(t, { hash: routeHash({ ...base, tab: 'pmo' }), scrollHeight: 1600, clientHeight: 600 });
+  assert.equal(wb.doc.scrollingElement.scrollTop, 1000);
+  Object.defineProperty(wb.doc.scrollingElement, 'scrollHeight', {
+    configurable: true,
+    get: () => 1600 + (wb.ids.main.querySelectorAll('article').length - 1) * 150,
+  });
+
+  // At exact bottom: polling appends a message and keeps viewport pinned to the new bottom.
+  wb.log.push({ cursor: 2, kind: 'message', data: { message_id: 'msg-2', text: '贴底跟随消息一' } });
+  await wb.tick();
+  assert.match(wb.ids.main.textContent, /贴底跟随消息一/);
+  assert.equal(wb.doc.scrollingElement.scrollTop, 1150);
+
+  // Within 48px of bottom (1150 - 1102 = 48): still considered pinned and follows new messages.
+  wb.doc.scrollingElement.scrollTop = 1102;
+  wb.log.push({ cursor: 3, kind: 'message', data: { message_id: 'msg-3', text: '阈值内跟随消息二' } });
+  await wb.tick();
+  assert.match(wb.ids.main.textContent, /阈值内跟随消息二/);
+  assert.equal(wb.doc.scrollingElement.scrollTop, 1300);
+
+  // Within 48px of bottom without height growth: keeps exact reading offset without jumping.
+  wb.doc.scrollingElement.scrollTop = 1270;
+  wb.log[0].data.question = '问题已更新但高度不变';
+  await wb.tick();
+  assert.equal(wb.doc.scrollingElement.scrollTop, 1270);
+
+  // Scrolled up beyond 48px (1300 - 1251 = 49): polling must not pull the user back to bottom.
+  wb.doc.scrollingElement.scrollTop = 1251;
+  wb.log.push({ cursor: 4, kind: 'message', data: { message_id: 'msg-4', text: '上翻时不拉回消息三' } });
+  await wb.tick();
+  assert.match(wb.ids.main.textContent, /上翻时不拉回消息三/);
+  assert.equal(wb.doc.scrollingElement.scrollTop, 1251);
+});
+
+test('long project titles ellipsize in top bar and switcher while allowing project heading to wrap', async t => {
+  const longGoal = '这是一个非常长的项目标题用于验证顶栏与项目切换列表仅做纯展示截断且不修改原始数据'.repeat(3);
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: path => {
+      if (path === '/spaces') return response({ items: [{ project_id: 'space-a', goal: longGoal, state: 'running' }] });
+      if (path === '/spaces/space-a') return response({ space: { space_id: 'space-a', goal: longGoal, state: 'running' }, tasks: [] });
+    },
+  });
+  assert.equal(wb.ids['project-name'].textContent, longGoal);
+  assert.equal(wb.ids['project-name'].attributes.get('title'), longGoal);
+  const [heading] = wb.ids.main.querySelectorAll('h1');
+  assert.equal(heading.textContent, longGoal);
+  assert.equal(heading.attributes.get('class'), 'project-title');
+  assert.equal(heading.attributes.get('title'), longGoal);
+
+  wb.ids.projects.dispatchEvent(new Event('click'));
+  const [option] = wb.ids['layer-content'].querySelectorAll('span');
+  assert.equal(option.textContent, longGoal);
+  assert.equal(option.attributes.get('class'), 'project-option-label');
+  assert.equal(option.attributes.get('title'), longGoal);
+  wb.ids.layer.close();
+
+  // Empty fallback omits title on the default "选择项目" button label.
+  const emptyWb = await workbench(t, {
+    hash: '',
+    fetch: path => path === '/spaces' ? response({ items: [] }) : undefined,
+  });
+  assert.equal(emptyWb.ids['project-name'].textContent, '选择项目');
+  assert.equal(emptyWb.ids['project-name'].attributes.get('title'), undefined);
+
+  const css = readFileSync(new URL('./workbench.css', import.meta.url), 'utf8');
+  assert.match(css, /\.project-switch\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*min\(340px,\s*100%\);[^}]*justify-content:\s*flex-start;/);
+  assert.doesNotMatch(css, /\.project-switch\s*\{[^}]*justify-content:\s*space-between;/);
+  assert.match(css, /\.project-switch strong,\s*\.project-switch small\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/);
+  assert.match(css, /\.project-option-label\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/);
+  assert.match(css, /\.project-title\s*\{[^}]*overflow-wrap:\s*anywhere;/);
+  assert.doesNotMatch(css, /\.project-title\s*\{[^}]*white-space:\s*nowrap;/);
+  assert.match(css, /\.list-label\s*\{[^}]*overflow-wrap:\s*anywhere;/);
+  assert.doesNotMatch(css, /\.list-label\s*\{[^}]*white-space:\s*nowrap;/);
+});
+
+test('member list groups by user with unknown last, applies default expansion, and syncs wide and narrow views', async t => {
+  const initialWorkers = [
+    { worker_id: 'w-unk-1', session_name: '未归属会话 1', tool: 'custom-tool', state: 'attached', activity_state: 'unknown' },
+    { worker_id: 'w-alice-1', session_name: 'Alice-1', display_name: 'alice', tool: 'codex', state: 'attached', activity_state: 'offline' },
+    { worker_id: 'w-bob-1', session_name: 'Bob-1', display_name: 'bob', tool: 'claude_code', state: 'attached', activity_state: 'online' },
+    { worker_id: 'w-alice-2', session_name: 'Alice-2', display_name: 'alice', tool: 'codex', state: 'attached', activity_state: 'unknown' },
+    { worker_id: 'w-unk-2', session_name: '未归属会话 2', display_name: '未归属会话 2', tool: 'codex', state: 'attached', activity_state: 'offline' },
+  ];
+
+  // Unit check for grouping order: first appearance order, unknown group placed last, session order preserved.
+  const grouped = memberGroups(initialWorkers);
+  assert.deepEqual(grouped.map(g => [g.key, g.label, g.workers.map(w => w.worker_id)]), [
+    ['alice', 'alice', ['w-alice-1', 'w-alice-2']],
+    ['bob', 'bob', ['w-bob-1']],
+    ['未知', '未知用户', ['w-unk-1', 'w-unk-2']],
+  ]);
+
+  let workers = initialWorkers;
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: path => path === '/spaces/space-a/workers' ? response({ workers }) : undefined,
+  });
+
+  const groupsIn = root => [...root.walk()].filter(node => hasClass(node, 'member-group'));
+  const groupInfo = group => {
+    const head = [...group.walk()].find(node => hasClass(node, 'member-group-head'));
+    const name = [...head.walk()].find(node => hasClass(node, 'member-group-name')).textContent;
+    const count = [...head.walk()].find(node => hasClass(node, 'member-group-count')).textContent;
+    const sessions = [...group.walk()].find(node => hasClass(node, 'member-group-sessions'));
+    return { key: group.dataset.userKey, head, name, count, expanded: head.attributes.get('aria-expanded'), hidden: sessions.hidden, sessions };
+  };
+
+  // Multi-group with an online member: only the online group (bob) defaults expanded.
+  const railGroups = groupsIn(wb.ids.members).map(groupInfo);
+  assert.deepEqual(railGroups.map(g => [g.name, g.count, g.expanded, g.hidden]), [
+    ['alice', '2', 'false', true],
+    ['bob', '1', 'true', false],
+    ['未知用户', '2', 'false', true],
+  ]);
+
+  // Verify default rows contain only Agent icon, status dot, and session name (no dt/dd or badges).
+  const bobRows = [...railGroups[1].sessions.walk()].filter(node => hasClass(node, 'member-row'));
+  assert.equal(bobRows.length, 1);
+  const bobMain = [...bobRows[0].walk()].find(node => hasClass(node, 'member-row-main'));
+  assert.equal([...bobMain.walk()].find(node => hasClass(node, 'member-agent-icon')).attributes.get('aria-label'), 'Claude Code');
+  assert.ok(hasClass([...bobMain.walk()].find(node => hasClass(node, 'status-dot')), 'online'));
+  assert.equal([...bobMain.walk()].find(node => hasClass(node, 'member-name')).textContent, 'Bob-1');
+  assert.equal([...bobMain.walk()].some(node => hasClass(node, 'badge')), false);
+
+  // Toggling alice expands it in both wide rail and narrow drawer, and survives polling.
+  railGroups[0].head.dispatchEvent(new Event('click'));
+  assert.equal(railGroups[0].head.attributes.get('aria-expanded'), 'true');
+  assert.equal(railGroups[0].sessions.hidden, false);
+
+  wb.ids.menu.dispatchEvent(new Event('click'));
+  const drawerGroups = groupsIn(wb.ids['layer-content']).map(groupInfo);
+  assert.equal(drawerGroups[0].expanded, 'true');
+  assert.equal(drawerGroups[0].hidden, false);
+
+  // Toggling bob closed in narrow drawer updates wide rail in sync.
+  drawerGroups[1].head.dispatchEvent(new Event('click'));
+  assert.equal(railGroups[1].head.attributes.get('aria-expanded'), 'false');
+  assert.equal(railGroups[1].sessions.hidden, true);
+  wb.ids.layer.close();
+
+  // Polling with updated worker list preserves manual expand/collapse choices.
+  workers = initialWorkers.map(w => w.worker_id === 'w-alice-1' ? { ...w, session_name: 'Alice-1-已更新' } : w);
+  await wb.tick();
+  const afterPoll = groupsIn(wb.ids.members).map(groupInfo);
+  assert.equal(afterPoll[0].expanded, 'true');
+  assert.equal(afterPoll[1].expanded, 'false');
+  assert.ok(afterPoll[0].sessions.textContent.includes('Alice-1-已更新'));
+
+  // Switching projects resets member-group overrides (not restored when returning to project A).
+  await wb.goto(routeHash({ ...base, projectId: 'space-b', tab: 'pmo' }));
+  await wb.goto(routeHash({ ...base, projectId: 'space-a', tab: 'pmo' }));
+  const afterReturn = groupsIn(wb.ids.members).map(groupInfo);
+  assert.deepEqual(afterReturn.map(g => g.expanded), ['false', 'true', 'false']);
+
+  // Multi-group with zero online members expands only the first non-unknown group.
+  const allOffline = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: path => path === '/spaces/space-a/workers' ? response({
+      workers: [
+        { worker_id: 'w-u', session_name: '未知会话', tool: 'codex', activity_state: 'offline' },
+        { worker_id: 'w-a', session_name: 'A-1', display_name: 'alice', tool: 'codex', activity_state: 'offline' },
+        { worker_id: 'w-b', session_name: 'B-1', display_name: 'bob', tool: 'claude_code', activity_state: 'unknown' },
+      ],
+    }) : undefined,
+  });
+  const offlineGroups = groupsIn(allOffline.ids.members).map(groupInfo);
+  assert.deepEqual(offlineGroups.map(g => [g.name, g.expanded]), [
+    ['alice', 'true'],
+    ['bob', 'false'],
+    ['未知用户', 'false'],
+  ]);
+
+  // Single group (even unknown and offline) defaults expanded.
+  const singleUnknown = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: path => path === '/spaces/space-a/workers' ? response({
+      workers: [{ worker_id: 'w-only', session_name: '孤立会话', activity_state: 'offline' }],
+    }) : undefined,
+  });
+  const onlyGroups = groupsIn(singleUnknown.ids.members).map(groupInfo);
+  assert.deepEqual(onlyGroups.map(g => [g.name, g.expanded]), [['未知用户', 'true']]);
+});
+
+test('polling online status changes preserves default-expanded member groups, focus, and rail scroll', async t => {
+  let workers = [
+    { worker_id: 'w-alice', session_name: 'Alice-1', display_name: 'alice', tool: 'codex', state: 'attached', activity_state: 'online' },
+    { worker_id: 'w-bob', session_name: 'Bob-1', display_name: 'bob', tool: 'claude_code', state: 'attached', activity_state: 'offline' },
+  ];
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: path => path === '/spaces/space-a/workers' ? response({ workers }) : undefined,
+  });
+  const groupStates = () => [...wb.ids.members.walk()]
+    .filter(node => hasClass(node, 'member-group'))
+    .map(group => {
+      const head = [...group.walk()].find(node => hasClass(node, 'member-group-head'));
+      const sessions = [...group.walk()].find(node => hasClass(node, 'member-group-sessions'));
+      return { key: group.dataset.userKey, head, expanded: head.attributes.get('aria-expanded'), hidden: sessions.hidden };
+    });
+
+  const before = groupStates();
+  assert.deepEqual(before.map(g => [g.key, g.expanded, g.hidden]), [
+    ['alice', 'true', false],
+    ['bob', 'false', true],
+  ]);
+
+  // Without clicking any group head, keep focus on alice's group head and scroll the left rail.
+  before[0].head.focus();
+  wb.ids.members.scrollTop = 88;
+
+  // Poll swaps online/offline states: default-initialized open/closed states, focus, and rail scroll must stay intact.
+  workers = [
+    { worker_id: 'w-alice', session_name: 'Alice-1', display_name: 'alice', tool: 'codex', state: 'attached', activity_state: 'offline' },
+    { worker_id: 'w-bob', session_name: 'Bob-1', display_name: 'bob', tool: 'claude_code', state: 'attached', activity_state: 'online' },
+  ];
+  await wb.tick();
+  const afterSwap = groupStates();
+  assert.deepEqual(afterSwap.map(g => [g.key, g.expanded, g.hidden]), [
+    ['alice', 'true', false],
+    ['bob', 'false', true],
+  ]);
+  assert.equal(wb.doc.activeElement, afterSwap[0].head);
+  assert.equal(wb.ids.members.scrollTop, 88);
+
+  // Newly appearing groups initialize by the current default rule without resetting existing groups.
+  workers = [
+    ...workers,
+    { worker_id: 'w-charlie', session_name: 'Charlie-1', display_name: 'charlie', tool: 'codex', state: 'attached', activity_state: 'online' },
+    { worker_id: 'w-dave', session_name: 'Dave-1', display_name: 'dave', tool: 'codex', state: 'attached', activity_state: 'offline' },
+  ];
+  await wb.tick();
+  assert.deepEqual(groupStates().map(g => [g.key, g.expanded]), [
+    ['alice', 'true'],
+    ['bob', 'false'],
+    ['charlie', 'true'],
+    ['dave', 'false'],
+  ]);
+
+  // Switching projects and returning re-initializes groups using the default rules.
+  await wb.goto(routeHash({ ...base, projectId: 'space-b', tab: 'pmo' }));
+  await wb.goto(routeHash({ ...base, projectId: 'space-a', tab: 'pmo' }));
+  assert.deepEqual(groupStates().map(g => [g.key, g.expanded]), [
+    ['alice', 'false'],
+    ['bob', 'true'],
+    ['charlie', 'true'],
+    ['dave', 'false'],
+  ]);
+});
+
+test('appearance switcher resolves light/dark/system, reacts to OS changes, and persists only connie-workbench-theme', async t => {
+  assert.equal(themeStorageKey, 'connie-workbench-theme');
+  assert.equal(normalizeTheme('light'), 'light');
+  assert.equal(normalizeTheme('dark'), 'dark');
+  assert.equal(normalizeTheme('system'), 'system');
+  assert.equal(normalizeTheme('invalid'), 'system');
+  assert.equal(normalizeTheme(null), 'system');
+  assert.equal(resolveTheme('system', false), 'light');
+  assert.equal(resolveTheme('system', true), 'dark');
+  assert.equal(resolveTheme('dark', false), 'dark');
+  assert.equal(resolveTheme('light', true), 'light');
+
+  // Default system preference on light OS resolves to light (never data-theme="system").
+  const wb = await workbench(t, { prefersDark: false });
+  assert.equal(wb.doc.documentElement.dataset.theme, 'light');
+  assert.equal(wb.doc.documentElement.attributes.get('data-theme'), 'light');
+  assert.equal(wb.doc.documentElement.style.colorScheme, 'light');
+  assert.equal(wb.storage.size, 0);
+
+  // Following system updates immediately when OS switches to dark and back to light.
+  wb.setPrefersDark(true);
+  assert.equal(wb.doc.documentElement.dataset.theme, 'dark');
+  assert.equal(wb.doc.documentElement.style.colorScheme, 'dark');
+  wb.setPrefersDark(false);
+  assert.equal(wb.doc.documentElement.dataset.theme, 'light');
+
+  // Open appearance layer and verify the three radio options.
+  wb.ids.appearance.dispatchEvent(new Event('click'));
+  assert.equal(wb.ids.layer.open, true);
+  assert.equal(wb.ids.layer.dataset.mode, 'appearance');
+  assert.equal(wb.ids['layer-title'].textContent, '外观');
+  const options = wb.ids['layer-content'].querySelectorAll('button');
+  assert.deepEqual(options.map(btn => [btn.textContent, btn.attributes.get('aria-checked')]), [
+    ['浅色', 'false'],
+    ['深色', 'false'],
+    ['跟随系统', 'true'],
+  ]);
+
+  // Selecting 深色 applies dark theme immediately, persists only connie-workbench-theme, and closes layer.
+  options[1].dispatchEvent(new Event('click'));
+  assert.equal(wb.ids.layer.open, false);
+  assert.equal(wb.doc.documentElement.dataset.theme, 'dark');
+  assert.equal(wb.doc.documentElement.style.colorScheme, 'dark');
+  assert.deepEqual([...wb.storage.entries()], [['connie-workbench-theme', 'dark']]);
+
+  // Manual choice is not overridden when OS preference changes.
+  wb.setPrefersDark(false);
+  assert.equal(wb.doc.documentElement.dataset.theme, 'dark');
+  wb.setPrefersDark(true);
+  assert.equal(wb.doc.documentElement.dataset.theme, 'dark');
+
+  // Typing a draft does not pollute localStorage.
+  const editor = wb.ids.main.querySelectorAll('textarea').at(-1);
+  editor.value = '草稿不进本地存储';
+  editor.dispatchEvent(new Event('input'));
+  assert.deepEqual([...wb.storage.keys()], ['connie-workbench-theme']);
+
+  // Reloading with persisted dark preference restores dark even on light OS.
+  const persistedDark = await workbench(t, { storage: { 'connie-workbench-theme': 'dark' }, prefersDark: false });
+  assert.equal(persistedDark.doc.documentElement.dataset.theme, 'dark');
+  assert.equal(persistedDark.doc.documentElement.style.colorScheme, 'dark');
+
+  // Invalid stored value falls back to system preference.
+  const invalidStored = await workbench(t, { storage: { 'connie-workbench-theme': 'neon-purple' }, prefersDark: true });
+  assert.equal(invalidStored.doc.documentElement.dataset.theme, 'dark');
+  invalidStored.setPrefersDark(false);
+  assert.equal(invalidStored.doc.documentElement.dataset.theme, 'light');
+
+  // CSS defines [data-theme="dark"] tokens and dark primary button contrast without conflicting prefers-color-scheme rules.
+  const html = readFileSync(new URL('./workbench.html', import.meta.url), 'utf8');
+  assert.match(html, /id="appearance"[^>]*aria-label="外观"/);
+  assert.ok(html.indexOf('id="appearance"') < html.indexOf('id="help"'));
+  const css = readFileSync(new URL('./workbench.css', import.meta.url), 'utf8');
+  assert.match(css, /\[data-theme="dark"\]\s*\{[^}]*--bg-canvas:\s*#161412;[^}]*--accent:\s*#8EC4BC;/);
+  assert.match(css, /\[data-theme="dark"\]\s+\.primary:not\(:disabled\)\s*\{[^}]*color:\s*#161412;/);
+  assert.doesNotMatch(css, /prefers-color-scheme/);
 });

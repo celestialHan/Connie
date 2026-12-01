@@ -78,7 +78,10 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 	if d.Instance == "" {
 		d.Instance = host.ID()
 	}
-	runtime.Configure(d.hostTool, hostFacts{store: store})
+	facts := hostFacts{store: store}
+	runtime.Configure(d.hostTool, facts)
+	runtime.ConfigureServerOrigin(origin)
+	runtime.ConfigureRouterReplies(facts)
 	runtime.ConfigureBootstrap(func(ctx context.Context, session, goal string) error {
 		d.mu.Lock()
 		defer d.mu.Unlock()

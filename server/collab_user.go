@@ -587,6 +587,13 @@ func (c *collabCall) routerReply() (Object, error) {
 	if owner != space {
 		return nil, forbidden
 	}
+	var replied bool
+	if err := c.tx.QueryRow("SELECT EXISTS(SELECT 1 FROM collab_event WHERE stream=? AND seq=1)", "router-reply:"+item).Scan(&replied); err != nil {
+		return nil, err
+	}
+	if replied {
+		return nil, eventConflict
+	}
 	data := Object{"space_id": space, "item_id": item, "reply_id": randomCollabID(), "kind": "reply", "text": c.body["text"], "created_at": c.now}
 	_, err = c.event("router-reply:"+item, "reply", space, 1, data)
 	return data, err

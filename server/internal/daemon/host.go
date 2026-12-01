@@ -198,9 +198,6 @@ func (d *Daemon) hostTool(ctx context.Context, proof host.Evidence, token, callI
 		} else {
 			body = object{"reason": args["reason"]}
 		}
-	case "reply":
-		path = Route("spaces", space, "messages", args["message"], "replies")
-		body = object{"text": args["text"]}
 	case "ask":
 		path += "/questions"
 		body = object{"text": args["text"]}
