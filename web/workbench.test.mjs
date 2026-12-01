@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
-  approvalMachine, approvalPhase, completionNote, createAPI, isPinnedToBottom, listState, loadView,
-  memberAgent, memberGroups, memberMode, memberName, memberStatus, memberUser,
+  approvalMachine, approvalPhase, completionNote, createAPI, createSpaceErrorMessage, isPinnedToBottom, listState,
+  loadView, memberAgent, memberGroups, memberMode, memberName, memberStatus, memberUser,
   normalizeTheme, parseRoute, pinBottomThreshold, requestGate, resolveTheme, returnRoute,
   routeHash, startWorkbench, themeStorageKey,
 } from './workbench.js';
@@ -1142,7 +1142,7 @@ async function workbench(t, {
   };
 }
 
-test('empty project list lands on the workbench fallback page without fake projects or create flows', async t => {
+test('empty project list lands on the workbench fallback page without fake projects and exposes create project', async t => {
   let spaces = [];
   const wb = await workbench(t, {
     hash: '',
@@ -1154,8 +1154,11 @@ test('empty project list lands on the workbench fallback page without fake proje
   assert.equal(wb.ids.menu.hidden, true);
   assert.match(wb.ids.main.textContent, /项目工作台/);
   assert.match(wb.ids.main.textContent, /此用户暂无项目。/);
-  assert.ok(wb.ids.main.querySelectorAll('button').some(btn => btn.textContent === '选择项目'));
-  for (const forbidden of ['创建项目', 'PMO对话', '任务视图', 'Router 视角', '资料库', '会话流']) {
+  const actionRow = [...wb.ids.main.walk()].find(node => hasClass(node, 'row'));
+  assert.ok(actionRow);
+  const actionLabels = actionRow.querySelectorAll('button').map(btn => btn.textContent);
+  assert.deepEqual(actionLabels, ['选择项目', '创建项目']);
+  for (const forbidden of ['PMO对话', '任务视图', 'Router 视角', '资料库', '会话流']) {
     assert.ok(!wb.ids.main.textContent.includes(forbidden), forbidden);
   }
 
@@ -1941,4 +1944,325 @@ test('appearance switcher resolves light/dark/system, reacts to OS changes, and 
   assert.match(css, /\[data-theme="dark"\]\s*\{[^}]*--bg-canvas:\s*#161412;[^}]*--accent:\s*#8EC4BC;/);
   assert.match(css, /\[data-theme="dark"\]\s+\.primary:not\(:disabled\)\s*\{[^}]*color:\s*#161412;/);
   assert.doesNotMatch(css, /prefers-color-scheme/);
+});
+
+test('createSpace API submits only request_id and goal, parses 409 not_ready distinctly, and keeps existing API errors intact', async () => {
+  const calls = [];
+  const queue = [
+    response({
+      space_id: 'space-new', project_id: 'space-new', goal: '搭建工作台', state: 'awaiting_attach',
+      daemon_id: 'secret-daemon', owner_id: 'local-user', scope: { directories: ['/private'], actions: ['edit'] },
+    }, 201),
+    response({ code: 'not_ready', message: 'prerequisite is missing', daemon_id: 'hidden' }, 409),
+    response({ code: 'conflict', message: 'request body differs' }, 409),
+    response({ code: 'unauthorized', message: 'forbidden' }, 403),
+    response({ code: 'method_not_allowed', message: 'not enabled' }, 405),
+    response({ code: 'internal_error', message: 'boom' }, 503),
+    response({ space_id: 'missing-project-id', goal: 'bad' }, 201),
+    response({ code: 'not_ready', message: 'ignored for approvals' }, 409),
+  ];
+  const api = createAPI(async (url, options) => {
+    calls.push({ url, method: options.method, credentials: options.credentials, headers: options.headers, body: options.body && JSON.parse(options.body) });
+    if (!queue.length) throw new Error('network down');
+    return queue.shift();
+  });
+
+  const created = await api.createSpace({
+    request_id: 'req-1',
+    goal: '搭建工作台',
+    scope: { directories: ['/tmp'], actions: ['edit'] },
+    daemon_id: 'daemon-1',
+    name: '不应发送的项目名',
+    project_name: '也不应发送',
+  });
+  assert.deepEqual(calls[0], {
+    url: '/v1/collab/workbench/spaces',
+    method: 'POST',
+    credentials: 'omit',
+    headers: { 'Content-Type': 'application/json' },
+    body: { request_id: 'req-1', goal: '搭建工作台' },
+  });
+  assert.deepEqual(created, {
+    state: 'ready',
+    value: { space_id: 'space-new', project_id: 'space-new', goal: '搭建工作台', state: 'awaiting_attach' },
+  });
+
+  const notReady = await api.createSpace({ request_id: 'req-2', goal: '搭建工作台' });
+  assert.deepEqual(notReady, { state: 'not_ready', code: 'not_ready', message: 'prerequisite is missing' });
+  const notReadyText = createSpaceErrorMessage(notReady);
+  assert.match(notReadyText, /Daemon/);
+  assert.match(notReadyText, /prerequisite is missing/);
+  assert.doesNotMatch(notReadyText, /请确认 Server 监听本机回环地址|工作台访问被拒绝/);
+
+  assert.deepEqual(await api.createSpace({ request_id: 'req-3', goal: '搭建工作台' }), {
+    state: 'conflict', code: 'conflict', message: 'request body differs',
+  });
+  assert.equal((await api.createSpace({ request_id: 'req-4', goal: '搭建工作台' })).state, 'forbidden');
+  assert.equal((await api.createSpace({ request_id: 'req-5', goal: '搭建工作台' })).state, 'unconnected');
+  assert.equal((await api.createSpace({ request_id: 'req-6', goal: '搭建工作台' })).state, 'failed');
+  assert.deepEqual(await api.createSpace({ request_id: 'req-7', goal: '搭建工作台' }), { state: 'unknown' });
+
+  // Existing approval 409 path keeps exact { state: 'conflict' } semantics without leaking error body.
+  assert.deepEqual(await api.decision('spawn-a', { request_id: 'req-8', decision: 'approve', binding_hash: 'bind' }), { state: 'conflict' });
+
+  // Network failure on POST maps to unknown.
+  assert.deepEqual(await api.createSpace({ request_id: 'req-9', goal: '搭建工作台' }), { state: 'unknown' });
+  assert.match(createSpaceErrorMessage({ state: 'unknown' }), /提交结果未知/);
+  assert.match(createSpaceErrorMessage({ state: 'failed' }), /读取失败/);
+});
+
+test('create project flow from empty fallback validates input, posts only request_id and goal, and navigates to PMO', async t => {
+  const spaces = [];
+  const spaceDetails = {};
+  const wb = await workbench(t, {
+    hash: '',
+    fetch: (path, options) => {
+      if (path === '/spaces' && options.method === 'GET') return response({ items: spaces });
+      if (path === '/spaces' && options.method === 'POST') {
+        const body = JSON.parse(options.body);
+        const created = { space_id: 'space-new', project_id: 'space-new', goal: body.goal, state: 'awaiting_attach' };
+        spaces.push(created);
+        spaceDetails[created.project_id] = created;
+        return response(created, 201);
+      }
+      if (path === '/spaces/space-new') return response({ space: spaceDetails['space-new'], tasks: [] });
+      if (path === '/spaces/space-new/workers') return response({ workers: [] });
+      if (path === '/spaces/space-new/log?after=0') return response({ items: [] });
+    },
+  });
+
+  const createBtn = wb.ids.main.querySelectorAll('button').find(btn => btn.textContent === '创建项目');
+  assert.ok(createBtn);
+  createBtn.dispatchEvent(new Event('click'));
+
+  assert.equal(wb.ids.layer.open, true);
+  assert.equal(wb.ids.layer.dataset.mode, 'create');
+  assert.equal(wb.ids['layer-title'].textContent, '创建项目');
+  assert.equal(createBtn.attributes.get('aria-expanded'), 'true');
+
+  const content = wb.ids['layer-content'];
+  const labels = content.querySelectorAll('label');
+  assert.equal(labels.length, 1);
+  assert.match(labels[0].textContent, /项目目标/);
+  const textareas = content.querySelectorAll('textarea');
+  assert.equal(textareas.length, 1);
+  assert.equal(content.querySelectorAll('input').length, 0);
+  const [goalField] = textareas;
+  assert.equal(goalField.attributes.has('required'), true);
+  assert.equal(wb.doc.activeElement, goalField);
+  const submitBtn = content.querySelectorAll('button').find(btn => btn.textContent === '创建项目');
+  assert.ok(submitBtn);
+  assert.doesNotMatch(content.textContent, /项目名|daemon_id|scope/i);
+
+  // Empty and whitespace-only goals do not send any POST request.
+  const [form] = content.querySelectorAll('form');
+  form.dispatchEvent(new Event('submit', { cancelable: true }));
+  await flush();
+  assert.equal(wb.calls.some(call => call.options.method === 'POST'), false);
+  assert.match(wb.ids['layer-content'].textContent, /请输入项目目标/);
+
+  const fieldAfterEmpty = wb.ids['layer-content'].querySelectorAll('textarea')[0];
+  fieldAfterEmpty.value = '   \n\t  ';
+  fieldAfterEmpty.dispatchEvent(new Event('input'));
+  wb.ids['layer-content'].querySelectorAll('form')[0].dispatchEvent(new Event('submit', { cancelable: true }));
+  await flush();
+  assert.equal(wb.calls.some(call => call.options.method === 'POST'), false);
+
+  // Typing a valid goal survives polling without losing draft or focus.
+  const activeField = wb.ids['layer-content'].querySelectorAll('textarea')[0];
+  activeField.focus();
+  activeField.value = '  构建多 Agent 协同工作台  ';
+  activeField.dispatchEvent(new Event('input'));
+  await wb.tick();
+  assert.equal(wb.ids['layer-content'].querySelectorAll('textarea')[0], activeField);
+  assert.equal(activeField.value, '  构建多 Agent 协同工作台  ');
+  assert.equal(wb.doc.activeElement, activeField);
+
+  // Submitting sends only {request_id, goal} and lands on #/s/{origin}/p/{project_id}/tab/pmo.
+  wb.ids['layer-content'].querySelectorAll('form')[0].dispatchEvent(new Event('submit', { cancelable: true }));
+  await flush();
+  const postCalls = wb.calls.filter(call => call.path === '/spaces' && call.options.method === 'POST');
+  assert.equal(postCalls.length, 1);
+  const posted = JSON.parse(postCalls[0].options.body);
+  assert.deepEqual(Object.keys(posted).sort(), ['goal', 'request_id']);
+  assert.equal(posted.goal, '构建多 Agent 协同工作台');
+  assert.ok(typeof posted.request_id === 'string' && posted.request_id.length > 0);
+
+  assert.equal(wb.ids.layer.open, false);
+  assert.equal(wb.location.hash, routeHash({ serverId, projectId: 'space-new', tab: 'pmo' }));
+  assert.equal(wb.ids.workspace.dataset.page, 'project');
+  assert.equal(wb.ids['project-name'].textContent, '构建多 Agent 协同工作台');
+  assert.equal(wb.ids.main.querySelectorAll('h1')[0].textContent, '构建多 Agent 协同工作台');
+  assert.match(wb.ids.main.textContent, /等待挂载/);
+});
+
+test('projects switcher layer exposes create project, reuses single layer without breaking help, and opens created project', async t => {
+  const spaces = [
+    { space_id: 'space-a', project_id: 'space-a', goal: '项目 A', state: 'running' },
+    { space_id: 'space-b', project_id: 'space-b', goal: '项目 B', state: 'ready' },
+  ];
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: (path, options) => {
+      if (path === '/spaces' && options.method === 'GET') return response({ items: spaces });
+      if (path === '/spaces' && options.method === 'POST') {
+        const body = JSON.parse(options.body);
+        const created = { space_id: 'space-c', project_id: 'space-c', goal: body.goal, state: 'awaiting_attach' };
+        spaces.push(created);
+        return response(created, 201);
+      }
+      if (path === '/spaces/space-c') return response({ space: spaces.at(-1), tasks: [] });
+      if (path === '/spaces/space-c/workers') return response({ workers: [] });
+      if (path === '/spaces/space-c/log?after=0') return response({ items: [] });
+    },
+  });
+
+  // Topbar projects switcher includes a 创建项目 button alongside existing project links.
+  wb.ids.projects.dispatchEvent(new Event('click'));
+  assert.equal(wb.ids.layer.open, true);
+  assert.equal(wb.ids.layer.dataset.mode, 'projects');
+  assert.equal(wb.ids['layer-title'].textContent, '按源站选择项目');
+  const switcherCreate = wb.ids['layer-content'].querySelectorAll('button').find(btn => btn.textContent === '创建项目');
+  assert.ok(switcherCreate);
+
+  // Clicking 创建项目 switches the same modal layer to mode=create.
+  switcherCreate.dispatchEvent(new Event('click'));
+  assert.equal(wb.ids.layer.open, true);
+  assert.equal(wb.ids.layer.dataset.mode, 'create');
+  assert.equal(wb.ids['layer-title'].textContent, '创建项目');
+  assert.equal(wb.ids.projects.attributes.get('aria-expanded'), 'true');
+
+  // Closing via Close button returns focus to the topbar projects trigger.
+  wb.ids.close.dispatchEvent(new Event('click'));
+  assert.equal(wb.ids.layer.open, false);
+  assert.equal(wb.ids.projects.attributes.get('aria-expanded'), 'false');
+  assert.equal(wb.doc.activeElement, wb.ids.projects);
+
+  // Help layer branch remains intact.
+  wb.ids.help.dispatchEvent(new Event('click'));
+  assert.equal(wb.ids.layer.dataset.mode, 'help');
+  assert.equal(wb.ids['layer-title'].textContent, '工作台帮助');
+  assert.match(wb.ids['layer-content'].textContent, /打开观察页/);
+  wb.ids.layer.close();
+
+  // Reopen from projects switcher and create a third project.
+  wb.ids.projects.dispatchEvent(new Event('click'));
+  wb.ids['layer-content'].querySelectorAll('button').find(btn => btn.textContent === '创建项目').dispatchEvent(new Event('click'));
+  const [goalField] = wb.ids['layer-content'].querySelectorAll('textarea');
+  goalField.value = '第三个项目';
+  goalField.dispatchEvent(new Event('input'));
+  wb.ids['layer-content'].querySelectorAll('form')[0].dispatchEvent(new Event('submit', { cancelable: true }));
+  await flush();
+
+  assert.equal(wb.ids.layer.open, false);
+  assert.equal(wb.location.hash, routeHash({ serverId, projectId: 'space-c', tab: 'pmo' }));
+  assert.equal(wb.ids['project-name'].textContent, '第三个项目');
+});
+
+test('create layer handles 409 not_ready without misrouting, protects submission with whileWriting, and restores focus on backdrop close', async t => {
+  const spaces = [];
+  let slowRead, pendingPost;
+  const wb = await workbench(t, {
+    hash: '',
+    fetch: (path, options) => {
+      if (path === '/spaces' && options.method === 'GET') return slowRead?.promise ?? response({ items: spaces });
+      if (path === '/spaces' && options.method === 'POST') return pendingPost.promise;
+      if (path === '/spaces/space-retry') return response({ space: spaces[0], tasks: [] });
+      if (path === '/spaces/space-retry/workers') return response({ workers: [] });
+      if (path === '/spaces/space-retry/log?after=0') return response({ items: [] });
+    },
+  });
+
+  // Backdrop click closes the layer and restores focus to the empty fallback 创建项目 button.
+  const createBtn = wb.ids.main.querySelectorAll('button').find(btn => btn.textContent === '创建项目');
+  createBtn.dispatchEvent(new Event('click'));
+  assert.equal(wb.ids.layer.open, true);
+  wb.ids.layer.dispatchEvent(new Event('click'));
+  assert.equal(wb.ids.layer.open, false);
+  assert.equal(createBtn.attributes.get('aria-expanded'), 'false');
+  assert.equal(wb.doc.activeElement, createBtn);
+
+  // Reopen, fill goal, start an in-flight poll, then submit: whileWriting aborts the poll and blocks foreground polling.
+  createBtn.dispatchEvent(new Event('click'));
+  const [initialField] = wb.ids['layer-content'].querySelectorAll('textarea');
+  initialField.value = '待就绪项目';
+  initialField.dispatchEvent(new Event('input'));
+
+  slowRead = deferred();
+  await wb.tick();
+  const pollSignal = wb.calls.at(-1).options.signal;
+  assert.equal(pollSignal.aborted, false);
+
+  pendingPost = deferred();
+  wb.ids['layer-content'].querySelectorAll('form')[0].dispatchEvent(new Event('submit', { cancelable: true }));
+  assert.equal(pollSignal.aborted, true);
+  assert.deepEqual(wb.delays(), []);
+
+  // Submitting state makes field readonly, disables submit button, and suppresses duplicate submits and polls.
+  const submittingField = wb.ids['layer-content'].querySelectorAll('textarea')[0];
+  const submittingBtn = wb.ids['layer-content'].querySelectorAll('button')[0];
+  assert.equal(submittingField.readOnly, true);
+  assert.equal(submittingBtn.disabled, true);
+  assert.equal(submittingBtn.textContent, '创建项目');
+  wb.ids['layer-content'].querySelectorAll('form')[0].dispatchEvent(new Event('submit', { cancelable: true }));
+  assert.equal(wb.calls.filter(call => call.path === '/spaces' && call.options.method === 'POST').length, 1);
+
+  const readToFinish = slowRead;
+  slowRead = undefined;
+  readToFinish.resolve(response({ items: spaces }));
+  await wb.visibility(true);
+  const countBeforeResume = wb.calls.length;
+  await wb.visibility(false);
+  assert.equal(wb.calls.length, countBeforeResume);
+  assert.deepEqual(wb.delays(), []);
+
+  // 409 not_ready stays in form, renders clear Chinese Daemon message + response message, never uses forbidden copy, and allows retry.
+  pendingPost.resolve(response({ code: 'not_ready', message: 'prerequisite is missing' }, 409));
+  await flush();
+  assert.equal(wb.ids.layer.open, true);
+  assert.equal(wb.ids.layer.dataset.mode, 'create');
+  assert.equal(wb.location.hash, '');
+  assert.equal(wb.ids.workspace.dataset.page, 'workbench');
+  const errorText = wb.ids['layer-content'].textContent;
+  assert.match(errorText, /本机 Daemon 未就绪/);
+  assert.match(errorText, /prerequisite is missing/);
+  assert.doesNotMatch(errorText, /请确认 Server 监听本机回环地址|工作台访问被拒绝/);
+
+  const retryField = wb.ids['layer-content'].querySelectorAll('textarea')[0];
+  const retryBtn = wb.ids['layer-content'].querySelectorAll('button')[0];
+  assert.equal(retryField.value, '待就绪项目');
+  assert.equal(retryField.readOnly, false);
+  assert.equal(retryBtn.disabled, false);
+
+  // Polling after 409 not_ready keeps the draft, error message, and focus intact.
+  retryField.focus();
+  await wb.tick();
+  assert.equal(wb.ids['layer-content'].querySelectorAll('textarea')[0], retryField);
+  assert.equal(retryField.value, '待就绪项目');
+  assert.equal(wb.doc.activeElement, retryField);
+  assert.match(wb.ids['layer-content'].textContent, /prerequisite is missing/);
+
+  // Network error produces unknown notice and reuses the same request_id on retry for the same goal.
+  pendingPost = deferred();
+  wb.ids['layer-content'].querySelectorAll('form')[0].dispatchEvent(new Event('submit', { cancelable: true }));
+  pendingPost.reject(new Error('network timeout'));
+  await flush();
+  assert.equal(wb.ids.layer.open, true);
+  assert.match(wb.ids['layer-content'].textContent, /提交结果未知/);
+  const unknownRequestId = JSON.parse(wb.calls.findLast(call => call.options.method === 'POST').options.body).request_id;
+
+  // Retry succeeds with 201 and navigates to the new project's PMO tab.
+  pendingPost = deferred();
+  wb.ids['layer-content'].querySelectorAll('form')[0].dispatchEvent(new Event('submit', { cancelable: true }));
+  const retriedBody = JSON.parse(wb.calls.findLast(call => call.options.method === 'POST').options.body);
+  assert.equal(retriedBody.request_id, unknownRequestId);
+  assert.deepEqual(Object.keys(retriedBody).sort(), ['goal', 'request_id']);
+
+  const created = { space_id: 'space-retry', project_id: 'space-retry', goal: '待就绪项目', state: 'awaiting_attach' };
+  spaces.push(created);
+  pendingPost.resolve(response(created, 201));
+  await flush();
+  assert.equal(wb.ids.layer.open, false);
+  assert.equal(wb.location.hash, routeHash({ serverId, projectId: 'space-retry', tab: 'pmo' }));
+  assert.equal(wb.ids['project-name'].textContent, '待就绪项目');
 });
