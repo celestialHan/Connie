@@ -66,6 +66,8 @@ flowchart TB
 2. **`web.Handler`**：仅按精确路径匹配 `/observe/`、`/observe/app.css`、`/observe/app.js`、`/workbench/`、`/workbench/workbench.css`、`/workbench/workbench.js` 六个嵌入资源，强制 `GET`、无查询串、无请求体，注入严格 CSP、`Cache-Control: no-store`、`nosniff` 与 `no-referrer`。
 3. **`Server.ServeHTTP`**：统一注入 `Cache-Control: no-store`，按前缀分流至 `/observe/v1`、`/v1/collab`、`/healthz`（执行 SQLite `PingContext` 与制品目录写探针）、`/fixture/*` 与 `/v1/*`；携带观察页 Cookie `__Host-connie_observer` 的请求访问协作、F1 或模拟路由一律返回 `403`。
 
+WebSocket 升级时 Gorilla 清除 `Hijack` 继承的 HTTP 截止时间。升级后的读写截止时间由帧循环管理。停机时 Server 关闭内存 Hub 中的连接。
+
 ## 协作协议面（`/v1/collab` 与 `/v1/collab/workbench`）
 
 协作接口定义于 [contracts/collab-v1/index.schema.json](../../contracts/collab-v1/index.schema.json)，所有响应附 `X-Connie-Server-Epoch: <serverEpoch>`；`GET /v1/collab/wake` 固定返回 `409 not_ready`（`ws_wakeup=false`、`http_fallback=true`）。
@@ -81,6 +83,7 @@ flowchart LR
     AUTH --> PATH --> IDEM --> EXEC
   end
   CCHK --> AUTH
+  CCHK -->|"Daemon connect"| WS["校验 Daemon 引导凭据 · 101 升级 · Ping/Pong"]
   EXEC --> RED["user 角色提交后 redactUserResponse 脱敏"]
   RED --> RESP["JSON 响应 + X-Connie-Server-Epoch"]
 ```
@@ -95,7 +98,16 @@ flowchart LR
 - **回环工作台免密用户态（`/v1/collab/workbench/*`）**：仅当监听套接字本身绑定 `127.0.0.1` 或 `::1`（由 `WorkbenchListenerContext` 记录）、`Host` 为回环主机名且未带 `Authorization` 头时，注入 `{"role":"user","subject":"local-user"}`；`POST` 请求另须携带唯一同源 `Origin` 且无 `Sec-Fetch-Site: cross-site`。
 - **范围收敛与持久幂等（`collab_request`）**：目录与动作须满足 `narrower` 子集约束且命中凭据 `commands` 白名单。所有 `POST`（JSON `<= 1 MiB`）必须携带 `request_id`，按主体摘要、路由参数与 `request_id` 持久去重：同键同内容返回原响应并复核有效态；同键不同内容对自主请求返回 `409 request_conflict`，其余返回 `409 conflict`。
 
+### Daemon WebSocket 保活
+
+`GET /v1/collab/daemons/{daemon_id}/connect` 在 SQLite 事务外处理。Server 先阻断观察页 Cookie，再验证 `Authorization: Bearer <daemon_token>` 所指向的有效 Daemon 引导凭据及其 `daemon_id`。握手拒绝查询串、请求体和子协议头。成功返回 `101 Switching Protocols`，并附 `X-Connie-Server-Epoch`。
+
+内存 Hub 按 `daemon_id` 保存连接。同 ID 重连关闭旧连接（`4002 daemon_replaced`），凭据到期关闭对应连接（`4004 credential_expired`），停机关闭所有连接（`4005 service_shutdown`）。Server 每 20 秒发送 Ping，收到 Pong 后将读截止时间延后 60 秒，Ping 写超时为 5 秒。握手和断连使用协作请求日志，通过 `daemon_id_hash` 关联。工作台成员的 `activity_state` 固定为 `unknown`。
+
 ### 空间、成员与唤醒状态机
+
+- 用户创建入口为 `POST /v1/collab/workbench/spaces` 和 `POST /v1/collab/spaces`。请求只接受 `request_id`、`goal`，携带 `scope` 返回 `400 invalid_request`。Server 从配置中按 `owner_id = auth.subject` 选择未过期 Daemon 凭据，以 `(daemon_id, scope)` 去重。无绑定或有多个绑定时返回 `409 not_ready`。唯一绑定提供内部 `daemon_id` 和 `scope`，`owner_id` 与 `initiator` 均取 `auth.subject`，状态为 `awaiting_attach`。
+- 用户创建返回 `201` 和公开 `user_space`（`project_id = space_id`）。两个入口共享幂等记录，同主体、同 `request_id`、同请求体返回原结果，修改请求体返回 `409 conflict`。Worker 继续使用基础入口，必须提供授权范围内的 `scope` 并匹配凭据绑定的 `create_request`，成功返回内部 `space`。
 
 ```mermaid
 stateDiagram-v2

@@ -27,6 +27,8 @@ JavaScript 以原生 ESM 加载。静态请求沿用 CSP、`no-store`、`nosniff
 工作台 API 按 `user` 角色及空间所有权授权。非回环监听和显式 Bearer 请求
 使用服务端原有鉴权。工作台拒绝观察 cookie，POST 要求 JSON 并校验随请求发送的 Origin。
 
+创建项目 API 为 `POST /v1/collab/workbench/spaces`，提交 JSON `request_id` 和 `goal`，成功返回 `201` 和公开项目视图。Server 按所有者绑定唯一有效 Daemon，缺少绑定或绑定有歧义时返回 `409 not_ready`。
+
 工作台接入真实项目与概览、会话流、任务、成员、资料库元数据及启动审批。
 成员列表和详情以会话名为标题。会话流、任务和审批通过成员 ID 查找会话名。
 完整 Worker ID 可在成员详情的事实表查看。

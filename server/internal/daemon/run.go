@@ -171,6 +171,15 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 		}
 		logger.Info("daemon.stopped", "component", "daemon", "event", "daemon.stopped")
 	}()
+	presenceDone := make(chan struct{})
+	go func() {
+		defer close(presenceDone)
+		d.maintainPresence(ctx, logger)
+	}()
+	defer func() {
+		cancel()
+		<-presenceDone
+	}()
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
 	for {

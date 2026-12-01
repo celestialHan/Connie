@@ -4,7 +4,7 @@
 
 ## 分组件架构图
 
-Connie 编译为单个零 CGO 的 Go 可执行文件 `connie`，按启动子命令承担协调服务端（Server）、本机守护进程（Daemon）与短生命周期命令行（CLI）三种角色，并内嵌工作台与观察页静态资源。Server 与本机端不共享 SQLite 数据库或磁盘目录，跨边界仅通过 HTTP 接口或私有 Unix Socket 控制通道交互。
+Connie 编译为单个零 CGO 的 Go 可执行文件 `connie`，按启动子命令承担协调服务端（Server）、本机守护进程（Daemon）与短生命周期命令行（CLI）三种角色，并内嵌工作台与观察页静态资源。Server 与本机端不共享 SQLite 数据库或磁盘目录，Server 与 Daemon 通过 HTTP 接口和 WebSocket 长连接通信。CLI 使用本机私有 Unix Socket 控制通道访问 Daemon。
 
 ```mermaid
 flowchart TB
@@ -55,6 +55,7 @@ flowchart TB
   OBS -. "HTTPS + 独立 Cookie (/observe/v1/*，需宿主注入策略)" .-> MH
   FIX -. "HTTP (/fixture/*, /v1/poll, /v1/events, /v1/artifacts/*)" .-> API
   DMN -- "HTTP 轮询工作、认领、事件回执与凭据签发 (/v1/collab/*)" --> API
+  DMN -- "WebSocket 保活 (/v1/collab/daemons/{daemon_id}/connect)" --> API
   CLI -- "HTTP 角色与用户请求 (/v1/collab/*)" --> API
 ```
 
@@ -87,6 +88,7 @@ sequenceDiagram
   U->>FS: 更新 run/instance.json
   U->>D: 写入门禁字节 0x01 放行初始化
   D->>S: POST /v1/collab/daemons/{id}/capabilities 紧接首轮扫描对账
+  D->>S: 后台 GET /v1/collab/daemons/{daemon_id}/connect（建立 WebSocket）
   loop 轮询就绪（最长 25s）
     U->>D: Unix Socket POST /control {"op":"status"}
     D-->>U: ready=true 及宿主探测结果
@@ -94,6 +96,8 @@ sequenceDiagram
 ```
 
 ### 空间创建、唤醒与 Router 启动流程
+
+工作台用户可提交 `request_id` 和 `goal` 到 `POST /v1/collab/workbench/spaces`。持有用户凭据的调用方也可使用 `POST /v1/collab/spaces`。Server 以用户为项目所有者，按该所有者的唯一有效 Daemon 绑定填入 `daemon_id` 和 `scope`，创建 `awaiting_attach` 空间并返回 `user_space`。成员随后可通过 `connie attach` 加入空间，自主协作登记会在满足条件时补发 `wake`。
 
 初始成员（受控或自主模式）创建协同空间并挂载后产生 `wake` 工作项；Daemon 扫描并认领 `wake`，签发绑定该认领的 `router` 短时凭据，拉起隔离的 Router 会话并投递首轮协调指令。服务端空间与唤醒规则见 [server.md](server.md#空间成员与唤醒状态机)，Daemon 唤醒处理见 [daemon.md](daemon.md#工作处理与消息投递)。
 

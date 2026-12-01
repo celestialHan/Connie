@@ -21,8 +21,10 @@ type collabRoute struct {
 
 const workbenchRoutePrefix = "workbench/"
 
+const daemonConnectRoute = "daemons/:daemon/connect"
+
 var collabRoutes = []collabRoute{
-	{"POST", "spaces", "worker", 201},
+	{"POST", "spaces", "worker user", 201},
 	{"GET", "spaces", "user", 200},
 	{"GET", "spaces/:space", "worker router user", 200},
 	{"POST", "spaces/:space/cooperative-registrations", "daemon", 200},
@@ -56,6 +58,7 @@ var collabRoutes = []collabRoute{
 	{"GET", "approvals", "user", 200},
 	{"POST", "approvals/:spawn", "user", 200},
 	{"POST", "daemons/:daemon/capabilities", "daemon", 200},
+	{"GET", daemonConnectRoute, "daemon", 101},
 	{"GET", "daemons/:daemon/work", "daemon", 200},
 	{"POST", "daemons/:daemon/receipts", "daemon", 200},
 	{"POST", "claims", "daemon", 200},
@@ -63,6 +66,7 @@ var collabRoutes = []collabRoute{
 	{"POST", "spawns/:spawn/consume", "daemon", 200},
 	{"POST", "tokens", "daemon", 200},
 	{"GET", "wake", "worker router user daemon", 409},
+	{"POST", workbenchRoutePrefix + "spaces", "user", 201},
 	{"GET", workbenchRoutePrefix + "spaces", "user", 200},
 	{"GET", workbenchRoutePrefix + "spaces/:space", "user", 200},
 	{"GET", workbenchRoutePrefix + "spaces/:space/workers", "user", 200},
@@ -164,11 +168,21 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 	c := collabCall{s: s, secret: token(r)}
 	stage := "authenticate"
 	var status int
-	defer func() { c.logRequest(stage, outErr, status, started) }()
+	defer func() {
+		if stage != "upgrade" || outErr != nil {
+			c.logRequest(stage, outErr, status, started)
+		}
+	}()
+	routeErr := c.matchRequest(r)
+	if c.route.path == daemonConnectRoute {
+		stage = "upgrade"
+	}
 	if len(r.CookiesNamed(observerCookie)) != 0 {
 		return forbidden
 	}
-	routeErr := c.matchRequest(r)
+	if stage == "upgrade" {
+		return c.connectDaemon(w, r, started)
+	}
 	workbench := strings.HasPrefix(c.route.path, workbenchRoutePrefix)
 	_, hasAuthorization := r.Header["Authorization"]
 	localUser := workbench && !hasAuthorization && loopbackWorkbench(r)
@@ -407,6 +421,8 @@ func (c *collabCall) logOperation() string {
 		return "approval"
 	case "spaces/:space/spawns":
 		return "request_spawn"
+	case daemonConnectRoute:
+		return "connect"
 	case "daemons/:daemon/work":
 		return "work"
 	case "daemons/:daemon/receipts":

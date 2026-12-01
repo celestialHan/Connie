@@ -278,6 +278,10 @@ func (c *collabCall) execute() (Object, error) {
 		}
 		c.body["display_name"] = name
 	}
+	if c.route.path == "spaces" && str(c.auth, "role") == "user" &&
+		!shape(c.body, map[string]rule{"request_id": id, "goal": text}, nil) {
+		return nil, invalid
+	}
 	req := str(c.body, "request_id")
 	if c.route.path == "spawns/:spawn/consume" {
 		sp, err := collabGet(c.tx, spawns, c.p["spawn"])
@@ -288,7 +292,7 @@ func (c *collabCall) execute() (Object, error) {
 			return nil, err
 		}
 	}
-	if c.route.path == "spaces" && req != str(c.auth, "create_request") {
+	if c.route.path == "spaces" && str(c.auth, "role") == "worker" && req != str(c.auth, "create_request") {
 		return nil, forbidden
 	}
 	subject := []string{str(c.auth, "role"), str(c.auth, "subject"), str(c.auth, "daemon_id")}
@@ -616,15 +620,30 @@ func (c *collabCall) apply() (Object, error) {
 }
 
 func (c *collabCall) createSpace() (Object, error) {
-	if !text(c.body["goal"]) || !collabScope(c.body["scope"]) {
+	if !text(c.body["goal"]) {
 		return nil, invalid
 	}
-	if !narrower(obj(c.body, "scope"), obj(c.auth, "scope")) {
-		return nil, forbidden
+	owner, daemon, scope := str(c.auth, "owner_id"), str(c.auth, "daemon_id"), obj(c.body, "scope")
+	if str(c.auth, "role") == "user" {
+		owner = str(c.auth, "subject")
+		binding, err := c.userDaemonBinding(owner)
+		if err != nil {
+			return nil, err
+		}
+		daemon = str(binding, "daemon_id")
+		grant := obj(binding, "scope")
+		scope = Object{"directories": slices.Clone(list(grant, "directories")), "actions": slices.Clone(list(grant, "actions"))}
+	} else {
+		if !collabScope(c.body["scope"]) {
+			return nil, invalid
+		}
+		if !narrower(scope, obj(c.auth, "scope")) {
+			return nil, forbidden
+		}
 	}
 	key := randomCollabID()
-	value := Object{"space_id": key, "goal": c.body["goal"], "scope": c.body["scope"], "owner_id": c.auth["owner_id"],
-		"daemon_id": c.auth["daemon_id"], "state": "awaiting_attach", "initiator": c.auth["subject"]}
+	value := Object{"space_id": key, "goal": c.body["goal"], "scope": scope, "owner_id": owner,
+		"daemon_id": daemon, "state": "awaiting_attach", "initiator": c.auth["subject"]}
 	return value, collabSave(c.tx, spaces, key, value)
 }
 

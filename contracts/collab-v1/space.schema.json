@@ -150,6 +150,7 @@
     },
     "create_space": {
       "type": "object",
+      "description": "Worker callers must supply scope within their grant. User callers omit scope and inherit the owner's unique valid Daemon binding.",
       "properties": {
         "request_id": {
           "$ref": "urn:connie:collab:v1:common#/$defs/id"
@@ -163,8 +164,7 @@
       },
       "required": [
         "request_id",
-        "goal",
-        "scope"
+        "goal"
       ],
       "additionalProperties": false
     },

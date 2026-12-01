@@ -1,0 +1,184 @@
+package server
+
+import (
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+const (
+	daemonPingInterval = 20 * time.Second
+	daemonPongTimeout  = 60 * time.Second
+	daemonWriteTimeout = 5 * time.Second
+	daemonCloseTimeout = time.Second
+)
+
+type collabPeer struct {
+	conn    *websocket.Conn
+	order   uint64
+	closing sync.Once
+}
+
+func (p *collabPeer) close(code int, reason string) {
+	p.closing.Do(func() {
+		_ = p.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(daemonCloseTimeout))
+		_ = p.conn.Close()
+	})
+}
+
+type collabHub struct {
+	// Serialize replacement and shutdown while allowing disconnected peers to unregister.
+	update sync.Mutex
+	order  atomic.Uint64
+	mu     sync.Mutex
+	peers  map[string]*collabPeer
+	closed bool
+}
+
+func (h *collabHub) register(daemon string, peer *collabPeer) bool {
+	h.update.Lock()
+	defer h.update.Unlock()
+	if h.closed {
+		peer.close(4005, "service_shutdown")
+		return false
+	}
+	h.mu.Lock()
+	old := h.peers[daemon]
+	h.mu.Unlock()
+	if old != nil {
+		if old.order > peer.order {
+			peer.close(4002, "daemon_replaced")
+			return false
+		}
+		old.close(4002, "daemon_replaced")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.peers == nil {
+		h.peers = make(map[string]*collabPeer)
+	}
+	h.peers[daemon] = peer
+	return true
+}
+
+func (h *collabHub) remove(daemon string, peer *collabPeer) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.peers[daemon] == peer {
+		delete(h.peers, daemon)
+	}
+}
+
+func (h *collabHub) CloseAll(reason string) {
+	h.update.Lock()
+	defer h.update.Unlock()
+	h.closed = true
+	h.mu.Lock()
+	peers := h.peers
+	h.peers = nil
+	h.mu.Unlock()
+
+	var closed sync.WaitGroup
+	for _, peer := range peers {
+		closed.Go(func() { peer.close(4005, reason) })
+	}
+	closed.Wait()
+}
+
+// CloseDaemonConnections drains upgraded connections during HTTP shutdown.
+func (s *Server) CloseDaemonConnections() {
+	s.collabHub.CloseAll("service_shutdown")
+}
+
+func (c *collabCall) connectDaemon(w http.ResponseWriter, r *http.Request, started time.Time) error {
+	c.auth = c.s.config.collab[collabDigest([]byte(c.secret))]
+	daemon := c.p["daemon"]
+	if c.secret == "" || str(c.auth, "role") != "daemon" || daemon != str(c.auth, "daemon_id") {
+		return forbidden
+	}
+	var expires int64
+	if has(c.auth, "expires_at") {
+		expires = num(c.auth, "expires_at")
+		if expires <= c.s.now().UnixMilli() {
+			return forbidden
+		}
+	}
+	if r.URL.RawQuery != "" || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 ||
+		len(r.Header.Values("Sec-WebSocket-Protocol")) != 0 {
+		return invalid
+	}
+	// Gorilla clears the inherited HTTP deadlines after Hijack, before
+	// writing the handshake with its own deadline.
+	var rejected bool
+	upgrader := websocket.Upgrader{
+		HandshakeTimeout: daemonWriteTimeout,
+		Error: func(http.ResponseWriter, *http.Request, int, error) {
+			rejected = true
+		},
+	}
+	// A second client can connect as soon as the first sees 101. Assign
+	// the order before writing the handshake so late registration cannot
+	// replace a newer connection.
+	order := c.s.collabHub.order.Add(1)
+	conn, err := upgrader.Upgrade(w, r, w.Header())
+	if err != nil {
+		if rejected {
+			return invalid
+		}
+		// A handshake write can fail after Hijack, when HTTP errors
+		// can no longer be sent.
+		c.logRequest("upgrade", invalid, 0, started)
+		return nil
+	}
+	c.logRequest("upgrade", nil, http.StatusSwitchingProtocols, started)
+	defer c.logRequest("disconnect", nil, http.StatusSwitchingProtocols, started)
+	peer := &collabPeer{conn: conn, order: order}
+	if c.s.collabHub.register(daemon, peer) {
+		defer c.s.collabHub.remove(daemon, peer)
+		peer.serve(expires, c.s.now)
+	}
+	return nil
+}
+
+func (p *collabPeer) serve(expires int64, now func() time.Time) {
+	defer p.conn.Close()
+	var expiry <-chan time.Time
+	if expires != 0 {
+		timer := time.NewTimer(time.UnixMilli(expires).Sub(now()))
+		defer timer.Stop()
+		expiry = timer.C
+	}
+	p.conn.SetReadLimit(1024)
+	extend := func(string) error {
+		return p.conn.SetReadDeadline(time.Now().Add(daemonPongTimeout))
+	}
+	_ = extend("")
+	p.conn.SetPongHandler(extend)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			if _, _, err := p.conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}()
+	ticker := time.NewTicker(daemonPingInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-expiry:
+			p.close(4004, "credential_expired")
+			return
+		case <-ticker.C:
+			if p.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(daemonWriteTimeout)) != nil {
+				return
+			}
+		}
+	}
+}

@@ -48,6 +48,7 @@ Server 与本机端各自维护独立的 SQLite 数据库与受限目录，两�
 ### 磁盘文件与内存态实体
 
 - **Server F1 制品文件（`--artifacts` 目录）**：由 `server/artifacts.go` 管理的 `blob-*` 只读（`0400`）普通文件，对应 `artifact.storage_key`。
+- **Server 内存态 Daemon 连接表（`collabHub`）**：按 `daemon_id` 保存当前 WebSocket 句柄。进程重启后从空表开始。
 - **Server 内存态观察快照（`observerState`）**：观察页登录会话、`t_<sha256>` 任务快照与 HMAC 续页句柄仅保存在 Server 进程内存中，不落盘。
 - **本机 `$CONNIE_HOME` 私有文件**：
   - `config/identity.json`：本机受管 `user`、`control` 密钥与 `daemon_id`。

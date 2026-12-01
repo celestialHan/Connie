@@ -49,6 +49,7 @@ type Options struct {
 type Server struct {
 	serverEpoch         string
 	observer            observerState
+	collabHub           collabHub
 	logger              *slog.Logger
 	db                  *sql.DB
 	dir                 string
@@ -133,6 +134,7 @@ func Open(cfg Config, dbPath, artifacts string, opts Options) (_ *Server, openEr
 	return s, nil
 }
 func (s *Server) Close() error {
+	s.CloseDaemonConnections()
 	err := s.db.Close()
 	if err != nil {
 		s.log(slog.LevelError, "sqlite.close_failed", logLink{}, "reason", "close")

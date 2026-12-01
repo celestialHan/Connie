@@ -121,6 +121,12 @@ flowchart TD
   PROC --> FLUSH2["7. flush: 尾轮冲刷 Outbox 并置 ready = true"]
 ```
 
+### Daemon WebSocket 保活
+
+Daemon 在后台向配置的 Server 建立 `GET /v1/collab/daemons/{daemon_id}/connect` WebSocket 连接，沿用 Server 的 HTTP 或 HTTPS 对应的 `ws` 或 `wss`，使用 `Authorization: Bearer <daemon_token>`。握手超时为 10 秒，读空闲超时为 75 秒，收到 Ping 时刷新读截止时间，并以 5 秒写超时回复 Pong。
+
+连接成功后清零重试计数。临时断连按 1 秒至 30 秒的指数退避加抖动重连；收到关闭码 `4005`（Server 停机）时按 200 毫秒快速重连。握手返回 `403`、连接被替换（`4002`）或凭据到期（`4004`）时停止重连并记录诊断。Daemon 自身停机时发送 `1000 client_shutdown` 并关闭连接。工作扫描、认领和回执仍由 HTTP 主循环处理。
+
 ### 对账恢复与出站队列
 
 - **恢复顺序与不盲目重跑（`recover`）**：活动认领稳定按「`task`/`spawn` 在前、`wake`（Router）在后」排序，配合服务端先消除 `unknown` 任务再结算 Router 的约束：

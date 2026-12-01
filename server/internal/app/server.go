@@ -94,6 +94,7 @@ func run(args []string, logger *slog.Logger) string {
 		ReadTimeout: 2 * time.Minute, WriteTimeout: 2 * time.Minute,
 		IdleTimeout: time.Minute,
 	}
+	httpServer.RegisterOnShutdown(app.CloseDaemonConnections)
 	exited := make(chan error, 1)
 	go func() { exited <- httpServer.Serve(ln) }()
 	select {

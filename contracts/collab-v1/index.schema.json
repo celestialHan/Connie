@@ -59,7 +59,8 @@
       "method": "POST",
       "path": "/v1/collab/spaces",
       "roles": [
-        "worker"
+        "worker",
+        "user"
       ],
       "status": 201,
       "request": {
@@ -67,6 +68,11 @@
       },
       "response": {
         "$ref": "urn:connie:collab:v1:space#/$defs/space"
+      },
+      "responseByRole": {
+        "user": {
+          "$ref": "urn:connie:collab:v1:workbench#/$defs/user_space"
+        }
       }
     },
     {
@@ -436,6 +442,15 @@
     },
     {
       "method": "GET",
+      "path": "/v1/collab/daemons/{daemon_id}/connect",
+      "roles": [
+        "daemon"
+      ],
+      "status": 101,
+      "description": "Daemon WebSocket upgrade using an Authorization Bearer header. Server Ping every 20s, server read deadline 60s, daemon idle timeout 75s."
+    },
+    {
+      "method": "GET",
       "path": "/v1/collab/daemons/{daemon_id}/work",
       "roles": [
         "daemon"
@@ -571,6 +586,20 @@
       "status": 409,
       "response": {
         "$ref": "urn:connie:collab:v1:common#/$defs/wake_unavailable"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/workbench/spaces",
+      "roles": [
+        "user"
+      ],
+      "status": 201,
+      "request": {
+        "$ref": "urn:connie:collab:v1:space#/$defs/create_space"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_space"
       }
     },
     {
