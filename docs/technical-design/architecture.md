@@ -4,7 +4,7 @@
 
 ## 分组件架构图
 
-Connie 编译为单个零 CGO 的 Go 可执行文件 `connie`，按启动子命令承担协调服务端（Server）、本机守护进程（Daemon）与短生命周期命令行（CLI）三种角色，并内嵌工作台与观察页静态资源。Server 与本机端不共享 SQLite 数据库或磁盘目录，跨边界仅通过 HTTP 接口或私有 Unix Socket 控制通道交互。
+Connie 编译为单个零 CGO 的 Go 可执行文件 `connie`，按启动子命令承担协调服务端（Server）、本机守护进程（Daemon）与短生命周期命令行（CLI）三种角色，并内嵌工作台与观察页静态资源。Server 与本机端不共享 SQLite 数据库或磁盘目录，Server 与 Daemon 通过 HTTP 接口和 WebSocket 长连接通信。CLI 使用本机私有 Unix Socket 控制通道访问 Daemon。
 
 ```mermaid
 flowchart TB
@@ -55,6 +55,7 @@ flowchart TB
   OBS -. "HTTPS + 独立 Cookie (/observe/v1/*，需宿主注入策略)" .-> MH
   FIX -. "HTTP (/fixture/*, /v1/poll, /v1/events, /v1/artifacts/*)" .-> API
   DMN -- "HTTP 轮询工作、认领、事件回执与凭据签发 (/v1/collab/*)" --> API
+  DMN -- "WebSocket 保活 (/v1/collab/daemons/{daemon_id}/connect)" --> API
   CLI -- "HTTP 角色与用户请求 (/v1/collab/*)" --> API
 ```
 
@@ -88,6 +89,7 @@ sequenceDiagram
   U->>FS: 更新 run/instance.json
   U->>D: 写入门禁字节 0x01 放行初始化
   D->>S: POST /v1/collab/daemons/{id}/capabilities 紧接首轮扫描对账
+  D->>S: 后台 GET /v1/collab/daemons/{daemon_id}/connect（建立 WebSocket）
   loop 轮询就绪（最长 25s）
     U->>D: Unix Socket POST /control {"op":"status"}
     D-->>U: ready=true 及宿主探测结果
@@ -95,6 +97,8 @@ sequenceDiagram
 ```
 
 ### 空间创建、唤醒与 Router 启动流程
+
+工作台用户可提交 `request_id` 和 `goal` 到 `POST /v1/collab/workbench/spaces`。持有用户凭据的调用方也可使用 `POST /v1/collab/spaces`。Server 以用户为项目所有者，按该所有者的唯一有效 Daemon 绑定填入 `daemon_id` 和 `scope`，创建 `awaiting_attach` 空间并返回 `user_space`。成员随后可通过 `connie attach` 加入空间，自主协作登记会在满足条件时补发 `wake`。
 
 初始成员（受控或自主模式）创建协同空间并挂载后产生 `wake` 工作项；Daemon 扫描并认领 `wake`，签发绑定该认领的 `router` 短时凭据，拉起隔离的 Router 会话并投递首轮协调指令。服务端空间与唤醒规则见 [server.md](server.md#空间成员与唤醒状态机)，Daemon 唤醒处理见 [daemon.md](daemon.md#工作处理与消息投递)。
 
@@ -123,6 +127,59 @@ sequenceDiagram
   H-->>D: 已验证原生线程证据
   D->>S: POST /v1/collab/claims/{claim_id}/events（kind=started）
   D->>H: Input（投递首轮空间目标协调提示）
+```
+
+### PMO 最终回复写回流程
+
+仅用户消息触发的 Router `app-server` 回合会自动写回最终回复。宿主在回合成功结束后交接文本，Daemon 在后续 `Cycle` 中调用 `flushRouterReplies` 异步写回。后台 Router 已移除 `reply` 动态工具，主动回复由协作 skill 指引使用 `connie reply`。`--router-backend exec` 后备无法执行 Shell CLI 或写回 PMO 自然语言回复。宿主适配见 [daemon.md](daemon.md#codex-宿主运行时与-json-rpc-适配)。
+
+```mermaid
+sequenceDiagram
+  participant W as 工作台（PMO 对话）
+  participant S as 协调服务端
+  participant D as 本机 Daemon
+  participant H as Router 宿主（app-server）
+  participant L as 本机存储
+
+  W->>S: 用户发送消息，POST /v1/collab/workbench/spaces/{space}/messages
+  S->>S: 写入 message 工作项，绑定 message_id，目标为 router
+  D->>S: GET /v1/collab/daemons/{id}/work
+  S-->>D: 返回工作项
+  alt deliver 收到 kind=message、target_role=router 且非通知
+    D->>D: deliver 设置 Spec.ReplyMessageID 为 message_id
+    D->>H: Input 启动 turn/start
+    H->>H: 采集最终 agentMessage 文本，过滤过程文本、commentary 与工具调用
+    opt turn/completed 后为 succeeded、非 task、非 retired 且文本非空
+      H->>L: complete 交接至 localstore.Host["router-reply:"+message_id]，状态 pending
+      Note over H,L: complete 持有宿主锁，仅做本机交接
+      opt 本机交接失败
+        D->>H: 后续 Cycle 开始时调用 RetryRouterReplies
+        H->>L: 重试本机交接
+      end
+      D->>L: Cycle 调用 flushRouterReplies，读取就绪的 pending 回复
+      opt Router 仍有效且 claim 匹配
+        D->>S: GET /v1/collab/spaces/{space}/log，尽力查重
+        alt 日志已有对应 item_id 的 reply
+          D->>L: 标记 skipped
+        else 未发现回复或查重失败（含响应超过 4 MiB）
+          D->>S: POST /v1/collab/spaces/{space}/messages/{item}/replies（同一确定 RequestID）
+          alt 服务端预检发现 router-reply:{item} 已有 seq=1
+            S-->>D: 409 event_conflict
+            D->>L: 标记 skipped
+          else 写入成功
+            S-->>D: 返回 reply
+            D->>L: 标记 sent
+          end
+        end
+      end
+    end
+  else wake、question、result_available、reply、通知或受控 Worker 输入
+    Note over D,H: 无自动写回。自主 Worker 提问由下述 CLI 链路处理
+  end
+  W->>S: 轮询 GET /v1/collab/workbench/spaces/{space}/log?after={cursor}
+  S-->>W: 返回日志增量，PMO 对话呈现已写入的 reply
+
+  Note over S,H: 技能 / CLI 主动回复使用同一回复 POST<br/>自主 Worker 通过 connie ask-router 提问，Router 通过 connie reply 回复到成员收件箱<br/>自主 Worker 通过 connie inbox --ack 确认，整条链路无自动写回
 ```
 
 ### 受控 Worker 审批启动（Spawn）流程

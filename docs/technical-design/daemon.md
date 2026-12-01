@@ -1,6 +1,6 @@
 # Daemon 与宿主模块设计
 
-本文说明本机执行与控制域（`server/internal/daemon/`、`host/`、`codexrpc/`、`control/`、`lifecycle/`、`privatefs/`、`process/`、`diag/` 及 `scripts/`）在当前代码中的内部模块划分与关键链路。跨组件总图见 [architecture.md](architecture.md)，CLI 命令入口、参数与角色分流见 [cli.md](cli.md)，服务端协议见 [server.md](server.md)，本机表与文件字段见 [storage.md](storage.md)。
+本文说明本机执行与控制域（`server/internal/daemon/`、`host/`、`codexrpc/`、`control/`、`lifecycle/`、`cli/`、`privatefs/`、`process/`、`server/pkg/log/` 及 `scripts/`）在当前代码中的内部模块划分与关键链路。跨组件总图见 [architecture.md](architecture.md)，CLI 命令入口、参数与角色分流见 [cli.md](cli.md)，服务端协议见 [server.md](server.md)，本机表与文件字段见 [storage.md](storage.md)。
 
 ## 模块职责与私有目录边界
 
@@ -10,13 +10,13 @@
 flowchart TB
   subgraph Entry["命令行与受管生命周期"]
     CLI["cli (命令入口与角色分流，见 cli.md)"]
-    LIFE["lifecycle (up / stop / status / doctor / ReadLogs)"]
+    LIFE["lifecycle (up / stop / status / doctor)"]
     PROC["process (进程身份采集 / Linux pidfd 信号)"]
   end
 
   subgraph ControlPlane["本机控制与日志封装"]
     CTRL["control (Unix Socket POST /control, Bearer user)"]
-    DIAG["diag.ManagedLog (0600 日志写入与 1 MiB 轮转)"]
+    LOG["server/pkg/log (结构化事件 / 受管读写与轮转)"]
     PFS["privatefs (0700 无软链目录 / 0600 单硬链原子读写 / flock)"]
   end
 
@@ -37,6 +37,7 @@ flowchart TB
   CLI --> LIFE
   CLI --> CTRL
   CLI --> HTTP
+  CLI --> LOG
   LIFE --> PROC
   LIFE --> PFS
   CTRL --> LOOP
@@ -44,7 +45,7 @@ flowchart TB
   LOOP --> LDB
   LOOP --> HTTP
   LOOP --> RT
-  LOOP --> DIAG
+  LOOP --> LOG
   COOP --> LDB
   COOP --> HTTP
   RT --> RMOD
@@ -57,7 +58,7 @@ flowchart TB
 
 ### `$CONNIE_HOME` 目录与私有文件约束
 
-`CONNIE_HOME` 未设置时默认为 `~/.connie`。`lifecycle` 初始化创建 `0700` 子目录：`run/`、`config/`、`data/`、`data/artifacts/`、`data/workspace/`、`logs/`、`router-home/`、`router-work/`、`worker-home/`，按需创建 `skills/collab/` 与 `sessions/<daemon_id>/<session_id>/`。
+`CONNIE_HOME` 未设置时默认为 `~/.connie`。`lifecycle` 初始化创建 `0700` 子目录：`run/`、`config/`、`data/`、`data/artifacts/`、`data/workspace/`、`logs/`、`router-home/`、`router-work/`、`worker-home/`，按需创建 `skills/collab/`、`router-home/skills/collab/` 与 `sessions/<daemon_id>/<session_id>/`。
 
 `privatefs` 对所有本机私有路径强制执行三项校验：
 - **目录（`CheckDirectory`）**：归属当前 UID、权限精确 `0700`、无特殊权限位，且 `EvalSymlinks` 与原路径一致（禁止符号链接）。
@@ -77,8 +78,8 @@ flowchart TB
 
 | 阶段 | 核心动作与约束 |
 | --- | --- |
-| **引导与配置** | 首次运行生成 `config/identity.json`（随机 64hex `user`/`control` 与 `local-<24hex>` 的 `daemon_id`）及默认 `config/server.json`（初始授权 `$CONNIE_HOME/data/workspace` 下 `edit`）；同步内置 `skills/collab/SKILL.md`（若已被用户修改且未传 `--force-skill` 则拒绝覆盖）。 |
-| **参数一致性** | 默认 `port=8787`、`host_mode="real"`、`backend="app-server"`。若已有存活组件且请求了不同 `--port`/`--router-backend`，或 `run/instance.json` 已绑定另一 `host_mode`（`real` 与 `--mock` 不可在已有受管状态上直接切换），拒绝启动。`--no-open` 为无效果的兼容保留开关（完整命令标志见 [cli.md](cli.md#受管生命周期诊断与技能命令)）。 |
+| **引导与配置** | 首次运行生成 `config/identity.json`（随机 64hex `user`/`control` 与 `local-<24hex>` 的 `daemon_id`）及默认 `config/server.json`（初始授权 `$CONNIE_HOME/data/workspace` 下 `edit`）；将内置技能同步至 `$CONNIE_HOME/skills/collab/SKILL.md` 与 `$CONNIE_HOME/router-home/skills/collab/SKILL.md`（若已被用户修改且未传 `--force-skill` 则拒绝覆盖）。 |
+| **参数一致性** | 默认 `port=8787`、`host_mode="real"`、`backend="app-server"`。若已有存活组件且请求了不同 `--port`/`--router-backend`，或 `run/instance.json` 已绑定另一 `host_mode`（`real` 与 `--mock` 不可在已有受管状态上直接切换），拒绝启动。`--no-open` 为兼容保留参数（完整命令标志见 [cli.md](cli.md#受管生命周期诊断与技能命令)）。 |
 | **门禁拉起** | 先探活已有 Server（`/healthz` HMAC 挑战 + 配置哈希）；未运行时以 `Setsid=true` 拉起 `connie server`，记录内核进程身份至 `run/instance.json` 后向 `stdin` 写入单字节 `0x01` 放行（最长轮询 `25s`）。随后经 `run/d-<gen[:12]>.sock` 探活或门禁拉起 `connie daemon run --managed`（最长 `25s`）；若 Daemon 启动失败且 Server 为本次新拉起，自动停机回滚。`--foreground` 在收到终止信号时仅停止本次新拉起的组件代次。 |
 | **认证停机** | `connie stop [--component server\|daemon\|all]` 先经 Unix Socket 发送 `{"op":"shutdown"}` 停 Daemon（5s 超时，兼容无清单时的非受管 `run/control.sock`），再调 `POST /_connie/shutdown` HMAC 停 Server（10s 超时），保留数据库与配置。独立隐藏诊断入口 `--signal-managed` / `--check-pidfd` 在 Linux 上用 `pidfd` 二次核验身份发信号（macOS 返回不支持码 `5`/`3`，入口说明见 [cli.md](cli.md#隐藏内部诊断仅测试覆盖与兼容入口)），主停机路径不自动降级发信号。 |
 
@@ -86,7 +87,7 @@ flowchart TB
 
 - **`connie status` / `daemon status`**：汇总 Server HMAC 健康检查与 Daemon IPC `status`，返回 `running`、`degraded`（宿主未就绪）、`unhealthy` 或 `stopped`（`connie status` 返回退出码 `6`）。支持 `--watch`、`--worker <id>` 及 `--worker <id> --intervene`（完整标志、输出与退出码见 [cli.md](cli.md)）。
 - **`connie doctor`**：校验 `$CONNIE_HOME` 与 `data/` 目录权限，对已存在的 `server.db` 与 `daemon.db` 执行只读 `PRAGMA quick_check(1)` 及附属 WAL/SHM 权限检查，并用临时库探测写能力（`localstore.ProbeWrite`）。
-- **受管日志与 `connie logs`**：受管子进程经 `diag.ManagedLog` 写入 `logs/server.log` 与 `daemon.log`（`0600`，`1 MiB` 轮转保留 `.1`）。`connie logs` 读取 `.1` 与当前文件（单文件上限 `4 MiB`），经 `lifecycle/logs.go` 白名单仅透传合规的 `time`、`level`、允许枚举内的 `event`/`operation`/`stage`/`result`/`reason`、安全整数 `elapsed_ms`/`event_seq`，以及 `sha256:` 格式的 `task_id_hash` 与 `message_id_hash`。
+- **受管日志与 `connie logs`**：受管子进程经 `log.ManagedLog` 写入 `logs/server.log` 与 `daemon.log`（`0600`，`1 MiB` 轮转保留 `.1`）。`connie logs` 读取 `.1` 与当前文件（单文件上限 `4 MiB`），经 `log.ReadLogs` 白名单仅透传合规的 `time`、`level`、允许枚举内的 `event`/`operation`/`stage`/`result`/`reason`、安全整数 `elapsed_ms`/`event_seq`，以及 `sha256:` 格式的 `task_id_hash` 与 `message_id_hash`。见 [日志说明](../../server/pkg/log/LOGGING.md)。
 
 ## 本机控制通道（Unix Socket）
 
@@ -116,6 +117,12 @@ flowchart TD
   REF --> PROC["6. process: 消费 wake / spawn / task / cancel 及投递项"]
   PROC --> FLUSH2["7. flush: 尾轮冲刷 Outbox 并置 ready = true"]
 ```
+
+### Daemon WebSocket 保活
+
+Daemon 在后台向配置的 Server 建立 `GET /v1/collab/daemons/{daemon_id}/connect` WebSocket 连接，沿用 Server 的 HTTP 或 HTTPS 对应的 `ws` 或 `wss`，使用 `Authorization: Bearer <daemon_token>`。握手超时为 10 秒，读空闲超时为 75 秒，收到 Ping 时刷新读截止时间，并以 5 秒写超时回复 Pong。
+
+连接成功后清零重试计数。临时断连按 1 秒至 30 秒的指数退避加抖动重连；收到关闭码 `4005`（Server 停机）时按 200 毫秒快速重连。握手返回 `403`、连接被替换（`4002`）或凭据到期（`4004`）时停止重连并记录诊断。Daemon 自身停机时发送 `1000 client_shutdown` 并关闭连接。工作扫描、认领和回执仍由 HTTP 主循环处理。
 
 ### 对账恢复与出站队列
 
@@ -152,7 +159,7 @@ flowchart LR
   end
 
   subgraph ControlledMode["受控宿主运行时 (Daemon + host.Runtime)"]
-    RUNT["Router (router-home · 9 个协调动态工具)"]
+    RUNT["Router (router-home · 8 个协调动态工具)"]
     WUNT["受控 Worker (worker-home · Reserve/Start/CollabHost/Release · 4 个任务动态工具)"]
   end
 
@@ -172,8 +179,9 @@ Daemon 侧在 `daemon/session.go` 中承担自主协作桥接（CLI 侧会话锁
 
 - **隔离环境与策略门禁（`host.New`）**：
   - `mock` 模式在内存直接模拟线程与回执；`real` 模式锁定 `CONNIE_CODEX_BIN`（默认 `codex`）启动时的 inode、大小与修改时间（每次执行前重验），通过 `safeHome` 强制 `router-home` / `worker-home` 为独立于 `~/.codex` 的 `0700` 私有目录，并将子进程 `HOME`、`CODEX_HOME` 与 `XDG_*` 全部重定向至隔离家目录。
-  - 依次校验正式版 `>= 0.165.0`（拒绝预发布版）、`codex login status` 已登录，以及强制只读无审批参数（`approval_policy="never"`、`sandbox_mode="read-only"`、`web_search="disabled"`、`mcp_servers={}`，关闭 `shell_tool`、`unified_exec`、`hooks`、`skills`、`apps`、`remote_plugin`、`tool_suggest`）；任一未通过时置为 `state="degraded"` 并记录具体 `reason`，不阻塞进程启动。
+  - 公共门禁校验正式版 `>= 0.165.0`（拒绝预发布版）及 `codex login status` 已登录，并强制设置 `approval_policy="never"`、`sandbox_mode="read-only"`、`web_search="disabled"`、`mcp_servers={}`，关闭 `unified_exec`、`hooks`、`apps`、`remote_plugin`、`tool_suggest`。门禁未通过时置为 `state="degraded"` 并记录具体 `reason`，进程仍可启动。
+  - 受控 Worker 和 `--router-backend exec` 使用 `workerPolicy`，额外设置 `features.shell_tool=false` 和 `features.skills=false`。Router `app-server` 使用 `routerPolicy`，设置 `features.shell_tool=true` 并省略 `features.skills=false`。Router 沙箱仍为 `read-only`，`thread/start` 的 `networkAccess` 保持为 `false`。
 - **双后端与动态工具（`codexrpc` / `host`）**：
-  - **`app-server`（Router 默认后端与受控 Worker 唯一后端）**：通过 `codex app-server --listen stdio://` 行分隔 JSON-RPC 2.0 通信（单帧 `<= 1 MiB`、出站并发 `16`、单调用超时 `15s`），建连时经 `initialize` -> `initialized` -> `config/read` -> `thread/start` 二次回读确认只读无审批无联网配置，并注入动态工具（Router：`space`、`workers`、`log`、`spawn`、`dispatch`、`steer`、`cancel`、`reply`、`finish`；Worker：`context`、`ask`、`report`、`workspace_list`）。单绑定轮次严格排他并设 `10 分钟` 看门狗；仅收到匹配 `(threadId, turnId)` 的 `turn/completed` 时才将终态与缓存的 `summary` 先持久化到 `CollabHost`，再向 Daemon 暴露。
-  - **`exec`（仅 Router 可选 `--router-backend exec`）**：按轮次调用 `codex exec [resume <thread_id>] --json`，从最终 `agent_message` 解析单条工具调用 JSON 回调 `Daemon.hostTool`。
-- **受控 Worker 容量与无窗约束**：`EnableWorker` 最多维护 `48` 个受控绑定，`Visible` 能力固定为 `false`。主代码 `Runtime.Launch` 固定传入空终端启动器（`launchWorker(ctx, s, nil)`），所有受控 Worker 均为后台无窗会话（`visible=false`、`intervenable=false`、`delegate=true`，请求 `--intervene` 返回 `409 not_intervenable`）；`host/terminal.go` 中的终端发现与 `Takeover` 交互逻辑当前仅在单元测试中覆盖，隐藏子命令 `worker-terminal` 主路径未接入且无直接单测（CLI 入口说明见 [cli.md](cli.md#隐藏内部诊断仅测试覆盖与兼容入口)）。
+  - **`app-server`（Router 默认后端与受控 Worker 唯一后端）**：通过 `codex app-server --listen stdio://` 行分隔 JSON-RPC 2.0 通信（单帧 `<= 1 MiB`、出站并发 `16`、单调用超时 `15s`），建连时经 `initialize` -> `initialized` -> `config/read` -> `thread/start` 二次回读确认只读无审批无联网配置，并注入动态工具（Router：`space`、`workers`、`log`、`spawn`、`dispatch`、`steer`、`cancel`、`finish`；Worker：`context`、`ask`、`report`、`workspace_list`）。单绑定轮次严格排他并设 `10 分钟` 看门狗；仅收到匹配 `(threadId, turnId)` 的 `turn/completed` 时才将终态与缓存的 `summary` 先持久化到 `CollabHost`，再向 Daemon 暴露。
+  - **`exec`（仅 Router 可选 `--router-backend exec`）**：按轮次调用 `codex exec [resume <thread_id>] --json`，从最终 `agent_message` 解析单条工具调用 JSON 回调 `Daemon.hostTool`。PMO 自然语言最终回复由 Router `app-server` 交接给 Daemon，再由 `Cycle` 调用 `flushRouterReplies` 异步写回。`exec` 后备仅支持上述 JSON 工具调用，无法执行 Shell CLI 或 PMO 自然语言写回。跨组件总图见 [architecture.md](architecture.md#pmo-最终回复写回流程)。
+- **受控 Worker 容量与无窗约束**：`EnableWorker` 最多维护 `48` 个受控绑定，`Visible` 能力固定为 `false`。主代码 `Runtime.Launch` 固定传入空终端启动器（`launchWorker(ctx, s, nil)`），所有受控 Worker 均为后台无窗会话（`visible=false`、`intervenable=false`、`delegate=true`，请求 `--intervene` 返回 `409 not_intervenable`）；`host/terminal.go` 中的终端发现、`worker-terminal` 子命令与 `Takeover` 交互逻辑当前仅在单元测试中直接覆盖（CLI 入口说明见 [cli.md](cli.md#隐藏内部诊断仅测试覆盖与兼容入口)）。

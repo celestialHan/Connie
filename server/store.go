@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"connie/server/pkg/log"
 )
 
 // Router receives only verified dispatches. Its output must preserve the envelope.
@@ -49,6 +51,7 @@ type Options struct {
 type Server struct {
 	serverEpoch         string
 	observer            observerState
+	collabHub           collabHub
 	logger              *slog.Logger
 	db                  *sql.DB
 	dir                 string
@@ -63,13 +66,13 @@ type Server struct {
 func Open(cfg Config, dbPath, artifacts string, opts Options) (_ *Server, openErr error) {
 	logger := opts.Logger
 	if logger == nil {
-		logger = NewJSONLogger()
+		logger = log.NewJSONLogger(nil)
 	}
-	logger.Info("server.starting", "component", "server", "event", "server.starting")
+	log.Emit(logger, slog.LevelInfo, "server", "server.starting")
 	stage := "config"
 	defer func() {
 		if openErr != nil {
-			logger.Error("server.start_failed", "component", "server", "event", "server.start_failed", "reason", stage)
+			log.Emit(logger, slog.LevelError, "server", "server.start_failed", "reason", stage)
 		}
 	}()
 	if cfg.agents == nil || dbPath == "" || artifacts == "" {
@@ -125,14 +128,15 @@ func Open(cfg Config, dbPath, artifacts string, opts Options) (_ *Server, openEr
 		db.Close()
 		return nil, err
 	}
-	logger.Info("sqlite.ready", "component", "server", "event", "sqlite.ready", "existing", existing)
+	log.Emit(logger, slog.LevelInfo, "server", "sqlite.ready", "existing", existing)
 	if existing {
-		logger.Info("server.restarted", "component", "server", "event", "server.restarted")
+		log.Emit(logger, slog.LevelInfo, "server", "server.restarted")
 	}
-	logger.Info("server.ready", "component", "server", "event", "server.ready")
+	log.Emit(logger, slog.LevelInfo, "server", "server.ready")
 	return s, nil
 }
 func (s *Server) Close() error {
+	s.CloseDaemonConnections()
 	err := s.db.Close()
 	if err != nil {
 		s.log(slog.LevelError, "sqlite.close_failed", logLink{}, "reason", "close")

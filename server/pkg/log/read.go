@@ -1,4 +1,4 @@
-package lifecycle
+package log
 
 import (
 	"bytes"
@@ -24,11 +24,11 @@ var logTime = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(
 
 var logValues = map[string][]string{
 	"level":     strings.Fields("DEBUG INFO WARN ERROR debug info warn error"),
-	"event":     strings.Fields("http.listening process.failed http.runtime_error daemon.ready daemon.failed daemon.stopped"),
+	"event":     strings.Fields("http.listening process.failed http.runtime_error daemon.ready daemon.failed daemon.stopped daemon.presence_stopped"),
 	"operation": strings.Fields("poll recover report release claim consume start attach router worker"),
 	"stage":     strings.Fields("execute backoff grant"),
 	"result":    strings.Fields("retry failed ok skipped unknown"),
-	"reason":    strings.Fields("unavailable denied conflict expired host_timeout ok argument arguments config_read config_invalid server_open listen serve shutdown startup_cancelled http_server"),
+	"reason":    strings.Fields("unavailable denied conflict expired host_timeout ok argument arguments config_read config_invalid server_open listen serve shutdown startup_cancelled http_server daemon_replaced credential_expired"),
 }
 
 type LogEntry map[string]any

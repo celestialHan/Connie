@@ -266,7 +266,7 @@ test('collab-v1 fixture, role routes and HTTP fallback', () => {
   assert.equal(fixture.spawn.state, 'pending');
   assert.equal(fixture.spawn.launch_state, 'not_started');
   const paths = contract['x-http'].map(operation => operation.method + ' ' + operation.path);
-  assert.equal(paths.length, 53);
+  assert.equal(paths.length, 55);
   assert.equal(new Set(paths).size, paths.length);
   for (const operation of contract['x-http']) {
     assert.ok(operation.path.startsWith('/v1/collab/'));
@@ -282,12 +282,29 @@ test('collab-v1 fixture, role routes and HTTP fallback', () => {
   assert.equal(matches(invalid, contract), false);
 });
 
+test('collab-v1 declares project creation and daemon WebSocket upgrade', () => {
+  const routes = contract['x-http'];
+  const create = routes.find(route => route.method === 'POST' && route.path === '/v1/collab/spaces');
+  assert.deepEqual(create.roles, ['worker', 'user']);
+  assert.equal(create.status, 201);
+  assert.equal(create.response.$ref, 'urn:connie:collab:v1:space#/$defs/space');
+  assert.equal(create.responseByRole.user.$ref, 'urn:connie:collab:v1:workbench#/$defs/user_space');
+  const [body, resource] = resolveRef(create.request.$ref, contract);
+  assert.deepEqual(body.required, ['request_id', 'goal']);
+  assert.ok(matches({ request_id: 'create-project', goal: 'Create a project' }, body, resource));
+
+  const connect = routes.find(route => route.path === '/v1/collab/daemons/{daemon_id}/connect');
+  assert.equal(connect.method, 'GET');
+  assert.deepEqual(connect.roles, ['daemon']);
+  assert.equal(connect.status, 101);
+});
+
 test('collab-v1 declares all workbench routes with user-only roles', () => {
   const prefix = '/v1/collab/workbench';
   const routes = contract['x-http'].filter(route => route.path.startsWith(prefix + '/'));
   const space = '/spaces/{space_id}';
   const expected = [
-    'GET /spaces', 'GET ' + space, 'GET ' + space + '/log', 'GET ' + space + '/workers',
+    'GET /spaces', 'POST /spaces', 'GET ' + space, 'GET ' + space + '/log', 'GET ' + space + '/workers',
     'GET ' + space + '/artifacts', 'GET ' + space + '/tasks', 'GET ' + space + '/tasks/{task_id}',
     'GET ' + space + '/spawns/{spawn_id}', 'POST ' + space + '/messages',
     'POST ' + space + '/inbox/{item_id}/replies', 'GET /approvals', 'POST /approvals/{spawn_id}',

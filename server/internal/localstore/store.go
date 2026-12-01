@@ -178,6 +178,14 @@ func (s *Store) Rows(table Table) ([]Record, error) {
 	return readRows(s.db.Query("SELECT id,record FROM " + string(table) + " ORDER BY rowid"))
 }
 
+// ReadyRouterReplies returns a bounded batch without loading settled reply bodies.
+func (s *Store) ReadyRouterReplies(now time.Time) ([]Record, error) {
+	return readRows(s.db.Query(`SELECT id,record FROM CollabHost
+ WHERE id GLOB 'router-reply:*' AND json_extract(record,'$.state')='pending'
+ AND COALESCE(json_extract(record,'$.next_attempt_at'),0)<=?
+ ORDER BY rowid LIMIT 24`, now.UnixMilli()))
+}
+
 // ReadyOutbox returns only the oldest outstanding message for each delivery key.
 func (s *Store) ReadyOutbox(now time.Time) ([]Record, error) {
 	return readRows(s.db.Query(`WITH outstanding AS (

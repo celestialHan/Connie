@@ -48,6 +48,7 @@ Server 与本机端各自维护独立的 SQLite 数据库与受限目录，两�
 ### 磁盘文件与内存态实体
 
 - **Server F1 制品文件（`--artifacts` 目录）**：由 `server/artifacts.go` 管理的 `blob-*` 只读（`0400`）普通文件，对应 `artifact.storage_key`。
+- **Server 内存态 Daemon 连接表（`collabHub`）**：按 `daemon_id` 保存当前 WebSocket 句柄。进程重启后从空表开始。
 - **Server 内存态观察快照（`observerState`）**：观察页登录会话、`t_<sha256>` 任务快照与 HMAC 续页句柄仅保存在 Server 进程内存中，不落盘。
 - **本机 `$CONNIE_HOME` 私有文件**：
   - `config/identity.json`：本机受管 `user`、`control` 密钥与 `daemon_id`。
@@ -620,3 +621,4 @@ erDiagram
 | `$CONNIE_HOME/logs/{server,daemon}.log[.1]` | 行分隔 JSON（`0600`） | 受管实例结构化日志（单文件 `1 MiB` 轮转，保留 `.1` 一代历史） |
 | `$CONNIE_HOME/run/{lifecycle,go-daemon}.lock`、`sessions/.../lock` | 锁文件（`0600`） | `flock` 独占互斥锁文件 |
 | `$CONNIE_HOME/skills/collab/SKILL.md` | Markdown（`0600`） | 同步至本机的外部 Agent 协作技能说明 |
+| `$CONNIE_HOME/router-home/skills/collab/SKILL.md` | Markdown（`0600`） | 同步至隔离 Codex Home 的 Router 协作技能说明 |
