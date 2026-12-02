@@ -186,7 +186,7 @@ flowchart TD
 
 选中后，Daemon 使用 CLI 的同一份私有 `binding.json` 和文件锁保存登记，并通过已有自主协作接口确认成员。重复提交复用该登记。原会话可用 Connie CLI 领取待办并回传结果，认领时仍核对项目和控制端授权的工作目录。原目录在授权范围外的会话可以加入成员列表，执行资格保持为不可领取。
 
-Daemon 从本机 Codex 会话记录核对逻辑会话 ID、原生线程 UUID 和工作目录，再按成员和代次读取收件箱。每页新的可处理条目合并为一条 `codex queue` 提醒，正文由原会话使用 `connie inbox` 读取。Daemon 在本机保存投递游标。受管 Worker 通过宿主提醒和 `inbox` 工具读取同一套收件箱。详见 [Worker 收件箱与会话提醒](architecture.md#worker-收件箱与会话提醒)。
+Daemon 从本机 Codex 会话记录核对逻辑会话 ID、原生线程 UUID 和工作目录，再按成员和代次读取收件箱。每页新的可处理条目合并为一条 `codex queue` 提醒，正文由原会话使用 `connie inbox` 读取。Daemon 在本机保存投递游标。受管 Worker 通过宿主提醒和 `inbox` 工具读取同一套收件箱。 受管 Router 通过会话提醒和 `connie inbox` 读取项目收件箱。无法在会话内执行 CLI 的 Router 后端保留入箱条目，回执记为 `unsupported`。详见 [收件箱与会话提醒](architecture.md#收件箱与会话提醒)。
 
 ## 已有会话自主协作链路
 

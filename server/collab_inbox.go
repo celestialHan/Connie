@@ -18,6 +18,10 @@ const inboxRecipient = `COALESCE(json_extract(data,'$.inbox_worker_id'),
   json_extract(data,'$.cooperative_worker_id'),
   CASE WHEN kind='task' THEN json_extract(data,'$.task.worker_id')
        WHEN kind='reply' AND json_extract(data,'$.target_role')='worker' THEN json_extract(data,'$.worker_id') END)`
+
+// Router mail is scoped to the space so it remains readable after a Router rebind.
+const routerInboxEvent = `(kind IN ('question','result_available')
+  OR (kind IN ('message','reply') AND json_extract(data,'$.target_role')='router'))`
 const inboxEpoch = `COALESCE(json_extract(data,'$.membership_epoch'),1)`
 const inboxRead = `EXISTS (SELECT 1 FROM collab_event ack WHERE ack.stream='cooperative-ack:'||e.stream
   AND ack.seq=1 AND ack.kind='read' AND ack.space_id=e.space_id
@@ -33,23 +37,29 @@ const inboxTaskData = `CASE WHEN e.kind='task' THEN COALESCE(
    FROM collab_task t WHERE t.id=json_extract(e.data,'$.task.task_id')), e.data)
   ELSE ` + cooperativeDeliveryData + ` END`
 
-func (c *collabCall) workerInbox() (Object, error) {
-	w, err := c.worker()
-	if err != nil {
-		return nil, err
+func (c *collabCall) inbox() (Object, error) {
+	filter := ` FROM collab_event e WHERE e.space_id=? AND `
+	args := []any{c.p["space"]}
+	if c.auth["role"] == "router" {
+		filter += routerInboxEvent
+	} else {
+		w, err := c.worker()
+		if err != nil {
+			return nil, err
+		}
+		if !enum("attached", "detaching")(w["state"]) {
+			return nil, forbidden
+		}
+		task := str(c.auth, "task_id")
+		filter += inboxRecipient + `=? AND ` + inboxEpoch + `=?
+      AND (?='' OR COALESCE(json_extract(e.data,'$.task.task_id'),json_extract(e.data,'$.task_id'))=?)`
+		args = append(args, w["worker_id"], controlledEpoch(w), task, task)
 	}
-	if !enum("attached", "detaching")(w["state"]) {
-		return nil, forbidden
-	}
-	task := str(c.auth, "task_id")
-	filter := ` FROM collab_event e WHERE e.space_id=? AND ` + inboxRecipient + `=? AND ` + inboxEpoch + `=?
-    AND (?='' OR COALESCE(json_extract(e.data,'$.task.task_id'),json_extract(e.data,'$.task_id'))=?)`
-	args := []any{c.p["space"], w["worker_id"], controlledEpoch(w), task, task}
 	itemProjection := `SELECT json_object('cursor',e.cursor,'kind',e.kind,'data',json(` + inboxData + `))`
 	if item := c.p["item"]; item != "" {
 		filter += ` AND json_extract(e.data,'$.work_id')=?`
 		args = append(args, item)
-		if c.route.path == workerInboxItemRoute {
+		if c.route.method == "GET" {
 			var raw []byte
 			err := c.tx.QueryRow(itemProjection+filter, args...).Scan(&raw)
 			if errors.Is(err, sql.ErrNoRows) {

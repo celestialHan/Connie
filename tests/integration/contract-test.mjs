@@ -266,7 +266,7 @@ test('collab-v1 fixture, role routes and HTTP fallback', () => {
   assert.equal(fixture.spawn.state, 'pending');
   assert.equal(fixture.spawn.launch_state, 'not_started');
   const paths = contract['x-http'].map(operation => operation.method + ' ' + operation.path);
-  assert.equal(paths.length, 61);
+  assert.equal(paths.length, 64);
   assert.equal(new Set(paths).size, paths.length);
   for (const operation of contract['x-http']) {
     assert.ok(operation.path.startsWith('/v1/collab/'));
@@ -280,6 +280,14 @@ test('collab-v1 fixture, role routes and HTTP fallback', () => {
   const worker = '/v1/collab/spaces/{space_id}/workers/{worker_id}';
   assert.deepEqual(contract['x-http'].find(x => x.path === worker + '/messages').roles, ['router']);
   assert.deepEqual(contract['x-http'].find(x => x.path === worker + '/inbox/{item_id}').roles, ['worker']);
+  for (const suffix of ['', '/{item_id}', '/{item_id}/ack']) {
+    const routerInbox = '/v1/collab/spaces/{space_id}/inbox' + suffix;
+    const routerRoute = contract['x-http'].find(x => x.path === routerInbox);
+    const workerRoute = contract['x-http'].find(x => x.path === worker + '/inbox' + suffix);
+    assert.deepEqual(routerRoute.roles, ['router']);
+    assert.equal(routerRoute.method, workerRoute.method);
+    assert.deepEqual(routerRoute.response, workerRoute.response);
+  }
   const invalid = structuredClone(fixture);
   invalid.spawn.state = 'running';
   assert.equal(matches(invalid, contract), false);

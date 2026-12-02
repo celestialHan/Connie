@@ -27,6 +27,9 @@ const daemonConnectRoute = "daemons/:daemon/connect"
 const cooperativeMembershipRoute = "spaces/:space/cooperative-membership"
 const localSessionsRoute = "spaces/:space/local-sessions"
 const localSessionAttachRoute = localSessionsRoute + "/attach"
+const routerInboxRoute = "spaces/:space/inbox"
+const routerInboxItemRoute = routerInboxRoute + "/:item"
+const routerInboxAckRoute = routerInboxItemRoute + "/ack"
 const workerInboxRoute = "spaces/:space/workers/:worker/inbox"
 const workerInboxItemRoute = workerInboxRoute + "/:item"
 const workerInboxAckRoute = workerInboxItemRoute + "/ack"
@@ -40,6 +43,9 @@ var collabRoutes = []collabRoute{
 	{"POST", "spaces/:space/cooperative-registrations", "daemon", 200},
 	{"POST", cooperativeMembershipRoute, "daemon", 200},
 	{"POST", "spaces/:space/tasks/:task/cooperative-prepare", "daemon", 200},
+	{"GET", routerInboxRoute, "router", 200},
+	{"GET", routerInboxItemRoute, "router", 200},
+	{"POST", routerInboxAckRoute, "router", 200},
 	{"GET", workerInboxRoute, "worker", 200},
 	{"GET", workerInboxItemRoute, "worker", 200},
 	{"POST", workerInboxAckRoute, "worker", 200},
@@ -442,6 +448,8 @@ func (c *collabCall) logOperation() string {
 		return "cooperative_claim"
 	case workerInboxRoute, workerInboxItemRoute, workerInboxAckRoute:
 		return "worker_inbox"
+	case routerInboxRoute, routerInboxItemRoute, routerInboxAckRoute:
+		return "router_inbox"
 	case "claims":
 		return "claim"
 	case "spawns/:spawn/consume":

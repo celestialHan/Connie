@@ -41,6 +41,8 @@ CREATE INDEX IF NOT EXISTS collab_cooperative_inbox ON collab_event(
 ) WHERE json_extract(data,'$.cooperative_worker_id') IS NOT NULL;
 CREATE INDEX IF NOT EXISTS collab_member_inbox ON collab_event(space_id,` + inboxRecipient + `,` + inboxEpoch + `,cursor)
  WHERE ` + inboxRecipient + ` IS NOT NULL;
+CREATE INDEX IF NOT EXISTS collab_router_inbox ON collab_event(space_id,cursor)
+ WHERE ` + routerInboxEvent + `;
 CREATE INDEX IF NOT EXISTS collab_worker_tasks ON collab_task(
  json_extract(data,'$.space_id'),json_extract(data,'$.worker_id'),json_extract(data,'$.state'));
 UPDATE collab_worker SET data=json_set(data,'$.attach_mode','controlled','$.identity_source','host_verified',

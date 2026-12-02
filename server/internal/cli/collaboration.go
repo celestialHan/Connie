@@ -31,7 +31,7 @@ var collaborationCommands = map[string]collaborationCommand{
 	"approvals list": {"user", "", 0}, "approvals approve": {"user", "binding-hash request-id", 1},
 	"approvals reject": {"user", "binding-hash request-id", 1},
 	"collab start":     {"worker", "goal session request-id mode cwd name tool", 0}, "attach": {"worker", "space mode session name cwd request-id tool", 0},
-	"inbox": {"worker", "session ack after item", 0}, "claim": {"worker", "session request-id", 1},
+	"inbox": {"worker", "space session ack after item", 0}, "claim": {"worker", "session request-id", 1},
 	"detach": {"worker", "session", 0}, "context": {"worker", "session", 0}, "ask-router": {"worker", "session", 1},
 	"report": {"worker", "session task seq summary evidence request-id state outcome", 1}, "artifact add": {"worker", "session request-id", 1},
 	"space view": {"router", "space", 0}, "workers list": {"router", "space", 0}, "collab log": {"router", "space", 0},
@@ -70,6 +70,9 @@ func collaboration(ctx context.Context, home, name string, args []string) (map[s
 	if err != nil {
 		return nil, err
 	}
+	if name == "inbox" && v["session"] == "" && os.Getenv("CONNIE_ROUTER_TOKEN") != "" {
+		spec.role = "router"
+	}
 	instance, loadErr := lifecycle.Load(home)
 	origin := os.Getenv("CONNIE_SERVER")
 	if origin == "" && loadErr == nil && instance.Port != 0 {
@@ -86,7 +89,8 @@ func collaboration(ctx context.Context, home, name string, args []string) (map[s
 			}
 		}
 	}
-	if name == "attach" || name == "collab start" || name == "inbox" || name == "claim" ||
+	if name == "attach" || name == "collab start" || name == "claim" ||
+		name == "inbox" && spec.role == "worker" ||
 		spec.role == "worker" && token == "" && first(v["session"], os.Getenv("CONNIE_SESSION_ID")) != "" {
 		if loadErr != nil || instance.Daemon == nil || origin != instance.Origin() {
 			return nil, errors.New("local daemon required")
@@ -184,6 +188,10 @@ func collaboration(ctx context.Context, home, name string, args []string) (map[s
 	switch name {
 	case "space view", "context":
 		return get(base)
+	case "inbox":
+		return readInbox(base+"/inbox", v, func(method, path string, body any) (map[string]any, error) {
+			return collabRequest(ctx, client, method, path, token, body)
+		})
 	case "workers list":
 		return get(base + "/workers")
 	case "collab log":

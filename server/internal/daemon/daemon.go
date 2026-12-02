@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -107,10 +106,8 @@ type work struct {
 	Text         string          `json:"text"`
 	Instruction  string          `json:"instruction"`
 
-	QuestionEpoch int64  `json:"question_epoch"`
-	AttachMode    string `json:"attach_mode"`
-	InboxWorker   string `json:"inbox_worker_id"`
-	InboxEpoch    int64  `json:"membership_epoch"`
+	InboxWorker string `json:"inbox_worker_id"`
+	InboxEpoch  int64  `json:"membership_epoch"`
 }
 
 type row struct {
@@ -849,6 +846,11 @@ func (d *Daemon) wake(ctx context.Context, w work) error {
 }
 
 func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) error {
+	routerInbox := w.Kind == "question" || w.Kind == "result_available" ||
+		w.TargetRole == "router" && (w.Kind == "message" || w.Kind == "reply")
+	if routerInbox && d.Host.Probe().Backend == "exec" {
+		return d.receipt(w, "unsupported", object{"delivery_reason": "host_unavailable"})
+	}
 	if (w.TargetRole == "worker" || w.Kind == "steer") && !d.Host.Probe().Exclusive {
 		return d.receipt(w, "unsupported", object{"delivery_reason": "host_unavailable"})
 	}
@@ -905,16 +907,11 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 	case w.InboxWorker != "":
 		spec.InboxItem = w.ID
 		text = managedInboxReminder(w.ID)
-	case w.Kind == "message" && w.TargetRole == "router" && !w.Notification:
-		spec.ReplyMessageID = w.ID
-	case w.Kind == "question":
-		text = fmt.Sprintf("Worker question: space_id=%s, work_id=%s, worker_id=%s, question_epoch=%d. ", w.Space, w.ID, w.Worker, w.QuestionEpoch)
-		mode := w.AttachMode
-		if mode == "" && w.QuestionEpoch > 0 {
-			mode = "cooperative"
+	case routerInbox:
+		text = routerInboxReminder(w)
+		if w.Kind == "message" && !w.Notification {
+			spec.ReplyMessageID = w.ID
 		}
-		text += fmt.Sprintf("Worker attach_mode=%s. Answer its inbox using connie reply --space %s --message %s --text \"<answer>\" --json.", mode, w.Space, w.ID)
-		text += "\n\n" + w.Text
 	}
 	if text == "" {
 		text = w.Instruction

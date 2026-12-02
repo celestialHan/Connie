@@ -10,10 +10,26 @@ import (
 	"connie/server/internal/host"
 )
 
-const workerInboxReminder = "Connie has new messages in your inbox."
+const inboxReminder = "Connie has new messages in your inbox."
+
+func routerInboxReminder(w work) string {
+	prompt := inboxReminder + " Read the " + w.Kind + " item with connie inbox --space " + w.Space + " --item " + w.ID + " --json."
+	prompt += " Acknowledge it after reading with connie inbox --space " + w.Space + " --ack " + w.ID + " --json."
+	switch w.Kind {
+	case "question":
+		prompt += " Answer the Worker with connie reply --space " + w.Space + " --message " + w.ID + " --text \"<answer>\" --json."
+	case "message":
+		if !w.Notification {
+			prompt += " Address your final response to the user. Connie will put it in the original conversation."
+		}
+	case "result_available":
+		prompt += " Inspect the task and its result in the space log."
+	}
+	return prompt
+}
 
 func managedInboxReminder(item string) string {
-	return workerInboxReminder + " Read item " + item + " with inbox (action=read, offset=0). Follow next_offset if present, then acknowledge with action=ack. If inbox is unavailable, use context repeatedly until no next_offset remains."
+	return inboxReminder + " Read item " + item + " with inbox (action=read, offset=0). Follow next_offset if present, then acknowledge with action=ack. If inbox is unavailable, use context repeatedly until no next_offset remains."
 }
 
 func (d *Daemon) controlledInboxCredential(ctx context.Context, w worker, epoch int64) (string, error) {

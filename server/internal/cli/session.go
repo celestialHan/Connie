@@ -184,7 +184,8 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 		b.State, b.Space, b.Worker, b.Epoch = "attached", result.Space, result.Worker, result.Epoch
 		return bindingView(b), save()
 	}
-	if b.Session != session || b.Origin != i.Origin() || b.Space == "" || b.Worker == "" {
+	if b.Session != session || b.Origin != i.Origin() || b.Space == "" || b.Worker == "" ||
+		name == "inbox" && v["space"] != "" && v["space"] != b.Space {
 		return nil, errors.New("session binding mismatch")
 	}
 	if b.Mode == "controlled" {
@@ -203,7 +204,7 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 			if err != nil {
 				return nil, err
 			}
-			return readWorkerInbox(b, v, func(method, path string, body any) (map[string]any, error) {
+			return readInbox(daemon.Route("spaces", b.Space, "workers", b.Worker, "inbox"), v, func(method, path string, body any) (map[string]any, error) {
 				return serverCall(ctx, client, method, path, credential.Token, body)
 			})
 		case "detach":
@@ -390,7 +391,7 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 	}
 	switch name {
 	case "inbox":
-		return readWorkerInbox(b, v, func(method, path string, body any) (map[string]any, error) {
+		return readInbox(daemon.Route("spaces", b.Space, "workers", b.Worker, "inbox"), v, func(method, path string, body any) (map[string]any, error) {
 			return send(false, method, path, body)
 		})
 	case "context":
@@ -419,8 +420,7 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 	}
 }
 
-func readWorkerInbox(b sessionBinding, v values, send func(string, string, any) (map[string]any, error)) (map[string]any, error) {
-	path := daemon.Route("spaces", b.Space, "workers", b.Worker, "inbox")
+func readInbox(path string, v values, send func(string, string, any) (map[string]any, error)) (map[string]any, error) {
 	if id := v["ack"]; id != "" {
 		if !localSessionID.MatchString(id) {
 			return nil, flag.ErrHelp

@@ -161,9 +161,9 @@ Daemon 传 `after` 与可选 `limit`（默认 `50`，`1..100`）或 HMAC 签名�
 - **任务报告与双事实对账（`POST /spaces/:space/tasks/:task/reports`）** 按 `task:<id>` 流连续写入 `progress`、`blocked` 或 `result`。受控任务的 `result` 可省略 `seq`，由 Server 核对原生轮次后在同一事务中分配下一序号。结果引用的制品必须已上传（单件上限 32 MiB，单任务上限 64 MiB 和 256 件）。提交结果会标记 `result_received=true` 并发出 `result_available`。若结果和原生停止证据的终态不一致，保留双份记录并置 `result_conflict=true`。
 - **消息与投递回执**：用户发消息（`/messages`）或回复问题和决策（`/inbox/:item/replies`）。Router 可回复用户消息和 Worker 提问（`/messages/:item/replies`），也可直接给 Worker 发消息（`/workers/:worker/messages`）。Daemon 向 `/daemons/:daemon/receipts` 提交宿主回执。
 
-### Worker 收件箱
+### 协作收件箱
 
-两类 Worker 通过同样的 `/workers/:worker/inbox` 接口分页读取任务、消息、回复、引导和取消。单条详情读取使用 `/inbox/:item`。已读确认使用 `/inbox/:item/ack`。Server 使用成员代次隔离旧绑定，问题回复也校验对应成员代次。详见 [Worker 收件箱与会话提醒](architecture.md#worker-收件箱与会话提醒)。
+Router 通过 `/spaces/:space/inbox` 读取 Worker 提问、项目消息、决策回复和任务结果通知。Worker 通过 `/spaces/:space/workers/:worker/inbox` 读取任务、消息、回复、引导和取消。两个入口共用分页、`/:item` 详情和 `/:item/ack` 幂等确认逻辑。Router 凭据绑定当前项目认领。Worker 凭据绑定成员和代次，受管任务凭据进一步限定到任务。详见 [收件箱与会话提醒](architecture.md#收件箱与会话提醒)。
 
 ### 已有会话自主协作协议
 

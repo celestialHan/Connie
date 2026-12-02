@@ -130,6 +130,7 @@ Router 命令全部直连 Server，需要目标地址、`CONNIE_ROUTER_TOKEN` �
 | `steer [--task <id>] --instruction <text> [--request-id <id>]` | 给正在执行的受控任务发指导。 |
 | `cancel [--task <id>] --reason <text> [--request-id <id>]` | 请求取消任务。 |
 | `decision request --question <text> [--request-id <id>]` | 请用户做决定。 |
+| `inbox [--space <id>] [--item <item_id>] [--ack <item_id>] [--after <cursor>]` | 用 Router 凭据分页读取项目收件箱、查看详情或确认已读。 |
 | `send --worker <id> --text <text> [--request-id <id>]` | 写入指定 Worker 的收件箱。 |
 | `reply --message <id> --text <text> [--request-id <id>]` | 回复用户消息或 Worker 提问。 |
 | `collab finish --summary <text> [--request-id <id>]` | 提交结案摘要并结束空间。顶层帮助只列出 `collab`。 |

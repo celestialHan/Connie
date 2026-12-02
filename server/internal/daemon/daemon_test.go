@@ -460,8 +460,17 @@ func testRouterWriteback(t *testing.T, d *Daemon, app http.Handler, userToken, r
 		if err := d.Cycle(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if testHost.spec.ReplyMessageID != message.ID || testHost.text != "ask "+mode {
-			t.Fatalf("incorrect PMO delivery: %+v", testHost.spec)
+		if testHost.spec.ReplyMessageID != message.ID || !strings.Contains(testHost.text, "--item "+message.ID+" --json") ||
+			strings.Contains(testHost.text, "ask "+mode) {
+			t.Fatalf("incorrect PMO reminder: %+v, %q", testHost.spec, testHost.text)
+		}
+		var entry object
+		inboxPath := Route("spaces", router.Space, "inbox", message.ID)
+		if err := d.asRole(ctx, routerToken, http.MethodGet, inboxPath, "", nil, &entry); err != nil {
+			t.Fatal(err)
+		}
+		if data, ok := entry["data"].(map[string]any); !ok || data["text"] != "ask "+mode {
+			t.Fatalf("missing PMO message from Router inbox: %v", entry)
 		}
 		reply := host.RouterReply{Space: router.Space, Claim: router.Claim, Session: router.Session, Thread: "thread", Turn: "turn", MessageID: message.ID, Text: "automatic answer"}
 		if err := facts.SaveRouterReply(reply); err != nil {
@@ -620,10 +629,10 @@ func testCooperativeQuestion(t *testing.T, d *Daemon, request sessionCommand, me
 		t.Fatal(err)
 	}
 	h := d.Host.(*replyTestHost)
-	if h.spec.ReplyMessageID != "" || question.QuestionEpoch == 0 || !strings.Contains(h.text, "attach_mode=cooperative") ||
+	if h.spec.ReplyMessageID != "" || !strings.Contains(h.text, "connie inbox --space "+member.Space+" --item "+question.ID) ||
 		!strings.Contains(h.text, "connie reply --space "+member.Space+" --message "+question.ID) ||
-		!strings.Contains(h.text, "worker_id="+member.ID) || !strings.HasSuffix(h.text, question.Text) {
-		t.Fatalf("incorrect question delivery: %q", h.text)
+		strings.Contains(h.text, "What directory?") {
+		t.Fatalf("incorrect question reminder: %q", h.text)
 	}
 	var answer work
 	if err := d.asRole(ctx, routerToken, http.MethodPost, Route("spaces", member.Space, "messages", question.ID, "replies"), "connie-reply", object{"text": "Use the workspace."}, &answer); err != nil {

@@ -163,7 +163,7 @@ func (d *Daemon) deliverMemberInbox(ctx context.Context, member membership, thre
 		return err
 	}
 	if remind {
-		prompt := workerInboxReminder + " Run connie inbox --session " + member.Session + " --json to read them."
+		prompt := inboxReminder + " Run connie inbox --session " + member.Session + " --json to read them."
 		if err := queue(ctx, thread, prompt); err != nil {
 			if errors.Is(err, host.ErrUnavailable) {
 				return errors.Join(err, save(start))

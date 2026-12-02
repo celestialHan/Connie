@@ -1572,6 +1572,50 @@ func TestCollabRestartRecoversRunningClaimsWithNewEpoch(t *testing.T) {
 	}
 }
 
+func TestCollabRouterInboxScopesMessagesAndAcknowledgements(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	path := l.space + "/inbox"
+	workerPath := l.space + "/workers/" + l.workerID
+	question := l.write(l.space+"/questions", l.worker, "question", Object{"text": "Worker question"}, 202)
+	message := l.write(l.space+"/messages", "user-a", "message", Object{"text": "User message"}, 202)
+	decision := l.write(l.space+"/decisions", l.router, "decision", Object{"question": "Continue?"}, 202)
+	reply := l.write(path+"/"+str(decision, "work_id")+"/replies", "user-a", "decision-reply", Object{"text": "Yes"}, 202)
+	private := l.write(workerPath+"/messages", l.router, "worker-message", Object{"text": "Worker only"}, 202)
+	entries := l.call("GET", path, l.router, nil, 200)
+	items := list(entries, "items")
+	wantIDs := []any{question["work_id"], message["message_id"], reply["reply_id"]}
+	if len(items) != len(wantIDs) || entries["has_more"] != false {
+		t.Fatal(entries)
+	}
+	for i, value := range items {
+		if obj(value.(Object), "data")["work_id"] != wantIDs[i] {
+			t.Fatal(items)
+		}
+	}
+	after := num(items[0].(Object), "cursor")
+	if next := l.call("GET", fmt.Sprintf("%s?after=%d", path, after), l.router, nil, 200); len(list(next, "items")) != 2 {
+		t.Fatal(next)
+	}
+	questionPath := path + "/" + str(question, "work_id")
+	l.call("GET", path, l.worker, nil, 403)
+	l.call("GET", path, "user-a", nil, 403)
+	l.call("GET", "/spaces/other/inbox", l.router, nil, 403)
+	l.call("GET", workerPath+"/inbox", l.router, nil, 403)
+	l.call("GET", path+"/"+str(private, "work_id"), l.router, nil, 403)
+	l.call("GET", workerPath+"/inbox/"+str(question, "work_id"), l.worker, nil, 403)
+	for _, request := range []string{"ack", "ack", "another-ack"} {
+		if ack := l.write(questionPath+"/ack", l.router, request, Object{}, 200); ack["state"] != "read" {
+			t.Fatal(ack)
+		}
+	}
+	l.write(path+"/"+str(private, "work_id")+"/ack", l.router, "ack", Object{}, 403)
+	entry := obj(l.call("GET", questionPath, l.router, nil, 200), "data")
+	if entry["read"] != true || entry["text"] != "Worker question" {
+		t.Fatal(entry)
+	}
+}
+
 func TestCollabWorkbenchDeliveryReceiptsRetainMessageAndReplyBindings(t *testing.T) {
 	l := newCollabL1(t)
 	l.setup()

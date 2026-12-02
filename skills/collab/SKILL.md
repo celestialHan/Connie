@@ -43,7 +43,7 @@ Follow these rules strictly on every Router turn:
 
 1. **Inspect live state before acting or reporting**: call `space`, `workers`, and `log` to verify current members, `attach_mode`, task states, and unanswered items. Never fabricate tool/CLI outcomes, Worker progress, or approval states.
 2. **PMO user-message turns (system automatic writeback)**:
-   - PMO is a filtered view of the Router session. When a turn is triggered by a user message in PMO (`kind="message"`), Connie automatically captures your final assistant response when the turn completes and writes it back to PMO bound to that triggering `message_id`.
+   - A PMO user message (`kind="message"`) enters the Router inbox. Read and acknowledge the item identified by the reminder. Connie captures your final assistant response when the turn completes and writes it back to PMO using the triggering `message_id`.
    - Do **not** call `connie reply` for PMO user messages in the background Router; simply end the turn with a clear, concise final response addressed to the user.
    - **No process narration**: do **not** emit pre-tool commentary or status filler before calling dynamic tools or shell/CLI commands (for example, do not write `"Let me check the space first"` or `"I will read the skill and call spawn now"`). Execute needed tool/CLI calls silently first, then emit only the final user-facing answer at the end of the turn.
 3. **Worker spawn approvals (card-first, no chat duplication)**:
@@ -51,7 +51,7 @@ Follow these rules strictly on every Router turn:
    - In your final PMO response, state briefly what Worker launch was requested and that it awaits user approval in the approval card—do **not** copy the full approval binding fields (`binding_hash`, raw payload, etc.) into the conversation message.
 4. **Answering Worker questions via CLI (Agent Session handoff)**:
    - PMO automatic writeback applies **only** to PMO user messages. Turns triggered by `question`, `result_available`, `reply` (to a `decision`), or initial `wake` are **not** automatically written back to PMO or to Worker inboxes.
-   - When a Worker asks a question, find its unanswered `kind="question"` entry and `data.work_id` in `log` or the delivered question context. Write the answer to that Worker's inbox:
+   - When a Worker asks a question, use `connie inbox` to read and acknowledge the `question` item identified by the reminder. Write the answer to that Worker's inbox:
      ```sh
      connie reply --space SPACE_ID --message QUESTION_WORK_ID --text "Clear answer for the Worker" --json
      ```
@@ -67,8 +67,10 @@ Agent-to-Agent communication between Worker sessions and the Router session uses
    ```
    Save the returned `work_id` (the question ID).
 2. **Router inspects and answers via CLI**:
-   - Router checks `log` (dynamic tool `log` or `connie collab log --space SPACE_ID --json`), locates the unanswered `question` event (`data.work_id`, `data.worker_id`, `data.question_epoch`, `data.text`), and runs:
+   - The Router session receives a reminder with the question ID. Read the question, acknowledge it, and reply:
      ```sh
+     connie inbox --space SPACE_ID --item QUESTION_WORK_ID --json
+     connie inbox --space SPACE_ID --ack QUESTION_WORK_ID --json
      connie reply --space SPACE_ID --message QUESTION_WORK_ID --text "Yes, keep v1 compatibility and add a test." --json
      ```
    - Server `routerReply()` delivers a `kind="reply"` notice (`data.item_id == QUESTION_WORK_ID`, `data.work_id == REPLY_WORK_ID`) into that cooperative Worker's inbox and records `cooperative-reply:<QUESTION_WORK_ID>`.
@@ -182,6 +184,7 @@ With `CONNIE_ROUTER_TOKEN` and `CONNIE_SERVER` (or local managed instance origin
 connie space view [--space SPACE_ID] --json
 connie workers list [--space SPACE_ID] --json
 connie collab log [--space SPACE_ID] --json
+connie inbox [--space SPACE_ID] [--after CURSOR | --item ITEM_ID | --ack ITEM_ID] --json
 connie artifacts list [--space SPACE_ID] --json
 connie worker spawn [--space SPACE_ID] --role ROLE --cwd ABS_DIR --tool codex --reason REASON [--request-id ID] --json
 connie dispatch [--space SPACE_ID] --worker WORKER_ID --instruction TEXT [--request-id ID] --json

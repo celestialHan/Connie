@@ -59,7 +59,7 @@ func TestManagedWorkerUsesTheSameInbox(t *testing.T) {
 	}
 	notification := h.notifications[0]
 	if notification.InboxItem != item || notification.Session != runtime.binding.Session ||
-		!strings.Contains(notification.Text, workerInboxReminder) || strings.Contains(notification.Text, "Message body") {
+		!strings.Contains(notification.Text, inboxReminder) || strings.Contains(notification.Text, "Message body") {
 		t.Fatalf("incorrect reminder %q", notification.Text)
 	}
 	read := func(proof host.Evidence, item, action string) (json.RawMessage, error) {
@@ -84,7 +84,7 @@ func TestManagedWorkerUsesTheSameInbox(t *testing.T) {
 	}
 	task := runtime.proof
 	if runtime.starts != 1 || task.Task != taskID || task.InboxItem == "" ||
-		!strings.Contains(task.Text, workerInboxReminder) || strings.Contains(task.Text, "run controlled task") {
+		!strings.Contains(task.Text, inboxReminder) || strings.Contains(task.Text, "run controlled task") {
 		t.Fatalf("unexpected task start %q", task.Text)
 	}
 	body, err = read(task, task.InboxItem, "read")

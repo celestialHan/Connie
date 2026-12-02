@@ -282,7 +282,8 @@ func (c *collabCall) authorizePath() error {
 func (c *collabCall) execute() (Object, error) {
 	// Inbox ACKs are idempotent by event stream. Check item scope before
 	// acknowledging every request, including retries with a different grant.
-	if c.body == nil || c.route.path == cooperativeMembershipRoute || c.route.path == workerInboxAckRoute {
+	if c.body == nil || c.route.path == cooperativeMembershipRoute ||
+		c.route.path == workerInboxAckRoute || c.route.path == routerInboxAckRoute {
 		return c.apply()
 	}
 	nameRequest := has(c.body, "display_name") && (c.route.path == "spaces/:space/cooperative-registrations" || c.route.path == "spaces/:space/attachments")
@@ -743,8 +744,9 @@ func (c *collabCall) spaceOperation() (Object, error) {
 		return c.cooperativeRegistration()
 	case cooperativeMembershipRoute, "spaces/:space/tasks/:task/cooperative-prepare":
 		return c.cooperativePrepare()
-	case workerInboxRoute, workerInboxItemRoute, workerInboxAckRoute:
-		return c.workerInbox()
+	case workerInboxRoute, workerInboxItemRoute, workerInboxAckRoute,
+		routerInboxRoute, routerInboxItemRoute, routerInboxAckRoute:
+		return c.inbox()
 	case workerMessageRoute:
 		return c.sendWorkerMessage()
 	case "spaces/:space/workers/:worker/claims":

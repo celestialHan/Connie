@@ -599,7 +599,7 @@
           "$ref": "urn:connie:collab:v1:common#/$defs/seq"
         },
         "kind": {
-          "enum": ["message", "task", "reply", "steer", "cancel"]
+          "enum": ["message", "task", "reply", "steer", "cancel", "question", "result_available"]
         },
         "data": {
           "type": "object"
