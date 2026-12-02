@@ -227,6 +227,8 @@ F1 接口遵循 [contracts/v1.schema.json](../../contracts/v1.schema.json)，服
 
 `internal/pkg/slogx` 默认使用 `log/slog` JSON 处理器输出 `component="server"` 与固定事件名（详见 [LOGGING.md](../../internal/pkg/slogx/LOGGING.md) 与 [代码审查规范](../engineering/code-review.md#日志规范)）。F1 链路关联 `task_id_hash`、`message_id_hash`、`executor_id_hash`、`agent_id_hash`、`threadId_hash`、`turnId_hash` 与正整数 `event_seq`；Collab 链路通过 `collab.request` 记录 `space_id_hash`、`claim_id_hash`、`spawn_id_hash`、`request_id_hash`、`daemon_id_hash`、阶段（`authenticate` | `authorize` | `decode` | `transaction`）与 `elapsed_ms`，一律不写入凭据、载荷正文、本机路径或原始错误文本。
 
+Router 或 Worker 改名和自主登记的显示名校验失败时，`collab.request` 在 `stage=transaction` 记录 `level=WARN`、`result=rejected`、`reason=invalid_display_name` 和 `http_status=400`。
+
 ### 标准 HTTP 错误映射
 
 除观察页专用错误码外，公共错误响应结构为 `{"code": "...", "message": "..."}`：

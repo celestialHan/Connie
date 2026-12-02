@@ -92,7 +92,7 @@ func LogFailure(err error) (slog.Level, string, int) {
 	if errors.As(err, &classified) {
 		reason = classified.Reason
 	}
-	for _, known := range []*model.ResponseError{model.Invalid, model.UnsupportedVersion, model.Unauthorized, model.Forbidden,
+	for _, known := range []*model.ResponseError{model.Invalid, model.InvalidDisplayName, model.UnsupportedVersion, model.Unauthorized, model.Forbidden,
 		model.NotFound, model.WrongMethod, model.HashConflict, model.Conflict, model.NotReady, model.Expired, model.TooLarge,
 		model.UnsupportedMedia, model.InvalidHash, model.Unavailable} {
 		if errors.Is(err, known) {

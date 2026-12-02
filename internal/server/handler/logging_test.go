@@ -66,6 +66,39 @@ func logFingerprint(id string) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+func TestLogFailureInvalidDisplayName(t *testing.T) {
+	level, reason, status := httpx.LogFailure(model.InvalidDisplayName)
+	if level != slog.LevelWarn || reason != "invalid_display_name" || status != http.StatusBadRequest {
+		t.Fatalf("httpx.LogFailure(model.InvalidDisplayName) = (%s, %q, %d), want (WARN, invalid_display_name, 400)", level, reason, status)
+	}
+}
+
+func TestLoggingWorkbenchInvalidRename(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	var logs bytes.Buffer
+	l.app.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	const invalidName = "/SYNTHETIC-PRIVATE-SESSION-NAME"
+	for _, tc := range []struct{ target, path, name string }{
+		{"Router", "/router/rename", ""},
+		{"Worker", "/workers/" + l.workerID + "/rename", invalidName},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			logs.Reset()
+			got := l.write("/workbench"+l.space+tc.path, "user-a", "invalid-rename",
+				Object{"session_name": tc.name}, http.StatusBadRequest)
+			if got["code"] != "invalid_display_name" {
+				t.Fatal(got)
+			}
+			requireLog(t, &logs, Object{
+				"event": "collab.request", "operation": "write", "stage": "transaction", "result": "rejected",
+				"level": "WARN", "reason": "invalid_display_name", "http_status": float64(http.StatusBadRequest),
+			})
+			forbidLog(t, &logs, invalidName, `"session_name"`, "user-a", `"Authorization"`)
+		})
+	}
+}
+
 func TestLoggingIDFingerprints(t *testing.T) {
 	var logs bytes.Buffer
 	const secret = "SYNTH_UNKNOWN_PRIVATE_ID"
