@@ -13,16 +13,12 @@ func bindWorkerInbox(data Object, worker string, epoch int64) {
 	data["inbox_worker_id"], data["membership_epoch"] = worker, epoch
 }
 
-// Legacy cooperative entries and unversioned controlled entries remain readable.
-const inboxRecipient = `COALESCE(json_extract(data,'$.inbox_worker_id'),
-  json_extract(data,'$.cooperative_worker_id'),
-  CASE WHEN kind='task' THEN json_extract(data,'$.task.worker_id')
-       WHEN kind='reply' AND json_extract(data,'$.target_role')='worker' THEN json_extract(data,'$.worker_id') END)`
+const inboxRecipient = `json_extract(data,'$.inbox_worker_id')`
+const inboxEpoch = `json_extract(data,'$.membership_epoch')`
 
 // Router mail is scoped to the space so it remains readable after a Router rebind.
 const routerInboxEvent = `(kind IN ('question','result_available')
   OR (kind IN ('message','reply') AND json_extract(data,'$.target_role')='router'))`
-const inboxEpoch = `COALESCE(json_extract(data,'$.membership_epoch'),1)`
 const inboxRead = `EXISTS (SELECT 1 FROM collab_event ack WHERE ack.stream='cooperative-ack:'||e.stream
   AND ack.seq=1 AND ack.kind='read' AND ack.space_id=e.space_id
   AND json_extract(ack.data,'$.item_id')=json_extract(e.data,'$.work_id'))`

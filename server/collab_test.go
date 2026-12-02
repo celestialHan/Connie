@@ -1572,6 +1572,34 @@ func TestCollabRestartRecoversRunningClaimsWithNewEpoch(t *testing.T) {
 	}
 }
 
+func TestCollabWorkerInboxRequiresRecipientAndEpoch(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	space := strings.TrimPrefix(l.space, "/spaces/")
+	workerPath := l.space + "/workers/" + l.workerID
+	legacy := []Object{
+		{"work_id": "cooperative-reply", "kind": "reply", "cooperative_worker_id": l.workerID, "membership_epoch": 1},
+		{"work_id": "controlled-task", "kind": "task", "task": Object{"worker_id": l.workerID}},
+		{"work_id": "controlled-reply", "kind": "reply", "worker_id": l.workerID, "target_role": "worker"},
+		{"work_id": "missing-epoch", "kind": "message", "inbox_worker_id": l.workerID},
+	}
+	for _, data := range legacy {
+		work := str(data, "work_id")
+		if _, err := l.app.db.Exec("INSERT INTO collab_event(space_id,stream,seq,kind,data) VALUES(?,?,1,?,?)",
+			space, "notice:"+work, data["kind"], string(jsonBytes(data))); err != nil {
+			t.Fatal(err)
+		}
+		l.call("GET", workerPath+"/inbox/"+work, l.worker, nil, 403)
+		l.write(workerPath+"/inbox/"+work+"/ack", l.worker, "ack-"+work, Object{}, 403)
+	}
+	message := l.write(workerPath+"/messages", l.router, "current-message", Object{"text": "New message"}, 202)
+	inbox := l.call("GET", workerPath+"/inbox", l.worker, nil, 200)
+	items := list(inbox, "items")
+	if len(items) != 1 || obj(items[0].(Object), "data")["work_id"] != message["work_id"] {
+		t.Fatal(inbox)
+	}
+}
+
 func TestCollabRouterInboxScopesMessagesAndAcknowledgements(t *testing.T) {
 	l := newCollabL1(t)
 	l.setup()

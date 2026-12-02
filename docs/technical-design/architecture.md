@@ -89,7 +89,7 @@ sequenceDiagram
 #### 存储与权限
 
 - `collab_event` 保存正文和收件人。Router 收件箱按 `space_id` 绑定当前 Router 角色，包含 Worker 提问、用户消息、用户对决策的回复及任务结果通知。Router 换绑后可凭当前项目授权读取已有条目。
-- Worker 收件箱按 `space_id`、`inbox_worker_id` 和 `membership_epoch` 绑定，包含定向消息、问题回复、任务、引导和取消。旧自主成员事件沿用 `cooperative_worker_id`，旧受管任务和回复按原始事件的目标读取。受管任务凭据限于当前任务绑定的条目。
+- Worker 收件箱按 `space_id`、`inbox_worker_id` 和 `membership_epoch` 绑定，包含定向消息、问题回复、任务、引导和取消。缺少收件人或成员代次的历史记录保留在事件表中。受管任务凭据限于当前任务绑定的条目。
 - `connie inbox --space SPACE --json` 以 Router 凭据读取项目的 Router 收件箱。`connie inbox --session SESSION --json` 以成员凭据读取 Worker 收件箱。两者均支持 `--after` 分页、`--item WORK_ID` 查看详情和 `--ack WORK_ID` 确认已读。超出列表预算的条目可单独读取。每次确认都校验权限，并按条目去重。
 - Router 通过 `connie send` 给 Worker 发送普通消息，通过 `connie reply` 将答复写到提问成员的收件箱。项目所有者可在工作台查看 Router 定向发给 Worker 的消息正文。
 

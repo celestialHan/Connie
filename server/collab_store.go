@@ -36,10 +36,9 @@ CREATE TABLE IF NOT EXISTS collab_artifact(
 CREATE TABLE IF NOT EXISTS collab_retained_registration(
  daemon_id TEXT NOT NULL, session_id TEXT NOT NULL, registration_hash TEXT NOT NULL,
  PRIMARY KEY(daemon_id,session_id,registration_hash));
-CREATE INDEX IF NOT EXISTS collab_cooperative_inbox ON collab_event(
- space_id,json_extract(data,'$.cooperative_worker_id'),json_extract(data,'$.membership_epoch'),cursor
-) WHERE json_extract(data,'$.cooperative_worker_id') IS NOT NULL;
-CREATE INDEX IF NOT EXISTS collab_member_inbox ON collab_event(space_id,` + inboxRecipient + `,` + inboxEpoch + `,cursor)
+DROP INDEX IF EXISTS collab_cooperative_inbox;
+DROP INDEX IF EXISTS collab_member_inbox;
+CREATE INDEX IF NOT EXISTS collab_worker_inbox ON collab_event(space_id,` + inboxRecipient + `,` + inboxEpoch + `,cursor)
  WHERE ` + inboxRecipient + ` IS NOT NULL;
 CREATE INDEX IF NOT EXISTS collab_router_inbox ON collab_event(space_id,cursor)
  WHERE ` + routerInboxEvent + `;

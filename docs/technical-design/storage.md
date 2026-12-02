@@ -456,7 +456,7 @@ erDiagram
 - **索引与唯一约束**：
   - `PRIMARY KEY(cursor)`
   - `UNIQUE(stream, seq)`
-  - `collab_member_inbox` 按空间、收件人、成员代次和游标索引。收件人兼容 `cooperative_worker_id` 及旧受管条目的目标字段。
+  - `collab_worker_inbox` 按空间、`inbox_worker_id`、`membership_epoch` 和游标索引。
 - **`data` JSON 结构（按 `stream` 区分）**：
   - `notice:<work_id>`：`{"work_id", "space_id", "daemon_id", "kind", "created_at", ...}`。定向给 Worker 的条目包含 `inbox_worker_id` 和 `membership_epoch`。受管会话的提醒回执依 `delivery_id` 关联。
   - `task:<task_id>`：`{"kind": "progress | blocked | result", "summary": "...", "artifact_ids": ["..."], "evidence": {...}}`。

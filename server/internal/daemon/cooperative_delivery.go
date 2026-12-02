@@ -23,14 +23,13 @@ type cooperativeInboxItem struct {
 	Cursor int64
 	Kind   string
 	Data   struct {
-		Work         string `json:"work_id"`
-		Space        string `json:"space_id"`
-		Worker       string `json:"inbox_worker_id"`
-		LegacyWorker string `json:"cooperative_worker_id"`
-		Epoch        int64  `json:"membership_epoch"`
-		State        string `json:"delivery_state"`
-		Read         bool   `json:"read"`
-		Task         struct {
+		Work   string `json:"work_id"`
+		Space  string `json:"space_id"`
+		Worker string `json:"inbox_worker_id"`
+		Epoch  int64  `json:"membership_epoch"`
+		State  string `json:"delivery_state"`
+		Read   bool   `json:"read"`
+		Task   struct {
 			ID     string `json:"task_id"`
 			State  string
 			Cancel bool `json:"cancel_requested"`
@@ -143,12 +142,8 @@ func (d *Daemon) deliverMemberInbox(ctx context.Context, member membership, thre
 	start, remind := cursor, false
 	for _, item := range page.Items {
 		entry := item.Data
-		worker := entry.Worker
-		if worker == "" {
-			worker = entry.LegacyWorker
-		}
 		if item.Cursor <= cursor || entry.Space != member.Space ||
-			worker != member.ID || entry.Epoch != member.Epoch || !sessionID.MatchString(entry.Work) {
+			entry.Worker != member.ID || entry.Epoch != member.Epoch || !sessionID.MatchString(entry.Work) {
 			return host.ErrBinding
 		}
 		remind = remind || item.needsReminder(member)
