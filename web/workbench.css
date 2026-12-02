@@ -308,6 +308,19 @@ main { min-width: 0; padding: 20px 32px 40px; overflow-wrap: anywhere; }
 
 .chat-stream { grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .worker-started { justify-self: center; text-align: center; padding: 4px 0; overflow-wrap: anywhere; }
+.chat-user-row {
+  display: flex; align-items: center; justify-content: flex-end; gap: 6px;
+  width: 100%; min-width: 0;
+}
+.chat-user-row > .chat-bubble { max-width: min(78%, calc(100% - 42px)); }
+.chat-retry {
+  flex: 0 0 32px; width: 32px; min-height: 32px; height: 32px; padding: 0;
+  border-radius: 50%; border-color: transparent; background: transparent;
+  color: var(--status-danger);
+}
+.chat-retry:hover:not(:disabled) {
+  background: var(--status-danger-bg); border-color: var(--status-danger);
+}
 .chat-bubble {
   width: fit-content; max-width: 78%; gap: 4px; padding: 7px 12px;
   background: var(--bg-surface); border: 1px solid var(--border-hairline);
@@ -480,6 +493,7 @@ dialog::backdrop { background: var(--bg-overlay); }
   main { padding: 16px 12px 32px; }
   .tab-link { padding: 0 12px; }
   .chat-bubble { max-width: 88%; }
+  .chat-user-row > .chat-bubble { max-width: min(88%, calc(100% - 42px)); }
   dialog[data-mode="nav"] {
     margin: 0 auto 0 0; width: min(300px, 90vw); min-height: 100dvh; max-height: 100dvh;
     border-radius: 0 var(--radius-xl) var(--radius-xl) 0; box-shadow: var(--shadow-drawer);

@@ -3617,3 +3617,285 @@ test('non-interactive layout containers omit tabindex and avoid focus outlines w
     '.composer-bar textarea',
   ]));
 });
+
+test('PMO send renders user bubble and waiting dots optimistically, transitions smoothly through delivered to Router reply, and deduplicates log sync', async t => {
+  const events = [];
+  let pendingPost;
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: (path, options) => {
+      if (path.startsWith('/spaces/space-a/log')) return response({ items: events });
+      if (path === '/spaces/space-a/messages' && options.method === 'POST') return pendingPost.promise;
+    },
+  });
+
+  const stream = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'chat-stream'));
+  const userBubbles = text => [...stream().walk()].filter(node =>
+    node.localName === 'article' && hasClass(node, 'chat-user') && node.textContent.includes(text));
+  const waiting = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'reply-wait'));
+  const retries = () => [...wb.ids.main.walk()].filter(node => hasClass(node, 'chat-retry'));
+  const form = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
+  const [area] = form.querySelectorAll('textarea');
+  const [send] = form.querySelectorAll('button');
+
+  assert.match(stream().textContent, /暂无会话记录/);
+  assert.equal(waiting(), undefined);
+
+  // Submitting immediately shows the user bubble and left-side loading bubble before POST resolves.
+  pendingPost = deferred();
+  area.focus();
+  area.value = '请帮我核对进度';
+  area.dispatchEvent(new Event('input'));
+  assert.equal(send.disabled, false);
+  form.dispatchEvent(new Event('submit', { cancelable: true }));
+
+  assert.equal(area.value, '');
+  assert.equal(send.disabled, true);
+  assert.equal(wb.doc.activeElement, area);
+  assert.deepEqual(wb.delays(), []);
+  assert.doesNotMatch(stream().textContent, /暂无会话记录/);
+  assert.equal(userBubbles('请帮我核对进度').length, 1);
+  assert.equal(waiting()?.attributes.get('role'), 'status');
+  assert.equal(retries().length, 0);
+
+  const postCalls = () => wb.calls.filter(call => call.path === '/spaces/space-a/messages' && call.options.method === 'POST');
+  assert.equal(postCalls().length, 1);
+  const postedBody = JSON.parse(postCalls()[0].options.body);
+  assert.equal(postedBody.text, '请帮我核对进度');
+  assert.ok(postedBody.request_id);
+
+  // POST succeeds and log returns the queued message: no duplicate bubble and waiting dots stay without flicker.
+  const savedMessage = {
+    message_id: 'msg-opt-1',
+    space_id: 'space-a',
+    kind: 'message',
+    text: '请帮我核对进度',
+    created_at: 1700000001000,
+    delivery_id: 'del-opt-1',
+    delivery_state: 'queued',
+  };
+  events.push({ cursor: 1, kind: 'message', data: savedMessage });
+  pendingPost.resolve(response(savedMessage, 202));
+  await flush();
+
+  assert.equal(userBubbles('请帮我核对进度').length, 1);
+  assert.ok(waiting());
+  assert.equal(retries().length, 0);
+
+  // Delivery receipt confirms delivered while awaiting Router reply: waiting dots remain and no duplicate bubble.
+  events.push({ cursor: 2, kind: 'delivery_receipt', data: { delivery_id: 'del-opt-1', delivery_state: 'delivered' } });
+  await wb.tick();
+  assert.equal(userBubbles('请帮我核对进度').length, 1);
+  assert.ok(waiting());
+
+  // An unrelated Router reply keeps waiting dots visible.
+  events.push({ cursor: 3, kind: 'reply', data: { item_id: 'other-msg', text: '其他回复', work_id: 'other' } });
+  await wb.tick();
+  assert.ok(waiting());
+
+  // The matching Router reply removes waiting dots and keeps a single user bubble.
+  events.push({ cursor: 4, kind: 'reply', data: { item_id: 'msg-opt-1', text: '已核对完成', work_id: 'reply-opt-1' } });
+  await wb.tick();
+  assert.equal(waiting(), undefined);
+  assert.equal(userBubbles('请帮我核对进度').length, 1);
+  assert.match(stream().textContent, /已核对完成/);
+});
+
+test('PMO send failure hides waiting dots, shows an accessible left-side red retry exclamation button, and retries with the same request_id', async t => {
+  const events = [];
+  let pendingPost;
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: (path, options) => {
+      if (path.startsWith('/spaces/space-a/log')) return response({ items: events });
+      if (path === '/spaces/space-a/messages' && options.method === 'POST') return pendingPost.promise;
+    },
+  });
+
+  const stream = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'chat-stream'));
+  const userBubbles = text => [...stream().walk()].filter(node =>
+    node.localName === 'article' && hasClass(node, 'chat-user') && node.textContent.includes(text));
+  const waiting = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'reply-wait'));
+  const retries = () => [...wb.ids.main.walk()].filter(node => hasClass(node, 'chat-retry'));
+  const postCalls = () => wb.calls.filter(call => call.path === '/spaces/space-a/messages' && call.options.method === 'POST');
+  const form = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
+  const [area] = form.querySelectorAll('textarea');
+
+  pendingPost = deferred();
+  area.value = '重试这条消息';
+  area.dispatchEvent(new Event('input'));
+  form.dispatchEvent(new Event('submit', { cancelable: true }));
+
+  assert.equal(userBubbles('重试这条消息').length, 1);
+  assert.ok(waiting());
+  assert.equal(postCalls().length, 1);
+  const firstBody = JSON.parse(postCalls()[0].options.body);
+  assert.ok(firstBody.request_id);
+
+  // POST failure collapses waiting dots and places a clickable red exclamation button to the left of the user bubble.
+  pendingPost.resolve(response(null, 503));
+  await flush();
+
+  assert.equal(waiting(), undefined);
+  assert.equal(form.querySelectorAll('p').length, 0);
+  assert.equal(area.readOnly, false);
+  assert.equal(userBubbles('重试这条消息').length, 1);
+  assert.equal(retries().length, 1);
+  const retryBtn = retries()[0];
+  const row = retryBtn.parentNode;
+  assert.ok(hasClass(row, 'chat-user-row'));
+  assert.equal(row.childNodes[0], retryBtn);
+  assert.equal(row.childNodes[1], userBubbles('重试这条消息')[0]);
+  assert.equal(retryBtn.localName, 'button');
+  assert.equal(retryBtn.attributes.get('type'), 'button');
+  assert.equal(retryBtn.attributes.get('tabindex'), undefined);
+  assert.equal(retryBtn.disabled, false);
+  assert.equal(retryBtn.querySelectorAll('svg').length, 1);
+  assert.equal(retryBtn.querySelectorAll('svg')[0].attributes.get('aria-hidden'), 'true');
+  const retryLabel = retryBtn.attributes.get('aria-label');
+  assert.match(retryLabel, /投递失败/);
+  assert.match(retryLabel, /重新发送/);
+
+  // Clicking the exclamation button retries with the exact same request_id and immediately restores waiting dots.
+  pendingPost = deferred();
+  retryBtn.dispatchEvent(new Event('click'));
+
+  assert.equal(retries().length, 0);
+  assert.equal(userBubbles('重试这条消息').length, 1);
+  assert.ok(waiting());
+  assert.equal(postCalls().length, 2);
+  const retryBody = JSON.parse(postCalls()[1].options.body);
+  assert.deepEqual(retryBody, firstBody);
+
+  // Once the retried POST succeeds and the log catches up, deduplication keeps a single bubble.
+  const saved = {
+    message_id: 'msg-retry-1',
+    space_id: 'space-a',
+    kind: 'message',
+    text: '重试这条消息',
+    delivery_id: 'del-retry-1',
+    delivery_state: 'queued',
+  };
+  events.push({ cursor: 1, kind: 'message', data: saved });
+  pendingPost.resolve(response(saved, 202));
+  await flush();
+
+  assert.equal(retries().length, 0);
+  assert.equal(userBubbles('重试这条消息').length, 1);
+  assert.ok(waiting());
+
+  events.push({ cursor: 2, kind: 'delivery_receipt', data: { delivery_id: 'del-retry-1', delivery_state: 'delivered' } });
+  await wb.tick();
+  assert.equal(userBubbles('重试这条消息').length, 1);
+  assert.ok(waiting());
+
+  events.push({ cursor: 3, kind: 'reply', data: { item_id: 'msg-retry-1', text: '重发后收到', work_id: 'reply-retry-1' } });
+  await wb.tick();
+  assert.equal(waiting(), undefined);
+  assert.equal(userBubbles('重试这条消息').length, 1);
+
+  const css = readFileSync(new URL('./workbench.css', import.meta.url), 'utf8');
+  assert.match(css, /\.chat-user-row\s*\{[^}]*display:\s*flex;[^}]*justify-content:\s*flex-end;/);
+  assert.match(css, /\.chat-retry\s*\{[^}]*color:\s*var\(--status-danger\);/);
+});
+
+test('PMO send unknown outcome never poses as delivered, deduplicates by request_id or message_id, and leaves inline reply composers untouched', async t => {
+  const events = [{ cursor: 1, kind: 'question', data: { work_id: 'item-q1', question: '需要确认吗？' } }];
+  let pendingPost;
+  let pendingReply;
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: (path, options) => {
+      if (path.startsWith('/spaces/space-a/log')) return response({ items: events });
+      if (path === '/spaces/space-a/messages' && options.method === 'POST') return pendingPost.promise;
+      if (path === '/spaces/space-a/inbox/item-q1/replies' && options.method === 'POST') return pendingReply.promise;
+    },
+  });
+
+  const stream = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'chat-stream'));
+  const userBubbles = text => [...stream().walk()].filter(node =>
+    node.localName === 'article' && hasClass(node, 'chat-user') && node.textContent.includes(text));
+  const waiting = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'reply-wait'));
+  const retries = () => [...wb.ids.main.walk()].filter(node => hasClass(node, 'chat-retry'));
+  const postCalls = () => wb.calls.filter(call => call.path === '/spaces/space-a/messages' && call.options.method === 'POST');
+  const pmoForm = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
+  const [pmoArea] = pmoForm.querySelectorAll('textarea');
+
+  // Network error yields unknown: waiting dots disappear, unknown badge is shown, and retry reuses request_id.
+  pendingPost = deferred();
+  pmoArea.value = '网络超时消息';
+  pmoArea.dispatchEvent(new Event('input'));
+  pmoForm.dispatchEvent(new Event('submit', { cancelable: true }));
+  assert.ok(waiting());
+  const firstRequestId = JSON.parse(postCalls()[0].options.body).request_id;
+
+  pendingPost.reject(new Error('network timeout'));
+  await flush();
+
+  assert.equal(waiting(), undefined);
+  assert.equal(retries().length, 1);
+  assert.match(retries()[0].attributes.get('aria-label'), /投递失败.*重新发送/);
+  assert.match(userBubbles('网络超时消息')[0].textContent, /投递结果待核实/);
+
+  // Retrying reuses the same request_id; if the server later reports delivery_state unknown, waiting dots stop cleanly.
+  pendingPost = deferred();
+  retries()[0].dispatchEvent(new Event('click'));
+  assert.equal(JSON.parse(postCalls()[1].options.body).request_id, firstRequestId);
+  assert.ok(waiting());
+
+  const savedUnknown = {
+    message_id: 'msg-unk-1',
+    space_id: 'space-a',
+    kind: 'message',
+    text: '网络超时消息',
+    delivery_id: 'del-unk-1',
+    delivery_state: 'queued',
+  };
+  events.push({ cursor: 2, kind: 'message', data: savedUnknown });
+  pendingPost.resolve(response(savedUnknown, 202));
+  await flush();
+  assert.equal(userBubbles('网络超时消息').length, 1);
+  assert.ok(waiting());
+
+  events.push({ cursor: 3, kind: 'delivery_receipt', data: { delivery_id: 'del-unk-1', delivery_state: 'unknown', delivery_reason: 'host_unconfirmed' } });
+  await wb.tick();
+  assert.equal(waiting(), undefined);
+  assert.equal(userBubbles('网络超时消息').length, 1);
+  assert.match(userBubbles('网络超时消息')[0].textContent, /投递结果待核实/);
+
+  // A second message whose log event carries request_id deduplicates without duplicating bubbles.
+  pendingPost = deferred();
+  pmoArea.value = '按请求号去重';
+  pmoArea.dispatchEvent(new Event('input'));
+  pmoForm.dispatchEvent(new Event('submit', { cancelable: true }));
+  const secondRequestId = JSON.parse(postCalls()[2].options.body).request_id;
+  pendingPost.reject(new Error('dropped after persist'));
+  await flush();
+  assert.equal(retries().length, 1);
+  assert.equal(userBubbles('按请求号去重').length, 1);
+
+  events.push({ cursor: 4, kind: 'message', data: { message_id: 'msg-req-dedup', request_id: secondRequestId, text: '按请求号去重' } });
+  await wb.tick();
+  assert.equal(retries().length, 0);
+  assert.equal(userBubbles('按请求号去重').length, 1);
+  assert.equal(waiting(), undefined);
+
+  // Inline reply composer inside a question card keeps its own failure flow without optimistic bubbles or retry icons.
+  const replyForm = [...stream().walk()].find(node => node.localName === 'form' && hasClass(node, 'composer'));
+  assert.ok(replyForm);
+  const [replyArea] = replyForm.querySelectorAll('textarea');
+  pendingReply = deferred();
+  replyArea.value = '确认继续';
+  replyArea.dispatchEvent(new Event('input'));
+  replyForm.dispatchEvent(new Event('submit', { cancelable: true }));
+  assert.equal(waiting(), undefined);
+  assert.equal(retries().length, 0);
+
+  pendingReply.resolve(response(null, 503));
+  await flush();
+  assert.equal(waiting(), undefined);
+  assert.equal(retries().length, 0);
+  const updatedReplyForm = [...stream().walk()].find(node => node.localName === 'form' && hasClass(node, 'composer'));
+  assert.match(updatedReplyForm.textContent, /读取失败/);
+  assert.equal(updatedReplyForm.querySelectorAll('textarea')[0].value, '确认继续');
+});

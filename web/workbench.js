@@ -266,7 +266,7 @@ export const completionNote = task => {
 
 const artifactFields = ['artifact_id', 'task_id', 'hash', 'size', 'type', 'published'];
 const spawnFields = ['spawn_id', 'space_id', 'daemon_id', 'role', 'cwd', 'tool', 'reason', 'state', 'expires_at', 'binding_hash', 'launch_state', 'worker_id', 'ticket_state'];
-const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'space_id', 'created_at', 'text', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id', 'session_name', 'delivery_id', 'delivery_state', 'delivery_reason'];
+const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'request_id', 'space_id', 'created_at', 'text', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id', 'session_name', 'delivery_id', 'delivery_state', 'delivery_reason'];
 const writes = ['message_id', 'reply_id', 'item_id', 'space_id', 'kind', 'text', 'created_at', 'delivery_id', 'delivery_state'];
 
 export function readState(status) {
@@ -520,6 +520,7 @@ const iconPaths = {
   person: 'M12 11.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM5 19.5a7 7 0 0 1 14 0',
   terminal: 'M6 5h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm2 5 3 2.5L8 15m5 0h3',
   unknown: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM10 8.5a2 2 0 1 1 3 2c-.7.5-1 1-1 2M12 16h.01',
+  alert: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM12 8v4.5M12 16h.01',
   offline: 'M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z',
 };
 const themeOptions = [
@@ -912,6 +913,21 @@ export function startWorkbench({
   const viewKey = current => routeHash(current);
   const scrollKey = current => current.tab === 'tasks' ? routeHash({ ...current, item: undefined }) : viewKey(current);
   const composerKey = (scope, item) => JSON.stringify([scope, item ?? 'message']);
+  const pmoDeliveryKey = (scope, requestId) => JSON.stringify([scope, 'message', requestId]);
+  const terminalDeliveryStates = new Set(['answered', 'failed', 'unsupported', 'unknown']);
+  const pmoDeliveriesForSpace = spaceId => [...deliveries.entries()]
+    .filter(([, record]) => record.kind === 'pmo-message' && record.spaceId === spaceId);
+  const matchTimelineMessage = (messages, record) => {
+    const responseMsgId = record.response?.message_id;
+    const requestId = record.body?.request_id;
+    return messages.find(entry => entry.kind === 'message' && (
+      (validID(responseMsgId) && entry.data.message_id === responseMsgId) ||
+      (validID(requestId) && entry.data.request_id === requestId)
+    ));
+  };
+  const pmoFailureAnnouncement = state => state === 'unknown'
+    ? '消息提交结果待核实，可点击消息左侧感叹号重新发送。'
+    : '消息投递失败，可点击消息左侧感叹号重新发送。';
   const base = () => ({ serverId, projectId: route.projectId });
   const projectList = () => projects?.state === 'ready' ? projects.value : [];
   const activeProject = () => projectList().find(item => item.project_id === route?.projectId);
@@ -926,7 +942,8 @@ export function startWorkbench({
   const visibleView = () => route?.state === 'ready' && view;
   const bottomScrollY = () => Math.max(0, (projectScroller?.scrollHeight ?? 0) - (projectScroller?.clientHeight ?? 0));
   const hasPmoBottomContent = () => Boolean(visibleView() && (
-    list('log').length > 0 || list('approvals').length > 0 || approvals.forSpace(route.projectId).length > 0
+    list('log').length > 0 || list('approvals').length > 0 || approvals.forSpace(route.projectId).length > 0 ||
+    pmoDeliveriesForSpace(route.projectId).length > 0
   ));
   const defaultScrollY = tab => tab === 'pmo' && view?.overview?.state !== 'forbidden' && hasPmoBottomContent()
     ? bottomScrollY() : 0;
@@ -1644,6 +1661,7 @@ export function startWorkbench({
       previousView[key]?.state === 'ready') : [];
     for (const key of failed) view[key] = previousView[key];
     if (view.workers?.state === 'ready') retainedWorkers = view.workers;
+    if (scope.tab === 'pmo' && view.log?.state === 'ready') prunePmoDeliveries(scope.projectId, view.log.value);
     staleView = projectFailed || failed.length > 0;
     render();
     if (layer.open && layer.dataset.mode === 'nav') fillLayer('nav');
@@ -1673,10 +1691,60 @@ export function startWorkbench({
     return projectFailed || readFailed;
   }
 
+  function prunePmoDeliveries(spaceId, events) {
+    const repliedIds = new Set(events.filter(e => e.kind === 'reply').map(e => e.data.item_id));
+    const receiptStates = new Map(events.filter(e => e.kind === 'delivery_receipt').map(e => [e.data.delivery_id, e.data.delivery_state]));
+    const messages = events.filter(e => e.kind === 'message');
+    for (const [key, record] of pmoDeliveriesForSpace(spaceId)) {
+      if (record.state === 'submitting') continue;
+      const matched = matchTimelineMessage(messages, record);
+      if (!matched) continue;
+      const effectiveState = repliedIds.has(matched.data.message_id)
+        ? 'answered'
+        : (receiptStates.get(matched.data.delivery_id) ?? matched.data.delivery_state);
+      if (record.state !== 'ready' || effectiveState === 'delivered' || terminalDeliveryStates.has(effectiveState)) {
+        deliveries.delete(key);
+      }
+    }
+  }
+
+  async function submitPmoMessage({ scope, spaceId, deliveryKey, body }) {
+    const recordKey = deliveryKey ?? pmoDeliveryKey(scope, body.request_id);
+    const prior = deliveries.get(recordKey);
+    if (prior?.state === 'submitting') return;
+    const payload = prior?.body ?? body;
+    if (!payload) return;
+    const record = {
+      kind: 'pmo-message',
+      scope,
+      spaceId,
+      state: 'submitting',
+      body: payload,
+    };
+    deliveries.set(recordKey, record);
+    if (route?.state === 'ready' && scope === viewKey(route)) render();
+    const result = await whileWriting(() => api.message(spaceId, payload));
+    if (deliveries.get(recordKey) !== record) return;
+    if (result.state === 'ready') {
+      deliveries.set(recordKey, { ...record, state: 'ready', response: result.value });
+      if (route?.state === 'ready' && scope === viewKey(route)) {
+        announce('消息已保存。');
+        render();
+        void navigate();
+      }
+    } else {
+      deliveries.set(recordKey, { ...record, state: result.state });
+      if (route?.state === 'ready' && scope === viewKey(route)) {
+        announce(pmoFailureAnnouncement(result.state));
+        render();
+      }
+    }
+  }
+
   function composer(item) {
     const scope = viewKey(route), id = route.projectId;
     const key = composerKey(scope, item);
-    const delivery = deliveries.get(key);
+    const delivery = item ? deliveries.get(key) : undefined;
     const mentionId = 'pmo-mention-listbox';
     const mentionMenu = !item && make('div', {
       id: mentionId,
@@ -1831,6 +1899,14 @@ export function startWorkbench({
       event.preventDefault();
       closeMention();
       const content = area.value.trim();
+      if (!item) {
+        if (!content || composing?.area === area) return;
+        drafts.delete(key);
+        area.value = '';
+        send.disabled = true;
+        void submitPmoMessage({ scope, spaceId: id, body: { request_id: crypto.randomUUID(), text: content } });
+        return;
+      }
       const prior = deliveries.get(key);
       if (!content || composing?.area === area || prior?.state === 'submitting') return;
       if (prior?.state === 'unknown' && prior.body.text !== content) {
@@ -1841,12 +1917,12 @@ export function startWorkbench({
         ? prior.body : { request_id: crypto.randomUUID(), text: content };
       deliveries.set(key, { state: 'submitting', body });
       render();
-      const result = await whileWriting(() => item ? api.reply(id, item, body) : api.message(id, body));
+      const result = await whileWriting(() => api.reply(id, item, body));
       if (result.state === 'ready') {
         if (drafts.get(key)?.trim() === content) drafts.delete(key);
         deliveries.set(key, { state: 'ready', body, response: result.value });
         if (route?.state === 'ready' && scope === viewKey(route)) {
-          announce(item ? '回复已保存。' : '消息已保存。');
+          announce('回复已保存。');
           void navigate();
         }
       } else {
@@ -1857,7 +1933,7 @@ export function startWorkbench({
       ? [make('label', { class: 'stack' }, '回复待确认项', area),
         !area.readOnly && text(shortcuts, 'meta'), status,
         make('div', { class: 'row form-actions' }, send)]
-      : [status, mentionMenu, make('div', { class: 'composer-bar' }, area, send),
+      : [mentionMenu, make('div', { class: 'composer-bar' }, area, send),
         make('span', { class: 'sr-only', id: 'pmo-composer-shortcuts' }, shortcuts)]);
     area.addEventListener('input', () => {
       drafts.set(key, area.value);
@@ -2011,13 +2087,80 @@ export function startWorkbench({
       (replied.has(data.work_id) ? badge('ready', '已回复') : composer(data.work_id)));
   }
 
+  function optimisticUserEntry(deliveryKey, record, { writable, replied, receipts }) {
+    if (record.state === 'submitting') {
+      return make('article', {
+        class: 'stack entry chat-bubble chat-user',
+        'aria-label': '用户消息',
+        'data-request-id': record.body.request_id,
+        'data-delivery-state': 'submitting',
+      }, text(record.body.text));
+    }
+    if (record.state === 'ready') {
+      const receipt = record.response?.delivery_id && receipts.get(record.response.delivery_id);
+      const answered = validID(record.response?.message_id) && replied.has(record.response.message_id);
+      const effectiveState = answered ? 'answered' : (receipt?.delivery_state ?? record.response?.delivery_state);
+      const cardNode = eventCard({
+        cursor: 'optimistic:' + record.body.request_id,
+        kind: 'message',
+        data: {
+          ...record.response,
+          text: record.response?.text ?? record.body.text,
+          delivery_state: effectiveState,
+          delivery_reason: answered ? undefined : receipt?.delivery_reason,
+        },
+      }, writable, replied, 'user');
+      cardNode.setAttribute('data-request-id', record.body.request_id);
+      return cardNode;
+    }
+    const unknown = record.state === 'unknown';
+    const retryLabel = unknown ? '投递失败，结果待核实，点击重新发送' : '投递失败，点击重新发送';
+    const retryButton = make('button', {
+      type: 'button',
+      class: 'chat-retry',
+      'aria-label': retryLabel,
+      title: retryLabel,
+      'data-focus': 'pmo-retry:' + record.body.request_id,
+      'data-request-id': record.body.request_id,
+      disabled: !writable,
+      on: {
+        click: () => {
+          if (!writable) return;
+          void submitPmoMessage({ scope: record.scope, spaceId: record.spaceId, deliveryKey });
+        },
+      },
+    }, icon('alert', 20));
+    retryButton.disabled = !writable;
+    const bubble = make('article', {
+      class: 'stack entry chat-bubble chat-user',
+      'aria-label': unknown ? '用户消息，投递结果待核实' : '用户消息，投递失败',
+      'data-request-id': record.body.request_id,
+      'data-delivery-state': record.state,
+    },
+      text(record.body.text),
+      unknown && badge('unknown', '投递结果待核实'));
+    return make('div', {
+      class: 'chat-user-row',
+      'data-request-id': record.body.request_id,
+      'data-delivery-state': record.state,
+    }, retryButton, bubble);
+  }
+
   function conversation() {
     const events = list('log');
     const project = activeProject();
+    const pmoDeliveries = pmoDeliveriesForSpace(route.projectId);
     const messageIDs = new Set(events.filter(e => e.kind === 'message').map(e => e.data.message_id).filter(validID));
+    for (const [, record] of pmoDeliveries) {
+      if (record.state === 'ready' && validID(record.response?.message_id)) messageIDs.add(record.response.message_id);
+    }
     const replied = new Set(events.filter(e => e.kind === 'reply').map(e => e.data.item_id));
     // Also hold a confirmed reply while a refresh is unavailable.
-    for (const delivery of deliveries.values()) if (delivery.state === 'ready' && delivery.response?.space_id === route.projectId && delivery.response.item_id) replied.add(delivery.response.item_id);
+    for (const delivery of deliveries.values()) {
+      if (delivery.kind !== 'pmo-message' && delivery.state === 'ready' && delivery.response?.space_id === route.projectId && delivery.response.item_id) {
+        replied.add(delivery.response.item_id);
+      }
+    }
     const spawns = new Map(approvals.forSpace(route.projectId).map(r => [r.spawn.spawn_id, r.spawn]));
     for (const spawn of list('approvals')) spawns.set(spawn.spawn_id, spawn);
     const receipts = new Map(events.filter(e => e.kind === 'delivery_receipt').map(e => [e.data.delivery_id, e.data]));
@@ -2031,7 +2174,31 @@ export function startWorkbench({
     });
     const spaceState = view.overview.value?.space.state ?? project?.state;
     const writable = view.overview.state === 'ready' && view.log.state === 'ready' && spaceState !== 'finished';
-    const awaitingReply = timeline.some(e => e.kind === 'message' && e.data.delivery_state === 'delivered' && validID(e.data.message_id));
+    let optimisticAwaitingReply = false;
+    const optimisticEntries = [];
+    for (const [deliveryKey, record] of pmoDeliveries) {
+      const matched = matchTimelineMessage(timeline, record);
+      if (matched) {
+        if ((record.state === 'submitting' || record.state === 'ready') &&
+            !terminalDeliveryStates.has(matched.data.delivery_state) && spaceState !== 'finished') {
+          optimisticAwaitingReply = true;
+        }
+        continue;
+      }
+      if (record.state === 'submitting') {
+        optimisticAwaitingReply = true;
+      } else if (record.state === 'ready') {
+        const receipt = record.response?.delivery_id && receipts.get(record.response.delivery_id);
+        const answered = validID(record.response?.message_id) && replied.has(record.response.message_id);
+        const effectiveState = answered ? 'answered' : (receipt?.delivery_state ?? record.response?.delivery_state);
+        if (!terminalDeliveryStates.has(effectiveState) && spaceState !== 'finished') {
+          optimisticAwaitingReply = true;
+        }
+      }
+      optimisticEntries.push(optimisticUserEntry(deliveryKey, record, { writable, replied, receipts }));
+    }
+    const awaitingReply = optimisticAwaitingReply ||
+      timeline.some(e => e.kind === 'message' && e.data.delivery_state === 'delivered' && validID(e.data.message_id));
     const entries = timeline.flatMap(e => {
       if (approvalEntry(e)) {
         const { spawn_id, reason } = e.data;
@@ -2052,7 +2219,7 @@ export function startWorkbench({
       return userEvent || agentEvent ? eventCard(e, writable, replied, userEvent ? 'user' : 'agent') : [];
     });
     // Older pending applications may predate the request event.
-    entries.push(...[...spawns.values()].map(spawn => approvalCard(spawn)));
+    entries.push(...[...spawns.values()].map(spawn => approvalCard(spawn)), ...optimisticEntries);
     return { writable, stream: make('section', { class: 'stack chat-stream', 'aria-label': '会话记录' },
       entries.length ? entries : failure(view.log, '暂无会话记录。'),
       awaitingReply && make('div', { class: 'chat-bubble chat-agent reply-wait', role: 'status' },
@@ -2271,15 +2438,13 @@ export function startWorkbench({
         main.replaceChildren(make('div', pageAttrs, header, make('div', { class: 'pmo-layout' }, events, editor)));
       }
       const { stream, writable } = conversation();
-      const delivery = deliveries.get(composerKey(currentViewKey));
       renderedPmoView.header.replaceChildren(...heading);
       renderedPmoView.events.replaceChildren(...[summary, stream].filter(Boolean));
-      if (renderedPmoView.writable !== writable || renderedPmoView.delivery !== delivery) {
+      if (renderedPmoView.writable !== writable) {
         const nextComposer = writable ? composer() : undefined;
         renderedPmoView.editor.replaceChildren(...(nextComposer ? [nextComposer] : []));
         renderedPmoView.mention = nextComposer ? mentionControllers.get(nextComposer) : undefined;
         renderedPmoView.writable = writable;
-        renderedPmoView.delivery = delivery;
       } else {
         renderedPmoView.mention?.refresh();
       }
