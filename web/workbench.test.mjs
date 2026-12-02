@@ -1619,6 +1619,41 @@ test('a delivered PMO message waits below the conversation until its Router repl
   assert.match(wb.ids.main.textContent, /我在/);
 });
 
+test('terminal Feishu Router outcomes stop waiting only for their original messages', async t => {
+  const events = ['第一条', '第二条', '第三条'].flatMap((text, index) => {
+    const id = 'feishu-' + index;
+    return [
+      { cursor: index * 2 + 1, kind: 'message', data: { message_id: id, delivery_id: id, text } },
+      { cursor: index * 2 + 2, kind: 'delivery_receipt', data: { delivery_id: id, delivery_state: 'delivered' } },
+    ];
+  });
+  const wb = await workbench(t, { fetch: path => path.startsWith('/spaces/space-a/log') ? response({ items: events }) : undefined });
+  const messages = () => wb.ids.main.querySelectorAll('article').filter(node => hasClass(node, 'chat-user'));
+  const waiting = () => [...wb.ids.main.walk()].some(node => hasClass(node, 'reply-wait'));
+  assert.equal(waiting(), true);
+
+  events.push(
+    { cursor: 7, kind: 'router_reply_closed', data: { item_id: 'other-message', outcome: 'cancelled' } },
+    { cursor: 8, kind: 'router_reply_closed', data: { item_id: 'feishu-0', outcome: 'failed' } },
+    { cursor: 9, kind: 'router_reply_closed', data: { item_id: 'feishu-1', outcome: 'cancelled' } },
+  );
+  await wb.tick();
+  assert.equal(waiting(), true);
+  assert.match(messages()[0].textContent, /Router 回合失败/);
+  assert.match(messages()[1].textContent, /Router 回合已取消/);
+  assert.equal(messages()[2].textContent, '第三条');
+
+  events.push({ cursor: 10, kind: 'router_reply_closed', data: { item_id: 'feishu-2', outcome: 'no_answer' } });
+  await wb.tick();
+  assert.equal(waiting(), false);
+  assert.match(messages()[2].textContent, /Router 已结束，未生成回复/);
+
+  await wb.goto('#/p/space-b');
+  await wb.goto('#/p/space-a');
+  assert.equal(waiting(), false);
+  assert.match(messages()[2].textContent, /Router 已结束，未生成回复/);
+});
+
 test('deep links, history back/forward, reload and legacy links restore state honestly', async t => {
   const legacyPrefix = '#/s/' + encodeURIComponent(serverId) + '/p/space-a';
   const taskPath = '#/p/space-a/tasks/task-a';

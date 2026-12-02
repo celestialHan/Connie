@@ -233,7 +233,7 @@ export const completionNote = task => {
 
 const artifactFields = ['artifact_id', 'task_id', 'hash', 'size', 'type', 'published'];
 const spawnFields = ['spawn_id', 'space_id', 'daemon_id', 'role', 'cwd', 'tool', 'reason', 'state', 'expires_at', 'binding_hash', 'launch_state', 'worker_id', 'ticket_state'];
-const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'space_id', 'created_at', 'text', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id', 'session_name', 'delivery_id', 'delivery_state', 'delivery_reason'];
+const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'space_id', 'created_at', 'text', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id', 'session_name', 'delivery_id', 'delivery_state', 'delivery_reason', 'outcome'];
 const writes = ['message_id', 'reply_id', 'item_id', 'space_id', 'kind', 'text', 'created_at', 'delivery_id', 'delivery_state'];
 
 export function readState(status) {
@@ -499,6 +499,11 @@ const eventNames = {
   message: '用户消息', reply: '用户回复', question: 'Worker 提问', decision: 'Router 待确认项',
   wake: 'Router 唤醒请求', result: '任务结果', blocked: '任务受阻', failed: '失败记录',
 };
+const routerReplyOutcomeLabels = new Map([
+  ['failed', 'Router 回合失败'],
+  ['cancelled', 'Router 回合已取消'],
+  ['no_answer', 'Router 已结束，未生成回复'],
+]);
 const notices = {
   loading: '正在读取…',
   forbidden: '工作台访问被拒绝。请确认 Server 监听本机回环地址，并使用该地址打开工作台。',
@@ -1574,10 +1579,12 @@ export function startWorkbench({
       failed: '投递失败', unknown: '投递结果待核实' })[data.delivery_state];
     const reason = ({ host_unavailable: '宿主缺少投递能力', host_rejected: '宿主拒绝投递',
       host_unconfirmed: '宿主未返回可验证回执', target_stopped: '目标任务已停止' })[data.delivery_reason];
+    const replyOutcome = routerReplyOutcomeLabels.get(data.reply_outcome);
     const content = [
       body && text(body),
       delivery && badge(data.delivery_state, delivery),
       reason && text(reason, 'muted'),
+      replyOutcome && badge(data.reply_outcome, replyOutcome),
       references?.length ? make('div', { class: 'row' }, references) : null,
       taskID && routeLink('查看任务', { ...base(), tab: 'tasks', item: taskID, from: 'pmo' },
         { class: 'action', 'data-focus': 'event-task:' + event.cursor }),
@@ -1606,17 +1613,22 @@ export function startWorkbench({
     const spawns = new Map(approvals.forSpace(route.projectId).map(r => [r.spawn.spawn_id, r.spawn]));
     for (const spawn of list('approvals')) spawns.set(spawn.spawn_id, spawn);
     const receipts = new Map(events.filter(e => e.kind === 'delivery_receipt').map(e => [e.data.delivery_id, e.data]));
+    const replyOutcomes = new Map(events.filter(e => e.kind === 'router_reply_closed' &&
+      validID(e.data.item_id) && routerReplyOutcomeLabels.has(e.data.outcome)).map(e => [e.data.item_id, e.data.outcome]));
     const requests = new Set(events.filter(entry => entry.kind === 'spawn_requested').map(entry => entry.data.spawn_id));
     const timeline = events.filter(entry => entry.kind !== 'spawn' || !requests.has(entry.data.spawn_id)).map(entry => {
       const receipt = entry.kind !== 'delivery_receipt' && receipts.get(entry.data.delivery_id);
       const answered = entry.kind === 'message' && replied.has(entry.data.message_id);
-      if (!receipt && !answered) return entry;
-      return { ...entry, data: { ...entry.data, delivery_state: answered ? 'answered' : receipt.delivery_state,
-        delivery_reason: answered ? undefined : receipt.delivery_reason } };
+      const replyOutcome = entry.kind === 'message' && !answered ? replyOutcomes.get(entry.data.message_id) : undefined;
+      if (!receipt && !answered && !replyOutcome) return entry;
+      return { ...entry, data: { ...entry.data, reply_outcome: replyOutcome,
+        delivery_state: answered ? 'answered' : (receipt?.delivery_state ?? entry.data.delivery_state),
+        delivery_reason: answered ? undefined : (receipt ? receipt.delivery_reason : entry.data.delivery_reason) } };
     });
     const spaceState = view.overview.value?.space.state ?? project?.state;
     const writable = view.overview.state === 'ready' && view.log.state === 'ready' && spaceState !== 'finished';
-    const awaitingReply = timeline.some(e => e.kind === 'message' && e.data.delivery_state === 'delivered' && validID(e.data.message_id));
+    const awaitingReply = timeline.some(e => e.kind === 'message' && e.data.delivery_state === 'delivered' &&
+      validID(e.data.message_id) && !e.data.reply_outcome);
     const entries = timeline.flatMap(e => {
       if (approvalEntry(e)) {
         const { spawn_id, reason } = e.data;
