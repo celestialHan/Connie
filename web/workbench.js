@@ -300,7 +300,8 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
     return { ...pick(entry, ['cursor', 'kind', 'seq']), data };
   });
   const im = value => ({
-    bots: listOf('bots', ['id', 'display_name'])(value),
+    channels: listOf('channels', ['id', 'display_name', 'chat_hint', 'sender_hint', 'reactions'])(value),
+    bots: listOf('bots', ['provider', 'id', 'display_name'])(value),
     binding: value.binding ? {
       ...pick(value.binding, ['provider', 'bot_id', 'chat_id', 'chat_name', 'disable_reactions']),
       allowed_senders: pick(value.binding.allowed_senders, Object.keys(value.binding.allowed_senders)),
@@ -1787,13 +1788,19 @@ export function startWorkbench({
     if (source?.state !== 'ready') {
       return make('section', { class: 'card stack' }, heading, notice(source?.state ?? 'loading'));
     }
-    const { binding, bots } = source.value;
+    const { binding, bots, channels } = source.value;
     const draft = imDrafts.get(project) ?? { provider: binding?.provider ?? 'none', bot_id: binding?.bot_id ?? '',
       chat_id: binding?.chat_id ?? '', chat_name: binding?.chat_name ?? '', disable_reactions: Boolean(binding?.disable_reactions),
       senders: Object.entries(binding?.allowed_senders ?? {}).map(([id, name]) => name ? `${id}=${name}` : id).join('\n') };
     const busy = draft.state === 'submitting';
+    const channel = channels.find(item => item.id === draft.provider);
+    const savedChannel = channels.find(item => item.id === binding?.provider);
+    const availableBots = bots.filter(bot => bot.provider === draft.provider);
     const set = (key, value) => {
       imDrafts.set(project, draft);
+      if (key === 'provider' && value !== draft.provider) {
+        Object.assign(draft, { bot_id: '', chat_id: '', chat_name: '', senders: '', disable_reactions: false });
+      }
       draft[key] = value;
       draft.message = '';
     };
@@ -1824,20 +1831,20 @@ export function startWorkbench({
       if (busy || draft.state === 'submitting') return;
       imDrafts.set(project, draft);
       let settings = { provider: 'none' };
-      if (draft.provider === 'feishu') {
+      if (draft.provider !== 'none') {
         const pairs = draft.senders.split('\n').map(line => line.trim()).filter(Boolean).map(line => {
           const separator = line.indexOf('=');
           return separator === -1 ? [line, ''] : [line.slice(0, separator).trim(), line.slice(separator + 1).trim()];
         });
         const senders = Object.fromEntries(pairs);
         const chat = draft.chat_id.trim(), name = draft.chat_name.trim();
-        if (!bots.some(bot => bot.id === draft.bot_id) || !/^oc_[A-Za-z0-9_-]{1,124}$/.test(chat) || [...name].length > 160 ||
+        if (!channel || !availableBots.some(bot => bot.id === draft.bot_id) || !validID(chat) || [...name].length > 160 ||
             !pairs.length || pairs.length > 100 || Object.keys(senders).length !== pairs.length ||
-            pairs.some(([id, label]) => !/^ou_[A-Za-z0-9_-]{1,124}$/.test(id) || [...label].length > 160)) {
-          return showError('请选择机器人，填写有效的群 ID 和至少一位授权成员。成员 ID 不能重复。');
+            pairs.some(([id, label]) => !validID(id) || [...label].length > 160)) {
+          return showError('请选择机器人，填写会话 ID 和至少一位授权成员。成员 ID 不能重复。');
         }
-        settings = { provider: 'feishu', bot_id: draft.bot_id, chat_id: chat, allowed_senders: senders,
-          ...(name && { chat_name: name }), ...(draft.disable_reactions && { disable_reactions: true }) };
+        settings = { provider: channel.id, bot_id: draft.bot_id, chat_id: chat, allowed_senders: senders,
+          ...(name && { chat_name: name }), ...(channel.reactions && draft.disable_reactions && { disable_reactions: true }) };
       }
       const input = JSON.stringify(settings);
       if (draft.pending?.input !== input) draft.pending = { input, id: crypto.randomUUID() };
@@ -1849,7 +1856,7 @@ export function startWorkbench({
         imDrafts.delete(project);
         if (route?.projectId === project && route.tab === 'settings' && view) {
           view.im = result;
-          announce(result.value.binding ? '飞书关联已保存。' : '已取消 IM 关联。');
+          announce(result.value.binding ? 'IM 关联已保存。' : '已取消 IM 关联。');
           render();
         }
       } else {
@@ -1857,19 +1864,23 @@ export function startWorkbench({
           : result.state === 'unknown' ? notices.unknown : '保存失败，请检查关联配置后重试。');
       }
     };
-    const botOptions = [['', '请选择机器人'], ...bots.map(bot => [bot.id, bot.display_name])];
-    if (binding && !bots.some(bot => bot.id === binding.bot_id)) botOptions.push([binding.bot_id, '原机器人已不可用']);
+    const channelOptions = [['none', '未关联'], ...channels.map(item => [item.id, item.display_name])];
+    if (binding && !savedChannel) channelOptions.push([binding.provider, '原渠道已不可用']);
+    const botOptions = [['', '请选择机器人'], ...availableBots.map(bot => [bot.id, bot.display_name])];
+    if (binding?.provider === draft.provider && !availableBots.some(bot => bot.id === binding.bot_id)) {
+      botOptions.push([binding.bot_id, '原机器人已不可用']);
+    }
     return make('section', { class: 'card stack im-setting' }, heading,
-      binding && text('已关联飞书群 ' + (binding.chat_name || binding.chat_id), 'muted'),
-      make('form', { class: 'stack', on: { submit } }, select('provider', '渠道', [['none', '未关联'], ['feishu', '飞书']], true),
-        draft.provider === 'feishu' && [
+      binding && text('已关联 ' + (savedChannel?.display_name ?? binding.provider) + ' · ' + (binding.chat_name || binding.chat_id), 'muted'),
+      make('form', { class: 'stack', on: { submit } }, select('provider', '渠道', channelOptions, true),
+        channel && [
           select('bot_id', '机器人', botOptions),
-          !bots.length && text('请先在 Server 注册飞书机器人。', 'muted'),
-          input('chat_id', '群 ID', 'input', { placeholder: 'oc_…', required: true }),
-          input('chat_name', '群名称（可选）'),
+          !availableBots.length && text('请先在 Server 注册该渠道的机器人。', 'muted'),
+          input('chat_id', '会话 ID', 'input', { placeholder: channel.chat_hint, required: true }),
+          input('chat_name', '会话名称（可选）'),
           input('senders', '授权成员', 'textarea', { rows: 3, required: true },
-            make('small', { class: 'muted' }, '每行一个成员 open_id，可写成 ou_…=显示名。')),
-          make('label', { class: 'row' }, make('input', { type: 'checkbox', checked: !draft.disable_reactions,
+            make('small', { class: 'muted' }, channel.sender_hint ?? '每行一个成员 ID，可写成 ID=显示名。')),
+          channel.reactions && make('label', { class: 'row' }, make('input', { type: 'checkbox', checked: !draft.disable_reactions,
             'data-focus': 'im:reactions', disabled: busy, on: { change: event => set('disable_reactions', !event.target.checked) } }), '发送表情回执'),
         ],
         draft.message && make('p', { role: 'alert' }, draft.message),

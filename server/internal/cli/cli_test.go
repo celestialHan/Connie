@@ -81,7 +81,7 @@ func TestLogsFollowIncludesTextDiagnostics(t *testing.T) {
 	}
 }
 
-func TestFeishuLogsComponent(t *testing.T) {
+func TestServerLogsIncludeIMProvider(t *testing.T) {
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -93,12 +93,12 @@ func TestFeishuLogsComponent(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "feishu.log"), []byte(`{"event":"feishu.websocket_connected"}`+"\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "server.log"), []byte(`{"event":"im.connected","provider":"feishu"}`+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := cliProcess(t, "logs", "--component", "feishu")
+	cmd := cliProcess(t, "logs", "--component", "server")
 	cmd.Env = append(cmd.Env, "CONNIE_HOME="+home)
-	if output, err := cmd.CombinedOutput(); err != nil || string(output) != "logs logs\n{\"component\":\"feishu\",\"event\":\"feishu.websocket_connected\"}\n" {
-		t.Fatalf("Feishu logs = %q (%v)", output, err)
+	if output, err := cmd.CombinedOutput(); err != nil || string(output) != "logs logs\n{\"component\":\"server\",\"event\":\"im.connected\",\"provider\":\"feishu\"}\n" {
+		t.Fatalf("Server logs = %q (%v)", output, err)
 	}
 }

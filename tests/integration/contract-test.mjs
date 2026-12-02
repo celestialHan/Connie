@@ -123,17 +123,18 @@ function matches(value, rule, resource = rule) {
     (!rule.items || value.every(item => matches(item, rule.items, resource))));
 }
 
-test('Feishu origin extends new user messages and preserves plain Workbench input', () => {
+test('IM origin extends new user messages and preserves plain Workbench input', () => {
   const route = contract['x-http'].find(item => item.path === '/v1/collab/spaces/{space_id}/messages');
   const request = { request_id: 'one', text: '看看这个告警' };
   const origin = {
     channel: 'feishu', chat_id: 'oc_channel', chat_type: 'group', message_id: 'om_input',
-    sender_open_id: 'ou_sender', sender_display_name: '林乔', parent_id: 'om_alert',
+    sender_id: 'ou_sender', sender_display_name: '林乔', parent_id: 'om_alert',
     quote: { message_id: 'om_alert', status: 'available', text_excerpt: '告警内容' },
-    mentions: [{ key: '@_user_2', open_id: 'ou_colleague' }],
+    mentions: [{ key: '@_user_2', id: 'ou_colleague' }],
   };
   assert.ok(matches(request, route.request, contract));
   assert.ok(matches({ ...request, origin }, route.request, contract));
+  assert.ok(matches({ ...request, origin: { channel: 'test_chat', chat_type: 'direct', chat_id: 'room:1', message_id: 'message:1', sender_id: 'user:1' } }, route.request, contract));
   assert.equal(matches({ ...request, origin: { ...origin, sender_email: 'private@example.test' } }, route.request, contract), false);
   assert.equal(matches({ ...request, origin: { ...origin, mentions: Array(51).fill(origin.mentions[0]) } }, route.request, contract), false);
   const { parent_id, ...missingParent } = origin;
@@ -142,13 +143,14 @@ test('Feishu origin extends new user messages and preserves plain Workbench inpu
 
 test('IM settings require a scoped binding and expose only public bot fields', () => {
   const route = contract['x-http'].find(item => item.method === 'POST' && item.path === '/v1/collab/workbench/spaces/{space_id}/im');
-  const binding = { provider: 'feishu', bot_id: 'cli_bot', chat_id: 'oc_team', allowed_senders: { ou_sender: '' } };
+  const binding = { provider: 'test_chat', bot_id: 'bot:1', chat_id: 'room:1', allowed_senders: { 'user:1': '' } };
   assert.ok(matches({ ...binding, request_id: 'select-feishu' }, route.request, contract));
   assert.ok(matches({ provider: 'none', request_id: 'disable-feishu' }, route.request, contract));
-  assert.equal(matches({ ...binding, request_id: 'bad', allowed_senders: { other: 'missing open ID' } }, route.request, contract), false);
+  assert.equal(matches({ ...binding, request_id: 'bad', allowed_senders: { '': 'missing ID' } }, route.request, contract), false);
   assert.equal(matches({ ...binding, request_id: 'bad', allowed_senders: {} }, route.request, contract), false);
   assert.equal(matches({ ...binding, request_id: 'bad', app_secret: 'private' }, route.request, contract), false);
-  const view = { binding, bots: [{ id: 'cli_bot', display_name: '值班机器人' }] };
+  const view = { binding, channels: [{ id: 'test_chat', display_name: '测试渠道', reactions: false }],
+    bots: [{ provider: 'test_chat', id: 'bot:1', display_name: '值班机器人' }] };
   assert.ok(matches(view, route.response, contract));
   assert.ok(matches({ ...view, binding: null }, route.response, contract));
   view.bots[0].app_secret = 'private';
@@ -281,7 +283,7 @@ test('collab-v1 modules are valid JSON and every $ref resolves', () => {
       seen.add(name);
     }
   }
-  assert.equal(seen.size, 103);
+  assert.equal(seen.size, 101);
 });
 
 test('collab-v1 rejects a relative file $ref under a URN $id', () => {

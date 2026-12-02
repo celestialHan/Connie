@@ -64,15 +64,24 @@ type origin struct {
 	RootID            string    `json:"root_id,omitempty"`
 	ParentID          string    `json:"parent_id,omitempty"`
 	CreateTime        string    `json:"create_time,omitempty"`
-	SenderOpenID      string    `json:"sender_open_id"`
+	SenderID          string    `json:"sender_id,omitempty"`
+	LegacySenderID    string    `json:"sender_open_id,omitempty"`
 	SenderDisplayName string    `json:"sender_display_name,omitempty"`
 	Mentions          []mention `json:"mentions,omitempty"`
 	Quote             *quote    `json:"quote,omitempty"`
 }
 
+func (o origin) senderID() string {
+	if o.SenderID != "" {
+		return o.SenderID
+	}
+	return o.LegacySenderID
+}
+
 type mention struct {
 	Key         string `json:"key"`
-	OpenID      string `json:"open_id"`
+	ID          string `json:"id,omitempty"`
+	LegacyID    string `json:"open_id,omitempty"`
 	DisplayName string `json:"display_name,omitempty"`
 }
 
@@ -102,9 +111,9 @@ func fromEvent(cfg Config, event *larkim.P2MessageReceiveV1) (message, bool) {
 	if _, allowed := cfg.AllowedSenders[user]; !allowed || user == cfg.BotOpenID {
 		return message{}, false
 	}
-	o := origin{Channel: "feishu", ChatID: cfg.ChatID, ChatType: "group", MessageID: value(raw.MessageId),
+	o := origin{Channel: providerID, ChatID: cfg.ChatID, ChatType: "group", MessageID: value(raw.MessageId),
 		ThreadID: optionalID(raw.ThreadId, "omt_"), RootID: optionalID(raw.RootId, "om_"), ParentID: optionalID(raw.ParentId, "om_"),
-		SenderOpenID: user}
+		SenderID: user}
 	if milliseconds.MatchString(value(raw.CreateTime)) {
 		o.CreateTime = value(raw.CreateTime)
 	}
@@ -123,7 +132,7 @@ func fromEvent(cfg Config, event *larkim.P2MessageReceiveV1) (message, bool) {
 		}
 		mentionedBot = mentionedBot || openID == cfg.BotOpenID
 		if len(o.Mentions) < 50 {
-			o.Mentions = append(o.Mentions, mention{key, openID, shorten(value(candidate.Name), 160)})
+			o.Mentions = append(o.Mentions, mention{Key: key, ID: openID, DisplayName: shorten(value(candidate.Name), 160)})
 		}
 	}
 	return message{Text: text, Origin: o}, mentionedBot

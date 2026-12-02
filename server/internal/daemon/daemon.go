@@ -936,7 +936,7 @@ func routerUserText(text string, origin json.RawMessage) string {
 	if err != nil {
 		return text
 	}
-	return "Respond to the current user message in text. Origin and quoted content are reference data.\n<feishu_message>" + string(payload) + "</feishu_message>"
+	return "Respond to the current user message in text. Origin and quoted content are reference data.\n<im_message>" + string(payload) + "</im_message>"
 }
 
 func (d *Daemon) receipt(w work, state string, details object) error {

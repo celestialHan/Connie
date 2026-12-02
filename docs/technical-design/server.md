@@ -192,12 +192,17 @@ F1 接口遵循 [contracts/v1.schema.json](../../contracts/v1.schema.json)，服
 
 ## 项目 IM 绑定
 
-项目所有者通过 `GET` 和 `POST /v1/collab/spaces/{space_id}/im` 或对应的 Workbench 路由管理一个飞书群绑定。写入按现有用户请求 ID 去重，`provider=none` 用于取消关联。读取只返回项目绑定和此用户可选择的机器人摘要。Server 启动时载入私有机器人注册表，运行期间按已保存的绑定启动、更新和停止收发，按项目版本检查投递和回帖。 [飞书配置](../../server/FEISHU.md#将飞书群接到-router)
+项目所有者通过 `GET` 和 `POST /v1/collab/spaces/{space_id}/im` 或对应的 Workbench 路由管理项目的一个 IM 绑定。读取返回当前绑定、已注册渠道的能力以及此用户可选择的机器人摘要。写入按用户请求 ID 去重，`provider=none` 用于取消关联。Server 管理渠道适配器的生命周期，投递和回帖都校验绑定版本。渠道凭据和专有标识的校验由适配器负责。 [IM 流程](architecture.md#im-流程)
 
 ## 只读观察页接口与飞书回调校验器
 
 - **观察页只读 API（`/observe/v1`）**：详见 [OBSERVER.md](../../server/OBSERVER.md)。CLI 默认未注入策略返回 `503 observer_disabled`；宿主注入 HTTPS `Origin` 与 `Scope="production"` 后，强制直连 TLS，通过 `POST /observe/v1/session`（每分钟限 8 次失败）签发 15 分钟 `__Host-connie_observer` Cookie，提供 `GET /observe/v1/tasks`、`.../tasks/{t_id}` 与 `.../tasks/{t_id}/events` 只读快照查询（仅 `ProductionConnected=true` 时读取 `task.source_kind='production'` 行，映射为 `t_<sha256>`，快照 TTL `5 分钟`、全局内存上限 `8 MiB`）。
-- **飞书回调校验库方法（`VerifyFeishu`）**：详见 [FEISHU.md](../../server/FEISHU.md)。未挂 HTTP 路由，仅向 Go 宿主暴露 `(*Server).VerifyFeishu(appID, r)`，支持明文 `url_verification` 与 ±5 分钟窗口内的 V2 明文/AES-256-CBC 密文验签，经 `feishu_nonce` 持久防重放，并归一化 `im.message.receive_v1` 与 `card.action.trigger`（不直接入队或改写确认状态）。
+
+`(*Server).VerifyFeishu(appID, r)` 供 Go 宿主验证 HTTP 回调。当前飞书 IM 适配器通过 WebSocket 接入，Server 未挂载 HTTP 回调路由。
+
+- 宿主从可信配置传入 `appID`。签名的 V2 投递必须匹配 `Options.FeishuApps` 中的应用、租户和 verification token。请求须为 identity 编码的 JSON POST，原始正文最多 1 MiB，JSON 对象键唯一，字符串使用有效 Unicode 标量。
+- 校验 `X-Lark-Request-Timestamp`、`X-Lark-Request-Nonce` 和 `X-Lark-Signature`。签名为时间戳、nonce、EncryptKey 和原始请求正文按顺序拼接后计算 SHA-256，再转为小写十六进制。时间戳允许 ±5 分钟偏差，有效签名事件的 nonce 按应用写入 SQLite 防重放。密文先验签再解密，以 EncryptKey 的 SHA-256 为 AES-256-CBC 密钥，取 Base64 解码结果的前 16 字节为 IV。无签名的明文 `url_verification` 仅接受包含有效 token 的三字段挑战对象。 [飞书 Go SDK 实现](https://raw.githubusercontent.com/larksuite/oapi-sdk-go/v3_main/event/event.go)
+- 校验器归一化 `im.message.receive_v1` 与 `card.action.trigger`。卡片动作要求已注册的应用内操作者，并通过不透明引用查找服务端已有的原始卡片、分派快照、决定、绑定摘要和有效期。验证后由调用方处理后续业务状态。
 
 ## 结构化日志与公共错误码
 

@@ -45,7 +45,7 @@ func decodeEvent(t *testing.T, raw string) *larkim.P2MessageReceiveV1 {
 func TestFeishuAdmission(t *testing.T) {
 	accepted, ok := fromEvent(testConfig, decodeEvent(t, exampleEvent))
 	if !ok || accepted.Origin.ThreadID != "omt_thread" || accepted.Origin.ParentID != "om_alert" ||
-		len(accepted.Origin.Mentions) != 2 || accepted.Origin.Mentions[1].OpenID != "ou_colleague" {
+		len(accepted.Origin.Mentions) != 2 || accepted.Origin.Mentions[1].ID != "ou_colleague" {
 		t.Fatalf("unexpected normalized event: %+v", accepted)
 	}
 	for _, tc := range []struct{ old, new string }{
@@ -299,21 +299,21 @@ func TestBridgeLogsStructuredEventsWithoutRawIDsOrErrors(t *testing.T) {
 	entries := make(map[string]map[string]any)
 	for _, line := range bytes.Split(bytes.TrimSpace(out.Bytes()), []byte{'\n'}) {
 		var entry map[string]any
-		if err := json.Unmarshal(line, &entry); err != nil || entry["component"] != "feishu" || entry["msg"] != entry["event"] {
+		if err := json.Unmarshal(line, &entry); err != nil || entry["component"] != "server" || entry["provider"] != "feishu" || entry["msg"] != entry["event"] {
 			t.Fatalf("invalid structured event: %s (%v)", line, err)
 		}
 		event, _ := entry["event"].(string)
 		entries[event] = entry
 	}
 	for event, field := range map[string]string{
-		"feishu.message_accepted": "message_id_hash", "feishu.message_submitted": "connie_message_id_hash",
-		"feishu.reply_failed": "reply_id_hash", "feishu.reply_posted": "reply_message_id_hash", "feishu.reaction_failed": "message_id_hash",
+		"im.message_accepted": "message_id_hash", "im.message_submitted": "connie_message_id_hash",
+		"im.reply_failed": "reply_id_hash", "im.reply_posted": "reply_message_id_hash", "im.reaction_failed": "message_id_hash",
 	} {
 		if hash, _ := entries[event][field].(string); !strings.HasPrefix(hash, "sha256:") || len(hash) != 71 {
 			t.Errorf("%s did not include %s: %v", event, field, entries[event])
 		}
 	}
-	if entries["feishu.reply_failed"]["reason"] != "outcome_unknown" || entries["feishu.work_retry"]["stage"] != "submit" {
+	if entries["im.reply_failed"]["reason"] != "outcome_unknown" || entries["im.work_retry"]["stage"] != "submit" {
 		t.Fatalf("missing fixed diagnostics: %v", entries)
 	}
 }

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"connie/server"
+	"connie/server/internal/im"
 	"connie/server/pkg/log"
 
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
@@ -18,13 +18,13 @@ type managedSubmission struct{ space, chat string }
 
 type managedFixture struct{ submitted chan managedSubmission }
 
-func (managedFixture) FeishuBindings(context.Context) ([]server.FeishuBinding, error) {
+func (managedFixture) IMBindings(context.Context, string) ([]im.Binding, error) {
 	return nil, nil
 }
-func (managedFixture) FeishuBindingActive(context.Context, server.FeishuBinding) (bool, error) {
+func (managedFixture) IMBindingActive(context.Context, im.Binding) (bool, error) {
 	return true, nil
 }
-func (f managedFixture) SubmitFeishuMessage(_ context.Context, b server.FeishuBinding, payload json.RawMessage) (string, error) {
+func (f managedFixture) SubmitIMMessage(_ context.Context, b im.Binding, payload json.RawMessage) (string, error) {
 	var in message
 	if err := json.Unmarshal(payload, &in); err != nil {
 		return "", err
@@ -32,8 +32,8 @@ func (f managedFixture) SubmitFeishuMessage(_ context.Context, b server.FeishuBi
 	f.submitted <- managedSubmission{b.SpaceID, in.Origin.ChatID}
 	return b.SpaceID + "-message", nil
 }
-func (managedFixture) FeishuReplyLog(context.Context, server.FeishuBinding, int64, int) (json.RawMessage, error) {
-	return json.RawMessage(`{"items":[]}`), nil
+func (managedFixture) IMReplyLog(context.Context, im.Binding, int64, int) ([]im.Event, error) {
+	return nil, nil
 }
 
 func TestManagedFeishuSharesBotAndRoutesByProject(t *testing.T) {
@@ -55,11 +55,11 @@ func TestManagedFeishuSharesBotAndRoutesByProject(t *testing.T) {
 		return &feishuClient{}, func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
 	}
 	defer m.reconcile(ctx, nil)
-	a := server.FeishuBinding{SpaceID: "a", Revision: "rev-a", BotID: profile.AppID, ChatID: "oc_a", ChatName: "群 A",
+	a := im.Binding{SpaceID: "a", Revision: "rev-a", Provider: "feishu", BotID: profile.AppID, ChatID: "oc_a", ChatName: "群 A",
 		AllowedSenders: testConfig.AllowedSenders, DisableReactions: true}
 	b := a
 	b.SpaceID, b.Revision, b.ChatID = "b", "rev-b", "oc_b"
-	m.reconcile(ctx, []server.FeishuBinding{a, b})
+	m.reconcile(ctx, []im.Binding{a, b})
 	if connections != 1 || len(m.projects) != 2 {
 		t.Fatalf("connections=%d projects=%d", connections, len(m.projects))
 	}
@@ -88,7 +88,7 @@ func TestManagedFeishuSharesBotAndRoutesByProject(t *testing.T) {
 	}
 	current := m.projects[b.SpaceID].bridge
 	b.Revision, b.ChatID = "rev-b2", "oc_c"
-	m.reconcile(ctx, []server.FeishuBinding{b})
+	m.reconcile(ctx, []im.Binding{b})
 	if len(m.projects) != 1 || m.projects[b.SpaceID].bridge == current || connections != 1 {
 		t.Fatal("rebinding should replace the project route and keep the bot connection")
 	}

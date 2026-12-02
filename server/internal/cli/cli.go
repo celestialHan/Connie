@@ -18,14 +18,13 @@ const help = `Usage: connie <command> [options]
 
   version, server [run]
   up, stop, status, logs, doctor
-  feishu run [--config PATH]
   login, session open, skill install, approvals
   daemon, collab, attach, detach, context, report, ask-router, inbox, claim
   space view, workers list, worker spawn, dispatch, steer, cancel, reply
   decision request, artifact add, artifacts list
 `
 
-var localCommands = strings.Fields("up stop status logs doctor login session skill approvals daemon feishu collab attach detach context report ask-router inbox claim space workers worker dispatch steer cancel reply decision artifact artifacts")
+var localCommands = strings.Fields("up stop status logs doctor login session skill approvals daemon collab attach detach context report ask-router inbox claim space workers worker dispatch steer cancel reply decision artifact artifacts")
 
 func Run(args []string) int {
 	if len(args) > 0 && args[0] == "--json" {

@@ -13,17 +13,17 @@ The default logger emits one JSON object per line to stderr using Go's `log/slog
 | Daemon WebSocket | Server uses `collab.request` with `operation=connect`, `stage=upgrade\|disconnect` and `daemon_id_hash`. Accepted upgrades and disconnects use HTTP status `101`. Daemon uses `daemon.presence_stopped` with reason `denied\|daemon_replaced\|credential_expired`. Logs omit raw credentials, handshake headers, URLs, and client addresses. |
 | Feishu verification | `feishu.accepted` and `feishu.rejected`, including `signature_invalid`, `signature_stale`, `token_mismatch`, and `nonce_replay`. |
 
-## Feishu IM
+## IM
 
-On a managed Server, the project connector writes JSON lines with `component="feishu"` through `ManagedLog` to `$CONNIE_HOME/logs/feishu.log`. Use `connie logs --component feishu --follow` to read the filtered stream. Startup failures use fixed reasons such as `config_read`, `lock_unavailable`, or `journal_unavailable`.
+IM adapters use the Server logger. A managed Server writes these JSON lines to `$CONNIE_HOME/logs/server.log` with `component="server"` and the channel identifier in `provider`. Use `connie logs --component server --follow` to read the filtered stream. Startup failures use fixed reasons such as `config_read`, `lock_unavailable`, or `journal_unavailable`.
 
 | Path | Events |
 | --- | --- |
-| Lifecycle | `feishu.start_failed`, `feishu.stopped`, `feishu.websocket_connected`, `feishu.websocket_reconnecting`, `feishu.websocket_reconnected`, `feishu.websocket_stopped` |
-| Inbox and submission | `feishu.inbox_failed`, `feishu.message_accepted`, `feishu.message_submitted`, `feishu.submit_rejected`, `feishu.work_retry` |
-| Replies and reactions | `feishu.reply_failed`, `feishu.reply_unconfirmed`, `feishu.reply_posted`, `feishu.reaction_failed` |
+| Lifecycle | `im.start_failed`, `im.connected`, `im.reconnecting`, `im.reconnected`, `im.connection_lost` |
+| Inbox and submission | `im.inbox_failed`, `im.message_accepted`, `im.message_submitted`, `im.submit_rejected`, `im.work_retry` |
+| Replies and reactions | `im.reply_failed`, `im.reply_unconfirmed`, `im.reply_posted`, `im.reaction_failed` |
 
-Feishu events correlate the original Feishu message with `message_id_hash` and may include `connie_message_id_hash`, `reply_id_hash`, or `reply_message_id_hash`. Failure diagnostics use fixed reasons and an HTTP status in the range 100–599 when available. The fields `stage` and `result` identify work the bridge will retry. The SDK's runtime tracing is suppressed.
+IM events correlate the original channel message with `message_id_hash` and may include `connie_message_id_hash`, `reply_id_hash`, or `reply_message_id_hash`. Failure diagnostics use fixed reasons and an HTTP status in the range 100–599 when available. The fields `stage` and `result` identify work the adapter will retry. The Feishu adapter emits these events with `provider="feishu"` and suppresses SDK runtime tracing.
 
 ## Correlation and privacy
 
@@ -59,4 +59,4 @@ container. Local host stderr rotation is configured independently.
 
 受管冷启动将结构化 Server 日志写入 `CONNIE_HOME/logs/server.log`，并保留一代约 1 MiB 的轮转日志。直接启动入口仍默认写入标准错误。
 
-Go `connie logs` 在快照和跟随模式下使用同一字段白名单。符合既有摘要格式的 `task_id_hash`、`message_id_hash` 和有效 `event_seq` 可用于关联诊断。飞书组件还支持上述回复摘要和 HTTP 状态。
+Go `connie logs` 在快照和跟随模式下使用同一字段白名单。符合既有摘要格式的 `task_id_hash`、`message_id_hash` 和有效 `event_seq` 可用于关联诊断。IM 事件还支持上述渠道、回复摘要和 HTTP 状态。

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"connie/server/internal/im"
 	"connie/server/internal/privatefs"
 )
 
@@ -25,9 +26,9 @@ var logTime = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(
 var logValues = map[string][]string{
 	"level": strings.Fields("DEBUG INFO WARN ERROR debug info warn error"),
 	"event": strings.Fields(`http.listening process.failed http.runtime_error daemon.ready daemon.failed daemon.stopped daemon.presence_stopped
-		feishu.start_failed feishu.stopped feishu.websocket_connected feishu.websocket_reconnecting feishu.websocket_reconnected feishu.websocket_stopped
-		feishu.inbox_failed feishu.message_accepted feishu.message_submitted feishu.submit_rejected feishu.work_retry
-		feishu.reply_failed feishu.reply_unconfirmed feishu.reply_posted feishu.reaction_failed`),
+		im.start_failed im.connected im.reconnecting im.reconnected im.connection_lost
+		im.inbox_failed im.message_accepted im.message_submitted im.submit_rejected im.work_retry
+		im.reply_failed im.reply_unconfirmed im.reply_posted im.reaction_failed`),
 	"operation": strings.Fields("poll recover report release claim consume start attach router worker"),
 	"stage":     strings.Fields("execute backoff grant reaction submit read_replies post_replies read_bindings"),
 	"result":    strings.Fields("retry failed ok skipped unknown"),
@@ -60,8 +61,12 @@ func safeLog(component string, line []byte) LogEntry {
 		out["elapsed_ms"] = elapsed
 	}
 	hashKeys := []string{"task_id_hash", "message_id_hash"}
-	if component == "feishu" {
+	if event, _ := out["event"].(string); component == "server" && strings.HasPrefix(event, "im.") {
 		hashKeys = append(hashKeys, "connie_message_id_hash", "reply_id_hash", "reply_message_id_hash")
+		var provider string
+		if json.Unmarshal(raw["provider"], &provider) == nil && im.ValidProvider(provider) {
+			out["provider"] = provider
+		}
 		var status int
 		if json.Unmarshal(raw["http_status"], &status) == nil && status >= 100 && status <= 599 {
 			out["http_status"] = status
@@ -100,10 +105,10 @@ func readLog(path string) ([]byte, error) {
 // ReadLogs reads the existing managed log files and applies the public field
 // whitelist before returning entries. Follow mode emits one entry at a time.
 func ReadLogs(ctx context.Context, home, component string, tail int, follow bool, emit func(LogEntry) error) ([]LogEntry, error) {
-	names := []string{"server", "daemon", "feishu"}
+	names := []string{"server", "daemon"}
 	switch component {
 	case "all":
-	case "server", "daemon", "feishu":
+	case "server", "daemon":
 		names = []string{component}
 	default:
 		return nil, fmt.Errorf("invalid log component")

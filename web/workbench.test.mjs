@@ -1322,8 +1322,8 @@ async function workbench(t, {
         '/spaces/space-a': { space: { space_id: 'space-a', goal: '项目 A', state: 'running' }, tasks: [{ task_id: 'task-a', instruction: '任务 A', state: 'running' }] },
         '/spaces/space-b': { space: { space_id: 'space-b', goal: '项目 B', state: 'ready' }, tasks: [] },
         '/spaces/space-a/log?after=0': { items: log },
-        '/spaces/space-a/im': { binding: null, bots: [] },
-        '/spaces/space-b/im': { binding: null, bots: [] },
+        '/spaces/space-a/im': { binding: null, channels: [], bots: [] },
+        '/spaces/space-b/im': { binding: null, channels: [], bots: [] },
         '/spaces/space-b/log?after=0': { items: [{ cursor: 2, kind: 'message', data: { text: '空间 B' } }] },
         '/spaces/space-a/tasks': { items: [{ task_id: 'task-a', instruction: '任务 A', state: 'running' }] },
         '/spaces/space-a/tasks/task-a': { task: { task_id: 'task-a', instruction: '任务 A', state: 'running' }, artifacts: [], result: { summary: '任务 A 摘要' } },
@@ -2700,8 +2700,10 @@ test('project settings confirms deletion, retries the same request, and returns 
   assert.match(wb.ids['project-menu'].textContent, /项目 B/);
 });
 
-test('project settings binds and disables Feishu with a per-project draft', async t => {
-  const bots = [{ id: 'cli_robot', display_name: '机器人 A' }];
+test('project settings binds registered IM channels and scopes each draft', async t => {
+  const channels = [{ id: 'feishu', display_name: '飞书', reactions: true }, { id: 'test_chat', display_name: '测试渠道', reactions: false }];
+  const bots = [{ provider: 'feishu', id: 'cli_robot', display_name: '机器人 A' },
+    { provider: 'test_chat', id: 'app:2', display_name: '测试机器人 B' }];
   let binding = null;
   const writes = [];
   const wb = await workbench(t, {
@@ -2713,7 +2715,7 @@ test('project settings binds and disables Feishu with a per-project draft', asyn
         writes.push({ request_id, ...body });
         binding = body.provider === 'none' ? null : body;
       }
-      return response({ binding, bots });
+      return response({ binding, channels, bots });
     },
   });
   const field = key => [...wb.ids.main.walk()].find(node => node.dataset.focus === 'im:' + key);
@@ -2739,7 +2741,7 @@ test('project settings binds and disables Feishu with a per-project draft', asyn
   assert.equal(typeof writes[0].request_id, 'string');
   assert.deepEqual(binding, { provider: 'feishu', bot_id: 'cli_robot', chat_id: 'oc_team', chat_name: '项目讨论群',
     allowed_senders: { ou_owner: '项目主理人', ou_member: '' } });
-  assert.match(wb.ids.main.textContent, /已关联飞书群 项目讨论群/);
+  assert.match(wb.ids.main.textContent, /已关联 飞书 · 项目讨论群/);
 
   await wb.goto('#/p/space-b/settings');
   assert.equal(field('provider').value, 'none');
@@ -2751,7 +2753,16 @@ test('project settings binds and disables Feishu with a per-project draft', asyn
   assert.deepEqual(Object.keys(writes[1]).sort(), ['provider', 'request_id']);
   assert.equal(writes[1].provider, 'none');
   assert.equal(binding, null);
-  assert.doesNotMatch(wb.ids.main.textContent, /已关联飞书群/);
+  assert.doesNotMatch(wb.ids.main.textContent, /已关联 飞书/);
+  change('provider', 'test_chat', 'change');
+  assert.match(field('bot_id').textContent, /测试机器人 B/);
+  assert.doesNotMatch(field('bot_id').textContent, /机器人 A/);
+  assert.equal(field('reactions'), undefined);
+  change('bot_id', 'app:2', 'change');
+  change('chat_id', 'department:thread');
+  change('senders', 'user:42');
+  await submit();
+  assert.deepEqual(binding, { provider: 'test_chat', bot_id: 'app:2', chat_id: 'department:thread', allowed_senders: { 'user:42': '' } });
 });
 
 test('project dropdown supports keyboard navigation and opens the create project form', async t => {

@@ -334,7 +334,7 @@ func (c *collabCall) userMessage() (Object, error) {
 	space, item := c.p["space"], c.p["item"]
 	var optional map[string]rule
 	if item == "" {
-		optional = map[string]rule{"origin": validFeishuMessageOrigin}
+		optional = map[string]rule{"origin": validIMMessageOrigin}
 	}
 	if !shape(c.body, map[string]rule{"request_id": id, "text": text}, optional) {
 		return nil, invalid
@@ -708,7 +708,7 @@ func (c *collabCall) routerReply() (Object, error) {
 	if owner != space {
 		return nil, forbidden
 	}
-	if outcome != "" && channel != "feishu" {
+	if outcome != "" && !imChannelID(channel) {
 		return nil, invalid
 	}
 	var replied bool

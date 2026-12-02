@@ -307,7 +307,7 @@
           "items": {
             "type": "object",
             "properties": {
-              "origin": {"$ref": "urn:connie:collab:v1:workbench#/$defs/feishu_origin"}
+              "origin": {"$ref": "urn:connie:collab:v1:workbench#/$defs/im_origin"}
             }
           }
         },

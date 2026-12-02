@@ -87,7 +87,7 @@ flowchart TB
 
 - **`connie status` / `daemon status`**：汇总 Server HMAC 健康检查与 Daemon IPC `status`，返回 `running`、`degraded`（宿主未就绪）、`unhealthy` 或 `stopped`（`connie status` 返回退出码 `6`）。支持 `--watch`、`--worker <id>` 及 `--worker <id> --intervene`（完整标志、输出与退出码见 [cli.md](cli.md)）。
 - **`connie doctor`**：校验 `$CONNIE_HOME` 与 `data/` 目录权限，对已存在的 `server.db` 与 `daemon.db` 执行只读 `PRAGMA quick_check(1)` 及附属 WAL/SHM 权限检查，并用临时库探测写能力（`localstore.ProbeWrite`）。
-- **受管日志与 `connie logs`**：Server、Daemon 与飞书接入进程经 `log.ManagedLog` 分别写入 `logs/server.log`、`daemon.log` 与 `feishu.log`（`0600`，`1 MiB` 轮转保留 `.1`）。`connie logs` 读取 `.1` 与当前文件（单文件上限 `4 MiB`），经 `log.ReadLogs` 白名单仅透传合规的 `time`、`level`、允许枚举内的 `event`/`operation`/`stage`/`result`/`reason`、安全整数 `elapsed_ms`/`event_seq`，以及 `sha256:` 格式的 `task_id_hash` 与 `message_id_hash`。飞书日志还允许合法的 `http_status` 和用于关联投递的摘要字段。见 [日志说明](../../server/pkg/log/LOGGING.md)。
+- **受管日志与 `connie logs`**：Server 和 Daemon 经 `log.ManagedLog` 分别写入 `logs/server.log` 和 `logs/daemon.log`（`0600`，`1 MiB` 轮转保留 `.1`）。IM 适配器随 Server 运行，事件写入 `server.log`。`connie logs` 读取 `.1` 与当前文件（单文件上限 `4 MiB`），经 `log.ReadLogs` 白名单输出诊断字段和摘要。见 [日志说明](../../server/pkg/log/LOGGING.md)。
 
 ## 本机控制通道（Unix Socket）
 

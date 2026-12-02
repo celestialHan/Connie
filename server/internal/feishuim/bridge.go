@@ -5,13 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"net/http"
-	"path/filepath"
 	"strconv"
 	"time"
 	"unicode/utf8"
 
-	"connie/server/internal/daemon"
+	"connie/server/internal/im"
 	"connie/server/pkg/log"
 
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
@@ -49,56 +47,6 @@ type bridge struct {
 	active  func(context.Context) (bool, error)
 }
 
-// Run attaches the Feishu channel to an existing local Connie Server. The
-// caller holds the channel lock through startup, processing, and shutdown.
-func Run(ctx context.Context, cfg Config, home, origin, token, appSecret string, logger *slog.Logger) error {
-	fail := func(reason string, err error) error {
-		log.Emit(logger, slog.LevelError, "feishu", "feishu.start_failed", failureFields(reason, err)...)
-		return errors.New("Feishu startup failed")
-	}
-	if err := cfg.validate(); err != nil {
-		return fail("config_invalid", err)
-	}
-	if token == "" {
-		return fail("user_credential_unavailable", nil)
-	}
-	if appSecret == "" {
-		return fail("app_secret_unavailable", nil)
-	}
-	client, err := daemon.NewHTTP(origin)
-	if err != nil {
-		return fail("config_invalid", err)
-	}
-	if _, err := client.Request(ctx, http.MethodGet, daemon.Route("spaces", cfg.SpaceID), token, nil, 4<<20); err != nil {
-		return fail("space_unavailable", err)
-	}
-	store, err := openJournal(filepath.Join(home, "data", "feishu-im.db"), cfg.bindingKey())
-	if err != nil {
-		return fail("journal_unavailable", err)
-	}
-	defer store.db.Close()
-	b := &bridge{config: cfg, journal: store, connie: &connieClient{client, token, cfg.SpaceID}, logger: logger, wake: make(chan struct{}, 1)}
-	api, ws := newFeishuClient(cfg, appSecret, logger, b.receive)
-	b.feishu = api
-	ctx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		b.run(ctx)
-	}()
-	// SDK errors may contain endpoint details or credentials.
-	_ = ws.Start(ctx)
-	wasActive := ctx.Err() == nil
-	cancel()
-	<-done
-	if wasActive {
-		log.Emit(logger, slog.LevelError, "feishu", "feishu.websocket_stopped", "reason", "connection_lost")
-		return errors.New("Feishu WebSocket stopped")
-	}
-	log.Emit(logger, slog.LevelInfo, "feishu", "feishu.stopped")
-	return nil
-}
-
 func (b *bridge) receive(ctx context.Context, event *larkim.P2MessageReceiveV1) error {
 	incoming, allowed := fromEvent(b.config, event)
 	if !allowed {
@@ -112,11 +60,11 @@ func (b *bridge) receive(ctx context.Context, event *larkim.P2MessageReceiveV1) 
 	}
 	inserted, err := b.journal.accept(ctx, id, incoming, time.Now())
 	if err != nil {
-		b.logMessage(slog.LevelError, "feishu.inbox_failed", incoming.Origin.MessageID, "reason", "journal_unavailable")
+		b.logMessage(slog.LevelError, "im.inbox_failed", incoming.Origin.MessageID, "reason", "journal_unavailable")
 		return errors.New("Feishu inbox unavailable")
 	}
 	if inserted {
-		b.logMessage(slog.LevelInfo, "feishu.message_accepted", incoming.Origin.MessageID)
+		b.logMessage(slog.LevelInfo, "im.message_accepted", incoming.Origin.MessageID)
 		select {
 		case b.wake <- struct{}{}:
 		default:
@@ -145,7 +93,7 @@ func (b *bridge) cycle(ctx context.Context, now time.Time) {
 	report := func(stage string, err error) {
 		if err != nil && !errors.Is(err, errPendingSubmission) && ctx.Err() == nil {
 			fields := append(failureFields("unavailable", err), "stage", stage, "result", "retry")
-			log.Emit(b.logger, slog.LevelWarn, "feishu", "feishu.work_retry", fields...)
+			emit(b.logger, slog.LevelWarn, "im.work_retry", fields...)
 		}
 	}
 	report("reaction", b.reactions(ctx, now))
@@ -184,7 +132,7 @@ func (b *bridge) submit(ctx context.Context, now time.Time) error {
 		if err := json.Unmarshal(e.Incoming, &incoming); err != nil {
 			return err
 		}
-		if _, allowed := b.config.AllowedSenders[incoming.Origin.SenderOpenID]; !allowed {
+		if _, allowed := b.config.AllowedSenders[incoming.Origin.senderID()]; !allowed {
 			if err := b.journal.update(ctx, e.ID, `stop_reason='sender_disabled',reaction_retry_at=0`); err != nil {
 				return err
 			}
@@ -205,24 +153,19 @@ func (b *bridge) submit(ctx context.Context, now time.Time) error {
 		}
 		connieID, err := b.connie.submit(ctx, e.Request)
 		if err != nil {
-			var fault *daemon.HTTPError
-			if errors.As(err, &fault) && (fault.Status == http.StatusBadRequest || fault.Status == http.StatusConflict || fault.Status == http.StatusRequestEntityTooLarge) {
-				b.logMessage(slog.LevelWarn, "feishu.submit_rejected", incoming.Origin.MessageID, failureFields("request_rejected", err)...)
+			if errors.Is(err, im.ErrMessageRejected) {
+				b.logMessage(slog.LevelWarn, "im.submit_rejected", incoming.Origin.MessageID, "reason", "request_rejected")
 				if err := b.journal.update(ctx, e.ID, `stop_reason='connie_rejected',reaction_retry_at=0`); err != nil {
 					return err
 				}
 				continue
 			}
-			delay := backgroundRetry
-			if fault != nil {
-				delay = max(delay, fault.RetryAfter)
-			}
-			return errors.Join(err, b.journal.update(ctx, e.ID, `retry_at=?`, now.Add(delay).UnixMilli()))
+			return errors.Join(err, b.journal.update(ctx, e.ID, `retry_at=?`, now.Add(backgroundRetry).UnixMilli()))
 		}
 		if err := b.journal.update(ctx, e.ID, `connie_id=?,retry_at=0`, connieID); err != nil {
 			return err
 		}
-		b.logMessage(slog.LevelInfo, "feishu.message_submitted", incoming.Origin.MessageID, log.AppendID(nil, "connie_message_id", connieID)...)
+		b.logMessage(slog.LevelInfo, "im.message_submitted", incoming.Origin.MessageID, log.AppendID(nil, "connie_message_id", connieID)...)
 	}
 	var uncertain bool
 	if err := b.journal.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM feishu_message
@@ -242,9 +185,9 @@ func (b *bridge) enrich(ctx context.Context, o *origin) {
 	if o.ChatName == "" {
 		o.ChatName = b.feishu.chatName(ctx, o.ChatID)
 	}
-	o.SenderDisplayName = shorten(b.config.AllowedSenders[o.SenderOpenID], 160)
+	o.SenderDisplayName = shorten(b.config.AllowedSenders[o.senderID()], 160)
 	if o.SenderDisplayName == "" {
-		o.SenderDisplayName = b.feishu.userName(ctx, o.SenderOpenID)
+		o.SenderDisplayName = b.feishu.userName(ctx, o.senderID())
 	}
 	if o.ParentID != "" && o.ParentID != o.MessageID && !(o.ThreadID != "" && o.ParentID == o.RootID) {
 		reference := b.feishu.quoted(ctx, o.ChatID, o.ParentID)
@@ -292,7 +235,7 @@ func (b *bridge) postReply(ctx context.Context, now time.Time, e entry) error {
 		return err
 	}
 	o := incoming.Origin
-	if _, allowed := b.config.AllowedSenders[o.SenderOpenID]; !allowed {
+	if _, allowed := b.config.AllowedSenders[o.senderID()]; !allowed {
 		return b.journal.update(ctx, e.ID, `stop_reason='sender_disabled',reaction_retry_at=0`)
 	}
 	if e.FirstSend == 0 {
@@ -300,7 +243,7 @@ func (b *bridge) postReply(ctx context.Context, now time.Time, e entry) error {
 			return err
 		}
 	} else if now.Sub(time.UnixMilli(e.FirstSend)) >= replyRetryWindow {
-		b.logMessage(slog.LevelWarn, "feishu.reply_unconfirmed", o.MessageID, log.AppendID([]any{"reason", "outcome_unknown"}, "reply_id", e.ReplyID)...)
+		b.logMessage(slog.LevelWarn, "im.reply_unconfirmed", o.MessageID, log.AppendID([]any{"reason", "outcome_unknown"}, "reply_id", e.ReplyID)...)
 		return b.journal.update(ctx, e.ID, `stop_reason='reply_unconfirmed',reaction_retry_at=0`)
 	}
 	if e.Offset < 0 || e.Offset >= len(e.ReplyText) {
@@ -323,14 +266,14 @@ func (b *bridge) postReply(ctx context.Context, now time.Time, e entry) error {
 			reason = "request_rejected"
 		}
 		fields := log.AppendID(failureFields(reason, err), "reply_id", e.ReplyID)
-		b.logMessage(slog.LevelWarn, "feishu.reply_failed", o.MessageID, fields...)
+		b.logMessage(slog.LevelWarn, "im.reply_failed", o.MessageID, fields...)
 		if rejected {
 			return b.journal.update(ctx, e.ID, `stop_reason='feishu_rejected',reaction_retry_at=0`)
 		}
 		return b.journal.update(ctx, e.ID, `retry_at=?`, now.Add(backgroundRetry).UnixMilli())
 	}
 	if end == len(e.ReplyText) {
-		b.logMessage(slog.LevelInfo, "feishu.reply_posted", o.MessageID, log.AppendID(nil, "reply_message_id", posted)...)
+		b.logMessage(slog.LevelInfo, "im.reply_posted", o.MessageID, log.AppendID(nil, "reply_message_id", posted)...)
 		return b.journal.update(ctx, e.ID, `sent_id=?,reply_offset=?,retry_at=0,reaction_retry_at=0`, posted, end)
 	}
 	return b.journal.update(ctx, e.ID, `reply_offset=?,first_send=0,retry_at=0`, end)
@@ -366,10 +309,10 @@ func (b *bridge) updateReaction(ctx, call context.Context, now time.Time, e entr
 		return err
 	}
 	deferRetry := func(err error) error {
-		b.logMessage(slog.LevelWarn, "feishu.reaction_failed", o.MessageID, failureFields("unavailable", err)...)
+		b.logMessage(slog.LevelWarn, "im.reaction_failed", o.MessageID, failureFields("unavailable", err)...)
 		return b.journal.update(ctx, e.ID, `reaction_retry_at=?`, now.Add(30*time.Second).UnixMilli())
 	}
-	_, allowed := b.config.AllowedSenders[o.SenderOpenID]
+	_, allowed := b.config.AllowedSenders[o.senderID()]
 	clear := e.StopReason != "" || !allowed || b.config.DisableReactions || now.Sub(time.UnixMilli(e.AcceptedAt)) >= receivedLifetime
 	if e.ReceivedReaction != "" && (e.SentID != "" || clear) {
 		if err := b.feishu.removeReaction(call, o.MessageID, e.ReceivedReaction); err != nil {
@@ -401,54 +344,4 @@ func (b *bridge) updateReaction(ctx, call context.Context, now time.Time, e entr
 	return nil
 }
 
-type logEntry struct {
-	Cursor int64  `json:"cursor"`
-	Kind   string `json:"kind"`
-	Data   struct {
-		ItemID        string `json:"item_id"`
-		ReplyID       string `json:"reply_id"`
-		Text          string `json:"text"`
-		MessageID     string `json:"message_id"`
-		DeliveryState string `json:"delivery_state"`
-		Outcome       string `json:"outcome"`
-	} `json:"data"`
-}
-
-type connieClient struct {
-	http  *daemon.HTTP
-	token string
-	space string
-}
-
-func (c *connieClient) submit(ctx context.Context, request json.RawMessage) (string, error) {
-	var response struct {
-		MessageID string `json:"message_id"`
-	}
-	raw, err := c.http.Request(ctx, http.MethodPost, daemon.Route("spaces", c.space, "messages"), c.token, request, 2<<20)
-	if err != nil {
-		return "", err
-	}
-	if json.Unmarshal(raw, &response) != nil || response.MessageID == "" {
-		return "", errors.New("Connie did not return a message ID")
-	}
-	return response.MessageID, nil
-}
-
-func (c *connieClient) log(ctx context.Context, after int64) ([]logEntry, error) {
-	path := daemon.Route("spaces", c.space, "log") + "?after=" + strconv.FormatInt(after, 10) + "&limit=" + strconv.Itoa(logPageSize)
-	raw, err := c.http.Request(ctx, http.MethodGet, path, c.token, nil, 16<<20)
-	if err != nil {
-		return nil, err
-	}
-	return decodeReplyLog(raw)
-}
-
-func decodeReplyLog(raw json.RawMessage) ([]logEntry, error) {
-	var response struct {
-		Items []logEntry `json:"items"`
-	}
-	if err := json.Unmarshal(raw, &response); err != nil {
-		return nil, err
-	}
-	return response.Items, nil
-}
+type logEntry = im.Event

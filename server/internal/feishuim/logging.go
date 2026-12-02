@@ -4,22 +4,21 @@ import (
 	"errors"
 	"log/slog"
 
-	"connie/server/internal/daemon"
 	"connie/server/pkg/log"
 )
 
+func emit(logger *slog.Logger, level slog.Level, event string, fields ...any) {
+	log.Emit(logger, level, "server", event, append(fields, "provider", providerID)...)
+}
+
 func (b *bridge) logMessage(level slog.Level, event, messageID string, fields ...any) {
-	log.Emit(b.logger, level, "feishu", event, log.AppendID(fields, "message_id", messageID)...)
+	emit(b.logger, level, event, log.AppendID(fields, "message_id", messageID)...)
 }
 
 func failureFields(reason string, err error) []any {
 	var status int
-	var serverErr *daemon.HTTPError
 	var feishuErr providerError
-	switch {
-	case errors.As(err, &serverErr):
-		status = serverErr.Status
-	case errors.As(err, &feishuErr):
+	if errors.As(err, &feishuErr) {
 		status = feishuErr.status
 		if feishuErr.rateLimited() {
 			reason = "rate_limited"

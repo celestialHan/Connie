@@ -5,19 +5,60 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
-	"connie/server"
-	"connie/server/internal/daemon"
+	"connie/server/internal/im"
 	"connie/server/internal/privatefs"
-	"connie/server/pkg/log"
 
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 )
+
+const providerID = "feishu"
+
+type Provider struct {
+	profiles       []BotProfile
+	path, lockPath string
+	logger         *slog.Logger
+}
+
+func NewProvider(configDir, path, lockPath string, logger *slog.Logger) *Provider {
+	p := &Provider{path: path, lockPath: lockPath, logger: logger}
+	if configDir != "" {
+		config, err := filepath.Abs(filepath.Join(configDir, "feishu-bots.json"))
+		if err == nil {
+			p.profiles, err = loadBotProfiles(config)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			emit(logger, slog.LevelWarn, "im.start_failed", "reason", "config_read")
+		}
+	}
+	return p
+}
+
+func (*Provider) Channel() im.Channel {
+	return im.Channel{ID: providerID, Name: "飞书", ChatHint: "oc_…", SenderHint: "每行一个成员 open_id，可写成 ou_…=显示名。", Reactions: true}
+}
+
+func (p *Provider) Bots() []im.Bot {
+	bots := make([]im.Bot, 0, len(p.profiles))
+	for _, profile := range p.profiles {
+		bots = append(bots, im.Bot{ID: profile.AppID, Name: profile.Name, Owner: profile.Owner})
+	}
+	return bots
+}
+
+func (p *Provider) ValidateBinding(b im.Binding) error {
+	for _, profile := range p.profiles {
+		if profile.AppID == b.BotID {
+			return profile.config(b).validate()
+		}
+	}
+	return errors.New("unknown Feishu bot")
+}
 
 // BotProfile is read from a Server-owned private registry.
 type BotProfile struct {
@@ -29,7 +70,7 @@ type BotProfile struct {
 	AppSecret string `json:"app_secret"`
 }
 
-func LoadBotProfiles(path string) ([]BotProfile, error) {
+func loadBotProfiles(path string) ([]BotProfile, error) {
 	var profiles []BotProfile
 	if err := privatefs.ReadJSON(path, &profiles); err != nil {
 		return nil, err
@@ -54,32 +95,22 @@ func LoadBotProfiles(path string) ([]BotProfile, error) {
 	return profiles, nil
 }
 
-type managedSource interface {
-	FeishuBindings(context.Context) ([]server.FeishuBinding, error)
-	FeishuBindingActive(context.Context, server.FeishuBinding) (bool, error)
-	SubmitFeishuMessage(context.Context, server.FeishuBinding, json.RawMessage) (string, error)
-	FeishuReplyLog(context.Context, server.FeishuBinding, int64, int) (json.RawMessage, error)
+func (p BotProfile) config(b im.Binding) Config {
+	return Config{AppID: p.AppID, TenantKey: p.TenantKey, BotOpenID: p.BotOpenID, SpaceID: b.SpaceID,
+		ChatID: b.ChatID, ChatName: b.ChatName, AllowedSenders: b.AllowedSenders, DisableReactions: b.DisableReactions}
 }
 
 type managedConnie struct {
-	source  managedSource
-	binding server.FeishuBinding
+	source  im.Source
+	binding im.Binding
 }
 
 func (c managedConnie) submit(ctx context.Context, request json.RawMessage) (string, error) {
-	id, err := c.source.SubmitFeishuMessage(ctx, c.binding, request)
-	if errors.Is(err, server.ErrFeishuMessageRejected) {
-		return "", &daemon.HTTPError{Status: http.StatusBadRequest}
-	}
-	return id, err
+	return c.source.SubmitIMMessage(ctx, c.binding, request)
 }
 
 func (c managedConnie) log(ctx context.Context, after int64) ([]logEntry, error) {
-	raw, err := c.source.FeishuReplyLog(ctx, c.binding, after, logPageSize)
-	if err != nil {
-		return nil, err
-	}
-	return decodeReplyLog(raw)
+	return c.source.IMReplyLog(ctx, c.binding, after, logPageSize)
 }
 
 type botRun struct {
@@ -96,7 +127,7 @@ type projectRun struct {
 type managedRoute struct{ bot, chat string }
 
 type manager struct {
-	source   managedSource
+	source   im.Source
 	store    *journal
 	logger   *slog.Logger
 	profiles map[string]BotProfile
@@ -107,17 +138,20 @@ type manager struct {
 	connect  func(BotProfile, func(context.Context, *larkim.P2MessageReceiveV1) error) (*feishuClient, func(context.Context) error)
 }
 
-// RunManaged serves all registered project bindings for this Server. It shares
+// Run serves all registered Feishu project bindings for this Server. It shares
 // a connection per bot and retries unavailable storage or connections in place.
-func RunManaged(ctx context.Context, source *server.Server, profiles []BotProfile, path, lockPath, logPath string, logger *slog.Logger) {
-	path, pathErr := filepath.Abs(path)
-	lockPath, lockErr := filepath.Abs(lockPath)
+func (p *Provider) Run(ctx context.Context, source im.Source) {
+	if len(p.profiles) == 0 {
+		return
+	}
+	path, pathErr := filepath.Abs(p.path)
+	lockPath, lockErr := filepath.Abs(p.lockPath)
 	if pathErr != nil || lockErr != nil {
-		log.Emit(logger, slog.LevelWarn, "feishu", "feishu.start_failed", "reason", "journal_unavailable")
+		emit(p.logger, slog.LevelWarn, "im.start_failed", "reason", "journal_unavailable")
 		return
 	}
 	for ctx.Err() == nil {
-		if runManaged(ctx, source, profiles, path, lockPath, logPath, logger) {
+		if runManaged(ctx, source, p.profiles, path, lockPath, p.logger) {
 			return
 		}
 		select {
@@ -127,32 +161,20 @@ func RunManaged(ctx context.Context, source *server.Server, profiles []BotProfil
 	}
 }
 
-func runManaged(ctx context.Context, source managedSource, profiles []BotProfile, path, lockPath, logPath string, logger *slog.Logger) bool {
+func runManaged(ctx context.Context, source im.Source, profiles []BotProfile, path, lockPath string, logger *slog.Logger) bool {
 	if err := privatefs.CheckDirectory(filepath.Dir(lockPath)); err != nil {
-		log.Emit(logger, slog.LevelWarn, "feishu", "feishu.start_failed", "reason", "journal_unavailable")
+		emit(logger, slog.LevelWarn, "im.start_failed", "reason", "journal_unavailable")
 		return false
 	}
 	lock, err := privatefs.Lock(lockPath, false)
 	if err != nil {
-		log.Emit(logger, slog.LevelWarn, "feishu", "feishu.start_failed", "reason", "lock_unavailable")
+		emit(logger, slog.LevelWarn, "im.start_failed", "reason", "lock_unavailable")
 		return false
 	}
 	defer lock.Close()
-	if logPath != "" {
-		if err := privatefs.CheckDirectory(filepath.Dir(logPath)); err != nil {
-			log.Emit(logger, slog.LevelWarn, "feishu", "feishu.start_failed", "reason", "logs_unavailable")
-			return false
-		}
-		writer := &log.ManagedLog{Path: logPath}
-		if _, err := writer.Write(nil); err != nil {
-			log.Emit(logger, slog.LevelWarn, "feishu", "feishu.start_failed", "reason", "logs_unavailable")
-			return false
-		}
-		logger = log.NewJSONLogger(writer)
-	}
 	store, err := openJournal(path, "")
 	if err != nil {
-		log.Emit(logger, slog.LevelWarn, "feishu", "feishu.start_failed", "reason", "journal_unavailable")
+		emit(logger, slog.LevelWarn, "im.start_failed", "reason", "journal_unavailable")
 		return false
 	}
 	defer store.db.Close()
@@ -168,11 +190,11 @@ func runManaged(ctx context.Context, source managedSource, profiles []BotProfile
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		bindings, err := source.FeishuBindings(ctx)
+		bindings, err := source.IMBindings(ctx, providerID)
 		if err == nil {
 			m.reconcile(ctx, bindings)
 		} else if ctx.Err() == nil {
-			log.Emit(logger, slog.LevelWarn, "feishu", "feishu.work_retry", "stage", "read_bindings", "reason", "unavailable", "result", "retry")
+			emit(logger, slog.LevelWarn, "im.work_retry", "stage", "read_bindings", "reason", "unavailable", "result", "retry")
 		}
 		select {
 		case <-ctx.Done():
@@ -183,8 +205,8 @@ func runManaged(ctx context.Context, source managedSource, profiles []BotProfile
 	return true
 }
 
-func (m *manager) reconcile(ctx context.Context, bindings []server.FeishuBinding) {
-	desired := make(map[string]server.FeishuBinding, len(bindings))
+func (m *manager) reconcile(ctx context.Context, bindings []im.Binding) {
+	desired := make(map[string]im.Binding, len(bindings))
 	for _, binding := range bindings {
 		if _, configured := m.profiles[binding.BotID]; configured {
 			desired[binding.SpaceID] = binding
@@ -212,13 +234,11 @@ func (m *manager) reconcile(ctx context.Context, bindings []server.FeishuBinding
 		used[binding.BotID] = true
 		project, ok := m.projects[space]
 		if !ok {
-			cfg := Config{AppID: profile.AppID, TenantKey: profile.TenantKey, BotOpenID: profile.BotOpenID,
-				SpaceID: space, ChatID: binding.ChatID, ChatName: binding.ChatName,
-				AllowedSenders: binding.AllowedSenders, DisableReactions: binding.DisableReactions}
+			cfg := profile.config(binding)
 			b := &bridge{config: cfg, journal: &journal{db: m.store.db, binding: cfg.bindingKey()},
 				feishu: &feishuClient{sdk: bot.client.sdk, users: make(map[string]cachedName)},
 				connie: managedConnie{m.source, binding}, logger: m.logger, wake: make(chan struct{}, 1),
-				active: func(ctx context.Context) (bool, error) { return m.source.FeishuBindingActive(ctx, binding) }}
+				active: func(ctx context.Context) (bool, error) { return m.source.IMBindingActive(ctx, binding) }}
 			project = projectRun{bridge: b, revision: binding.Revision, stop: runBackground(ctx, b.run)}
 			m.projects[space] = project
 		}
@@ -235,7 +255,7 @@ func (m *manager) reconcile(ctx context.Context, bindings []server.FeishuBinding
 				if ctx.Err() != nil {
 					return
 				}
-				log.Emit(m.logger, slog.LevelWarn, "feishu", "feishu.websocket_stopped", "reason", "connection_lost")
+				emit(m.logger, slog.LevelWarn, "im.connection_lost", "reason", "connection_lost")
 				select {
 				case <-ctx.Done():
 				case <-time.After(backgroundRetry):

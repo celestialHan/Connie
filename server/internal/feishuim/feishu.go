@@ -9,8 +9,6 @@ import (
 	"net/http"
 	"time"
 
-	"connie/server/pkg/log"
-
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 	larkevent "github.com/larksuite/oapi-sdk-go/v3/event"
@@ -68,9 +66,9 @@ func newFeishuClient(cfg Config, secret string, logger *slog.Logger,
 	events.InitConfig(larkevent.WithLogLevel(logLevel))
 	ws := larkws.NewClient(cfg.AppID, secret, larkws.WithLogLevel(logLevel), larkws.WithHttpClient(httpClient),
 		larkws.WithEventHandler(events),
-		larkws.WithOnReady(func() { log.Emit(logger, slog.LevelInfo, "feishu", "feishu.websocket_connected") }),
-		larkws.WithOnReconnecting(func() { log.Emit(logger, slog.LevelWarn, "feishu", "feishu.websocket_reconnecting") }),
-		larkws.WithOnReconnected(func() { log.Emit(logger, slog.LevelInfo, "feishu", "feishu.websocket_reconnected") }))
+		larkws.WithOnReady(func() { emit(logger, slog.LevelInfo, "im.connected") }),
+		larkws.WithOnReconnecting(func() { emit(logger, slog.LevelWarn, "im.reconnecting") }),
+		larkws.WithOnReconnected(func() { emit(logger, slog.LevelInfo, "im.reconnected") }))
 	return &feishuClient{sdk: sdk, users: make(map[string]cachedName)}, ws
 }
 

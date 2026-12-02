@@ -5,34 +5,36 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"sync"
+
+	"connie/server/internal/im"
 )
 
 const spaceIMRoute = "spaces/:space/im"
 
-// FeishuBot is a catalog entry for a Server-owned bot. App credentials live
-// with the connector and are never part of a project setting.
-type FeishuBot struct {
-	ID, Name, Owner string
+// RunIM ties the registered providers to the Server's lifetime.
+func (s *Server) RunIM(ctx context.Context) {
+	var running sync.WaitGroup
+	for _, provider := range s.imProviders {
+		running.Go(func() { provider.Run(ctx, s) })
+	}
+	running.Wait()
 }
 
-type FeishuBinding struct {
-	SpaceID          string            `json:"-"`
-	Revision         string            `json:"-"`
-	Provider         string            `json:"provider"`
-	BotID            string            `json:"bot_id"`
-	ChatID           string            `json:"chat_id"`
-	ChatName         string            `json:"chat_name,omitempty"`
-	AllowedSenders   map[string]string `json:"allowed_senders"`
-	DisableReactions bool              `json:"disable_reactions,omitempty"`
+func (s *Server) imProvider(id string) im.Provider {
+	for _, provider := range s.imProviders {
+		if provider.Channel().ID == id {
+			return provider
+		}
+	}
+	return nil
 }
 
-var (
-	ErrFeishuBindingInactive = errors.New("Feishu project binding is inactive")
-	ErrFeishuMessageRejected = errors.New("Feishu message was rejected")
-)
-
-func (s *Server) feishuBot(id, owner string) bool {
-	for _, bot := range s.feishuBots {
+func availableIMBot(provider im.Provider, id, owner string) bool {
+	if provider == nil {
+		return false
+	}
+	for _, bot := range provider.Bots() {
 		if bot.ID == id && bot.Owner == owner {
 			return true
 		}
@@ -40,13 +42,13 @@ func (s *Server) feishuBot(id, owner string) bool {
 	return false
 }
 
-func validFeishuSenders(v any) bool {
+func validIMSenders(v any) bool {
 	senders, ok := v.(Object)
 	if !ok || len(senders) == 0 || len(senders) > 100 {
 		return false
 	}
 	for user, label := range senders {
-		if !feishuOriginID("ou_")(user) || (label != "" && !feishuOriginText(160)(label)) {
+		if !id(user) || (label != "" && !imText(160)(label)) {
 			return false
 		}
 	}
@@ -63,7 +65,7 @@ func (c *collabCall) spaceIM() (Object, error) {
 			if _, err := c.tx.Exec(`DELETE FROM collab_space_im WHERE space_id=?`, space); err != nil {
 				return nil, err
 			}
-		} else if err := c.saveFeishuBinding(space, owner); err != nil {
+		} else if err := c.saveIMBinding(space, owner); err != nil {
 			return nil, err
 		}
 	}
@@ -76,54 +78,71 @@ func (c *collabCall) spaceIM() (Object, error) {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	bots := []Object{}
-	for _, bot := range c.s.feishuBots {
-		if bot.Owner == owner {
-			bots = append(bots, Object{"id": bot.ID, "display_name": bot.Name})
+	channels, bots := []im.Channel{}, []Object{}
+	for _, provider := range c.s.imProviders {
+		channel := provider.Channel()
+		channels = append(channels, channel)
+		for _, bot := range provider.Bots() {
+			if bot.Owner == owner {
+				bots = append(bots, Object{"provider": channel.ID, "id": bot.ID, "display_name": bot.Name})
+			}
 		}
 	}
-	return Object{"binding": binding, "bots": bots}, nil
+	return Object{"binding": binding, "channels": channels, "bots": bots}, nil
 }
 
-func (c *collabCall) saveFeishuBinding(space, owner string) error {
-	if !shape(c.body, map[string]rule{"request_id": id, "provider": enum("feishu"), "bot_id": feishuOriginID("cli_"),
-		"chat_id": feishuOriginID("oc_"), "allowed_senders": validFeishuSenders},
-		map[string]rule{"chat_name": feishuOriginText(160), "disable_reactions": boolean}) {
+func (c *collabCall) saveIMBinding(space, owner string) error {
+	if !shape(c.body, map[string]rule{"request_id": id, "provider": imChannelID, "bot_id": id,
+		"chat_id": id, "allowed_senders": validIMSenders},
+		map[string]rule{"chat_name": imText(160), "disable_reactions": boolean}) {
 		return invalid
 	}
-	bot, chat := str(c.body, "bot_id"), str(c.body, "chat_id")
-	if !c.s.feishuBot(bot, owner) {
+	channel, bot, chat := str(c.body, "provider"), str(c.body, "bot_id"), str(c.body, "chat_id")
+	provider := c.s.imProvider(channel)
+	if !availableIMBot(provider, bot, owner) {
 		return forbidden
 	}
 	if c.space["state"] == "finished" {
 		return conflict
 	}
+	data := jsonBytes(publicFields(c.body, "provider", "bot_id", "chat_id", "chat_name", "allowed_senders", "disable_reactions"))
+	binding := im.Binding{SpaceID: space}
+	if err := json.Unmarshal(data, &binding); err != nil {
+		return invalid
+	}
+	if err := provider.ValidateBinding(binding); err != nil {
+		return invalid
+	}
 	var used bool
-	if err := c.tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM collab_space_im WHERE bot_id=? AND chat_id=? AND space_id!=?)`, bot, chat, space).Scan(&used); err != nil {
+	if err := c.tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM collab_space_im WHERE provider=? AND bot_id=? AND chat_id=? AND space_id!=?)`,
+		channel, bot, chat, space).Scan(&used); err != nil {
 		return err
 	}
 	if used {
 		return conflict
 	}
-	data := publicFields(c.body, "provider", "bot_id", "chat_id", "chat_name", "allowed_senders", "disable_reactions")
-	_, err := c.tx.Exec(`INSERT INTO collab_space_im(space_id,bot_id,chat_id,revision,data) VALUES(?,?,?,?,?)
- ON CONFLICT(space_id) DO UPDATE SET bot_id=excluded.bot_id,chat_id=excluded.chat_id,revision=excluded.revision,data=excluded.data
- WHERE collab_space_im.data!=excluded.data`, space, bot, chat, randomCollabID(), string(jsonBytes(data)))
+	_, err := c.tx.Exec(`INSERT INTO collab_space_im(space_id,provider,bot_id,chat_id,revision,data) VALUES(?,?,?,?,?,?)
+ ON CONFLICT(space_id) DO UPDATE SET provider=excluded.provider,bot_id=excluded.bot_id,chat_id=excluded.chat_id,
+ revision=excluded.revision,data=excluded.data WHERE collab_space_im.data!=excluded.data`, space, channel, bot, chat, randomCollabID(), string(data))
 	return err
 }
 
-// FeishuBindings returns current bindings whose bot is still registered to the
+// IMBindings returns current bindings whose bot is still registered to the
 // same owner. The revision fences connector work after a settings change.
-func (s *Server) FeishuBindings(ctx context.Context) ([]FeishuBinding, error) {
+func (s *Server) IMBindings(ctx context.Context, channel string) ([]im.Binding, error) {
+	provider := s.imProvider(channel)
+	if provider == nil {
+		return nil, nil
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT im.space_id,im.revision,im.data,json_extract(sp.data,'$.owner_id')
- FROM collab_space_im im JOIN collab_space sp ON sp.id=im.space_id WHERE json_extract(sp.data,'$.deleted_at') IS NULL`)
+ FROM collab_space_im im JOIN collab_space sp ON sp.id=im.space_id WHERE im.provider=? AND json_extract(sp.data,'$.deleted_at') IS NULL`, channel)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var bindings []FeishuBinding
+	var bindings []im.Binding
 	for rows.Next() {
-		var b FeishuBinding
+		var b im.Binding
 		var raw, owner string
 		if err := rows.Scan(&b.SpaceID, &b.Revision, &raw, &owner); err != nil {
 			return nil, err
@@ -131,26 +150,26 @@ func (s *Server) FeishuBindings(ctx context.Context) ([]FeishuBinding, error) {
 		if err := json.Unmarshal([]byte(raw), &b); err != nil {
 			return nil, err
 		}
-		if s.feishuBot(b.BotID, owner) {
+		if availableIMBot(provider, b.BotID, owner) {
 			bindings = append(bindings, b)
 		}
 	}
 	return bindings, rows.Err()
 }
 
-func (s *Server) FeishuBindingActive(ctx context.Context, b FeishuBinding) (bool, error) {
+func (s *Server) IMBindingActive(ctx context.Context, b im.Binding) (bool, error) {
 	var active bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM collab_space_im WHERE space_id=? AND revision=?)`,
-		b.SpaceID, b.Revision).Scan(&active)
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM collab_space_im WHERE space_id=? AND provider=? AND revision=?)`,
+		b.SpaceID, b.Provider, b.Revision).Scan(&active)
 	return active, err
 }
 
-func (s *Server) feishuCall(ctx context.Context, b FeishuBinding, use func(*collabCall, Object) error) error {
+func (s *Server) imCall(ctx context.Context, b im.Binding, use func(*collabCall, Object) error) error {
 	return s.transact(ctx, func(tx *sql.Tx) error {
 		var revision, raw string
-		err := tx.QueryRow(`SELECT revision,data FROM collab_space_im WHERE space_id=?`, b.SpaceID).Scan(&revision, &raw)
+		err := tx.QueryRow(`SELECT revision,data FROM collab_space_im WHERE space_id=? AND provider=?`, b.SpaceID, b.Provider).Scan(&revision, &raw)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && b.Revision != revision {
-			return ErrFeishuBindingInactive
+			return im.ErrBindingInactive
 		}
 		if err != nil {
 			return err
@@ -164,25 +183,29 @@ func (s *Server) feishuCall(ctx context.Context, b FeishuBinding, use func(*coll
 			return err
 		}
 		owner := str(space, "owner_id")
-		if str(binding, "bot_id") != b.BotID || !s.feishuBot(b.BotID, owner) {
-			return ErrFeishuBindingInactive
+		if str(binding, "bot_id") != b.BotID || !availableIMBot(s.imProvider(b.Provider), b.BotID, owner) {
+			return im.ErrBindingInactive
 		}
 		return use(&collabCall{s: s, tx: tx, space: space, now: s.now().UnixMilli(), p: map[string]string{"space": b.SpaceID},
 			auth: Object{"role": "user", "subject": owner}}, binding)
 	})
 }
 
-// SubmitFeishuMessage uses the same idempotent user-message operation as PMO.
-func (s *Server) SubmitFeishuMessage(ctx context.Context, b FeishuBinding, raw json.RawMessage) (string, error) {
+// SubmitIMMessage uses the same idempotent user-message operation as PMO.
+func (s *Server) SubmitIMMessage(ctx context.Context, b im.Binding, raw json.RawMessage) (string, error) {
 	body, err := collabObject(raw)
 	if err != nil || len(raw) > maxEnvelope {
-		return "", ErrFeishuMessageRejected
+		return "", im.ErrMessageRejected
 	}
 	var messageID string
-	err = s.feishuCall(ctx, b, func(c *collabCall, binding Object) error {
+	err = s.imCall(ctx, b, func(c *collabCall, binding Object) error {
 		origin := obj(body, "origin")
-		if !has(obj(binding, "allowed_senders"), str(origin, "sender_open_id")) || origin["chat_id"] != binding["chat_id"] {
-			return ErrFeishuMessageRejected
+		sender := str(origin, "sender_id")
+		if sender == "" {
+			sender = str(origin, "sender_open_id")
+		}
+		if str(origin, "channel") != b.Provider || !has(obj(binding, "allowed_senders"), sender) || origin["chat_id"] != binding["chat_id"] {
+			return im.ErrMessageRejected
 		}
 		c.body, c.route = body, collabRoute{method: "POST", path: "spaces/:space/messages", status: 202}
 		result, err := c.execute()
@@ -190,14 +213,17 @@ func (s *Server) SubmitFeishuMessage(ctx context.Context, b FeishuBinding, raw j
 		return err
 	})
 	if errors.Is(err, invalid) || errors.Is(err, conflict) || errors.Is(err, tooLarge) {
-		return "", ErrFeishuMessageRejected
+		return "", im.ErrMessageRejected
 	}
 	return messageID, err
 }
 
-func (s *Server) FeishuReplyLog(ctx context.Context, b FeishuBinding, after int64, limit int) (json.RawMessage, error) {
+func (s *Server) IMReplyLog(ctx context.Context, b im.Binding, after int64, limit int) ([]im.Event, error) {
+	if after < 0 || limit < 1 || limit > 100 {
+		return nil, invalid
+	}
 	var result Object
-	err := s.feishuCall(ctx, b, func(c *collabCall, _ Object) error {
+	err := s.imCall(ctx, b, func(c *collabCall, _ Object) error {
 		c.after, c.logLimit = after, limit
 		var err error
 		result, err = c.userLog()
@@ -209,5 +235,7 @@ func (s *Server) FeishuReplyLog(ctx context.Context, b FeishuBinding, after int6
 	if err := (&collabCall{s: s}).redactUserResponse(ctx, result); err != nil {
 		return nil, err
 	}
-	return jsonBytes(result), nil
+	var events []im.Event
+	err = json.Unmarshal(jsonBytes(result["items"]), &events)
+	return events, err
 }
