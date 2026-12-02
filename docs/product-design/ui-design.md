@@ -56,6 +56,8 @@
 
 通用 UI 图标使用内联 SVG，采用 24px 视框、圆头圆角和 1.5px 线宽。Router 和 Worker 的 Agent 图标在 20px 区域内居中，Codex 和 Claude Code 使用随工作台发布的产品图标，其他类型使用通用终端图标。装饰图标隐藏于辅助技术，无文字按钮须有可访问名称。
 
+焦点环使用 `--focus-ring`，仅通过 `:focus-visible` 为真正可键盘操作的控件提供键盘焦点提示。布局或滚动用的非交互容器/`div` 不得添加 `tabindex`，在鼠标点击时不得出现焦点描边；仅用于程序化焦点还原的容器（如 `main[tabindex="-1"]`）须保留焦点管理职责并抑制自身容器描边。禁止为了去除描边而写全局 `outline: none` 或删除全局 `:focus-visible` 规则。
+
 ### 深色映射（暖夜工作台 · 松柏强调）
 
 浅色官方值不变；深色通过 `<html data-theme="dark">` 覆盖同名 Token，不另起皮肤，也不另写与手动选择冲突的 `prefers-color-scheme` CSS 规则。顶栏在帮助按钮左侧提供「外观」：浅色 / 深色 / 跟随系统，默认跟随系统；外观偏好以 `connie-workbench-theme=light|dark|system` 写入 `localStorage`，与桌面端成员栏展开宽度（`connie-workbench-rail-width`）同为「草稿、滚动、折叠只留当前页内存」的持久化例外。

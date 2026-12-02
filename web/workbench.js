@@ -2264,7 +2264,7 @@ export function startWorkbench({
     if (showingPmo) {
       if (!wasSamePmo) {
         const header = make('div', { class: 'stack' });
-        const events = make('div', { class: 'project-scroll', tabindex: '0', on: { scroll: hideMessageTime } });
+        const events = make('div', { class: 'project-scroll', on: { scroll: hideMessageTime } });
         const editor = make('div');
         renderedPmoView = { key: currentViewKey, header, events, editor };
         projectScroller = events;
@@ -2288,7 +2288,7 @@ export function startWorkbench({
       const content = route.tab === 'settings'
         ? overview?.state === 'ready' && settingsView(projectTitle)
         : !visibleView() ? notice('loading') : overview.state !== 'forbidden' && tasksView();
-      projectScroller = make('div', { class: 'project-scroll', tabindex: '0' },
+      projectScroller = make('div', { class: 'project-scroll' },
         route.tab !== 'settings' && summary, content);
       main.replaceChildren(make('div', pageAttrs, make('div', { class: 'stack' }, heading), projectScroller));
     }

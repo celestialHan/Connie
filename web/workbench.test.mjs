@@ -3189,7 +3189,7 @@ test('PMO conversation hides visible scrollbars while preserving scrolling, bott
   assert.ok(hasClass(scroller, 'project-scroll'));
   assert.equal(scroller.parentNode, layout);
   assert.equal(editorWrap.parentNode, layout);
-  assert.equal(scroller.attributes.get('tabindex'), '0');
+  assert.equal(scroller.attributes.get('tabindex'), undefined);
   assert.equal(wb.scroll, scroller);
   assert.equal(scroller.contains(stream), true);
   assert.equal(scroller.contains(composerForm), false);
@@ -3516,4 +3516,104 @@ test('member rail supports keyboard resize, viewport clamping, narrow-screen iso
   assert.match(css, /:root\[data-rail-resizing="true"\][^{]*\{[^}]*user-select:\s*none;[^}]*cursor:\s*col-resize !important;/);
   assert.match(css, /@media\s*\(max-width:\s*950px\)\s*\{[^}]*--rail-default-width:\s*240px;/);
   assert.match(css, /@media\s*\(max-width:\s*767px\)\s*\{[\s\S]*\.rail-resize\s*\{\s*display:\s*none;\s*\}/);
+});
+
+test('non-interactive layout containers omit tabindex and avoid focus outlines while controls keep :focus-visible', async t => {
+  const pendingApproval = {
+    spawn_id: 'spawn-focus-check',
+    space_id: 'space-a',
+    worker_id: 'worker-a',
+    state: 'pending',
+    binding_hash: 'bind-focus-check',
+    reason: '检查审批卡片焦点锚点',
+  };
+  const pendingDecision = deferred();
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    scrollHeight: 1400,
+    clientHeight: 500,
+    viewportWidth: 1440,
+    fetch: path => {
+      if (path === '/approvals') return response({ items: [pendingApproval] });
+      if (path === '/approvals/spawn-focus-check') return pendingDecision.promise;
+      return undefined;
+    },
+  });
+
+  // PMO scroller and passive layout containers are not placed in the tab order.
+  const pmoScroll = wb.scroll;
+  assert.ok(hasClass(pmoScroll, 'project-scroll'));
+  assert.equal(pmoScroll.attributes.get('tabindex'), undefined);
+  for (const className of ['project-detail', 'pmo-layout', 'chat-stream', 'chat-bubble']) {
+    const node = [...wb.ids.main.walk()].find(el => hasClass(el, className));
+    assert.ok(node, `expected .${className} on PMO tab`);
+    assert.equal(node.attributes.get('tabindex'), undefined, `.${className} should not carry tabindex`);
+  }
+  assert.equal(wb.ids.rail.attributes.get('tabindex'), undefined);
+  assert.equal(wb.ids.members.attributes.get('tabindex'), undefined);
+
+  // Only programmatic focus fallback cards use tabindex="-1" inside main; nothing inside main uses tabindex="0".
+  const mainTabindexed = [...wb.ids.main.walk()].filter(node => node !== wb.ids.main && node.attributes.has('tabindex'));
+  assert.equal(mainTabindexed.length, 1);
+  assert.ok(hasClass(mainTabindexed[0], 'approval'));
+  assert.equal(mainTabindexed[0].attributes.get('tabindex'), '-1');
+
+  // Interactive controls inside the approval card remain native focusable buttons, and programmatic restoreFocus still anchors on the card.
+  const approveBtn = [...mainTabindexed[0].walk()].find(node => node.dataset.focus === 'approval:spawn-focus-check:approve');
+  assert.ok(approveBtn);
+  assert.equal(approveBtn.localName, 'button');
+  assert.equal(approveBtn.attributes.get('tabindex'), undefined);
+  approveBtn.focus();
+  approveBtn.dispatchEvent(new Event('click'));
+  const updatedApproval = [...wb.ids.main.walk()].find(node => hasClass(node, 'approval'));
+  assert.equal(wb.doc.activeElement, updatedApproval);
+  assert.equal(updatedApproval.attributes.get('tabindex'), '-1');
+  pendingDecision.resolve(response({ ...pendingApproval, state: 'approved', launch_state: 'started' }));
+  await flush();
+
+  // Tasks, settings, and workbench fallback pages also omit tabindex from scroll and layout containers while preserving programmatic main.focus().
+  for (const tab of ['tasks', 'settings']) {
+    await wb.goto(routeHash({ ...base, tab }));
+    assert.equal(wb.doc.activeElement, wb.ids.main);
+    assert.ok(hasClass(wb.scroll, 'project-scroll'));
+    assert.equal(wb.scroll.attributes.get('tabindex'), undefined);
+    const tabindexed = [...wb.ids.main.walk()].filter(node => node !== wb.ids.main && node.attributes.has('tabindex'));
+    assert.deepEqual(tabindexed, [], `${tab} tab should not add tabindex to containers`);
+  }
+  await wb.goto('#/workbench');
+  assert.equal(wb.doc.activeElement, wb.ids.main);
+  const fallbackTabindexed = [...wb.ids.main.walk()].filter(node => node !== wb.ids.main && node.attributes.has('tabindex'));
+  assert.deepEqual(fallbackTabindexed, []);
+
+  // Static markup keeps tabindex="-1" only on #main and tabindex="0" only on the keyboard-operable #rail-resize separator.
+  const html = readFileSync(new URL('./workbench.html', import.meta.url), 'utf8');
+  const htmlTabindexes = [...html.matchAll(/<([a-z0-9-]+)\b([^>]*\btabindex="([^"]+)"[^>]*)>/gi)]
+    .map(([, tag, attrs, value]) => ({ tag, id: attrs.match(/\bid="([^"]+)"/)?.[1], role: attrs.match(/\brole="([^"]+)"/)?.[1], value }));
+  assert.deepEqual(htmlTabindexes, [
+    { tag: 'div', id: 'rail-resize', role: 'separator', value: '0' },
+    { tag: 'main', id: 'main', role: undefined, value: '-1' },
+  ]);
+
+  // CSS preserves global :focus-visible for keyboard controls, suppresses outlines on programmatic focus containers, and never disables outlines globally.
+  const css = readFileSync(new URL('./workbench.css', import.meta.url), 'utf8');
+  assert.match(css, /^:focus-visible\s*\{\s*outline:\s*2px solid var\(--focus-ring\);\s*outline-offset:\s*2px;\s*\}/m);
+  assert.match(css, /\.project-menu\s+\.list-link:focus-visible\s*\{\s*outline-offset:\s*-2px;\s*\}/);
+  assert.match(css, /\.rail-resize:focus-visible\s*\{\s*outline:\s*2px solid var\(--focus-ring\);\s*outline-offset:\s*-2px;\s*\}/);
+  assert.match(css, /\.composer-bar:focus-within\s*\{[^}]*border-color:\s*var\(--focus-ring\);/);
+
+  const cssWithoutComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const outlineNoneSelectors = new Set();
+  for (const [, rawSelectors, body] of cssWithoutComments.matchAll(/([^{};]+)\{([^{}]+)\}/g)) {
+    if (!/\boutline\s*:\s*(?:none|0(?:\b|;))/i.test(body)) continue;
+    for (const selector of rawSelectors.split(',')) {
+      outlineNoneSelectors.add(selector.trim().replace(/\s+/g, ' '));
+    }
+  }
+  assert.deepEqual(outlineNoneSelectors, new Set([
+    'main[tabindex="-1"]:focus',
+    'main[tabindex="-1"]:focus-visible',
+    '.approval[tabindex="-1"]:focus',
+    '.approval[tabindex="-1"]:focus-visible',
+    '.composer-bar textarea',
+  ]));
 });
