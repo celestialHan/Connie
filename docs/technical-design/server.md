@@ -163,7 +163,23 @@ Daemon 传 `after` 与可选 `limit`（默认 `50`，`1..100`）或 HMAC 签名�
 
 ### 协作收件箱
 
-Router 通过 `/spaces/:space/inbox` 读取 Worker 提问、项目消息、决策回复和任务结果通知。Worker 通过 `/spaces/:space/workers/:worker/inbox` 读取任务、消息、回复、引导和取消。两个入口共用分页、`/:item` 详情和 `/:item/ack` 幂等确认逻辑。Router 凭据绑定当前项目认领。Worker 凭据绑定成员和代次，受管任务凭据进一步限定到任务。详见 [收件箱与会话提醒](architecture.md#收件箱与会话提醒)。
+```mermaid
+flowchart TD
+  R["Router<br/>Worker 提问、用户消息、决策回复、任务结果通知"]
+  W["Worker<br/>任务、消息、回复、引导、取消"]
+  R -->|"GET /spaces/:space/inbox"| RA["核验当前项目的 Router 凭据和认领"]
+  W -->|"GET /spaces/:space/workers/:worker/inbox"| WA["核验项目、成员身份和代次<br/>任务凭据限于当前任务"]
+  RA --> H["共用收件箱处理器"]
+  WA --> H
+  H --> L["分页读取<br/>GET ?after=cursor"]
+  H --> I["读取单条<br/>GET /:item"]
+  H --> A["确认已读<br/>POST /:item/ack"]
+  L --> E[("collab_event")]
+  I --> E
+  A -->|"每个条目只记一次已读事件"| E
+```
+
+单条读取和确认路径均接在各自的收件箱路径之后。提醒与投递回执见 [收件箱与会话提醒](architecture.md#收件箱与会话提醒)。
 
 ### 已有会话自主协作协议
 
