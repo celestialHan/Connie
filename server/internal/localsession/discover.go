@@ -155,8 +155,8 @@ func logicalID(tool, native string) string {
 	return "cs_" + hex.EncodeToString(key[:])
 }
 
-// CodexThreads resolves attached sessions by their exact logical ID or an
-// explicitly linked native ID. Display names are not session identities.
+// CodexThreads resolves each attached session's logical ID and working
+// directory to its native thread ID.
 func CodexThreads(ctx context.Context, codexHome string, sessions map[string]string) map[string]string {
 	match := make(map[string]string)
 	if len(sessions) == 0 {
@@ -171,13 +171,10 @@ func CodexThreads(ctx context.Context, codexHome string, sessions map[string]str
 			continue
 		}
 		logical := logicalID("codex", native)
-		file := transcript{path: path, tool: "codex", native: native}
-		for _, key := range []string{logical, native} {
-			if expected, found := sessions[key]; found {
-				cwd := file.workingDirectory()
-				if canonical, err := filepath.EvalSymlinks(expected); err == nil && canonical == cwd {
-					match[key] = native
-				}
+		if expected, found := sessions[logical]; found {
+			file := transcript{path: path, tool: "codex", native: native}
+			if canonical, err := filepath.EvalSymlinks(expected); err == nil && canonical == file.workingDirectory() {
+				match[logical] = native
 			}
 		}
 		if len(match) == len(sessions) {

@@ -82,7 +82,7 @@ func TestDiscoverMatchesNativeAgentEnvironment(t *testing.T) {
 		}
 		logical := logicalID("codex", native)
 		threads := CodexThreads(t.Context(), CodexHome(home, codex), map[string]string{logical: cwd, native: cwd})
-		if threads[logical] != native || threads[native] != native {
+		if threads[logical] != native || len(threads) != 1 {
 			t.Fatalf("Codex reminder cannot resolve the discovered session: %v", threads)
 		}
 	}

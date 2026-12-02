@@ -115,7 +115,7 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 				return object{"code": "unavailable"}, 503
 			}
 			return value, 200
-		case "attach_cooperative", "start_cooperative", "cooperative_status", "member_credential", "claim_cooperative", "task_credential", "link_codex_thread":
+		case "attach_cooperative", "start_cooperative", "cooperative_status", "member_credential", "claim_cooperative", "task_credential":
 			return d.cooperativeControl(ctx, command)
 		case "list_local_sessions", "attach_local_session":
 			return d.localSessions(ctx, home, command)

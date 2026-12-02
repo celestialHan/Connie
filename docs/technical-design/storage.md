@@ -601,7 +601,7 @@ erDiagram
    - `id = "completion:<claim_id>"`（`localstore.Completion`）：`{"result": {...}, "stopped": {...}, "without_result": false, "release_pending": false, "released": true}`。
 6. **`LocalSession`**：
    - 受控开放会话（`id = "<session_id>"`）：`{"state": "open", "host_mode": "real|mock", "session_id", "launch_id", "visible": false, "intervenable": false, "cwd"}`。
-   - 自主成员登记（`id = "cooperative:<session_id>"`）：`{"worker_id", "space_id", "session_id", "daemon_id", "cwd", "state": "attached", "scope"?, "membership_epoch": 1, "attach_mode": "cooperative", "registration_hash": "64-hex", "native_thread_id"?}`。旧版随机会话 ID 经用户重新关联后才写入 `native_thread_id`。
+   - 自主成员登记（`id = "cooperative:<session_id>"`）：`{"worker_id", "space_id", "session_id", "daemon_id", "cwd", "state": "attached", "scope"?, "membership_epoch": 1, "attach_mode": "cooperative", "registration_hash": "64-hex"}`。
    - 自主成员的 Codex 投递游标（`id = "cooperative-delivery:<worker_id>:<membership_epoch>"`）保存为最后处理的收件条目游标整数。
 7. **`LocalClaimRecovery`**（`id = "<claim_id>"`）：保存 `/work` 响应 `claims` 数组中单条在途受控认领投影 JSON。
 8. **`LocalEvent`**（`id = "<outbox_id>"`）：`{"claim_id": "string", "work_id": "string", "last_seq": 1}`。

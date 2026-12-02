@@ -73,17 +73,10 @@ func (d *Daemon) deliverCooperativePage(ctx context.Context, queue func(context.
 			return err
 		}
 		if member.Mode != "cooperative" || member.State != "attached" ||
-			localsession.Tool(member.Tool) != "codex" {
+			localsession.Tool(member.Tool) != "codex" || len(member.Session) != len("cs_")+64 {
 			continue
 		}
-		if member.NativeThread == "" && len(member.Session) != len("cs_")+64 {
-			continue
-		}
-		key := member.Session
-		if member.NativeThread != "" {
-			key = member.NativeThread
-		}
-		sessions[key] = member.CWD
+		sessions[member.Session] = member.CWD
 		members = append(members, member)
 	}
 	threads := localsession.CodexThreads(ctx, d.codexHome, sessions)
@@ -92,11 +85,7 @@ func (d *Daemon) deliverCooperativePage(ctx context.Context, queue func(context.
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		thread := threads[member.Session]
-		if member.NativeThread != "" {
-			thread = threads[member.NativeThread]
-		}
-		if thread != "" {
+		if thread := threads[member.Session]; thread != "" {
 			failure = errors.Join(failure, d.deliverMemberInbox(ctx, member, thread, queue, unconfirmed))
 		}
 	}

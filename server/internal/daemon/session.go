@@ -30,18 +30,16 @@ type sessionCommand struct {
 	Epoch        string `json:"membership_epoch"`
 	Refresh      bool   `json:"refresh"`
 	Tool         string `json:"tool"`
-	NativeThread string `json:"native_thread_id"`
 	discovered   bool
 }
 
 type membership struct {
 	worker
-	Epoch        int64  `json:"membership_epoch"`
-	Mode         string `json:"attach_mode"`
-	Hash         string `json:"registration_hash,omitempty"`
-	Tool         string `json:"tool,omitempty"`
-	Eligible     bool   `json:"execution_eligible"`
-	NativeThread string `json:"native_thread_id,omitempty"`
+	Epoch    int64  `json:"membership_epoch"`
+	Mode     string `json:"attach_mode"`
+	Hash     string `json:"registration_hash,omitempty"`
+	Tool     string `json:"tool,omitempty"`
+	Eligible bool   `json:"execution_eligible"`
 }
 
 var sessionID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,100}$`)
@@ -151,9 +149,6 @@ func (d *Daemon) coop(ctx context.Context, c sessionCommand) (value any, resultE
 			return nil, host.ErrBinding
 		}
 		member.Hash = hash
-		if found {
-			member.NativeThread = saved.NativeThread
-		}
 		if err := d.Store.Transaction(func(t *localstore.Tx) error { return t.Save(localstore.Sessions, "cooperative:"+c.Session, member) }); err != nil {
 			return nil, err
 		}
@@ -161,29 +156,6 @@ func (d *Daemon) coop(ctx context.Context, c sessionCommand) (value any, resultE
 		return member, nil
 	case "cooperative_status":
 		return d.cooperativeMembership(ctx, saved)
-	case "link_codex_thread":
-		if localsession.Tool(saved.Tool) != "codex" || d.codexHome == "" ||
-			len(saved.Session) != len("cs_")+32 || len(c.NativeThread) != 36 {
-			return nil, host.ErrBinding
-		}
-		if saved.NativeThread == c.NativeThread {
-			return object{"state": "linked"}, nil
-		}
-		if saved.NativeThread != "" {
-			return nil, host.ErrBinding
-		}
-		current, err := d.cooperativeMembership(ctx, saved)
-		if err != nil || current.State != "attached" {
-			return nil, host.ErrBinding
-		}
-		match := localsession.CodexThreads(ctx, d.codexHome, map[string]string{c.NativeThread: saved.CWD})
-		if match[c.NativeThread] == "" {
-			return nil, host.ErrBinding
-		}
-		saved.NativeThread = c.NativeThread
-		return object{"state": "linked"}, d.Store.Transaction(func(t *localstore.Tx) error {
-			return t.Save(localstore.Sessions, "cooperative:"+saved.Session, saved)
-		})
 	case "member_credential":
 		return d.coopRole(ctx, saved, "", "", c.Refresh)
 	case "claim_cooperative":

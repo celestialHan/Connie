@@ -149,18 +149,6 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 			return nil, errors.New("session binding mismatch")
 		}
 		if b.State == "attached" {
-			// An older CLI attachment used a random logical session ID.
-			// Repeating attach with that ID in the original Codex links its native queue.
-			if v["session"] != "" && len(session) == len("cs_")+32 && localsession.Tool(b.Tool) == "codex" {
-				if thread := os.Getenv("CODEX_THREAD_ID"); len(thread) == 36 {
-					var linked map[string]any
-					err = call(map[string]string{"op": "link_codex_thread", "session_id": b.Session, "space_id": b.Space,
-						"registration": b.Registration, "membership_epoch": strconv.FormatInt(b.Epoch, 10), "native_thread_id": thread}, &linked)
-					if err != nil {
-						return nil, err
-					}
-				}
-			}
 			return bindingView(b), nil
 		}
 		var result struct {
