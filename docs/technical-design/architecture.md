@@ -199,12 +199,16 @@ sequenceDiagram
   participant L as 本机存储
 
   W->>S: 用户发送消息，POST /v1/collab/workbench/spaces/{space}/messages
-  S->>S: 用户消息写入 Router 收件箱，绑定 message_id
+  S->>S: 同事务写入 Router 收件箱消息和可选原始图片，绑定 message_id
   D->>S: GET /v1/collab/daemons/{id}/work
   S-->>D: 返回工作项
   alt deliver 收到 kind=message、target_role=router 且非通知
     D->>D: deliver 设置 Spec.ReplyMessageID 为 message_id
-    D->>H: Input 启动回合，提醒读取用户消息
+    opt 工作项带图片元数据
+      D->>S: GET /v1/collab/spaces/{space}/messages/{message}/images/{image}
+      S-->>D: 返回图片字节
+    end
+    D->>H: Input 启动回合，提供收件箱提醒或图文输入
     H->>S: 读取收件箱条目并确认已读
     H->>H: 采集最终助手回复
     opt 用户消息对应的回合结束

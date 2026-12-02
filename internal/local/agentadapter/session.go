@@ -14,7 +14,7 @@ type Session interface {
 	ListThreads(ctx context.Context, cwd string) (ThreadPage, error)
 	StartThread(ctx context.Context, params map[string]any) (ThreadDetails, error)
 	ResumeThread(ctx context.Context, params map[string]any) (ThreadDetails, error)
-	StartTurn(ctx context.Context, thread, text, localWorkspace string) (string, error)
+	StartTurn(ctx context.Context, thread, text, localWorkspace string, paths ...string) (string, error)
 	SteerTurn(ctx context.Context, thread, turn, text string) (string, error)
 	InterruptTurn(ctx context.Context, thread, turn string) error
 	Done() <-chan struct{}

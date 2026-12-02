@@ -307,7 +307,10 @@
           "items": {
             "type": "object",
             "properties": {
-              "origin": {"$ref": "urn:connie:collab:v1:workbench#/$defs/im_origin"}
+              "origin": {"$ref": "urn:connie:collab:v1:workbench#/$defs/im_origin"},
+              "images": {
+                "$ref": "urn:connie:collab:v1:common#/$defs/message_images"
+              }
             }
           }
         },

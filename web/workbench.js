@@ -281,11 +281,30 @@ export const completionNote = task => {
   if (task.execution_stopped && !task.result_received) return '执行已停止，等待结果摘要。';
 };
 
+const messageImageTypes = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+const messageImageAccept = messageImageTypes.join(',');
+const MiB = 1024 * 1024;
+const emptyImageSelection = Object.freeze([]);
+const messageImagePath = (space, message, image) =>
+  '/spaces/' + esc(space) + '/messages/' + esc(message) + '/images/' + esc(image);
+const clipboardImages = data => {
+  const files = Array.from(data?.files ?? []);
+  return files.length ? files : Array.from(data?.items ?? [])
+    .filter(item => item.kind === 'file').map(item => item.getAsFile()).filter(Boolean);
+};
+function imageSelectionError(files) {
+  if (files.some(file => !messageImageTypes.includes(file.type) || file.size === 0)) return '请选择 PNG、JPEG、GIF 或 WebP 图片。';
+  if (files.length > 4) return '每条消息最多发送 4 张图片。';
+  if (files.some(file => file.size > 4 * MiB)) return '单张图片不能超过 4 MiB。';
+  if (files.reduce((total, file) => total + file.size, 0) > 8 * MiB) return '图片合计不能超过 8 MiB。';
+  return '';
+}
+
 const artifactFields = ['artifact_id', 'task_id', 'hash', 'size', 'type', 'published'];
 const spawnFields = ['spawn_id', 'space_id', 'daemon_id', 'role', 'cwd', 'tool', 'reason', 'state', 'expires_at', 'binding_hash', 'launch_state', 'worker_id', 'ticket_state'];
-const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'space_id', 'created_at', 'text', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id', 'session_name', 'delivery_id', 'delivery_state', 'delivery_reason', 'router_intro', 'auto_approved', 'sender_role', 'outcome', 'origin_channel'];
+const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'space_id', 'created_at', 'text', 'images', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id', 'session_name', 'delivery_id', 'delivery_state', 'delivery_reason', 'router_intro', 'auto_approved', 'sender_role', 'outcome', 'origin_channel'];
 const isRouterWelcome = event => event.kind === 'reply' && event.data.router_intro === true;
-const writes = ['work_id', 'worker_id', 'sender_role', 'message_id', 'reply_id', 'item_id', 'space_id', 'kind', 'text', 'created_at', 'delivery_id', 'delivery_state'];
+const writes = ['images', 'work_id', 'worker_id', 'sender_role', 'message_id', 'reply_id', 'item_id', 'space_id', 'kind', 'text', 'created_at', 'delivery_id', 'delivery_state'];
 
 export function readState(status) {
   if (status === 401 || status === 403) return 'forbidden';
@@ -304,7 +323,10 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
     const out = {};
     for (const key of fields) {
       const field = value[key];
-      if (typeof field === 'string' || typeof field === 'boolean' || Number.isFinite(field)) out[key] = field;
+      if (key === 'images') {
+        if (Array.isArray(field)) out.images = field.filter(image => validID(image?.image_id) && messageImageTypes.includes(image.media_type))
+          .map(image => pick(image, ['image_id', 'media_type', 'size', 'hash']));
+      } else if (typeof field === 'string' || typeof field === 'boolean' || Number.isFinite(field)) out[key] = field;
       else if (key === 'artifact_ids' && Array.isArray(field)) {
         out[key] = field.filter(item => typeof item === 'string');
       }
@@ -320,7 +342,7 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
       const response = await fetcher('/v1/collab/workbench' + path, {
         method: body ? 'POST' : 'GET', credentials: 'omit', redirect: 'error', cache: 'no-store',
         signal: signal ? AbortSignal.any([deadline, signal]) : deadline,
-        ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+        ...(body instanceof FormData ? { body } : body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
       });
       if (!response.ok) {
         if (uncertainOnServerError && response.status >= 500) return safeFailure('unknown');
@@ -428,7 +450,14 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
       if (value?.space_id !== id || value.auto_approve_spawn !== false) throw new Error();
       return pick(value, ['space_id', 'auto_approve_spawn']);
     }, { body: { request_id } }),
-    message: (id, { request_id, text }) => request(space(id) + '/messages', project(writes), { body: { request_id, text } }),
+    message: (id, { request_id, text, images }) => {
+      const metadata = { request_id, text };
+      if (!images?.length) return request(space(id) + '/messages', project(writes), { body: metadata });
+      const body = new FormData();
+      body.append('message', JSON.stringify(metadata));
+      for (const image of images) body.append('images', image);
+      return request(space(id) + '/messages', project(writes), { body, readError: true });
+    },
     workerMessage: (id, worker, { request_id, text }) => request(space(id) + '/workers/' + esc(worker) + '/messages', value => {
       const result = pick(value, writes);
       if (!validID(result.work_id) || result.space_id !== id || result.worker_id !== worker ||
@@ -636,6 +665,7 @@ const iconPaths = {
   help: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM9.5 9a2.5 2.5 0 1 1 4 2c-1 .7-1.5 1-1.5 2M12 16h.01',
   arrow: 'M19 12H5m7-7-7 7 7 7',
   add: 'M12 5v14M5 12h14',
+  image: 'M4 4h16v16H4z M4 16l5-5 4 4 2-2 5 5 M15 8h1',
   send: 'M12 19V5m-6 6 6-6 6 6',
   chevron: 'm6 9 6 6 6-6',
   check: 'm5 12 4.5 4.5L19 7',
@@ -1038,6 +1068,7 @@ export function startWorkbench({
   let projects, route, view, retainedWorkers, opener, timer, composing, paused;
   let renderedView, renderedRail, renderedLayer, renderedProjectMenu, renderedPmoView, projectScroller, staleView;
   let renderedTaskDrawer, drawerItem, drawerReturnFocus, handledHash = location.hash;
+  const imageDrafts = new Map();
   const drafts = new Map(), positions = new Map(), expanded = new Map(), deliveries = new Map();
   const imDrafts = new Map();
   const messageOwners = new Map(), spaceLogBaselines = new Map();
@@ -1118,7 +1149,8 @@ export function startWorkbench({
     );
     const unknownsByText = new Map();
     for (const [deliveryKey, record] of pmoDeliveries) {
-      if (matches.has(deliveryKey) || record.state !== 'unknown') continue;
+      // Captions alone cannot identify a multipart submission.
+      if (matches.has(deliveryKey) || record.state !== 'unknown' || record.body.images?.length) continue;
       const text = record.body?.text;
       if (typeof text !== 'string' || submittingTexts.has(text)) continue;
       const bucket = unknownsByText.get(text);
@@ -1131,7 +1163,7 @@ export function startWorkbench({
       const msgId = entry.data.message_id;
       if (!validID(msgId)) return false;
       if (entry.data.space_id !== undefined && entry.data.space_id !== record.spaceId) return false;
-      if (entry.data.text !== record.body?.text) return false;
+      if (entry.data.text !== record.body?.text || entry.data.images?.length) return false;
       const owner = messageOwners.get(messageOwnerKey(spaceId, msgId));
       if (owner && owner !== deliveryKey) return false;
       if (record.knownMessageIds?.includes(msgId)) return false;
@@ -2231,7 +2263,7 @@ export function startWorkbench({
     return { reconciledUnknown };
   }
 
-  async function submitPmoMessage({ scope, spaceId, deliveryKey, body }) {
+  async function submitPmoMessage({ scope, spaceId, deliveryKey, body, selection }) {
     const recordKey = deliveryKey ?? pmoDeliveryKey(scope, body.request_id);
     const prior = deliveries.get(recordKey);
     if (prior?.state === 'submitting') return;
@@ -2246,6 +2278,7 @@ export function startWorkbench({
       spaceId,
       state: 'submitting',
       body: payload,
+      selection: prior?.selection ?? selection,
       ...baseline,
     };
     deliveries.set(recordKey, record);
@@ -2256,14 +2289,17 @@ export function startWorkbench({
       if (validID(result.value?.message_id)) {
         messageOwners.set(messageOwnerKey(spaceId, result.value.message_id), recordKey);
       }
-      deliveries.set(recordKey, { ...record, state: 'ready', response: result.value });
+      for (const { url } of record.selection ?? []) URL.revokeObjectURL(url);
+      deliveries.set(recordKey, { ...record, selection: undefined, state: 'ready', response: result.value });
       if (route?.state === 'ready' && scope === viewKey(route)) {
         announce('消息已保存。');
         render();
         void navigate();
       }
     } else {
-      deliveries.set(recordKey, { ...record, state: result.state });
+      const message = result.code === 'too_large' ? '图片或消息超出发送大小限制。'
+        : result.code === 'invalid' && payload.images?.length ? '无法发送图片。请确认图片格式后重试。' : undefined;
+      deliveries.set(recordKey, { ...record, state: result.state, message });
       const activeView = route?.state === 'ready' && scope === viewKey(route);
       if (result.state === 'unknown' && activeView && view?.log?.state === 'ready') {
         const { reconciledUnknown } = prunePmoDeliveries(spaceId, view.log.value);
@@ -2276,7 +2312,7 @@ export function startWorkbench({
         }
       }
       if (activeView) {
-        announce(pmoFailureAnnouncement(result.state));
+        announce(message ?? pmoFailureAnnouncement(result.state));
         render();
       }
     }
@@ -2288,6 +2324,7 @@ export function startWorkbench({
     const pendingKey = item ? replyDeliveryKey(id, item) : key;
     const delivery = deliveries.get(pendingKey);
     const workerLabel = workerId ? '发给' + nameOf(workerId) : undefined;
+    let selected = (item || workerId) ? emptyImageSelection : imageDrafts.get(key) ?? emptyImageSelection;
     const mentionId = 'pmo-mention-listbox';
     const mentionMenu = !item && !workerId && make('div', {
       id: mentionId,
@@ -2297,7 +2334,7 @@ export function startWorkbench({
     });
     if (mentionMenu) setHidden(mentionMenu, true);
     const area = make('textarea', {
-      rows: item ? 2 : 1, required: true, 'aria-label': item ? '回复内容' : workerLabel ?? '消息内容',
+      rows: item ? 2 : 1, required: Boolean(item || workerId), 'aria-label': item ? '回复内容' : workerLabel ?? '消息内容',
       'aria-describedby': !item ? 'pmo-composer-shortcuts' : undefined,
       placeholder: !item ? workerLabel ?? '发送消息给 PMO' : undefined, 'data-focus': key,
       value: delivery?.state === 'unknown' ? delivery.body.text : drafts.get(key) ?? '',
@@ -2316,7 +2353,9 @@ export function startWorkbench({
       type: 'submit', class: item ? 'primary' : 'primary composer-send',
       'data-focus': key + ':send', 'aria-label': !item ? sendLabel : undefined, title: !item ? sendLabel : undefined,
     }, item ? sendLabel : icon('send', 22));
-    send.disabled = delivery?.state === 'submitting' || (!item && !area.value.trim());
+    const hasContent = () => Boolean(area.value.trim() || (!workerId && selected.length));
+    const updateSend = () => { send.disabled = delivery?.state === 'submitting' || (!item && !hasContent()); };
+    updateSend();
     const sendErrors = { not_ready: '当前无法发送，请等待成员与项目状态更新。', too_large: '消息过长，请缩短后重试。' };
     const status = delivery && !['ready', 'submitting'].includes(delivery.state) &&
       make('p', { class: 'composer-warning', role: 'status' },
@@ -2363,7 +2402,7 @@ export function startWorkbench({
       area.value = applied.value;
       area.setSelectionRange?.(applied.cursor, applied.cursor);
       drafts.set(key, area.value);
-      if (!area.readOnly) send.disabled = !area.value.trim();
+      if (!area.readOnly) updateSend();
       mentionDismissedAt = null;
       closeMention();
       area.focus?.();
@@ -2441,16 +2480,77 @@ export function startWorkbench({
       area.setAttribute('aria-expanded', 'true');
     }
 
+    const imageStatus = !item && !workerId && make('p', { class: 'muted', role: 'status', hidden: true });
+    const preview = !item && !workerId && make('div', { class: 'composer-images' });
+    function renderImages() {
+      setHidden(preview, !selected.length);
+      preview.replaceChildren(...selected.map(({ url }, index) => make('div', { class: 'composer-image' },
+        make('img', { src: url, alt: '待发送图片 ' + (index + 1) }),
+        button('×', () => {
+          URL.revokeObjectURL(url);
+          selected = selected.filter((_, i) => i !== index);
+          if (selected.length) imageDrafts.set(key, selected);
+          else {
+            imageDrafts.delete(key);
+            selected = emptyImageSelection;
+          }
+          showImageError('');
+          renderImages();
+          updateSend();
+          area.focus();
+        }, { class: 'composer-image-remove', 'aria-label': '移除图片 ' + (index + 1), disabled: area.readOnly }),
+      )));
+    }
+
+    function showImageError(message) {
+      imageStatus.textContent = message;
+      setHidden(imageStatus, !message);
+    }
+
+    function addImages(files) {
+      if (area.readOnly || !files.length) return;
+      const error = imageSelectionError([...selected.map(image => image.file), ...files]);
+      showImageError(error);
+      if (error) return;
+      selected = [...selected, ...files.map(file => ({ file, url: URL.createObjectURL(file) }))];
+      imageDrafts.set(key, selected);
+      renderImages();
+      updateSend();
+    }
+
+    const picker = !item && !workerId && make('input', { type: 'file', hidden: true, multiple: true,
+      accept: messageImageAccept, disabled: area.readOnly, on: { change: event => {
+        addImages(Array.from(event.target.files));
+        event.target.value = '';
+        area.focus();
+      } } });
+    const choose = !item && !workerId && button(icon('image'), () => picker.click(), {
+      class: 'composer-choose-image', 'aria-label': '添加图片', title: '添加图片', disabled: area.readOnly,
+      'data-focus': key + ':image',
+    });
+    if (preview) renderImages();
+    const syncDraft = () => {
+      drafts.set(key, area.value);
+      if (!item && !area.readOnly) updateSend();
+      updateMention();
+    };
     const form = make('form', { class: item ? 'card composer stack' : 'pmo-composer', on: { submit: async event => {
       event.preventDefault();
       closeMention();
       const content = area.value.trim();
       if (!item && !workerId) {
-        if (!content || composing?.area === area) return;
+        if (!hasContent() || composing?.area === area) return;
+        const selection = selected;
+        const body = { request_id: crypto.randomUUID(), text: content,
+          ...(selection.length && { images: selection.map(image => image.file) }) };
         drafts.delete(key);
+        imageDrafts.delete(key);
+        selected = emptyImageSelection;
         area.value = '';
-        send.disabled = true;
-        void submitPmoMessage({ scope, spaceId: id, body: { request_id: crypto.randomUUID(), text: content } });
+        renderImages();
+        showImageError('');
+        updateSend();
+        void submitPmoMessage({ scope, spaceId: id, body, selection });
         return;
       }
       const prior = deliveries.get(pendingKey);
@@ -2487,13 +2587,31 @@ export function startWorkbench({
       ? [make('label', { class: 'stack' }, '回复待确认项', area),
         !area.readOnly && text(shortcuts, 'meta'), status,
         make('div', { class: 'row form-actions' }, send)]
-      : [mentionMenu, status, make('div', { class: 'composer-bar' }, area, send),
+      : [imageStatus, mentionMenu, status, make('div', { class: 'composer-bar' }, preview, area, picker, choose, send),
         make('span', { class: 'sr-only', id: 'pmo-composer-shortcuts' }, shortcuts)]);
-    area.addEventListener('input', () => {
-      drafts.set(key, area.value);
-      if (!item && !area.readOnly) send.disabled = !area.value.trim();
-      updateMention();
-    });
+    if (!item && !workerId) {
+      area.addEventListener('paste', event => {
+        const files = clipboardImages(event.clipboardData);
+        if (!files.length) return;
+        event.preventDefault();
+        const caption = event.clipboardData.getData?.('text/plain');
+        if (caption && !area.readOnly) {
+          area.setRangeText(caption, area.selectionStart, area.selectionEnd, 'end');
+          syncDraft();
+        }
+        addImages(files);
+      });
+      form.addEventListener('dragover', event => {
+        if (Array.from(event.dataTransfer?.types ?? []).includes('Files')) event.preventDefault();
+      });
+      form.addEventListener('drop', event => {
+        const files = Array.from(event.dataTransfer?.files ?? []);
+        if (!files.length) return;
+        event.preventDefault();
+        addImages(files);
+      });
+    }
+    area.addEventListener('input', syncDraft);
     if (mentionMenu) {
       area.addEventListener('click', () => updateMention());
       area.addEventListener('keyup', event => {
@@ -2532,7 +2650,7 @@ export function startWorkbench({
       }
       if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
       event.preventDefault();
-      if (!event.repeat && area.value.trim()) form.requestSubmit(send);
+      if (!event.repeat && hasContent()) form.requestSubmit(send);
     });
     area.addEventListener('compositionstart', () => { composing = { area }; });
     area.addEventListener('compositionend', () => {
@@ -2542,7 +2660,7 @@ export function startWorkbench({
       setTimeout(() => {
         if (composing !== composition) return;
         drafts.set(key, area.value);
-        if (!item && !area.readOnly) send.disabled = !area.value.trim();
+        if (!item && !area.readOnly) updateSend();
         composing = undefined;
         render();
         if (main.contains(area)) updateMention();
@@ -2629,6 +2747,21 @@ export function startWorkbench({
       }, 'GitHub 命令行授权指南'));
   }
 
+  function messageImages(sources) {
+    if (!sources?.length) return null;
+    return make('div', { class: 'message-images' }, sources.map((src, index) => {
+      const label = '消息图片 ' + (index + 1);
+      const placeholder = make('span', { class: 'message-image-error', hidden: true,
+        role: 'img', 'aria-label': label + '加载失败' }, '图片加载失败');
+      const image = make('img', { alt: label, decoding: 'async', on: { error: () => {
+        setHidden(image, true);
+        setHidden(placeholder, false);
+      } } });
+      image.setAttribute('src', src);
+      return [image, placeholder];
+    }));
+  }
+
   function eventCard(event, allowReply, replied, chatRole, { summary = false } = {}) {
     const data = event.data;
     const body = data.text ?? data.question ?? data.summary ?? data.instruction ?? data.reason ?? data.task?.instruction;
@@ -2646,13 +2779,15 @@ export function startWorkbench({
     const reason = ({ host_unavailable: '宿主缺少投递能力', host_rejected: '宿主拒绝投递',
       host_unconfirmed: '宿主未返回可验证回执', target_stopped: '目标任务已停止' })[data.delivery_reason];
     const replyOutcome = routerReplyOutcomeLabels.get(data.reply_outcome);
+    const images = chatRole === 'user' && validID(data.message_id) && data.images?.map(image =>
+      '/v1/collab/workbench' + messageImagePath(route.projectId, data.message_id, image.image_id));
     const workerStatus = route.workerId && userDirect &&
       ({ queued: '已入箱', delivered: '已提醒', read: '已读' })[data.delivery_state];
     const content = [
       summary
         ? routeLink('查看 ' + nameOf(workerId) + ' 的会话', { ...base(), workerId },
           { class: 'action', 'data-focus': 'worker-message:' + event.cursor })
-        : body && text(body),
+        : [messageImages(images), body && text(body)],
       !summary && (routerReply || ['result', 'blocked', 'failed'].includes(event.kind)) && gitHubAuthHint(body),
       !summary && (!route.workerId || userDirect) && [
         delivery && badge(data.delivery_state, delivery),
@@ -2679,13 +2814,15 @@ export function startWorkbench({
   }
 
   function optimisticUserEntry(deliveryKey, record, { writable, replied, receipts }) {
+    const localImages = record.selection?.map(({ url }) => url);
+    const body = record.body.text && text(record.body.text);
     if (record.state === 'submitting') {
       return make('article', {
         class: 'stack entry chat-bubble chat-user',
         'aria-label': '用户消息',
         'data-request-id': record.body.request_id,
         'data-delivery-state': 'submitting',
-      }, text(record.body.text));
+      }, messageImages(localImages), body);
     }
     if (record.state === 'ready') {
       const receipt = record.response?.delivery_id && receipts.get(record.response.delivery_id);
@@ -2728,7 +2865,8 @@ export function startWorkbench({
       'data-request-id': record.body.request_id,
       'data-delivery-state': record.state,
     },
-      text(record.body.text),
+      messageImages(localImages), body,
+      record.message && text(record.message, 'muted'),
       unknown && badge('unknown', '投递结果待核实'));
     return make('div', {
       class: 'chat-user-row',

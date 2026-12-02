@@ -392,7 +392,7 @@ func toolResult(text string) any {
 	return map[string]any{"success": true, "contentItems": []map[string]string{{"type": "inputText", "text": text}}}
 }
 
-func (r *Runtime) startTurn(ctx context.Context, b *binding, text string, input Spec) (Evidence, error) {
+func (r *Runtime) startTurn(ctx context.Context, b *binding, text string, input Spec, images ...Image) (Evidence, error) {
 	r.mu.Lock()
 	if b.rpc == nil || !b.proof.Verified || b.retired || b.active || b.startingTurn ||
 		r.role == "worker" && input.InboxItem != "" && input.Task == "" && b.reserved != "" {
@@ -412,6 +412,12 @@ func (r *Runtime) startTurn(ctx context.Context, b *binding, text string, input 
 			return Evidence{}, ErrBusy
 		}
 	}
+	dir, paths, err := r.stageImages(images)
+	if err != nil {
+		r.mu.Unlock()
+		return Evidence{}, err
+	}
+	b.imageDir = dir
 	rpc, thread, workspace := b.rpc, b.proof.Thread, b.workspace
 	b.startingTurn = true
 	b.replyMessageID, b.inboxItem = input.ReplyMessageID, input.InboxItem
@@ -431,11 +437,12 @@ func (r *Runtime) startTurn(ctx context.Context, b *binding, text string, input 
 	if r.role == "worker" && workspace != "" && input.Task != "" && r.workerApprovalAvailable() {
 		text += "\n\nIf the assigned work needs a Shell command outside your default writable directory, request approval with sandbox_permissions set to require_escalated before reporting a permission blocker."
 	}
-	turn, err := rpc.StartTurn(ctx, thread, text, workspace)
+	turn, err := rpc.StartTurn(ctx, thread, text, workspace, paths...)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	b.startingTurn = false
 	if err != nil || !b.proof.Verified || !nativeID.MatchString(turn) || b.proof.Turn != "" && b.proof.Turn != turn {
+		b.clearImages()
 		b.replyMessageID, b.approvalReview = "", ""
 		b.clearReplyText()
 		if !errors.Is(err, agentadapter.ErrRejected) && !errors.Is(err, agentadapter.ErrBeforeSend) {
@@ -570,6 +577,7 @@ func (r *Runtime) complete(b *binding, state string) {
 	if b.commandApproval != nil {
 		b.commandApproval.cancel()
 	}
+	b.clearImages()
 	if b.retired {
 		r.closeBindingLocked(b)
 		return

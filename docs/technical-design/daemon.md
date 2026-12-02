@@ -179,6 +179,7 @@ flowchart TD
 | **`spawn`** | 校验 `BackgroundSpawn`、目录归属 `Workspace` 且复算 `binding_hash` 一致 -> 认领并调 `/spawns/{id}/consume` -> 落盘 `CollabLaunch(starting)` -> `Host.Launch` 无窗拉起（若 `visible` 或 `intervenable` 为 `true` 则置 `unknown`）-> 入队 `started`、凭 `attach_proof` 挂载空间并入队 `bound`。 |
 | **`task`** | `Host.Reserve` 独占预留 Worker 会话 -> 落盘 `CollabQueue(claiming)` -> `POST /claims` 并签发任务凭据 -> **先落盘 `CollabQueue(starting)` 再调 `Host.Start`** -> 拿到 `turn_id` 后入队 `started`（失败入队 `unknown`）。 |
 | **`cancel`** | 锁存 `CollabQueue.cancel_requested=true`；若正处于 `running` 且有 `turn_id`，调 `Host.Interrupt` 发送 `turn/interrupt` 并入队一次 `cancel_ack`。 |
+| **PMO 会话配图** | Daemon 凭现有连接凭据读取消息原图，核对媒体类型、字节长度和 SHA-256 后，将图片字节随文字交给 `Host.Input`。取图在落盘 `dispatching` 前进行。 |
 | **投递类（`steer` / `message` / `reply` / `result_available` / `question` / `worker_ready` / 通知型 `wake`）** | 调用 `Host.Steer` 或 `Host.Input` 前**先将 `CollabInbox.delivery_state` 落盘为 `"dispatching"`**（崩溃重启后见到 `"dispatching"` 直接回执 `unknown` + `host_unconfirmed`，不重复注入；宿主返回 `ErrBusy` 则退回 `"queued"` 下轮重试）。 |
 
 <a id="工作台接入本机会话"></a>
@@ -293,4 +294,6 @@ Worker 的始终批准仅保存在当前受管会话的内存中，对同一成�
 
 JSON-RPC 单帧上限为 1 MiB，最多 16 个并发出站调用，每次调用的默认超时为 15 秒。
 
-**`exec`** 仅供 Router 通过 `--router-backend exec` 选用。每一轮单独执行 `codex exec --json`，已有线程使用 `codex exec resume --json <thread_id>`。Daemon 从最后一条 `agent_message` 解析一个 JSON 工具调用并代为执行。这个后端只支持该工具调用流程，工作台会话的自然语言回复由 `app-server` 写回。
+带图的 PMO 轮次由宿主在私有 Codex 目录写入临时图片。原生 `turn/start.input` 按序加入 `{"type":"localImage","path":"..."}`，有文字时先发送文字条目。仅图片时省略文字条目。Exec 宿主通过 `--image=<path>` 传入图片。轮次失败、结束或关闭绑定时清理临时文件。
+
+**`exec`** 仅供 Router 通过 `--router-backend exec` 选用。每一轮单独执行 `codex exec --json`，已有线程使用 `codex exec resume --json <thread_id>`。带图时每张传入一个 `--image=<path>`，进程退出后清理临时文件。Daemon 从最后一条 `agent_message` 解析一个 JSON 工具调用并代为执行。这个后端只支持该工具调用流程，工作台会话的自然语言回复由 `app-server` 写回。

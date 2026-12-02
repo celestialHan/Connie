@@ -20,7 +20,7 @@ func Register(routes []model.Route) {
 	routes[13] = model.Route{Method: "POST", Path: model.WorkerMessageRoute, Roles: "router", Status: 202}
 	routes[17] = model.Route{Method: "POST", Path: "spaces/:space/wake", Roles: "worker", Status: 202}
 	routes[19] = model.Route{Method: "GET", Path: "spaces/:space/log", Roles: "router user", Status: 200}
-	routes[23] = model.Route{Method: "POST", Path: "spaces/:space/messages", Roles: "user", Status: 202}
+	routes[23] = model.Route{Method: "POST", Path: model.MessageRoute, Roles: "user", Status: 202}
 	routes[24] = model.Route{Method: "POST", Path: model.RouterReplyRoute, Roles: "router", Status: 202}
 	routes[25] = model.Route{Method: "POST", Path: "spaces/:space/inbox/:item/replies", Roles: "user", Status: 202}
 	routes[32] = model.Route{Method: "POST", Path: "spaces/:space/questions", Roles: "worker", Status: 202}
@@ -32,7 +32,7 @@ func Register(routes []model.Route) {
 	routes[50] = model.Route{Method: "GET", Path: model.WorkbenchRoutePrefix + "spaces/:space", Roles: "user", Status: 200}
 	routes[51] = model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + model.DeleteSpaceRoute, Roles: "user", Status: 200}
 	routes[55] = model.Route{Method: "GET", Path: model.WorkbenchRoutePrefix + "spaces/:space/log", Roles: "user", Status: 200}
-	routes[59] = model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + "spaces/:space/messages", Roles: "user", Status: 202}
+	routes[59] = model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + model.MessageRoute, Roles: "user", Status: 202}
 	routes[60] = model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + "spaces/:space/inbox/:item/replies", Roles: "user", Status: 202}
 	routes[64] = model.Route{Method: "POST", Path: model.RenameRouterRoute, Roles: "user", Status: 200}
 	routes[65] = model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + model.RenameRouterRoute, Roles: "user", Status: 200}
@@ -44,4 +44,6 @@ func Register(routes []model.Route) {
 	routes[79] = model.Route{Method: "POST", Path: model.WorkerCommandApprovalRoute, Roles: "daemon", Status: 202}
 	routes[80] = model.Route{Method: "POST", Path: model.RenameSpaceRoute, Roles: "user", Status: 200}
 	routes[81] = model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + model.RenameSpaceRoute, Roles: "user", Status: 200}
+	routes[82] = model.Route{Method: "GET", Path: model.MessageImageRoute, Roles: "user daemon", Status: 200}
+	routes[83] = model.Route{Method: "GET", Path: model.WorkbenchRoutePrefix + model.MessageImageRoute, Roles: "user", Status: 200}
 }

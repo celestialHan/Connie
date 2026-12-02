@@ -28,7 +28,7 @@ var collabRoutes = registerCollabRoutes()
 
 func registerCollabRoutes() []model.Route {
 	// Preserve route order for the command list issued with role tokens.
-	routes := make([]model.Route, 82)
+	routes := make([]model.Route, 84)
 	space.Register(routes)
 	member.Register(routes)
 	task.Register(routes)
@@ -237,6 +237,9 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 		httpx.WriteJSON(w, status, c.Result)
 		return nil
 	}
+	if c.Route.Path == model.MessageImageRoute {
+		return space.WriteMessageImage(w, status, wirejson.Str(c.MessageImage.Metadata, "media_type"), c.MessageImage.Bytes)
+	}
 	if status == 204 {
 		w.WriteHeader(status)
 		return nil
@@ -291,6 +294,9 @@ func (c *collabCall) decodeRequest(r *http.Request) error {
 			}
 		}
 	case "POST":
+		if strings.TrimPrefix(c.Route.Path, model.WorkbenchRoutePrefix) == model.MessageRoute && httpx.ContentType(r, "multipart/form-data") {
+			return space.DecodeMessageMultipart(r, c.CollabInput)
+		}
 		if !httpx.ContentType(r, "application/json") || !httpx.IdentityEncoding(r) {
 			return model.Invalid
 		}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -2941,5 +2942,95 @@ func TestCollabRestartMigratesLegacyProjectNames(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCollabMessageImages(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	png, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jX1cAAAAASUVORK5CYII=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(path, bearer, metadata string, code int, images ...[]byte) Object {
+		t.Helper()
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		if err := writer.WriteField("message", metadata); err != nil {
+			t.Fatal(err)
+		}
+		for _, image := range images {
+			part, err := writer.CreateFormFile("images", "../../private.png")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := part.Write(image); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		res := l.request(http.MethodPost, collabURL+path, bearer, writer.FormDataContentType(), body.Bytes())
+		l.expect(res, code)
+		out, err := dal.CollabObject(res.Body.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	path := l.space + "/messages"
+	const metadata = `{"request_id":"image-message"}`
+	message := send("/workbench"+path, "user-a", metadata, 202, png)
+	if replay := send(path, "user-a", metadata, 202, png); !wirejson.Same(replay, message) {
+		t.Fatal("retry changed message or image IDs")
+	}
+	image := wirejson.List(message, "images")[0].(Object)
+	if wirejson.Str(message, "text") != "" || wirejson.Str(image, "media_type") != "image/png" ||
+		wirejson.Num(image, "size") != int64(len(png)) || wirejson.Str(image, "hash") != service.Digest(png) || len(image) != 4 {
+		t.Fatalf("unexpected metadata: %v", message)
+	}
+	updatedPNG := append(bytes.Clone(png), 0)
+	send(path, "user-a", metadata, 409, updatedPNG)
+	send(path, "user-a", `{"request_id":"invalid-image","text":"caption"}`, 400, []byte("<svg></svg>"))
+	send(path, "user-a", `{"request_id":"count"}`, 413, png, png, png, png, png)
+	large := make([]byte, 4<<20)
+	copy(large, png)
+	send(path, "user-a", `{"request_id":"size"}`, 413, append(bytes.Clone(large), 0))
+	send(path, "user-a", `{"request_id":"total"}`, 413, large, large, png)
+	send(path+"/missing/replies", l.router, `{"request_id":"multipart-reply","text":"answer"}`, 400, png)
+	send(l.space+"/inbox/missing/replies", "user-a", `{"request_id":"user-reply","text":"answer"}`, 400, png)
+	l.write(path, "user-a", "empty", Object{"text": ""}, 400)
+
+	suffix := "/" + wirejson.Str(message, "message_id") + "/images/" + wirejson.Str(image, "image_id")
+	for _, tc := range []struct{ path, token string }{
+		{path + suffix, "user-a"}, {path + suffix, "daemon-a"}, {"/workbench" + path + suffix, "user-a"},
+	} {
+		got := l.request("GET", collabURL+tc.path, tc.token, "", nil)
+		l.expect(got, 200)
+		if got.Header().Get("Content-Type") != "image/png" || !bytes.Equal(got.Body.Bytes(), png) ||
+			got.Header().Get("X-Content-Type-Options") != "nosniff" || got.Header().Get("Cross-Origin-Resource-Policy") != "same-origin" {
+			t.Fatalf("incorrect binary response: %v", got.Header())
+		}
+	}
+	l.expect(l.request("GET", collabURL+"/workbench"+path+suffix, "daemon-a", "", nil), 403)
+	for _, token := range []string{"user-b", "daemon-b", l.router, ""} {
+		l.expect(l.request("GET", collabURL+path+suffix, token, "", nil), 403)
+	}
+	l.expect(l.request("GET", collabURL+path+strings.Replace(suffix, wirejson.Str(message, "message_id"), "different-message", 1), "user-a", "", nil), 404)
+	log := l.call("GET", "/workbench"+l.space+"/log", "user-a", nil, 200)
+	var found bool
+	for _, value := range wirejson.List(log, "items") {
+		data := wirejson.Obj(value.(Object), "data")
+		if wirejson.Str(data, "message_id") == wirejson.Str(message, "message_id") {
+			found = wirejson.Same(data["images"], message["images"])
+		}
+	}
+	if !found {
+		t.Fatal("message image metadata missing from log")
+	}
+	var rows int
+	if err := l.app.db.QueryRow("SELECT count(*) FROM collab_message_image").Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("unexpected stored image count %d: %v", rows, err)
 	}
 }

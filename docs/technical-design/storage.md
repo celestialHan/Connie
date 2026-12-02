@@ -18,6 +18,7 @@ Server 与本机端各自维护独立的 SQLite 数据库与受限目录，两�
    - `collab_claim`：Daemon 或自主成员对工作项的认领记录（`wake`、`task`、`spawn`），维护 `claim_id`、`work_id`、认领 `state`、控制端身份摘要 `controller_grant`、`router_epoch` 与 `rewake_required` 标记。
    - `collab_spawn`：Router 发起的受控 Worker 新建审批记录，维护审批 `state`（`pending` | `approved` | `rejected` | `expired`）、`expires_at`、`binding_hash`、关联 `work_id`、`launch_state`（`not_started` | `claimed` | `started` | `unknown` | `failed`）、`launch_id` 与最终绑定的 `worker_id`。
    - `collab_event`：按全局自增 `cursor` 与流内连续 `(stream, seq)` 组织的追加事件表，统一承载工作通知（`notice:<work_id>`）、任务报告（`task:<task_id>`）、认领事件（`claim:<claim_id>`）、用户消息与各方回复（`message:<id>`、`reply:<id>`、`router-reply:<id>`、`cooperative-reply:<id>`）、投递回执（`delivery:<work_id>`）及收件箱已读确认（`cooperative-ack:<stream>`）。
+   - `collab_message_image`：PMO 会话配图表，保存消息及图片标识、元数据与原始图片字节。
    - `collab_artifact`：协同任务制品表，同时保存制品元数据 JSON 与上传后的原始字节 `bytes`（`BLOB`）。
    - `collab_token`：Daemon 签发的短时角色凭据表，以凭据明文的 SHA-256 摘要为主键，保存角色、`server_epoch`、`membership_epoch`/`router_epoch`、`expires_at`、授权 `scope` 与允许的路由命令列表。
    - `collab_request`：协作 `POST` 写请求持久幂等表，按请求主体摘要、路由操作与 `request_id` 保存请求体哈希、HTTP 状态码与原始响应 JSON（签发凭据时响应仅存 `nonce`）。
@@ -477,14 +478,16 @@ erDiagram
   - `notice:<work_id>`：`{"work_id", "space_id", "daemon_id", "kind", "created_at", ...}`。定向给 Worker 的条目包含 `inbox_worker_id` 和 `membership_epoch`。受管会话的提醒回执依 `delivery_id` 关联。
   - `task:<task_id>`：`{"kind": "progress | blocked | result", "summary": "...", "artifact_ids": ["..."], "evidence": {...}}`。
   - `claim:<claim_id>`：`{"kind": "started | bound | stopped | unknown | failed | resumed | cancel_ack | reconcile", "evidence": {...}}`。
-  - `message:<id>` / `reply:<item_id>` / `router-reply:<item_id>`：`{"space_id", "kind", "text", "created_at", "message_id" | "item_id", "reply_id", ...}`（需投递时含 `work_id`、`delivery_id`、`target_role`、`delivery_state` 或自主收件箱路由字段）。
+  - `message:<id>`：`{"space_id", "kind": "message", "message_id", "text", "created_at", "work_id", "delivery_id", "daemon_id", "target_role": "router", "delivery_state", "images"?}`。`images` 按提交顺序记录 `image_id`、`media_type`、`size` 和 SHA-256 `hash`，只发图时 `text` 为空字符串。
+  - `reply:<item_id>` / `router-reply:<item_id>`：`{"space_id", "kind", "text", "created_at", "message_id" | "item_id", "reply_id", ...}`（需投递时含 `work_id`、`delivery_id`、`target_role`、`delivery_state` 或自主收件箱路由字段）。
   - `delivery:<work_id>`：`{"work_id", "delivery_id", "space_id", "delivery_state", "created_at", "delivery_reason"?, "receipt_id"?, "session_id"?, "turn_id"?}`。
   - `cooperative-reply:<item_id>`：`{"work_id": "..."}`；`cooperative-ack:<stream>`：`{"item_id": "..."}`。
 
-##### `collab_artifact`、`collab_token`、`collab_request`、`collab_daemon`、`collab_retained_registration`
+##### `collab_message_image`、`collab_artifact`、`collab_token`、`collab_request`、`collab_daemon`、`collab_retained_registration`
 
 | 实体表 | 字段与存储类型 | 索引与唯一约束 | JSON 复合字段数据结构 |
 | --- | --- | --- | --- |
+| `collab_message_image` | `space_id TEXT NOT NULL`<br>`message_id TEXT NOT NULL`<br>`id TEXT NOT NULL`<br>`metadata TEXT NOT NULL`<br>`bytes BLOB NOT NULL` | `PRIMARY KEY(space_id, message_id, id)` | `metadata` 与消息事件的单张图片元数据一致。图片、消息事件和幂等响应同事务提交，事件及响应只包含元数据。 |
 | `collab_artifact` | `task_id TEXT NOT NULL`<br>`id TEXT NOT NULL`<br>`metadata TEXT NOT NULL`<br>`bytes BLOB` | `PRIMARY KEY(task_id, id)` | `metadata`：`{"artifact_id": "string", "task_id": "string", "hash": "64-hex", "size": 1024, "type": "text/plain"}`（`bytes` 未上传前为 `NULL`） |
 | `collab_token` | `id TEXT PRIMARY KEY NOT NULL`（Bearer 明文 SHA-256）<br>`data TEXT NOT NULL` | `PRIMARY KEY(id)` | `data`：`{"role": "router\|worker", "subject", "daemon_id", "owner_id", "space_id", "grant_id", "controller", "expires_at", "scope", "commands": [...], "server_epoch"?, "create_request"?, "attach_mode"?, "membership_epoch"?, "session_id"?, "session_name"?, "cwd"?, "attach_proof_hash"?, "task_id"?, "claim_id"?, "router_epoch"?}` |
 | `collab_request` | `subject TEXT NOT NULL`<br>`operation TEXT NOT NULL`<br>`request_id TEXT NOT NULL`<br>`hash TEXT NOT NULL`<br>`status INTEGER NOT NULL`<br>`response TEXT NOT NULL` | `PRIMARY KEY(subject, operation, request_id)` | `operation`：`["<route_path>", {"<param>": "<val>"}]`；`response`：接口原始响应 JSON（`tokens` 路由仅存 `{"nonce", "expires_at", "server_epoch"?}`） |

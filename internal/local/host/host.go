@@ -75,6 +75,11 @@ type Evidence struct {
 	Intervenable bool   `json:"intervenable,omitempty"`
 }
 
+type Image struct {
+	MediaType string
+	Bytes     []byte
+}
+
 type Host interface {
 	Probe() Capabilities
 	StartRouter(ctx context.Context, spec Spec) (Evidence, error)
@@ -82,7 +87,7 @@ type Host interface {
 	Inspect(ctx context.Context, claim string) (Evidence, error)
 	Reserve(ctx context.Context, spec Spec) error
 	Start(ctx context.Context, spec Spec) (Evidence, error)
-	Input(ctx context.Context, spec Spec, text string) (Evidence, error)
+	Input(ctx context.Context, spec Spec, text string, images ...Image) (Evidence, error)
 	Steer(ctx context.Context, spec Spec, text string) (Evidence, error)
 	Interrupt(ctx context.Context, spec Spec, expectedTurn string) error
 	Reconcile(ctx context.Context, spec Spec) (Evidence, error)
@@ -112,6 +117,7 @@ type Runtime struct {
 }
 
 type binding struct {
+	imageDir                     string
 	replyMessageID, replyItemID  string
 	replyBuf                     strings.Builder
 	replyCapped, replyCommentary bool
@@ -535,9 +541,9 @@ func (r *Runtime) Inspect(ctx context.Context, claim string) (Evidence, error) {
 	return b.proof, nil
 }
 
-func (r *Runtime) Input(ctx context.Context, s Spec, text string) (Evidence, error) {
+func (r *Runtime) Input(ctx context.Context, s Spec, text string, images ...Image) (Evidence, error) {
 	if s.Claim == "" && r.worker != nil {
-		return r.worker.Input(ctx, s, text)
+		return r.worker.Input(ctx, s, text, images...)
 	}
 	if s.Claim == "" {
 		s.Claim = s.Session
@@ -562,9 +568,9 @@ func (r *Runtime) Input(ctx context.Context, s Spec, text string) (Evidence, err
 	var proof Evidence
 	var err error
 	if r.caps.Backend == "exec" {
-		proof, err = r.execTurn(ctx, b, text)
+		proof, err = r.execTurn(ctx, b, text, images...)
 	} else {
-		proof, err = r.startTurn(ctx, b, text, s)
+		proof, err = r.startTurn(ctx, b, text, s, images...)
 	}
 	if err != nil {
 		return Evidence{}, err

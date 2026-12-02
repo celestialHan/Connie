@@ -146,5 +146,22 @@
       "state": "succeeded",
       "work_finished": true
     }
+  },
+  "user_message": {
+    "space_id": "space-a",
+    "message_id": "message-a",
+    "kind": "message",
+    "text": "",
+    "created_at": 1,
+    "delivery_id": "message-a",
+    "delivery_state": "queued",
+    "images": [
+      {
+        "image_id": "image-a",
+        "media_type": "image/png",
+        "size": 68,
+        "hash": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460"
+      }
+    ]
   }
 }

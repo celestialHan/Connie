@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -181,7 +182,8 @@ func TestMockRouterAcrossServerAndDaemonRestart(t *testing.T) {
 	defer func() { app.Close() }()
 	runtime := host.New(t.Context(), "", "", "app-server", true)
 	defer runtime.Close()
-	d := &Daemon{Store: s, Host: runtime, HTTP: localTransport(app), ID: "daemon-a", Token: daemonToken, Mode: "mock"}
+	recorded := &replyTestHost{Host: runtime}
+	d := &Daemon{Store: s, Host: recorded, HTTP: localTransport(app), ID: "daemon-a", Token: daemonToken, Mode: "mock"}
 	post := func(token, path, id string, body object) map[string]any {
 		t.Helper()
 		var result object
@@ -204,6 +206,36 @@ func TestMockRouterAcrossServerAndDaemonRestart(t *testing.T) {
 	if err != nil || !found || first.State != "running" || first.Claim == "" {
 		t.Fatalf("Router did not start: %+v %t %v", first, found, err)
 	}
+	png, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jX1cAAAAASUVORK5CYII=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var form bytes.Buffer
+	writer := multipart.NewWriter(&form)
+	if err := writer.WriteField("message", `{"request_id":"image-only"}`); err != nil {
+		t.Fatal(err)
+	}
+	part, err := writer.CreateFormFile("images", "sample.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(png); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, collabclient.Route("spaces", space, "messages"), &form)
+	req.Header.Set("Authorization", "Bearer "+userToken)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	res := httptest.NewRecorder()
+	app.ServeHTTP(res, req)
+	var message struct {
+		ID string `json:"message_id"`
+	}
+	if res.Code != 202 || json.Unmarshal(res.Body.Bytes(), &message) != nil || message.ID == "" {
+		t.Fatalf("image POST: %d %s", res.Code, res.Body)
+	}
 	firstEpoch := d.epoch
 	if err := app.Close(); err != nil {
 		t.Fatal(err)
@@ -216,6 +248,10 @@ func TestMockRouterAcrossServerAndDaemonRestart(t *testing.T) {
 	next, _, err := d.get(localstore.Router, space)
 	if err != nil || next.State != "running" || next.Claim != first.Claim || next.Session != first.Session || next.Seq != first.Seq+1 || firstEpoch == d.epoch {
 		t.Fatalf("same-host recovery failed: first=%+v next=%+v err=%v", first, next, err)
+	}
+	if recorded.spec.ReplyMessageID != message.ID || recorded.text != "" || len(recorded.images) != 1 ||
+		recorded.images[0].MediaType != "image/png" || !bytes.Equal(recorded.images[0].Bytes, png) {
+		t.Fatalf("image-only Router input did not contain the original bytes: %+v", recorded.spec)
 	}
 	recovered := host.New(t.Context(), "", "", "app-server", true)
 	defer recovered.Close()
@@ -423,13 +459,14 @@ func TestCooperativeDaemonAgainstServer(t *testing.T) {
 
 type replyTestHost struct {
 	host.Host
-	spec host.Spec
-	text string
+	spec   host.Spec
+	text   string
+	images []host.Image
 }
 
-func (h *replyTestHost) Input(ctx context.Context, spec host.Spec, text string) (host.Evidence, error) {
-	h.spec, h.text = spec, text
-	return h.Host.Input(ctx, spec, text)
+func (h *replyTestHost) Input(ctx context.Context, spec host.Spec, text string, images ...host.Image) (host.Evidence, error) {
+	h.spec, h.text, h.images = spec, text, images
+	return h.Host.Input(ctx, spec, text, images...)
 }
 
 func TestFeishuDeliveryRequiresRouterWriteback(t *testing.T) {

@@ -105,7 +105,7 @@ flowchart LR
   - 改名请求额外携带 `session_name`。服务端复用 `NormalizeDisplayName` 执行 NFC 归一化、去首尾空格和字符校验，限制为 64 个码点、256 个 UTF-8 字节，再经 `safeCollabName` 脱敏校验。名称无效或无法安全展示时返回 `400 invalid_display_name`。成功时将名称同时写入 `session_name` 和 `display_name`，返回更新后的公开成员投影。对已移除成员提交新的改名请求时返回 `404`。
   - 删除请求只需 `request_id`，成功返回 `{worker_id, deleted: true}`。目标仍有已认领未结任务，或项目存在尚未完成挂载的启动时，返回 `409 not_ready`，结束后可用同一请求重试。事务内将成员置为 `detached`、递增成员代次并记录 `removed_at`，撤销该成员可取消的队列和关联的未消费审批，随后按现有规则收敛项目状态。成员列表过滤 `removed_at`，成员主动 `detach` 后仍可作为离线成员显示。已移除成员再次删除直接返回成功。
   - 同一删除事务写入面向 Router 的 `worker_removed` 后台通知，内容包含列表展示名和 `worker_id`。通知以 `notification_only`、`delivery_state: queued` 进入 Daemon 投递队列，沿用 Router 唤醒规则。删除请求在事务提交后返回，无需等待投递回执或 Router 回复。工作台会话流忽略该通知。
-- **范围收敛与持久幂等（`collab_request`）** 校验目录与动作的 `narrower` 子集约束及凭据的 `commands` 白名单。所有 `POST` 请求必须携带 `request_id`，JSON 请求体上限为 1 MiB。写请求按主体摘要、路由参数与 `request_id` 持久去重。同键同内容返回原响应并复核有效态。同键不同内容对自主请求返回 `409 request_conflict`，其余返回 `409 conflict`。成员状态查询每次读取当前绑定。
+- **范围收敛与持久幂等（`collab_request`）** 校验目录与动作的 `narrower` 子集约束及凭据的 `commands` 白名单。所有 `POST` 请求必须携带 `request_id`，JSON 请求体上限为 1 MiB。带图消息使用独立的 multipart 总上限，JSON 元数据仍受 1 MiB 限制。写请求按主体摘要、路由参数与 `request_id` 持久去重。同键同内容返回原响应并复核有效态。同键不同内容对自主请求返回 `409 request_conflict`，其余返回 `409 conflict`。成员状态查询每次读取当前绑定。
 
 ### Daemon WebSocket 保活
 
@@ -168,7 +168,9 @@ Daemon 传 `after` 与可选 `limit`（默认 `50`，`1..100`）或 HMAC 签名�
 - **派发与认领**：`POST /spaces/:space/tasks` 创建 `accepted`（`queued=true`）任务；Daemon 调 `POST /claims` 认领（要求 `input_busy=false`、`exclusive_turn=true` 且该 Worker 无其他在途已认领任务）。若认领前已收到 `cancel`，携带 `revoked_before_start=true` 直接结算为 `cancelled`，而重放未启动的原认领则返回 `409 task_cancel_pending`。
 - **认领事件流（`POST /claims/:claim/events`）**：按 `claim:<id>` 流从 `seq=1` 连续推进 `started`、`bound`、`stopped`、`unknown`、`failed`、`resumed`、`cancel_ack`、`reconcile`。未产生 `turn_id` 时可凭 `failed(not_started=true)` 结算（已请求取消则置 `cancelled` 与 `revoked_before_start=true`）；`started` 绑定 `turn_id` 进入 `running`；`stopped` 或终态 `reconcile` 核验 `(task_id, claim_id, session_id, turn_id)` 后置终态、`execution_stopped=true` 及认领 `completed`。
 - **任务报告与双事实对账（`POST /spaces/:space/tasks/:task/reports`）** 按 `task:<id>` 流连续写入 `progress`、`blocked` 或 `result`。受控任务的 `result` 可省略 `seq`，由 Server 核对原生轮次后在同一事务中分配下一序号。结果引用的制品必须已上传（单件上限 32 MiB，单任务上限 64 MiB 和 256 件）。提交结果会标记 `result_received=true` 并发出 `result_available`。若结果和原生停止证据的终态不一致，保留双份记录并置 `result_conflict=true`。
-- **消息与投递回执**：用户发消息（`/messages`）或回复问题和决策（`/inbox/:item/replies`）。Router 可回复用户消息和 Worker 提问（`/messages/:item/replies`），也可直接给 Worker 发消息（`/workers/:worker/messages`）。Daemon 向 `/daemons/:daemon/receipts` 提交宿主回执。
+- **PMO 会话配图**：`POST /v1/collab/spaces/{space_id}/messages` 与工作台镜像兼容原 JSON `{request_id, text}`；带图时提交 `multipart/form-data`，`message` 字段装 JSON `{request_id, text?}`，重复的 `images` 部件装按序排列的原始图片。空文本须搭配至少一张图。服务端按文件头识别 PNG、JPEG、GIF、WebP，忽略文件名。每条至多 4 张，单张最多 4 MiB，合计最多 8 MiB，请求总上限为 9 MiB + 64 KiB。消息幂等比较包含图片的顺序与字节 SHA-256。消息、图片和幂等记录同事务保存，失败提交无暂存图。
+- **读取配图**：`GET /v1/collab/spaces/{space_id}/messages/{message_id}/images/{image_id}` 向空间所有者和受空间授权的绑定 Daemon 返回原始图片，工作台镜像只面向用户。消息响应、会话日志和 Daemon 工作项携带图片元数据。
+- **消息与投递回执**：用户发文字、图片或图文消息（`/messages`）或以文字回复问题和决策（`/inbox/:item/replies`）。Router 可回复用户消息和 Worker 提问（`/messages/:item/replies`），也可直接给 Worker 发消息（`/workers/:worker/messages`）。Daemon 向 `/daemons/:daemon/receipts` 提交宿主回执。
 
 ### 协作收件箱
 
@@ -254,7 +256,7 @@ Router 或 Worker 改名和自主登记的显示名校验失败时，`collab.req
 | `405` | `method_not_allowed` | HTTP 方法与路由不匹配 |
 | `409` | `conflict`、`hash_conflict`、`not_ready`、`task_cancel_pending`、`request_conflict`、`result_conflict`、`event_conflict`、`sequence_gap`、`binding_conflict`、`capability_unavailable` | 幂等重放内容不一致、固定哈希冲突、前置条件未就绪、认领前已取消、事件缺序或终态冲突、自主会话绑定冲突或不支持 `steer` |
 | `410` | `expired` | F1 任务确认门禁或受控 Spawn 审批已超时 |
-| `413` | `too_large` | 请求体超过 `1 MiB`、单制品超过 `32 MiB`、单任务制品超过 `64 MiB`（或 Collab 超过 `256` 个）、自主收件项超限 |
+| `413` | `too_large` | JSON 请求体超过 `1 MiB`、带图消息超过 multipart、数量或字节上限、单制品超过 `32 MiB`、单任务制品超过 `64 MiB`（或 Collab 超过 `256` 个）、自主收件项超限 |
 | `415` | `unsupported_media_type` | `Content-Type`、`Content-Encoding` 或制品媒体类型不在允许集合 |
 | `422` | `invalid_hash` | F1 派发内容哈希或上传制品字节长度/SHA-256 摘要不匹配 |
 | `503` | `unavailable` | SQLite 事务、磁盘探针或未分类内部异常 |
