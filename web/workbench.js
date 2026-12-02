@@ -312,7 +312,7 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
       return value.deleted;
     }, { body: { request_id }, readError: true }),
     localSessions: (id, requestId, signal) => request(space(id) + '/local-sessions',
-      listOf('items', ['id', 'tool', 'name', 'updated_at']), { body: { request_id: requestId }, signal, readError: true }),
+      listOf('items', ['id', 'tool', 'title', 'directory', 'updated_at']), { body: { request_id: requestId }, signal, readError: true }),
     attachLocalSession: (id, { request_id, session_id }) => request(space(id) + '/local-sessions/attach', value => {
       if (value?.session_id !== session_id || value.state !== 'attached' || !validID(value.worker_id)) throw new Error();
       return pick(value, ['session_id', 'worker_id', 'execution_eligible']);
@@ -723,17 +723,20 @@ export function startWorkbench({
       make('section', { class: 'member-section', 'aria-label': 'Worker' },
         make('header', { class: 'row spread member-section-head' },
           make('h2', {}, 'Worker'),
-          workers.length > 0 && make('span', { class: 'member-group-count' }, String(workers.length))),
-        workerListNode(scopePrefix, workersResult, workers),
-        view?.overview?.state === 'ready' && attachSessionButton(scopePrefix)),
+          make('div', { class: 'row worker-actions' },
+            workers.length > 0 && make('span', { class: 'member-group-count' }, String(workers.length)),
+            view?.overview?.state === 'ready' && attachSessionButton(scopePrefix))),
+        workerListNode(scopePrefix, workersResult, workers)),
     ];
   }
 
   function attachSessionButton(scopePrefix) {
-    const entry = button('接入已有会话', () => void showSessionPicker(entry), {
+    const entry = button(icon('add', 16), () => void showSessionPicker(entry), {
       class: 'member-attach',
       'data-focus': 'attach-session:' + scopePrefix,
       'aria-haspopup': 'dialog',
+      'aria-label': '接入已有会话',
+      title: '接入已有会话',
     });
     return entry;
   }
@@ -940,23 +943,54 @@ export function startWorkbench({
         ? '未找到本机已保存的 Codex、Claude Code 或 TRAE CLI 会话。'
         : '无法读取本机会话。请在启动 Connie 的电脑上打开工作台。', 'muted');
     }
+    if (!current.tool) {
+      return make('div', { class: 'stack' },
+        make('h3', {}, '选择 Agent'),
+        make('div', { class: 'stack session-options' },
+          ['codex', 'claude_code', 'trae'].map(tool => {
+            const count = current.items.filter(item => item.tool === tool).length;
+            const agent = memberAgent({ tool });
+            return button([agentAvatar(tool), make('span', { class: 'list-label' }, agent),
+              make('span', { class: 'muted' }, count ? String(count) : '暂无会话')],
+            () => selectSessionTool(current, tool), {
+              class: 'action list-link session-provider',
+              'data-focus': 'session-agent:' + tool,
+              disabled: count === 0,
+            });
+          })));
+    }
     const pending = current.state === 'submitting';
     const submit = make('button', { type: 'submit', class: 'primary', 'data-focus': 'attach-confirm',
       disabled: pending || !current.selected }, pending ? '正在接入…' : '接入项目');
     return make('form', { class: 'stack', on: { submit: event => void attachSession(event) } },
+      make('div', { class: 'row spread session-step' },
+        make('h3', {}, memberAgent({ tool: current.tool }) + ' 会话'),
+        button('切换 Agent', () => selectSessionTool(current, undefined),
+          { class: 'session-back', 'data-focus': 'session-back', disabled: pending })),
       make('fieldset', { class: 'session-options stack' },
         make('legend', { class: 'sr-only' }, '本机会话'),
-        current.items.map(item => make('label', { class: 'row session-option' },
+        current.items.filter(item => item.tool === current.tool).map(item => make('label', { class: 'session-option' },
           make('input', { type: 'radio', name: 'local-session', value: item.id,
             'data-focus': 'session:' + item.id, checked: item.id === current.selected, disabled: pending,
             on: { change: () => { current.selected = item.id; current.requestId = undefined; submit.disabled = false; } } }),
           agentAvatar(item.tool),
           make('span', { class: 'stack session-option-label' },
-            make('strong', {}, item.name),
-            make('small', { class: 'muted' }, memberAgent(item) + ' · ' + date(item.updated_at)))))),
+            make('strong', { class: 'session-title' }, item.title || '未命名会话'),
+            make('small', { class: 'muted session-meta' }, [item.directory, date(item.updated_at)].filter(Boolean).join(' · ')))))),
       current.message && make('p', { class: 'callout', role: 'alert' }, current.message),
       make('div', { class: 'row form-actions' },
         button('取消', () => layer.close(), { disabled: pending }), submit));
+  }
+
+  function selectSessionTool(current, tool) {
+    const focus = tool ? 'session-back' : 'session-agent:' + current.tool;
+    current.tool = tool;
+    current.selected = undefined;
+    current.requestId = undefined;
+    current.message = '';
+    fillLayer('attach');
+    [...$('layer-content').querySelectorAll('[data-focus]')]
+      .find(node => node.dataset.focus === focus)?.focus();
   }
 
   async function submitCreateProject(event, field) {
@@ -1064,7 +1098,7 @@ export function startWorkbench({
       mode === 'create'
         ? [mode, createForm.state, createForm.message]
         : mode === 'delete' ? [mode, deletion?.id, deletion?.state, deletion?.message]
-        : mode === 'attach' ? [mode, sessionPicker?.id, sessionPicker?.state, sessionPicker?.message]
+        : mode === 'attach' ? [mode, sessionPicker?.id, sessionPicker?.state, sessionPicker?.tool, sessionPicker?.message]
         : [
           mode,
           route,

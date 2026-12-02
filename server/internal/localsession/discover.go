@@ -15,8 +15,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-
-	"golang.org/x/sys/unix"
 )
 
 const MaxCandidates = 24
@@ -25,11 +23,14 @@ const reservedPerTool = MaxCandidates / 3
 var nativeID = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 type Candidate struct {
-	ID      string `json:"id"`
-	Tool    string `json:"tool"`
-	Name    string `json:"name"`
-	Updated int64  `json:"updated_at"`
-	CWD     string `json:"-"`
+	ID        string `json:"id"`
+	Tool      string `json:"tool"`
+	Name      string `json:"-"`
+	Title     string `json:"title"`
+	Directory string `json:"directory,omitempty"`
+	Updated   int64  `json:"updated_at"`
+	CWD       string `json:"-"`
+	source    transcript
 }
 
 type transcript struct {
@@ -37,16 +38,18 @@ type transcript struct {
 	updated            time.Time
 }
 
-// Discover reads a bounded prefix of recent native transcripts. It returns no
-// prompt or transcript text, even when the provider stores it next to metadata.
+// Discover collects recent native sessions and their titles for the local
+// Workbench. The registration name is separate from the local title hint.
 func Discover(ctx context.Context, home, codexHome, claudeHome, traeHome string) []Candidate {
+	codexHome = firstHome(codexHome, home, ".codex")
+	traeCLI := filepath.Join(firstHome(traeHome, home, ".trae"), "cli")
 	var files []transcript
 	for _, entry := range []struct {
 		tool, root, pattern string
 	}{
-		{"codex", filepath.Join(firstHome(codexHome, home, ".codex"), "sessions"), "*/*/*/rollout-*.jsonl"},
+		{"codex", filepath.Join(codexHome, "sessions"), "*/*/*/rollout-*.jsonl"},
 		{"claude_code", filepath.Join(firstHome(claudeHome, home, ".claude"), "projects"), "*/*.jsonl"},
-		{"trae", filepath.Join(firstHome(traeHome, home, ".trae"), "cli", "sessions"), "*/*/*/rollout-*.jsonl"},
+		{"trae", filepath.Join(traeCLI, "sessions"), "*/*/*/rollout-*.jsonl"},
 	} {
 		root, err := filepath.EvalSymlinks(entry.root)
 		if err != nil || root != entry.root {
@@ -97,7 +100,8 @@ func Discover(ctx context.Context, home, codexHome, claudeHome, traeHome string)
 			continue
 		}
 		seen[id] = true
-		item := Candidate{id, file.tool, sessionName(cwd, file.native), file.updated.UnixMilli(), cwd}
+		item := Candidate{ID: id, Tool: file.tool, Name: sessionName(cwd, file.native),
+			Updated: file.updated.UnixMilli(), CWD: cwd, source: file}
 		if byTool[file.tool] < reservedPerTool {
 			byTool[file.tool]++
 			out = append(out, item)
@@ -107,6 +111,28 @@ func Discover(ctx context.Context, home, codexHome, claudeHome, traeHome string)
 	}
 	out = append(out, remaining[:min(len(remaining), MaxCandidates-len(out))]...)
 	slices.SortStableFunc(out, func(a, b Candidate) int { return cmp.Compare(b.Updated, a.Updated) })
+	natives := make(map[string][]string)
+	for _, item := range out {
+		natives[item.Tool] = append(natives[item.Tool], item.source.native)
+	}
+	indexes := map[string]map[string]string{
+		"codex": IndexedTitles(codexHome, natives["codex"]),
+		"trae":  IndexedTitles(traeCLI, natives["trae"]),
+	}
+	for i := range out {
+		item := &out[i]
+		item.Title = titleLabel(indexes[item.Tool][item.source.native])
+		if item.Title == "" {
+			item.Title = titleLabel(item.source.titleHint())
+		}
+		dir := filepath.Base(item.CWD)
+		if dir != "new-chat" && !strings.HasPrefix(dir, "g-p-") {
+			item.Directory = titleLabel(dir)
+		}
+		if item.Title == "" {
+			item.Title = "未命名会话"
+		}
+	}
 	return out
 }
 
@@ -144,19 +170,11 @@ func firstHome(configured, home, fallback string) string {
 }
 
 func (t transcript) workingDirectory() string {
-	resolved, err := filepath.EvalSymlinks(t.path)
-	if err != nil || resolved != t.path {
+	file := openRegular(t.path)
+	if file == nil {
 		return ""
 	}
-	fd, err := unix.Open(t.path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return ""
-	}
-	file := os.NewFile(uintptr(fd), t.path)
 	defer file.Close()
-	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
-		return ""
-	}
 	scanner := bufio.NewScanner(io.LimitReader(file, 256*1024))
 	scanner.Buffer(make([]byte, 4096), 128*1024)
 	for scanner.Scan() {

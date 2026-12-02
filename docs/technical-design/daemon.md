@@ -182,7 +182,7 @@ flowchart TD
 
 ## 工作台接入本机会话
 
-本机工作台在确认项目所有权后，经受管 Server 的私有 Unix Socket 访问 Daemon。Daemon 从 Codex 和 TRAE CLI 的 rollout 元数据、Claude Code 的项目记录读取原会话和工作目录，返回最近的候选及 Agent 名称。浏览器和协调服务只使用 Connie 的逻辑会话 ID，原生 ID 和会话正文留在本机。
+本机工作台在确认项目所有权后，经受管 Server 的私有 Unix Socket 访问 Daemon。Daemon 从 Codex 和 TRAE CLI 的 rollout 元数据、Claude Code 的项目记录读取原会话和工作目录，并为每种 Agent 保留候选位置。选择器优先显示 Agent 保存的会话标题，缺少标题时使用首条用户消息的简短预览。预览仅用于本机选择器，成员登记继续使用独立的会话名称。
 
 选中后，Daemon 使用 CLI 的同一份私有 `binding.json` 和文件锁保存登记，并通过已有自主协作接口确认成员。重复提交复用该登记。原会话可用 Connie CLI 领取待办并回传结果，认领时仍核对项目和控制端授权的工作目录。原目录在授权范围外的会话可以加入成员列表，执行资格保持为不可领取。
 

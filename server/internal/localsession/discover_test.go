@@ -32,7 +32,8 @@ func TestDiscoverMatchesNativeAgentEnvironment(t *testing.T) {
 			map[string]any{"type": "session_meta", "payload": map[string]string{"id": native, "cwd": cwd}}},
 		{"claude_code", filepath.Join(".claude", "projects", "stored-project", native+".jsonl"),
 			map[string]string{"CLAUDE_CODE_SESSION_ID": native},
-			map[string]any{"type": "user", "sessionId": native, "cwd": cwd}},
+			map[string]any{"type": "user", "sessionId": native, "cwd": cwd,
+				"message": map[string]string{"content": "Review the release plan"}}},
 		{"trae", filepath.Join(".trae", "cli", "sessions", "2026", "12", "01", rollout),
 			map[string]string{"TRAECLI_SESSION_INBOX": filepath.Join(home, rollout+".artifacts", "inbox.d"),
 				"CODEX_THREAD_ID": "01900000-0000-4000-a000-000000000001"},
@@ -55,9 +56,21 @@ func TestDiscoverMatchesNativeAgentEnvironment(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	for dir, name := range map[string]string{".codex": "Resolve sync conflict", ".trae/cli": "Review TRAE setup"} {
+		index := filepath.Join(home, dir, "session_index.jsonl")
+		row, err := json.Marshal(map[string]string{"id": native, "thread_name": name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(index, append(row, '\n'), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	titles := map[string]string{"codex": "Resolve sync conflict", "claude_code": "Review the release plan", "trae": "Review TRAE setup"}
 	got := make(map[string]string)
 	for _, item := range Discover(t.Context(), home, "", "", "") {
-		if item.CWD != cwd || item.Name != "sample-project · 12345678" {
+		if item.CWD != cwd || item.Name != "sample-project · 12345678" || item.Title != titles[item.Tool] ||
+			item.Directory != "sample-project" {
 			t.Fatalf("session details: %+v", item)
 		}
 		got[item.ID] = item.Tool

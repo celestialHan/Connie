@@ -56,10 +56,11 @@
             "properties": {
               "id": { "$ref": "urn:connie:collab:v1:common#/$defs/logical_session" },
               "tool": { "$ref": "urn:connie:collab:v1:common#/$defs/tool" },
-              "name": { "$ref": "urn:connie:collab:v1:space#/$defs/member_label" },
+              "title": { "$ref": "urn:connie:collab:v1:space#/$defs/member_label" },
+              "directory": { "$ref": "urn:connie:collab:v1:space#/$defs/member_label" },
               "updated_at": { "$ref": "urn:connie:collab:v1:common#/$defs/millis" }
             },
-            "required": ["id", "tool", "name", "updated_at"],
+            "required": ["id", "tool", "title", "updated_at"],
             "additionalProperties": false
           }
         }
