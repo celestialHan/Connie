@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
-  applyMention, approvalMachine, approvalPhase, completionNote, createAPI, createSpaceErrorMessage,
+  applyMention, approvalMachine, approvalPhase, clampRailWidth, completionNote, createAPI, createSpaceErrorMessage,
   isPinnedToBottom, listState, loadView, memberAgent, memberGroups, memberName, memberStatus, memberUser,
-  mentionCandidates, mentionQuery, normalizeTheme, parseRoute, pinBottomThreshold, requestGate, resolveTheme,
-  returnRoute, routeHash, routeState, startWorkbench, themeStorageKey,
+  mentionCandidates, mentionQuery, normalizeTheme, parseRailWidth, parseRoute, pinBottomThreshold,
+  railCollapsedWidth, railCompactDefaultWidth, railDefaultForViewport, railDefaultWidth, railKeyStep,
+  railMaxWidth, railMaxWidthCap, railMinMainWidth, railMinWidth, railWidthStep, railWidthStorageKey,
+  requestGate, resolveTheme, returnRoute, routeHash, routeState, startWorkbench, themeStorageKey,
 } from './workbench.js';
 
 const serverId = 'http://127.0.0.1:8080';
@@ -1148,12 +1150,22 @@ test('worker summaries retain public data and self-reports keep their own comple
   assert.match(completionNote({ result_received: true }), /等待执行停止证据/);
 });
 
+class TestStyle {
+  setProperty(name, value) { this[name] = String(value); }
+  removeProperty(name) {
+    const previous = this[name] ?? '';
+    delete this[name];
+    return previous;
+  }
+  getPropertyValue(name) { return this[name] ?? ''; }
+}
+
 // A minimal DOM that blurs a focused node when it is detached, including on moves.
 class TestNode extends EventTarget {
   childNodes = [];
   attributes = new Map();
   dataset = {};
-  style = {};
+  style = new TestStyle();
   value = '';
   parentNode = null;
   scrollLeft = 0;
@@ -1246,10 +1258,11 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => Promise.withResolvers();
 
 async function workbench(t, {
-  fetch, hash = routeHash(base), historyState = null, scrollHeight, clientHeight, storage: initialStorage = {}, prefersDark = false,
+  fetch, hash = routeHash(base), historyState = null, scrollHeight, clientHeight, viewportWidth,
+  storage: initialStorage = {}, storageThrows = false, prefersDark = false,
 } = {}) {
   const doc = new EventTarget(), window = new EventTarget();
-  const ids = Object.fromEntries(['workspace', 'rail', 'rail-toggle', 'members', 'main', 'layer', 'layer-title', 'layer-content',
+  const ids = Object.fromEntries(['workspace', 'rail', 'rail-toggle', 'rail-resize', 'members', 'main', 'layer', 'layer-title', 'layer-content',
     'task-drawer', 'task-drawer-content', 'task-drawer-close',
     'project-name', 'projects', 'project-picker', 'project-menu', 'menu', 'appearance', 'help', 'close', 'announcement']
     .map(id => [id, new TestNode(id, doc)]));
@@ -1262,29 +1275,50 @@ async function workbench(t, {
   doc.documentElement = doc.scrollingElement;
   if (Number.isFinite(scrollHeight)) doc.scrollingElement.scrollHeight = scrollHeight;
   if (Number.isFinite(clientHeight)) doc.scrollingElement.clientHeight = clientHeight;
+  let currentViewportWidth = Number.isFinite(viewportWidth) ? viewportWidth : undefined;
+  if (currentViewportWidth !== undefined) doc.scrollingElement.clientWidth = currentViewportWidth;
   doc.scrollingElement.append(ids.workspace);
   ids.workspace.append(ids.rail, ids.main);
-  ids.rail.append(ids.members);
+  ids.rail.append(ids.members, ids['rail-resize']);
   doc.visibilityState = 'visible';
   const storage = new Map(Object.entries(initialStorage));
-  const localStorage = {
-    get length() { return storage.size; },
-    key: index => [...storage.keys()][index] ?? null,
-    getItem: key => storage.has(key) ? storage.get(key) : null,
-    setItem: (key, value) => { storage.set(String(key), String(value)); },
-    removeItem: key => { storage.delete(key); },
-    clear: () => { storage.clear(); },
-  };
+  const localStorage = storageThrows
+    ? {
+      get length() { throw new Error('storage disabled'); },
+      key: () => { throw new Error('storage disabled'); },
+      getItem: () => { throw new Error('storage disabled'); },
+      setItem: () => { throw new Error('storage disabled'); },
+      removeItem: () => { throw new Error('storage disabled'); },
+      clear: () => { throw new Error('storage disabled'); },
+    }
+    : {
+      get length() { return storage.size; },
+      key: index => [...storage.keys()][index] ?? null,
+      getItem: key => storage.has(key) ? storage.get(key) : null,
+      setItem: (key, value) => { storage.set(String(key), String(value)); },
+      removeItem: key => { storage.delete(key); },
+      clear: () => { storage.clear(); },
+    };
   let darkMatches = prefersDark;
   const darkQueries = [];
+  const narrowQueries = [];
+  const wideQueries = [];
+  const matchesMedia = query => {
+    if (query === '(prefers-color-scheme: dark)') return darkMatches;
+    if (query === '(max-width: 767px)') return currentViewportWidth !== undefined && currentViewportWidth <= 767;
+    if (query === '(min-width: 768px)') return currentViewportWidth === undefined || currentViewportWidth >= 768;
+    return false;
+  };
   const matchMedia = query => {
     const mql = new EventTarget();
     mql.media = query;
     Object.defineProperty(mql, 'matches', {
       configurable: true,
-      get: () => query === '(prefers-color-scheme: dark)' ? darkMatches : false,
+      get: () => matchesMedia(query),
     });
     if (query === '(prefers-color-scheme: dark)') darkQueries.push(mql);
+    if (query === '(max-width: 767px)') narrowQueries.push(mql);
+    if (query === '(min-width: 768px)') wideQueries.push(mql);
     return mql;
   };
   const location = { origin: serverId, host: new URL(serverId).host, hash };
@@ -1297,6 +1331,7 @@ async function workbench(t, {
     document: doc, location, localStorage, history,
     addEventListener: window.addEventListener.bind(window), removeEventListener: window.removeEventListener.bind(window),
     matchMedia, scrollX: 0,
+    get innerWidth() { return currentViewportWidth; },
     get scrollY() { return doc.scrollingElement.scrollTop; },
     scrollTo: (_x, y) => { doc.scrollingElement.scrollTop = y; },
   };
@@ -1341,6 +1376,17 @@ async function workbench(t, {
     setPrefersDark: next => {
       darkMatches = Boolean(next);
       for (const mql of darkQueries) mql.dispatchEvent(Object.assign(new Event('change'), { matches: darkMatches }));
+    },
+    setViewportWidth: nextWidth => {
+      const wasNarrow = matchesMedia('(max-width: 767px)');
+      currentViewportWidth = nextWidth;
+      doc.scrollingElement.clientWidth = nextWidth;
+      const isNarrow = matchesMedia('(max-width: 767px)');
+      if (isNarrow !== wasNarrow) {
+        for (const mql of narrowQueries) mql.dispatchEvent(Object.assign(new Event('change'), { matches: isNarrow }));
+        for (const mql of wideQueries) mql.dispatchEvent(Object.assign(new Event('change'), { matches: !isNarrow }));
+      }
+      window.dispatchEvent(new Event('resize'));
     },
     advance: ms => { clock += ms; },
     delays: () => [...timers.values()].map(timer => timer.delay),
@@ -3195,4 +3241,279 @@ test('PMO conversation hides visible scrollbars while preserving scrolling, bott
   assert.match(css, /\.rail-inner\s*\{[^}]*overflow-y:\s*auto;/);
   assert.doesNotMatch(css, /\.rail-inner[^{]*\{[^}]*scrollbar-width:\s*none/);
   assert.doesNotMatch(css, /\.rail-inner::-webkit-scrollbar/);
+});
+
+test('member rail width helpers enforce 4px grid, viewport-aware bounds, and strict storage parsing', () => {
+  assert.equal(railWidthStorageKey, 'connie-workbench-rail-width');
+  assert.equal(railDefaultWidth, 272);
+  assert.equal(railCompactDefaultWidth, 240);
+  assert.equal(railCollapsedWidth, 52);
+  assert.equal(railMinWidth, 180);
+  assert.equal(railMaxWidthCap, 560);
+  assert.equal(railMinMainWidth, 400);
+  assert.equal(railWidthStep, 4);
+  assert.equal(railKeyStep, 16);
+
+  assert.equal(railDefaultForViewport(1440), 272);
+  assert.equal(railDefaultForViewport(951), 272);
+  assert.equal(railDefaultForViewport(950), 240);
+  assert.equal(railDefaultForViewport(768), 240);
+  assert.equal(railDefaultForViewport(undefined), 272);
+
+  assert.equal(railMaxWidth(1920), 560);
+  assert.equal(railMaxWidth(1440), 560);
+  assert.equal(railMaxWidth(1280), 560);
+  assert.equal(railMaxWidth(1024), 512);
+  assert.equal(railMaxWidth(900), 448);
+  assert.equal(railMaxWidth(800), 400);
+  assert.equal(railMaxWidth(768), 368);
+  assert.equal(railMaxWidth(500), 180);
+  assert.equal(railMaxWidth(undefined), 560);
+
+  assert.equal(clampRailWidth(100, 1440), 180);
+  assert.equal(clampRailWidth(322, 1440), 324);
+  assert.equal(clampRailWidth(321, 1440), 320);
+  assert.equal(clampRailWidth(700, 1440), 560);
+  assert.equal(clampRailWidth(700, 800), 400);
+  assert.equal(clampRailWidth(700, 768), 368);
+  assert.equal(clampRailWidth(Number.NaN, 1440), 272);
+  assert.equal(clampRailWidth(Number.NaN, 900), 240);
+
+  assert.equal(parseRailWidth('320'), 320);
+  assert.equal(parseRailWidth(' 322 '), 324);
+  assert.equal(parseRailWidth('180'), 180);
+  assert.equal(parseRailWidth('560'), 560);
+  for (const invalid of ['', '   ', 'abc', '320px', '-200', '0', '52', '179', '561', '9999', 'NaN', 'Infinity', '1e2', null, undefined, 320]) {
+    assert.equal(parseRailWidth(invalid), null, String(invalid));
+  }
+});
+
+test('member rail resizes via pointer drag, clamps to bounds, prevents text selection, and persists across reload', async t => {
+  const pointer = (type, clientX, extra = {}) => Object.assign(new Event(type, { cancelable: true }), {
+    pointerId: 1, button: 0, clientX, ...extra,
+  });
+
+  // Fresh launch with no stored width keeps CSS default without polluting localStorage.
+  const wb = await workbench(t, { hash: routeHash({ ...base, tab: 'pmo' }), viewportWidth: 1440 });
+  const handle = wb.ids['rail-resize'];
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '');
+  assert.equal(wb.storage.size, 0);
+  assert.equal(handle.hidden, false);
+  assert.equal(handle.attributes.get('aria-valuemin'), '180');
+  assert.equal(handle.attributes.get('aria-valuemax'), '560');
+  assert.equal(handle.attributes.get('aria-valuenow'), '272');
+
+  // Non-primary button and click-without-move do not alter width or write localStorage.
+  handle.dispatchEvent(pointer('pointerdown', 272, { button: 2 }));
+  assert.equal(wb.doc.documentElement.dataset.railResizing, undefined);
+  handle.dispatchEvent(pointer('pointerdown', 272));
+  assert.equal(wb.doc.documentElement.dataset.railResizing, 'true');
+  assert.equal(handle.dataset.resizing, 'true');
+  wb.window.dispatchEvent(pointer('pointerup', 272));
+  assert.equal(wb.doc.documentElement.dataset.railResizing, undefined);
+  assert.equal(handle.dataset.resizing, undefined);
+  assert.equal(wb.storage.size, 0);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '');
+
+  // Pointer drag snaps to 4px grid live, prevents text selection while dragging, and persists on release.
+  const down = pointer('pointerdown', 272);
+  handle.dispatchEvent(down);
+  assert.equal(down.defaultPrevented, true);
+  assert.equal(wb.doc.documentElement.dataset.railResizing, 'true');
+  wb.window.dispatchEvent(pointer('pointermove', 362));
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '364px');
+  assert.equal(handle.attributes.get('aria-valuenow'), '364');
+  assert.equal(wb.storage.size, 0);
+  wb.window.dispatchEvent(pointer('pointerup', 362));
+  assert.equal(wb.doc.documentElement.dataset.railResizing, undefined);
+  assert.equal(handle.dataset.resizing, undefined);
+  assert.equal(wb.storage.get(railWidthStorageKey), '364');
+
+  // Dragging below minimum and above maximum clamps strictly to [180, max(viewport)].
+  handle.dispatchEvent(pointer('pointerdown', 364));
+  wb.window.dispatchEvent(pointer('pointermove', 20));
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '180px');
+  wb.window.dispatchEvent(pointer('pointermove', 1200));
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '560px');
+  wb.window.dispatchEvent(pointer('pointerup', 1200));
+  assert.equal(wb.storage.get(railWidthStorageKey), '560');
+
+  // Pointer cancel reverts to the width before that drag and keeps the previous persisted value.
+  handle.dispatchEvent(pointer('pointerdown', 560));
+  wb.window.dispatchEvent(pointer('pointermove', 300));
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '300px');
+  wb.window.dispatchEvent(pointer('pointercancel', 300));
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '560px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '560');
+  assert.equal(wb.doc.documentElement.dataset.railResizing, undefined);
+
+  // Compact desktop viewport (800px) caps max width so the main pane keeps at least 400px.
+  wb.setViewportWidth(800);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '400px');
+  assert.equal(handle.attributes.get('aria-valuemax'), '400');
+  assert.equal(wb.storage.get(railWidthStorageKey), '560');
+  handle.dispatchEvent(pointer('pointerdown', 400));
+  wb.window.dispatchEvent(pointer('pointermove', 340));
+  wb.window.dispatchEvent(pointer('pointerup', 340));
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '340px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '340');
+
+  // Reloading restores the persisted width and preserves it across polls, tab switches, and project changes.
+  const reloaded = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    viewportWidth: 1440,
+    storage: Object.fromEntries(wb.storage),
+  });
+  assert.equal(reloaded.ids.workspace.style.getPropertyValue('--rail-user-width'), '340px');
+  assert.equal(reloaded.ids['rail-resize'].attributes.get('aria-valuenow'), '340');
+  await reloaded.tick();
+  assert.equal(reloaded.ids.workspace.style.getPropertyValue('--rail-user-width'), '340px');
+  await reloaded.goto(routeHash({ ...base, tab: 'tasks' }));
+  assert.equal(reloaded.ids.workspace.style.getPropertyValue('--rail-user-width'), '340px');
+  await reloaded.goto(routeHash({ serverId, projectId: 'space-b', tab: 'pmo' }));
+  assert.equal(reloaded.ids.workspace.style.getPropertyValue('--rail-user-width'), '340px');
+});
+
+test('member rail ignores invalid storage, tolerates unavailable localStorage, and keeps expanded width across collapse', async t => {
+  for (const invalid of ['abc', '', '0', '-100', '52', '179', '561', '9999', '300px']) {
+    const wb = await workbench(t, {
+      hash: routeHash({ ...base, tab: 'pmo' }),
+      viewportWidth: 1440,
+      storage: { [railWidthStorageKey]: invalid },
+    });
+    assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '', invalid);
+    assert.equal(wb.ids['rail-resize'].attributes.get('aria-valuenow'), '272', invalid);
+  }
+
+  // Unavailable localStorage falls back cleanly and still allows in-memory dragging.
+  const noStorage = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    viewportWidth: 1440,
+    storageThrows: true,
+  });
+  assert.equal(noStorage.ids.workspace.style.getPropertyValue('--rail-user-width'), '');
+  noStorage.ids['rail-resize'].dispatchEvent(Object.assign(new Event('pointerdown', { cancelable: true }), { pointerId: 1, button: 0, clientX: 272 }));
+  noStorage.window.dispatchEvent(Object.assign(new Event('pointermove'), { pointerId: 1, clientX: 352 }));
+  noStorage.window.dispatchEvent(Object.assign(new Event('pointerup'), { pointerId: 1, clientX: 352 }));
+  assert.equal(noStorage.ids.workspace.style.getPropertyValue('--rail-user-width'), '352px');
+
+  // Collapse uses the 52px collapsed state without persisting collapse, and re-expanding restores the stored width.
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    viewportWidth: 1440,
+    storage: { [railWidthStorageKey]: '360' },
+  });
+  const toggle = wb.ids['rail-toggle'];
+  const handle = wb.ids['rail-resize'];
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '360px');
+  toggle.dispatchEvent(new Event('click'));
+  assert.equal(wb.ids.workspace.dataset.rail, 'collapsed');
+  assert.equal(wb.ids.members.hidden, true);
+  assert.equal(handle.hidden, true);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '');
+  assert.equal(toggle.attributes.get('aria-expanded'), 'false');
+  assert.equal(toggle.attributes.get('aria-label'), '展开会话列表');
+  assert.deepEqual([...wb.storage.entries()], [[railWidthStorageKey, '360']]);
+
+  // Polling while collapsed keeps the 52px collapsed rail; expanding restores 360px.
+  await wb.tick();
+  assert.equal(wb.ids.workspace.dataset.rail, 'collapsed');
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '');
+  toggle.dispatchEvent(new Event('click'));
+  assert.equal(wb.ids.workspace.dataset.rail, 'expanded');
+  assert.equal(wb.ids.members.hidden, false);
+  assert.equal(handle.hidden, false);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '360px');
+  assert.equal(toggle.attributes.get('aria-expanded'), 'true');
+  assert.equal(toggle.attributes.get('aria-label'), '收起会话列表');
+
+  // Reloading after collapsing still opens expanded at the persisted 360px width.
+  toggle.dispatchEvent(new Event('click'));
+  assert.equal(wb.ids.workspace.dataset.rail, 'collapsed');
+  const reloaded = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    viewportWidth: 1440,
+    storage: Object.fromEntries(wb.storage),
+  });
+  assert.equal(reloaded.ids.workspace.dataset.rail, undefined);
+  assert.equal(reloaded.ids.members.hidden, false);
+  assert.equal(reloaded.ids.workspace.style.getPropertyValue('--rail-user-width'), '360px');
+});
+
+test('member rail supports keyboard resize, viewport clamping, narrow-screen isolation, and accessible markup', async t => {
+  const keydown = (node, key, extra = {}) => {
+    const event = Object.assign(new Event('keydown', { cancelable: true }), { key, ...extra });
+    node.dispatchEvent(event);
+    return event;
+  };
+
+  const wb = await workbench(t, { hash: routeHash({ ...base, tab: 'pmo' }), viewportWidth: 1440 });
+  const handle = wb.ids['rail-resize'];
+
+  assert.equal(keydown(handle, 'ArrowRight').defaultPrevented, true);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '288px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '288');
+
+  assert.equal(keydown(handle, 'ArrowRight', { shiftKey: true }).defaultPrevented, true);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '320px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '320');
+
+  assert.equal(keydown(handle, 'ArrowLeft').defaultPrevented, true);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '304px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '304');
+
+  assert.equal(keydown(handle, 'Home').defaultPrevented, true);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '180px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '180');
+
+  assert.equal(keydown(handle, 'End').defaultPrevented, true);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '560px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '560');
+
+  // Enter and dblclick reset back to CSS default and clear the stored width.
+  assert.equal(keydown(handle, 'Enter').defaultPrevented, true);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '');
+  assert.equal(wb.storage.has(railWidthStorageKey), false);
+  assert.equal(handle.attributes.get('aria-valuenow'), '272');
+
+  assert.equal(keydown(handle, 'ArrowRight').defaultPrevented, true);
+  assert.equal(wb.storage.get(railWidthStorageKey), '288');
+  handle.dispatchEvent(new Event('dblclick'));
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '');
+  assert.equal(wb.storage.has(railWidthStorageKey), false);
+
+  // Narrow viewport hides the desktop resize handle, ignores persisted width, and restores on wide return.
+  const narrowWb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    viewportWidth: 640,
+    storage: { [railWidthStorageKey]: '480' },
+  });
+  assert.equal(narrowWb.ids['rail-resize'].hidden, true);
+  assert.equal(narrowWb.ids.workspace.style.getPropertyValue('--rail-user-width'), '');
+  narrowWb.ids['rail-resize'].dispatchEvent(Object.assign(new Event('pointerdown', { cancelable: true }), { pointerId: 1, button: 0, clientX: 240 }));
+  assert.equal(narrowWb.doc.documentElement.dataset.railResizing, undefined);
+  narrowWb.ids.menu.dispatchEvent(new Event('click'));
+  assert.equal(narrowWb.ids.layer.open, true);
+  assert.equal(narrowWb.ids.layer.dataset.mode, 'nav');
+
+  // Returning to desktop width closes the mobile nav drawer and restores the persisted width clamped to viewport.
+  narrowWb.setViewportWidth(800);
+  assert.equal(narrowWb.ids.layer.open, false);
+  assert.equal(narrowWb.ids['rail-resize'].hidden, false);
+  assert.equal(narrowWb.ids.workspace.style.getPropertyValue('--rail-user-width'), '400px');
+  assert.equal(narrowWb.storage.get(railWidthStorageKey), '480');
+  narrowWb.setViewportWidth(1440);
+  assert.equal(narrowWb.ids.workspace.style.getPropertyValue('--rail-user-width'), '480px');
+
+  // Markup and CSS preserve accessible separator attributes, col-resize cursor, 52px collapse, and narrow-screen hiding.
+  const html = readFileSync(new URL('./workbench.html', import.meta.url), 'utf8');
+  assert.match(html, /id="rail-resize"[^>]*role="separator"[^>]*tabindex="0"[^>]*aria-orientation="vertical"[^>]*aria-label="调整成员列表宽度"/);
+  assert.match(html, /id="rail-toggle"[^>]*aria-label="收起会话列表"[^>]*aria-expanded="true"/);
+  const css = readFileSync(new URL('./workbench.css', import.meta.url), 'utf8');
+  assert.match(css, /\.workspace\[data-page="project"\]\s*\{[^}]*--rail-default-width:\s*272px;[^}]*--rail-width:\s*var\(--rail-user-width,\s*var\(--rail-default-width\)\);/);
+  assert.match(css, /\.workspace\[data-page="project"\]\[data-rail="collapsed"\]\s*\{\s*--rail-width:\s*52px;\s*\}/);
+  assert.match(css, /\.rail-resize\s*\{[^}]*cursor:\s*col-resize;/);
+  assert.match(css, /:root\[data-rail-resizing="true"\][^{]*\{[^}]*user-select:\s*none;[^}]*cursor:\s*col-resize !important;/);
+  assert.match(css, /@media\s*\(max-width:\s*950px\)\s*\{[^}]*--rail-default-width:\s*240px;/);
+  assert.match(css, /@media\s*\(max-width:\s*767px\)\s*\{[\s\S]*\.rail-resize\s*\{\s*display:\s*none;\s*\}/);
 });

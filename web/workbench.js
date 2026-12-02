@@ -223,6 +223,38 @@ export const resolveTheme = (preference, prefersDark = false) => {
   const mode = normalizeTheme(preference);
   return mode === 'system' ? (prefersDark ? 'dark' : 'light') : mode;
 };
+export const railWidthStorageKey = 'connie-workbench-rail-width';
+export const railDefaultWidth = 272;
+export const railCompactDefaultWidth = 240;
+export const railCollapsedWidth = 52;
+export const railMinWidth = 180;
+export const railMaxWidthCap = 560;
+export const railMinMainWidth = 400;
+export const railWidthStep = 4;
+export const railKeyStep = 16;
+export const railDefaultForViewport = viewportWidth =>
+  Number.isFinite(viewportWidth) && viewportWidth > 0 && viewportWidth <= 950
+    ? railCompactDefaultWidth
+    : railDefaultWidth;
+export const railMaxWidth = viewportWidth => {
+  if (!Number.isFinite(viewportWidth) || viewportWidth <= 0) return railMaxWidthCap;
+  const available = Math.min(railMaxWidthCap, viewportWidth - railMinMainWidth, Math.floor(viewportWidth * 0.5));
+  return Math.max(railMinWidth, Math.floor(available / railWidthStep) * railWidthStep);
+};
+export const clampRailWidth = (value, viewportWidth) => {
+  const max = railMaxWidth(viewportWidth);
+  const raw = Number.isFinite(value) ? value : railDefaultForViewport(viewportWidth);
+  const snapped = Math.round(raw / railWidthStep) * railWidthStep;
+  return Math.max(railMinWidth, Math.min(max, snapped));
+};
+export const parseRailWidth = raw => {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!/^\d+(?:\.\d+)?$/.test(trimmed)) return null;
+  const value = Number(trimmed);
+  if (!Number.isFinite(value) || value < railMinWidth || value > railMaxWidthCap) return null;
+  return clampRailWidth(value);
+};
 export const pinBottomThreshold = 48;
 export const isPinnedToBottom = (scrollY, bottomY, threshold = pinBottomThreshold) =>
   Number.isFinite(scrollY) && Number.isFinite(bottomY) && bottomY - scrollY <= threshold;
@@ -625,10 +657,234 @@ export function startWorkbench({
   setHidden(projectMenu, true);
   for (const name of ['menu', 'appearance', 'help', 'close']) $(name)?.append(icon(name, 20));
   taskDrawerClose.append(icon('close', 20));
+  const setStyleProp = (node, name, value) => {
+    if (!node?.style) return;
+    if (typeof node.style.setProperty === 'function') node.style.setProperty(name, value);
+    else node.style[name] = value;
+  };
+  const removeStyleProp = (node, name) => {
+    if (!node?.style) return;
+    if (typeof node.style.removeProperty === 'function') node.style.removeProperty(name);
+    else delete node.style[name];
+  };
+  const readRailWidth = () => {
+    try { return parseRailWidth(globalThis.localStorage?.getItem?.(railWidthStorageKey)); }
+    catch { return null; }
+  };
+  const writeRailWidth = value => {
+    const parsed = parseRailWidth(String(value));
+    if (parsed === null) return;
+    try { globalThis.localStorage?.setItem?.(railWidthStorageKey, String(parsed)); }
+    catch { /* ignore unavailable storage */ }
+  };
+  const clearRailWidth = () => {
+    try { globalThis.localStorage?.removeItem?.(railWidthStorageKey); }
+    catch { /* ignore unavailable storage */ }
+  };
+  const narrowMediaQuery = globalThis.matchMedia?.('(max-width: 767px)');
+  const currentViewportWidth = () => {
+    const workspaceWidth = $('workspace')?.getBoundingClientRect?.()?.width;
+    if (Number.isFinite(workspaceWidth) && workspaceWidth > 0) return workspaceWidth;
+    const docWidth = document.documentElement?.clientWidth;
+    if (Number.isFinite(docWidth) && docWidth > 0) return docWidth;
+    const winWidth = globalThis.innerWidth;
+    if (Number.isFinite(winWidth) && winWidth > 0) return winWidth;
+    return undefined;
+  };
+  const isNarrowViewport = () => {
+    if (narrowMediaQuery?.matches) return true;
+    const width = currentViewportWidth();
+    return Number.isFinite(width) && width > 0 && width <= 767;
+  };
+
   const railToggle = $('rail-toggle');
+  const railResize = $('rail-resize');
   let railCollapsed = false;
+  let railExpandedWidth = readRailWidth();
+  let railDrag = null;
+  let lastRailPointerEvent;
+
+  function effectiveRailWidth(viewportWidth = currentViewportWidth()) {
+    if (railExpandedWidth !== null) return clampRailWidth(railExpandedWidth, viewportWidth);
+    return clampRailWidth(railDefaultForViewport(viewportWidth), viewportWidth);
+  }
+
+  function applyRailWidth() {
+    const workspace = $('workspace');
+    const viewportWidth = currentViewportWidth();
+    const maxWidth = railMaxWidth(viewportWidth);
+    const narrow = isNarrowViewport();
+    const effective = effectiveRailWidth(viewportWidth);
+    if (workspace) {
+      if (!railCollapsed && !narrow && railExpandedWidth !== null) {
+        setStyleProp(workspace, '--rail-user-width', effective + 'px');
+      } else {
+        removeStyleProp(workspace, '--rail-user-width');
+      }
+    }
+    if (railResize) {
+      setHidden(railResize, railCollapsed || narrow);
+      railResize.setAttribute('aria-valuemin', String(railMinWidth));
+      railResize.setAttribute('aria-valuemax', String(maxWidth));
+      railResize.setAttribute('aria-valuenow', String(effective));
+    }
+    return effective;
+  }
+
+  function setRailResizing(active) {
+    const root = document.documentElement;
+    if (root) {
+      if (active) {
+        if (root.dataset) root.dataset.railResizing = 'true';
+        root.setAttribute?.('data-rail-resizing', 'true');
+      } else {
+        if (root.dataset) delete root.dataset.railResizing;
+        root.removeAttribute?.('data-rail-resizing');
+      }
+    }
+    if (railResize) {
+      if (active) railResize.setAttribute('data-resizing', 'true');
+      else railResize.removeAttribute?.('data-resizing');
+    }
+  }
+
+  function onRailPointerMove(event) {
+    if (!railDrag || event === lastRailPointerEvent) return;
+    if (railDrag.pointerId !== undefined && event.pointerId !== undefined && event.pointerId !== railDrag.pointerId) return;
+    lastRailPointerEvent = event;
+    const delta = event.clientX - railDrag.startX;
+    if (!Number.isFinite(delta)) return;
+    const nextWidth = clampRailWidth(railDrag.startWidth + delta, currentViewportWidth());
+    if (nextWidth !== railDrag.width) {
+      railDrag.width = nextWidth;
+      railDrag.changed = true;
+      railExpandedWidth = nextWidth;
+      applyRailWidth();
+    }
+  }
+
+  function finishRailDrag({ commit = true } = {}) {
+    const active = railDrag;
+    if (!active) return;
+    railDrag = null;
+    lastRailPointerEvent = undefined;
+    setRailResizing(false);
+    globalThis.removeEventListener?.('pointermove', onRailPointerMove);
+    globalThis.removeEventListener?.('pointerup', onRailPointerUp);
+    globalThis.removeEventListener?.('pointercancel', onRailPointerCancel);
+    globalThis.removeEventListener?.('blur', onRailWindowBlur);
+    if (active.pointerId !== undefined) {
+      try {
+        if (railResize?.hasPointerCapture?.(active.pointerId)) {
+          railResize.releasePointerCapture?.(active.pointerId);
+        }
+      } catch { /* ignore */ }
+    }
+    if (!commit) {
+      railExpandedWidth = active.previousExpandedWidth;
+      applyRailWidth();
+    } else if (active.changed && railExpandedWidth !== null) {
+      writeRailWidth(railExpandedWidth);
+    }
+  }
+
+  function onRailPointerUp(event) {
+    if (!railDrag) return;
+    if (railDrag.pointerId !== undefined && event.pointerId !== undefined && event.pointerId !== railDrag.pointerId) return;
+    if (Number.isFinite(event.clientX)) onRailPointerMove(event);
+    finishRailDrag({ commit: true });
+  }
+
+  function onRailPointerCancel(event) {
+    if (!railDrag) return;
+    if (railDrag.pointerId !== undefined && event.pointerId !== undefined && event.pointerId !== railDrag.pointerId) return;
+    finishRailDrag({ commit: false });
+  }
+
+  function onRailWindowBlur() {
+    finishRailDrag({ commit: true });
+  }
+
+  function onRailPointerDown(event) {
+    if (railCollapsed || isNarrowViewport() || $('workspace')?.dataset?.page !== 'project') return;
+    if (event.button !== undefined && event.button !== 0) return;
+    if (!Number.isFinite(event.clientX)) return;
+    event.preventDefault?.();
+    if (railDrag) finishRailDrag({ commit: true });
+    const viewportWidth = currentViewportWidth();
+    const measured = $('rail')?.getBoundingClientRect?.()?.width;
+    const startWidth = Number.isFinite(measured) && measured > 0
+      ? clampRailWidth(measured, viewportWidth)
+      : effectiveRailWidth(viewportWidth);
+    railDrag = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth,
+      width: startWidth,
+      previousExpandedWidth: railExpandedWidth,
+      changed: false,
+    };
+    setRailResizing(true);
+    if (event.pointerId !== undefined) {
+      try { railResize?.setPointerCapture?.(event.pointerId); }
+      catch { /* ignore synthetic or unsupported pointer capture */ }
+    }
+    globalThis.addEventListener?.('pointermove', onRailPointerMove);
+    globalThis.addEventListener?.('pointerup', onRailPointerUp);
+    globalThis.addEventListener?.('pointercancel', onRailPointerCancel);
+    globalThis.addEventListener?.('blur', onRailWindowBlur);
+  }
+
+  function resetRailWidth() {
+    if (railCollapsed || isNarrowViewport() || $('workspace')?.dataset?.page !== 'project') return;
+    finishRailDrag({ commit: false });
+    railExpandedWidth = null;
+    clearRailWidth();
+    const width = applyRailWidth();
+    announce(`成员列表宽度已恢复默认（${width}px）。`);
+  }
+
+  function onRailKeyDown(event) {
+    if (railCollapsed || isNarrowViewport() || $('workspace')?.dataset?.page !== 'project') return;
+    const viewportWidth = currentViewportWidth();
+    const current = effectiveRailWidth(viewportWidth);
+    const step = event.shiftKey ? railKeyStep * 2 : railKeyStep;
+    let next;
+    if (event.key === 'ArrowLeft') next = clampRailWidth(current - step, viewportWidth);
+    else if (event.key === 'ArrowRight') next = clampRailWidth(current + step, viewportWidth);
+    else if (event.key === 'Home') next = railMinWidth;
+    else if (event.key === 'End') next = railMaxWidth(viewportWidth);
+    else if (event.key === 'Enter') {
+      event.preventDefault?.();
+      resetRailWidth();
+      return;
+    } else return;
+    event.preventDefault?.();
+    if (next === current) return;
+    railExpandedWidth = next;
+    const applied = applyRailWidth();
+    writeRailWidth(applied);
+  }
+
+  const syncRailViewport = () => {
+    if (isNarrowViewport()) finishRailDrag({ commit: true });
+    applyRailWidth();
+  };
+
+  if (railResize) {
+    railResize.addEventListener('pointerdown', onRailPointerDown);
+    railResize.addEventListener('pointermove', onRailPointerMove);
+    railResize.addEventListener('pointerup', onRailPointerUp);
+    railResize.addEventListener('pointercancel', onRailPointerCancel);
+    railResize.addEventListener('lostpointercapture', () => finishRailDrag({ commit: true }));
+    railResize.addEventListener('keydown', onRailKeyDown);
+    railResize.addEventListener('dblclick', resetRailWidth);
+  }
+  applyRailWidth();
+
   railToggle?.append(icon('railCollapse', 20));
   railToggle?.addEventListener('click', () => {
+    finishRailDrag({ commit: true });
     railCollapsed = !railCollapsed;
     $('workspace').dataset.rail = railCollapsed ? 'collapsed' : 'expanded';
     setHidden($('members'), railCollapsed);
@@ -637,6 +893,7 @@ export function startWorkbench({
     railToggle.setAttribute('aria-label', label);
     railToggle.setAttribute('title', label);
     railToggle.replaceChildren(icon(railCollapsed ? 'railExpand' : 'railCollapse', 20));
+    applyRailWidth();
   });
   const reads = requestGate(), approvalReads = requestGate();
   const api = createAPI(fetcher), approvals = approvalMachine(api);
@@ -1251,7 +1508,10 @@ export function startWorkbench({
   });
   globalThis.matchMedia?.('(min-width: 768px)')?.addEventListener?.('change', event => {
     if (event.matches && layer.open && layer.dataset.mode === 'nav') layer.close();
+    syncRailViewport();
   });
+  narrowMediaQuery?.addEventListener?.('change', syncRailViewport);
+  globalThis.addEventListener?.('resize', syncRailViewport);
   colorSchemeQuery?.addEventListener?.('change', () => {
     if (themePreference !== 'system') return;
     applyTheme();
@@ -1922,6 +2182,7 @@ export function startWorkbench({
     renderProjectMenu();
     const workspace = $('workspace');
     if (workspace) workspace.dataset.page = isProject ? 'project' : 'workbench';
+    if (!isProject) finishRailDrag({ commit: true });
     setHidden($('rail'), !isProject);
     setHidden($('menu'), !isProject);
 
@@ -2058,6 +2319,7 @@ export function startWorkbench({
     else resumePolling();
   });
   globalThis.addEventListener('pagehide', () => {
+    finishRailDrag({ commit: true });
     paused = true;
     stopPolling();
   });

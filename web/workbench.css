@@ -154,13 +154,30 @@ button:disabled, [aria-disabled="true"] { color: var(--ink-3); background: var(-
 .workspace { display: grid; grid-template-columns: minmax(0, 1fr); min-height: calc(100dvh - var(--topbar-height)); }
 .workspace[data-page="project"] {
   height: calc(100dvh - var(--topbar-height)); min-height: 0; overflow: hidden;
-  --rail-width: 272px;
+  --rail-default-width: 272px;
+  --rail-width: var(--rail-user-width, var(--rail-default-width));
   grid-template-columns: var(--rail-width) minmax(0, 1fr);
 }
 .workspace[data-page="project"][data-rail="collapsed"] { --rail-width: 52px; }
 .rail {
-  display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0;
   background: var(--bg-sidebar); border-right: 1px solid var(--border-hairline);
+}
+.rail-resize {
+  position: absolute; inset-block: 0; inset-inline-end: -6px; width: 9px; z-index: 1;
+  cursor: col-resize; touch-action: none;
+}
+.rail-resize::after {
+  content: ""; position: absolute; inset-block: 0; inset-inline-start: 3px; width: 2px;
+  background: transparent;
+  transition: background-color var(--duration-sm) var(--ease-out);
+}
+.rail-resize:hover::after { background: var(--border-control); }
+.rail-resize:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.rail-resize:focus-visible::after, .rail-resize[data-resizing="true"]::after { background: var(--accent); }
+.workspace[data-rail="collapsed"] .rail-resize { display: none; }
+:root[data-rail-resizing="true"], :root[data-rail-resizing="true"] * {
+  user-select: none; -webkit-user-select: none; cursor: col-resize !important;
 }
 .rail-header { display: flex; align-items: center; justify-content: space-between; padding: 4px 3px 4px 18px; }
 .rail-header h2 { color: var(--ink-2); }
@@ -448,12 +465,12 @@ dialog::backdrop { background: var(--bg-overlay); }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 
 @media (max-width: 950px) {
-  .workspace[data-page="project"] { --rail-width: 240px; }
+  .workspace[data-page="project"] { --rail-default-width: 240px; }
   main { padding-inline: 20px; }
 }
 @media (max-width: 767px) {
   .mobile { display: inline-flex; }
-  .brand, .rail { display: none; }
+  .brand, .rail, .rail-resize { display: none; }
   .topbar { gap: 4px; padding-inline: 4px; }
   .project-switch { padding-inline: 8px; }
   .project-menu { width: min(340px, calc(100vw - 60px)); }
