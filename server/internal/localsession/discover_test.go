@@ -67,17 +67,58 @@ func TestDiscoverMatchesNativeAgentEnvironment(t *testing.T) {
 		}
 	}
 	titles := map[string]string{"codex": "Resolve sync conflict", "claude_code": "Review the release plan", "trae": "Review TRAE setup"}
-	got := make(map[string]string)
-	for _, item := range Discover(t.Context(), home, "", "", "") {
-		if item.CWD != cwd || item.Name != "sample-project · 12345678" || item.Title != titles[item.Tool] ||
-			item.Directory != "sample-project" {
-			t.Fatalf("session details: %+v", item)
+	check := func(t *testing.T, codex, claude, trae string) {
+		t.Helper()
+		got := make(map[string]string)
+		for _, item := range Discover(t.Context(), home, codex, claude, trae) {
+			if item.CWD != cwd || item.Name != "sample-project · 12345678" || item.Title != titles[item.Tool] ||
+				item.Directory != "sample-project" {
+				t.Fatalf("session details: %+v", item)
+			}
+			got[item.ID] = item.Tool
 		}
-		got[item.ID] = item.Tool
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("discovery does not match Agent environments: got %v want %v", got, want)
+		}
+		logical := logicalID("codex", native)
+		threads := CodexThreads(t.Context(), CodexHome(home, codex), map[string]string{logical: cwd, native: cwd})
+		if threads[logical] != native || threads[native] != native {
+			t.Fatalf("Codex reminder cannot resolve the discovered session: %v", threads)
+		}
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("discovery does not match Agent environments: got %v want %v", got, want)
+
+	// A linked transcript below the session root must still be rejected.
+	const external = "01900000-0000-4000-a000-000000000098"
+	path := filepath.Join(home, "outside.jsonl")
+	raw, err := json.Marshal(map[string]any{"type": "session_meta", "payload": map[string]string{"id": external, "cwd": cwd}})
+	if err != nil {
+		t.Fatal(err)
 	}
+	if err := os.WriteFile(path, append(raw, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path, filepath.Join(home, ".codex", "sessions", "2026", "12", "01", "rollout-"+external+".jsonl")); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("real roots", func(t *testing.T) { check(t, "", "", "") })
+	aliases := make([]string, 0, 3)
+	for _, dir := range []string{".codex", ".claude", ".trae"} {
+		root, actual := filepath.Join(home, dir), filepath.Join(home, dir+"[data]")
+		if err := os.Rename(root, actual); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(actual, root); err != nil {
+			t.Fatal(err)
+		}
+		alias := filepath.Join(home, dir+"-alias")
+		if err := os.Symlink(root, alias); err != nil {
+			t.Fatal(err)
+		}
+		aliases = append(aliases, alias)
+	}
+	t.Run("default roots as symlinks", func(t *testing.T) { check(t, "", "", "") })
+	t.Run("configured roots as symlinks", func(t *testing.T) { check(t, aliases[0], aliases[1], aliases[2]) })
 }
 
 func TestDiscoverReservesSpaceForOtherProviders(t *testing.T) {

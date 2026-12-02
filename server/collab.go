@@ -280,7 +280,9 @@ func (c *collabCall) authorizePath() error {
 }
 
 func (c *collabCall) execute() (Object, error) {
-	if c.body == nil || c.route.path == cooperativeMembershipRoute {
+	// Inbox ACKs are idempotent by event stream. Check item scope before
+	// acknowledging every request, including retries with a different grant.
+	if c.body == nil || c.route.path == cooperativeMembershipRoute || c.route.path == workerInboxAckRoute {
 		return c.apply()
 	}
 	nameRequest := has(c.body, "display_name") && (c.route.path == "spaces/:space/cooperative-registrations" || c.route.path == "spaces/:space/attachments")

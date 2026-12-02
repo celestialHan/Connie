@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -51,15 +52,7 @@ func Discover(ctx context.Context, home, codexHome, claudeHome, traeHome string)
 		{"claude_code", filepath.Join(firstHome(claudeHome, home, ".claude"), "projects"), "*/*.jsonl"},
 		{"trae", filepath.Join(traeCLI, "sessions"), "*/*/*/rollout-*.jsonl"},
 	} {
-		root, err := filepath.EvalSymlinks(entry.root)
-		if err != nil || root != entry.root {
-			continue
-		}
-		matches, err := filepath.Glob(filepath.Join(root, entry.pattern))
-		if err != nil {
-			continue
-		}
-		for _, path := range matches {
+		for _, path := range transcriptPaths(entry.root, entry.pattern) {
 			if ctx.Err() != nil {
 				return nil
 			}
@@ -169,8 +162,7 @@ func CodexThreads(ctx context.Context, codexHome string, sessions map[string]str
 	if len(sessions) == 0 {
 		return match
 	}
-	paths, _ := filepath.Glob(filepath.Join(codexHome, "sessions", "*", "*", "*", "rollout-*.jsonl"))
-	for _, path := range paths {
+	for _, path := range transcriptPaths(filepath.Join(codexHome, "sessions"), "*/*/*/rollout-*.jsonl") {
 		if ctx.Err() != nil {
 			break
 		}
@@ -193,6 +185,20 @@ func CodexThreads(ctx context.Context, codexHome string, sessions map[string]str
 		}
 	}
 	return match
+}
+
+// Resolve the configured root once. openRegular still rejects links within
+// the transcript tree and at the file itself.
+func transcriptPaths(root, pattern string) []string {
+	directory, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil
+	}
+	paths, _ := fs.Glob(os.DirFS(directory), pattern)
+	for i, path := range paths {
+		paths[i] = filepath.Join(directory, filepath.FromSlash(path))
+	}
+	return paths
 }
 
 func CodexHome(home, configured string) string {

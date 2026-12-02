@@ -90,7 +90,8 @@ sequenceDiagram
 
 - `collab_event` 是消息正文的来源。新条目按 `space_id`、`inbox_worker_id` 和 `membership_epoch` 绑定收件人，使用 `work_id` 读取和确认。旧自主成员事件沿用 `cooperative_worker_id` 关联收件箱，旧受管任务和回复按原始事件中的目标读取。
 - `connie send --space SPACE --worker WORKER --text "消息" --json` 发送普通消息。`connie reply` 根据问题定位当前成员及其代次。派单、引导、取消沿用原入口。Server 用 `request_id` 对重复提交去重。
-- `connie inbox --session SESSION --json` 按游标读取，`--item WORK_ID` 读取单条，`--ack WORK_ID` 确认已读。Server 校验成员、项目和代次。受管任务凭据只可读取当前任务绑定的条目。列表中超出分页预算的条目保留索引，可按 `work_id` 单独读取。
+- `connie inbox --session SESSION --json` 按游标读取，`--item WORK_ID` 读取单条，`--ack WORK_ID` 确认已读。Server 校验成员、项目和代次。受管任务凭据只可读取当前任务绑定的条目。列表中超出分页预算的条目保留索引，可按 `work_id` 单独读取。已读确认按条目去重，每次请求均校验凭据范围。
+- 项目所有者可在工作台会话中查看 Router 定向发给 Worker 的消息正文。Worker 收件箱按成员凭据限制读取范围。
 
 #### 提醒与执行
 

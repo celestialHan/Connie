@@ -24,7 +24,7 @@ var logTime = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(
 
 var logValues = map[string][]string{
 	"level":     strings.Fields("DEBUG INFO WARN ERROR debug info warn error"),
-	"event":     strings.Fields("http.listening process.failed http.runtime_error daemon.ready daemon.failed daemon.stopped daemon.presence_stopped"),
+	"event":     strings.Fields("http.listening process.failed http.runtime_error daemon.ready daemon.failed daemon.stopped daemon.presence_stopped cooperative.inbox_unavailable cooperative.delivery_unconfirmed"),
 	"operation": strings.Fields("poll recover report release claim consume start attach router worker"),
 	"stage":     strings.Fields("execute backoff grant"),
 	"result":    strings.Fields("retry failed ok skipped unknown"),

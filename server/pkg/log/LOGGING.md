@@ -11,6 +11,7 @@ The default logger emits one JSON object per line to stderr using Go's `log/slog
 | Original reply | `reply.sent`, `reply.unknown`, `reply.replay_suppressed`. The reply events describe the durable sender outcome. Replaying a committed result does not invoke the sender again. |
 | Rejections | `<operation>.rejected` carries fixed `reason` and `http_status` values. Examples include `unauthorized`, `outside_scope`, `invalid_request`, `invalid_hash`, `hash_conflict`, `conflict`, and `expired`. Artifact reasons distinguish hash mismatch, size mismatch, size limit and task quota. |
 | Daemon WebSocket | Server uses `collab.request` with `operation=connect`, `stage=upgrade\|disconnect` and `daemon_id_hash`. Accepted upgrades and disconnects use HTTP status `101`. Daemon uses `daemon.presence_stopped` with reason `denied\|daemon_replaced\|credential_expired`. Logs omit raw credentials, handshake headers, URLs, and client addresses. |
+| Worker inbox reminders | Daemon emits `cooperative.inbox_unavailable` when it cannot complete an inbox scan or start a reminder. It emits `cooperative.delivery_unconfirmed` when the native command started and its outcome is uncertain. Both are WARN events available in `connie logs`. The inbox remains readable. Logs omit message text, credentials, paths and raw errors. |
 | Feishu verification | `feishu.accepted` and `feishu.rejected`, including `signature_invalid`, `signature_stale`, `token_mismatch`, and `nonce_replay`. |
 
 The linkage keys are `task_id_hash`, `message_id_hash`, `executor_id_hash`,

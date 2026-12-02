@@ -16,7 +16,11 @@ func IndexedTitles(home string, ids []string) map[string]string {
 	if !filepath.IsAbs(home) || len(ids) == 0 {
 		return nil
 	}
-	file := openRegular(filepath.Join(home, "session_index.jsonl"))
+	directory, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return nil
+	}
+	file := openRegular(filepath.Join(directory, "session_index.jsonl"))
 	if file == nil {
 		return nil
 	}

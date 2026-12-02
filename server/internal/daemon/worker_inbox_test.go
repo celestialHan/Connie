@@ -69,8 +69,10 @@ func TestManagedWorkerUsesTheSameInbox(t *testing.T) {
 	if err != nil || !strings.Contains(string(body), "Message body in the inbox") || strings.Contains(string(body), `"read":true`) {
 		t.Fatalf("unexpected inbox item %s: %v", body, err)
 	}
-	if _, err := read(notification, item, "ack"); err != nil {
-		t.Fatal(err)
+	for range 2 {
+		if _, err := read(notification, item, "ack"); err != nil {
+			t.Fatalf("authorized ACK or its replay failed: %v", err)
+		}
 	}
 	body, err = read(notification, item, "read")
 	if err != nil || !strings.Contains(string(body), `"read":true`) {
@@ -89,9 +91,17 @@ func TestManagedWorkerUsesTheSameInbox(t *testing.T) {
 	if err != nil || !strings.Contains(string(body), taskID) || !strings.Contains(string(body), "run controlled task") {
 		t.Fatalf("task missing from inbox %s: %v", body, err)
 	}
+	for _, action := range []string{"read", "ack"} {
+		var fault *HTTPError
+		if _, err := read(task, item, action); !errors.As(err, &fault) || fault.Status != http.StatusForbidden {
+			t.Fatalf("task credential could %s a separate inbox item: %v", action, err)
+		}
+	}
+	path := Route("spaces", space, "workers", workerID, "inbox", item, "ack")
 	var fault *HTTPError
-	if _, err := read(task, item, "read"); !errors.As(err, &fault) || fault.Status != http.StatusForbidden {
-		t.Fatalf("task credential could read a separate inbox item: %v", err)
+	if err := d.asRole(ctx, task.Credential, http.MethodPost, path, "different-request", object{}, nil); !errors.As(err, &fault) ||
+		fault.Status != http.StatusForbidden {
+		t.Fatalf("task credential accepted a new ACK for a separate inbox item: %v", err)
 	}
 }
 
