@@ -77,7 +77,7 @@ func native(command string, args []string) int {
 	}
 	name := command
 	bare := slices.DeleteFunc(slices.Clone(args), func(v string) bool { return v == "--json" })
-	if slices.Contains([]string{"daemon", "session", "skill", "approvals", "collab", "space", "workers", "worker", "decision", "artifact", "artifacts"}, command) {
+	if slices.Contains([]string{"daemon", "feishu", "session", "skill", "approvals", "collab", "space", "workers", "worker", "decision", "artifact", "artifacts"}, command) {
 		if len(bare) > 0 && !strings.HasPrefix(bare[0], "-") {
 			name += " " + bare[0]
 			at := slices.Index(args, bare[0])
@@ -89,6 +89,16 @@ func native(command string, args []string) int {
 	var out map[string]any
 	code := 0
 	switch name {
+	case "feishu run":
+		v, _, e := options(args, "", "config", 0)
+		if e != nil {
+			return failure(command, args, "invalid_options", 2)
+		}
+		if err := runFeishu(ctx, home, v["config"]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return failure(command, args, "feishu_unavailable", 3)
+		}
+		return 0
 	case "up", "daemon start":
 		v, _, e := options(args, "mock no-open foreground force-skill no-skill-sync", "port router-backend", 0)
 		if e != nil || v["mock"] != "" && v["router-backend"] != "" || v["force-skill"] != "" && v["no-skill-sync"] != "" {

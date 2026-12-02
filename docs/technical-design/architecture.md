@@ -4,7 +4,7 @@
 
 ## 分组件架构图
 
-Connie 编译为单个零 CGO 的 Go 可执行文件 `connie`，按启动子命令承担协调服务端（Server）、本机守护进程（Daemon）与短生命周期命令行（CLI）三种角色，并内嵌工作台与观察页静态资源。Server 与本机端不共享 SQLite 数据库或磁盘目录，Server 与 Daemon 通过 HTTP 接口和 WebSocket 长连接通信。CLI 使用本机私有 Unix Socket 控制通道访问 Daemon。
+Connie 编译为单个零 CGO 的 Go 可执行文件 `connie`，包含协调服务端（Server）、本机守护进程（Daemon）、命令行（CLI）与可选飞书 IM 接入进程，内嵌工作台和观察页静态资源。Server 与 Daemon 通过 HTTP 接口和 WebSocket 长连接通信，分别维护 SQLite 数据库。CLI 使用本机私有 Unix Socket 控制通道访问 Daemon。
 
 ```mermaid
 flowchart TB
@@ -39,6 +39,7 @@ flowchart TB
     RCODEX["Router Codex 进程 (router-home / router-work)"]
     WCODEX["受控 Worker Codex 进程 (worker-home / workspace)"]
     COOP["外部已有会话 (通过 CLI 自主协作)"]
+    IM["飞书接入 (connie feishu run)"]
 
     CLI --> SESS
     COOP --> CLI
@@ -57,6 +58,8 @@ flowchart TB
   DMN -- "HTTP 轮询工作、认领、事件回执与凭据签发 (/v1/collab/*)" --> API
   DMN -- "WebSocket 保活 (/v1/collab/daemons/{daemon_id}/connect)" --> API
   CLI -- "HTTP 角色与用户请求 (/v1/collab/*)" --> API
+  IM -- "用户消息与回复日志" --> API
+  IM -- "入站 WebSocket 与出站 IM API" --> FEISHU["飞书开放平台"]
 ```
 
 - **服务端职责与协议边界**：见 [server.md](server.md) 与 [观察说明](../../server/OBSERVER.md)。
@@ -132,6 +135,8 @@ sequenceDiagram
 ### PMO 最终回复写回流程
 
 仅用户消息触发的 Router `app-server` 回合会自动写回最终回复。宿主在回合成功结束后交接文本，Daemon 在后续 `Cycle` 中调用 `flushRouterReplies` 异步写回。后台 Router 已移除 `reply` 动态工具，主动回复由协作 skill 指引使用 `connie reply`。`--router-backend exec` 后备无法执行 Shell CLI 或写回 PMO 自然语言回复。宿主适配见 [Daemon 如何运行 Codex](daemon.md#daemon-如何运行-codex)。
+
+飞书接入通过认证的用户消息接口提交 `text` 和可选的 `origin`。Daemon 将来源和引用作为本轮的参考数据。接入进程消费同一个 Space 事件流，只发送与飞书入站消息匹配的最终答复。飞书触发的回合失败、取消或结束时没有可发送文本，Daemon 沿用回复写回队列提交终态，Server 写入 `router_reply_closed`，供接入进程清理接收表情。 [飞书配置](../../server/FEISHU.md#将飞书群接到-router)
 
 ```mermaid
 sequenceDiagram

@@ -76,7 +76,7 @@ const keywords = new Set([
   '$schema', 'title', '$defs', '$ref', 'type', 'properties', 'required',
   'additionalProperties', 'dependentRequired', 'minLength', 'maxLength',
   'minimum', 'maximum', 'pattern', 'items', 'const', 'enum', 'if', 'then',
-  'else', 'not', 'allOf', 'anyOf', 'oneOf', '$id', 'description', 'x-http', 'minItems',
+  'else', 'not', 'allOf', 'anyOf', 'oneOf', '$id', 'description', 'x-http', 'minItems', 'maxItems',
 ]);
 function matches(value, rule, resource = rule) {
   if (typeof rule === 'boolean') return rule;
@@ -114,8 +114,26 @@ function matches(value, rule, resource = rule) {
   }
   if (typeof value === 'number' && (value < rule.minimum || value > rule.maximum)) return false;
   return !Array.isArray(value) || (value.length >= (rule.minItems ?? 0) &&
+    value.length <= (rule.maxItems ?? Infinity) &&
     (!rule.items || value.every(item => matches(item, rule.items, resource))));
 }
+
+test('Feishu origin extends new user messages and preserves plain Workbench input', () => {
+  const route = contract['x-http'].find(item => item.path === '/v1/collab/spaces/{space_id}/messages');
+  const request = { request_id: 'one', text: '看看这个告警' };
+  const origin = {
+    channel: 'feishu', chat_id: 'oc_channel', chat_type: 'group', message_id: 'om_input',
+    sender_open_id: 'ou_sender', sender_display_name: '林乔', parent_id: 'om_alert',
+    quote: { message_id: 'om_alert', status: 'available', text_excerpt: '告警内容' },
+    mentions: [{ key: '@_user_2', open_id: 'ou_colleague' }],
+  };
+  assert.ok(matches(request, route.request, contract));
+  assert.ok(matches({ ...request, origin }, route.request, contract));
+  assert.equal(matches({ ...request, origin: { ...origin, sender_email: 'private@example.test' } }, route.request, contract), false);
+  assert.equal(matches({ ...request, origin: { ...origin, mentions: Array(51).fill(origin.mentions[0]) } }, route.request, contract), false);
+  const { parent_id, ...missingParent } = origin;
+  assert.equal(matches({ ...request, origin: missingParent }, route.request, contract), false);
+});
 
 for (const type of types) {
   test(`${type} 的合法和非法 fixture`, () => {
@@ -243,7 +261,7 @@ test('collab-v1 modules are valid JSON and every $ref resolves', () => {
       seen.add(name);
     }
   }
-  assert.equal(seen.size, 91);
+  assert.equal(seen.size, 98);
 });
 
 test('collab-v1 rejects a relative file $ref under a URN $id', () => {
@@ -271,9 +289,12 @@ test('collab-v1 fixture, role routes and HTTP fallback', () => {
   for (const operation of contract['x-http']) {
     assert.ok(operation.path.startsWith('/v1/collab/'));
     if (operation.method === 'POST') {
-      const [body] = resolveRef(operation.request.$ref, contract);
+      const [body, resource] = resolveRef(operation.request.$ref, contract);
       const variants = body.oneOf ?? [body];
-      assert.ok(variants.every(variant => variant.required.includes('request_id')));
+      assert.ok(variants.every(variant => {
+        const request = variant.$ref ? resolveRef(variant.$ref, resource)[0] : variant;
+        return request.required.includes('request_id');
+      }));
     }
   }
   assert.deepEqual(contract['x-http'].find(x => x.path === '/v1/collab/approvals').roles, ['user']);

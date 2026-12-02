@@ -102,13 +102,17 @@ func (d *Daemon) sendRouterReply(ctx context.Context, reply pendingRouterReply) 
 		// The reply POST still deduplicates if the log is unavailable or too large.
 		if err := d.asRole(ctx, grant.Token, http.MethodGet, Route("spaces", reply.Space, "log"), "", nil, &log); err == nil {
 			for _, item := range log.Items {
-				if item.Kind == "reply" && item.Data.ItemID == reply.MessageID {
+				if (item.Kind == "reply" || item.Kind == "router_reply_closed") && item.Data.ItemID == reply.MessageID {
 					return "skipped", nil
 				}
 			}
 		}
 		path := Route("spaces", reply.Space, "messages", reply.MessageID, "replies")
-		if err := d.asRole(ctx, grant.Token, http.MethodPost, path, reply.RequestID, object{"text": reply.Text}, nil); err != nil {
+		body := object{"text": reply.Text}
+		if reply.Outcome != "" {
+			body = object{"outcome": reply.Outcome}
+		}
+		if err := d.asRole(ctx, grant.Token, http.MethodPost, path, reply.RequestID, body, nil); err != nil {
 			return "", err
 		}
 		return "sent", nil

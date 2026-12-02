@@ -21,6 +21,8 @@ flowchart TB
   DAEMON -->|自主会话取到凭据后由 CLI 发请求| SERVER
 ```
 
+`connie feishu run [--config PATH]` 在前台运行可选的飞书接入进程。它通过本机 Server 向指定 Space 的 Router 提交用户消息，自动回帖和更新表情。运行诊断写到标准错误，使用 `SIGINT` 或 `SIGTERM` 停止。 [飞书配置](../../server/FEISHU.md#将飞书群接到-router)
+
 ## 在终端怎么传参数、读结果
 
 - 直接运行 `connie`，或传 `help`、`--help`、`-h`，会在标准输出显示命令摘要并以 `0` 退出。只传 `--json` 也会显示摘要。摘要省略了部分二级命令和内部入口。子命令中只有 `server [run]` 提供独立帮助，其他命令一般会把 `--help` 当作非法参数。需要一个位置参数的命令会把单横线参数当成位置参数。

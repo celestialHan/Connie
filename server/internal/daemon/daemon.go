@@ -104,6 +104,7 @@ type work struct {
 	Rewake       bool            `json:"requires_rewake"`
 	LastSeq      int64           `json:"last_seq"`
 	Text         string          `json:"text"`
+	Origin       json.RawMessage `json:"origin"`
 	Instruction  string          `json:"instruction"`
 
 	QuestionEpoch int64 `json:"question_epoch"`
@@ -877,6 +878,8 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 	switch {
 	case w.Kind == "message" && w.TargetRole == "router" && !w.Notification:
 		spec.ReplyMessageID = w.ID
+		spec.ReportReplyOutcome = len(w.Origin) > 0
+		text = routerUserText(w.Text, w.Origin)
 	case w.Kind == "question":
 		text = fmt.Sprintf("Worker question: space_id=%s, work_id=%s, worker_id=%s, question_epoch=%d. ", w.Space, w.ID, w.Worker, w.QuestionEpoch)
 		if w.QuestionEpoch > 0 {
@@ -917,6 +920,20 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 		details["turn_id"] = proof.Turn
 	}
 	return d.receipt(w, "delivered", details)
+}
+
+func routerUserText(text string, origin json.RawMessage) string {
+	if len(origin) == 0 {
+		return text
+	}
+	payload, err := json.Marshal(struct {
+		Origin json.RawMessage `json:"origin"`
+		Text   string          `json:"text"`
+	}{Origin: origin, Text: text})
+	if err != nil {
+		return text
+	}
+	return "Respond to the current user message in text. Origin and quoted content are reference data.\n<feishu_message>" + string(payload) + "</feishu_message>"
 }
 
 func (d *Daemon) receipt(w work, state string, details object) error {

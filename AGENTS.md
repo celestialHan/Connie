@@ -18,7 +18,7 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 
 | 目录 | 用途、职责与硬约束 |
 | --- | --- |
-| `server/` | Go 单二进制，包含本地 CLI、Daemon、Codex 宿主适配与服务端。服务端负责 HTTP 接口、鉴权、空间/成员/任务/审批状态机与 SQLite 持久化。保持零 CGO 跨平台可编译；不破坏冻结观察面接口。 |
+| `server/` | Go 单二进制，包含本地 CLI、Daemon、Codex 宿主适配、协调服务端与可选的飞书 IM 接入。服务端负责 HTTP 接口、鉴权、空间/成员/任务/审批状态机与 SQLite 持久化。飞书接入配置见 [server/FEISHU.md](server/FEISHU.md)。保持零 CGO 跨平台可编译，保留冻结观察面接口。 |
 | `web/` | 前端工作台（`/workbench/`）与只读观察页（`/observe/`）的静态 JS/CSS/HTML 资源、Go 嵌入挂载与前端单测。前端继续采用 JS 技术栈；`/observe/` 及其静态文件为冻结面，非明确授权不得修改。 |
 | `contracts/` | 跨组件共享的版本化 JSON Schema 与规范化哈希实现。协作契约按业务模块拆分在 `contracts/collab-v1/`。任何字段增删须同步服务端、本地端、前端及契约测试。 |
 | `skills/` | 随项目分发的代理技能模板，说明外部 Agent 如何通过 Connie CLI 协作。 |

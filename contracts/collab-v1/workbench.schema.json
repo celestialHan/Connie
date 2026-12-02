@@ -400,6 +400,84 @@
       ],
       "additionalProperties": false
     },
+    "user_message_request": {
+      "type": "object",
+      "properties": {
+        "request_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+        "text": {"$ref": "urn:connie:collab:v1:common#/$defs/text"},
+        "origin": {"$ref": "#/$defs/feishu_origin"}
+      },
+      "required": ["request_id", "text"],
+      "additionalProperties": false
+    },
+    "router_reply_request": {
+      "oneOf": [
+        {"$ref": "#/$defs/user_text"},
+        {
+          "type": "object",
+          "description": "Terminal Router outcome without a reply, for a Feishu-origin message.",
+          "properties": {
+            "request_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+            "outcome": {"$ref": "#/$defs/feishu_reply_outcome"}
+          },
+          "required": ["request_id", "outcome"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "feishu_reply_outcome": {"enum": ["failed", "cancelled", "no_answer"]},
+    "feishu_message_id": {"type": "string", "pattern": "^om_[A-Za-z0-9_-]{1,124}$"},
+    "feishu_open_id": {"type": "string", "pattern": "^ou_[A-Za-z0-9_-]{1,124}$"},
+    "feishu_display_name": {"type": "string", "minLength": 1, "maxLength": 160},
+    "feishu_origin": {
+      "type": "object",
+      "properties": {
+        "channel": {"const": "feishu"},
+        "chat_type": {"const": "group"},
+        "chat_id": {"type": "string", "pattern": "^oc_[A-Za-z0-9_-]{1,124}$"},
+        "chat_name": {"$ref": "#/$defs/feishu_display_name"},
+        "message_id": {"$ref": "#/$defs/feishu_message_id"},
+        "thread_id": {"type": "string", "pattern": "^omt_[A-Za-z0-9_-]{1,124}$"},
+        "root_id": {"$ref": "#/$defs/feishu_message_id"},
+        "parent_id": {"$ref": "#/$defs/feishu_message_id"},
+        "topic_title": {"$ref": "#/$defs/feishu_display_name"},
+        "create_time": {"type": "string", "pattern": "^[0-9]{1,16}$"},
+        "sender_open_id": {"$ref": "#/$defs/feishu_open_id"},
+        "sender_display_name": {"$ref": "#/$defs/feishu_display_name"},
+        "mentions": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {"type": "string", "pattern": "^@_user_[0-9]{1,4}$"},
+              "open_id": {"$ref": "#/$defs/feishu_open_id"},
+              "display_name": {"$ref": "#/$defs/feishu_display_name"}
+            },
+            "required": ["key", "open_id"],
+            "additionalProperties": false
+          }
+        },
+        "quote": {
+          "type": "object",
+          "description": "The quoted message ID must match origin.parent_id.",
+          "properties": {
+            "message_id": {"$ref": "#/$defs/feishu_message_id"},
+            "status": {"enum": ["available", "unavailable"]},
+            "sender_display_name": {"$ref": "#/$defs/feishu_display_name"},
+            "text_excerpt": {"type": "string", "minLength": 1, "maxLength": 500}
+          },
+          "required": ["message_id", "status"],
+          "additionalProperties": false,
+          "if": {"properties": {"status": {"const": "available"}}},
+          "then": {"required": ["text_excerpt"]},
+          "else": {"not": {"required": ["text_excerpt"]}}
+        }
+      },
+      "required": ["channel", "chat_type", "chat_id", "message_id", "sender_open_id"],
+      "dependentRequired": {"quote": ["parent_id"]},
+      "additionalProperties": false
+    },
     "user_message": {
       "type": "object",
       "properties": {

@@ -58,6 +58,8 @@ Server 与本机端各自维护独立的 SQLite 数据库与受限目录，两�
   - `sessions/<daemon_id>/<session_id>/binding.json`（及同目录 `lock`）：CLI 维护的受控或自主会话绑定、待确认认领（`pending_claim`、`claim_request`）与待重放报告（`pending_report`）。
   - `logs/server.log[.1]`、`logs/daemon.log[.1]`：受管 JSON 轮转日志。
   - `skills/collab/SKILL.md`：同步至本机目录的协作技能模板。
+  - `config/feishu.json` 与 `config/feishu-secret`：飞书群绑定和应用凭据配置。`run/feishu-im.lock` 保证同一实例只有一个飞书接入进程。
+  - `data/feishu-im.db`：飞书接入进程的独立 SQLite WAL。`feishu_message` 保存事件去重键、冻结的提交请求、两端消息 ID、回复发送进度及表情状态。`feishu_cursor` 保存目标 Space 的事件游标，和待发送回复在同一事务推进。
 
 ## 实体关系图
 

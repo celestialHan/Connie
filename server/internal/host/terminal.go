@@ -246,7 +246,7 @@ func (r *Runtime) terminalInput(b *binding, t *terminalSession) {
 				if prompt, ok := strings.CutPrefix(text, "say "); ok {
 					text = prompt
 				}
-				if _, err := r.startTurn(r.ctx, b, text, ""); err != nil {
+				if _, err := r.startTurn(r.ctx, b, text, "", false); err != nil {
 					t.send("Input was not confirmed.\n")
 				}
 			}
@@ -427,7 +427,7 @@ func (r *Runtime) Start(ctx context.Context, s Spec) (Evidence, error) {
 	b.proof.State, b.proof.Turn, b.proof.Summary = "starting", "", ""
 	wr.binding[s.Claim] = b
 	wr.mu.Unlock()
-	return wr.startTurn(ctx, b, s.Text, "")
+	return wr.startTurn(ctx, b, s.Text, "", false)
 }
 
 func (r *Runtime) Release(s Spec) error {

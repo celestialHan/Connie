@@ -60,6 +60,7 @@ const routerSkillInstruction = "Use the collaboration instructions below from th
 
 type RouterReply struct {
 	Space, Claim, Session, Thread, Turn, MessageID, Text string
+	Outcome                                              string `json:",omitempty"`
 }
 
 type RouterReplyRecorder interface {
@@ -341,7 +342,7 @@ func toolResult(text string) any {
 	return map[string]any{"success": true, "contentItems": []map[string]string{{"type": "inputText", "text": text}}}
 }
 
-func (r *Runtime) startTurn(ctx context.Context, b *binding, text, replyMessageID string) (Evidence, error) {
+func (r *Runtime) startTurn(ctx context.Context, b *binding, text, replyMessageID string, reportReplyOutcome bool) (Evidence, error) {
 	r.mu.Lock()
 	if b.rpc == nil || !b.proof.Verified || b.retired || b.active || b.startingTurn {
 		r.mu.Unlock()
@@ -363,6 +364,7 @@ func (r *Runtime) startTurn(ctx context.Context, b *binding, text, replyMessageI
 	rpc, thread := b.rpc, b.proof.Thread
 	b.startingTurn = true
 	b.replyMessageID = replyMessageID
+	b.reportReplyOutcome = reportReplyOutcome
 	b.clearReplyText()
 	b.workerFinal, b.workerFinalTurn = "", ""
 	b.interrupting = false
@@ -471,18 +473,28 @@ func (r *Runtime) notification(b *binding, method string, raw json.RawMessage) {
 // complete runs under the host mutex. A receipt is tied to the previously
 // acknowledged thread and turn, and is durable before it becomes observable.
 func (r *Runtime) complete(b *binding, state string) {
-	if !b.retired && state == "succeeded" && b.proof.Task == "" && b.replyMessageID != "" && r.routerReplies != nil {
-		if text := strings.TrimSpace(b.replyBuf.String()); text != "" {
-			reply := RouterReply{
-				Space: b.proof.Space, Claim: b.proof.Claim, Session: b.proof.Session,
-				Thread: b.proof.Thread, Turn: b.proof.Turn, MessageID: b.replyMessageID, Text: text,
+	if !b.retired && b.proof.Task == "" && b.replyMessageID != "" && r.routerReplies != nil {
+		reply := RouterReply{
+			Space: b.proof.Space, Claim: b.proof.Claim, Session: b.proof.Session,
+			Thread: b.proof.Thread, Turn: b.proof.Turn, MessageID: b.replyMessageID,
+		}
+		if state == "succeeded" {
+			reply.Text = strings.TrimSpace(b.replyBuf.String())
+		}
+		if reply.Text == "" && b.reportReplyOutcome {
+			reply.Outcome = state
+			if state == "succeeded" {
+				reply.Outcome = "no_answer"
 			}
+		}
+		if reply.Text != "" || reply.Outcome != "" {
 			if r.routerReplies.SaveRouterReply(reply) != nil {
 				r.pendingRouterReplies = append(r.pendingRouterReplies, pendingRouterReply{reply: reply, attempts: 1})
 			}
 		}
 	}
 	b.replyMessageID = ""
+	b.reportReplyOutcome = false
 	b.clearReplyText()
 	b.active = false
 	if b.retired {

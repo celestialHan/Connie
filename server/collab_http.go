@@ -122,6 +122,7 @@ type collabCall struct {
 	now, after                      int64
 	workPage                        string
 	workLimit                       int
+	logLimit                        int
 	bytes                           []byte
 }
 
@@ -312,6 +313,16 @@ func (c *collabCall) decodeRequest(r *http.Request) error {
 				}
 			}
 			return nil
+		}
+		if strings.HasSuffix(c.route.path, "/log") && query.Has("limit") {
+			if len(query["limit"]) != 1 {
+				return invalid
+			}
+			c.logLimit, err = strconv.Atoi(query.Get("limit"))
+			if err != nil || c.logLimit < 1 || c.logLimit > 100 {
+				return invalid
+			}
+			query.Del("limit")
 		}
 		if len(query) != 0 {
 			if len(query) != 1 || len(query["after"]) != 1 ||

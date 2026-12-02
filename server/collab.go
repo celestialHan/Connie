@@ -766,7 +766,7 @@ func (c *collabCall) spaceOperation() (Object, error) {
 		}
 		return Object{"workers": items}, err
 	case "spaces/:space/log":
-		items, err := collabRows(c.tx, `SELECT json_object('cursor',cursor,'kind',kind,'seq',seq,'data',json(data)) FROM collab_event WHERE space_id=? AND cursor>? ORDER BY cursor`, key, c.after)
+		items, err := collabRows(c.tx, `SELECT json_object('cursor',cursor,'kind',kind,'seq',seq,'data',json(data)) FROM collab_event WHERE space_id=? AND cursor>? ORDER BY cursor LIMIT ?`, key, c.after, c.logPageLimit())
 		return Object{"items": items}, err
 	case "spaces/:space/artifacts":
 		items, err := c.spaceArtifacts("")

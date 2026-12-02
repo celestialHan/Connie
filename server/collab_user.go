@@ -300,12 +300,12 @@ func (c *collabCall) userLog() (Object, error) {
 			AND cl.id=substr(e.stream,7) AND json_extract(cl.data,'$.kind')='spawn'
 			AND json_extract(s.data,'$.space_id')=e.space_id
 			AND e.seq=(SELECT min(launch.seq) FROM collab_event launch WHERE launch.stream=e.stream AND launch.kind IN ('started','bound')))))
-		FROM collab_event AS e WHERE e.space_id=? AND e.cursor>? ORDER BY e.cursor`, c.p["space"], c.after)
+		FROM collab_event AS e WHERE e.space_id=? AND e.cursor>? ORDER BY e.cursor LIMIT ?`, c.p["space"], c.after, c.logPageLimit())
 	for _, item := range items {
 		data := obj(item, "data")
 		// Claim and report evidence can contain arbitrary host fields.
 		out := publicFields(data, "work_id", "item_id", "reply_id", "message_id", "space_id", "created_at",
-			"text", "question", "worker_id", "summary", "instruction", "reason", "task_id", "artifact_ids", "spawn_id", "delivery_id", "delivery_state", "delivery_reason")
+			"text", "question", "worker_id", "summary", "instruction", "reason", "task_id", "artifact_ids", "spawn_id", "delivery_id", "delivery_state", "delivery_reason", "outcome")
 		if task := obj(data, "task"); task != nil {
 			out["task"] = publicTask(task)
 		}
@@ -326,12 +326,19 @@ func (c *collabCall) userLog() (Object, error) {
 }
 
 func (c *collabCall) userMessage() (Object, error) {
-	if !shape(c.body, map[string]rule{"request_id": id, "text": text}, nil) {
+	space, item := c.p["space"], c.p["item"]
+	var optional map[string]rule
+	if item == "" {
+		optional = map[string]rule{"origin": validFeishuMessageOrigin}
+	}
+	if !shape(c.body, map[string]rule{"request_id": id, "text": text}, optional) {
 		return nil, invalid
 	}
-	space, item := c.p["space"], c.p["item"]
 	data := Object{"space_id": space, "text": c.body["text"], "created_at": c.now}
 	if item == "" {
+		if origin := obj(c.body, "origin"); origin != nil {
+			data["origin"] = origin
+		}
 		if str(c.space, "state") == "finished" {
 			return nil, conflict
 		}
@@ -650,7 +657,9 @@ func (c *collabCall) deliveryReceipt() (Object, error) {
 }
 
 func (c *collabCall) routerReply() (Object, error) {
-	if !shape(c.body, map[string]rule{"request_id": id, "text": text}, nil) {
+	outcome := str(c.body, "outcome")
+	if !shape(c.body, map[string]rule{"request_id": id, "text": text}, nil) &&
+		!shape(c.body, map[string]rule{"request_id": id, "outcome": enum("failed", "cancelled", "no_answer")}, nil) {
 		return nil, invalid
 	}
 	space, item := c.p["space"], c.p["item"]
@@ -659,6 +668,9 @@ func (c *collabCall) routerReply() (Object, error) {
 		return nil, err
 	}
 	if question["kind"] == "question" && has(question, "question_epoch") {
+		if outcome != "" {
+			return nil, invalid
+		}
 		if question["space_id"] != space {
 			return nil, forbidden
 		}
@@ -679,8 +691,9 @@ func (c *collabCall) routerReply() (Object, error) {
 		_, err = c.event("cooperative-reply:"+item, "reply_binding", space, 1, Object{"work_id": out["work_id"]})
 		return out, err
 	}
-	var owner string
-	err = c.tx.QueryRow("SELECT space_id FROM collab_event WHERE stream=? AND seq=1 AND kind='message'", "message:"+item).Scan(&owner)
+	var owner, channel string
+	err = c.tx.QueryRow(`SELECT space_id,coalesce(json_extract(data,'$.origin.channel'),'') FROM collab_event
+		WHERE stream=? AND seq=1 AND kind='message'`, "message:"+item).Scan(&owner, &channel)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, notFound
 	}
@@ -690,12 +703,20 @@ func (c *collabCall) routerReply() (Object, error) {
 	if owner != space {
 		return nil, forbidden
 	}
+	if outcome != "" && channel != "feishu" {
+		return nil, invalid
+	}
 	var replied bool
 	if err := c.tx.QueryRow("SELECT EXISTS(SELECT 1 FROM collab_event WHERE stream=? AND seq=1)", "router-reply:"+item).Scan(&replied); err != nil {
 		return nil, err
 	}
 	if replied {
 		return nil, eventConflict
+	}
+	if outcome != "" {
+		data := Object{"space_id": space, "item_id": item, "outcome": outcome, "created_at": c.now}
+		_, err = c.event("router-reply:"+item, "router_reply_closed", space, 1, data)
+		return data, err
 	}
 	data := Object{"space_id": space, "item_id": item, "reply_id": randomCollabID(), "kind": "reply", "text": c.body["text"], "created_at": c.now}
 	_, err = c.event("router-reply:"+item, "reply", space, 1, data)

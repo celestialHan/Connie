@@ -78,6 +78,12 @@ connie detach --session CS_ID --json
 
 See the [cooperative protocol](docs/technical-design/server.md#已有会话自主协作协议) for selecting a directory, asking questions, and reporting progress.
 
+### 飞书 Router / Feishu Router
+
+`connie feishu run` 可把一个飞书群连接到已有 Space，提供表情回执和 Router 自动回复。见[飞书配置](server/FEISHU.md#将飞书群接到-router)。
+
+`connie feishu run` connects a Feishu group to an existing space, with reaction acknowledgements and automatic Router replies. See [Feishu setup](server/FEISHU.md#将飞书群接到-router).
+
 ## 开发检查 / Development checks
 
 在仓库根目录运行 `sh scripts/lint.sh all`。分项命令和工具版本见[研发规范](AGENTS.md#研发规范)。

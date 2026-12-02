@@ -53,7 +53,8 @@ type Spec struct {
 	CWD        string          `json:"cwd,omitempty"`
 	Text       string          `json:"-"`
 
-	ReplyMessageID string `json:"-"`
+	ReplyMessageID     string `json:"-"`
+	ReportReplyOutcome bool   `json:"-"`
 }
 
 type Evidence struct {
@@ -107,6 +108,7 @@ type Runtime struct {
 
 type binding struct {
 	replyMessageID, replyItemID  string
+	reportReplyOutcome           bool
 	replyBuf                     strings.Builder
 	replyCapped, replyCommentary bool
 	workerFinal, workerFinalTurn string
@@ -534,7 +536,7 @@ func (r *Runtime) Input(ctx context.Context, s Spec, text string) (Evidence, err
 	if r.caps.Backend == "exec" {
 		proof, err = r.execTurn(ctx, b, text)
 	} else {
-		proof, err = r.startTurn(ctx, b, text, s.ReplyMessageID)
+		proof, err = r.startTurn(ctx, b, text, s.ReplyMessageID, s.ReportReplyOutcome)
 	}
 	if err != nil {
 		return Evidence{}, err
