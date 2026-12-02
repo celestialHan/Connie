@@ -146,6 +146,8 @@ sequenceDiagram
 
 工作台用户可提交 `request_id` 和 `goal` 到 `POST /v1/collab/workbench/spaces`。持有用户凭据的调用方也可使用 `POST /v1/collab/spaces`。Server 以用户为项目所有者，按该所有者的唯一有效 Daemon 绑定填入 `daemon_id` 和 `scope`，创建 `awaiting_attach` 空间并返回 `user_space`。成员随后可通过 `connie attach` 加入空间，自主协作登记会在满足条件时补发 `wake`。
 
+项目所有者也可通过工作台为 Router 和 Worker 改名，或删除 Worker。删除事务记录发给 Router 的后台通知，提交后立即向用户返回结果，详见[协调服务端设计](server.md)。
+
 初始成员（受控或自主模式）创建协同空间并挂载后产生 `wake` 工作项；Daemon 扫描并认领 `wake`，签发绑定该认领的 `router` 短时凭据，拉起隔离的 Router 会话并投递首轮协调指令。服务端空间与唤醒规则见 [server.md](server.md#空间成员与唤醒状态机)，Daemon 唤醒处理见 [daemon.md](daemon.md#工作处理与消息投递)。
 
 ```mermaid

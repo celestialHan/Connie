@@ -173,7 +173,7 @@ export function requestGate() {
   };
 }
 
-const spaceFields = ['space_id', 'project_id', 'goal', 'state', 'summary'];
+const spaceFields = ['space_id', 'project_id', 'goal', 'state', 'summary', 'session_name', 'display_name'];
 const taskFields = ['task_id', 'space_id', 'worker_id', 'title', 'instruction', 'state', 'queued', 'cancel_requested',
   'result_received', 'execution_stopped', 'result_conflict', 'execution_mode', 'completion_basis', 'self_reported_finished',
   'created_at', 'started_at', 'finished_at', 'result_at'];
@@ -329,6 +329,7 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
     }
   }
   const space = id => '/spaces/' + esc(id);
+  const worker = (id, key) => space(id) + '/workers/' + esc(key);
   const log = value => list(value, 'items', entry => {
     const data = pick(entry.data, eventFields);
     if (entry.data.task) data.task = pick(entry.data.task, taskFields);
@@ -351,6 +352,18 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
       if (value?.session_id !== session_id || value.state !== 'attached' || !validID(value.worker_id)) throw new Error();
       return pick(value, ['session_id', 'worker_id', 'execution_eligible']);
     }, { body: { request_id, session_id }, readError: true }),
+    renameRouter: (id, body) => request(space(id) + '/router/rename', value => {
+      if (value?.project_id !== id || typeof value.session_name !== 'string') throw new Error();
+      return pick(value, ['session_name', 'display_name']);
+    }, { body, detail: true, readError: true }),
+    renameWorker: (id, key, body) => request(worker(id, key) + '/rename', value => {
+      if (value?.worker_id !== key || typeof value.session_name !== 'string') throw new Error();
+      return pick(value, workerFields);
+    }, { body, detail: true, readError: true }),
+    deleteWorker: (id, key, body) => request(worker(id, key) + '/delete', value => {
+      if (value?.worker_id !== key || value.deleted !== true) throw new Error();
+      return value.deleted;
+    }, { body, detail: true, readError: true }),
     overview: (id, signal) => request(space(id), value => ({
       space: pick(value.space, spaceFields), tasks: listOf('tasks', taskFields)(value),
       router_activity_state: value.router_activity_state === 'online' ? 'online' : 'offline',
@@ -915,10 +928,11 @@ export function startWorkbench({
   const mentionControllers = new WeakMap();
   const memberGroupRefs = { rail: new Map(), drawer: new Map() };
   const createForm = { draft: '', state: 'idle', message: '', body: undefined };
-  let deletion;
+  let deletion, memberEdit;
   let sessionPicker;
   let pendingWelcomeProject, welcomeTimer;
   const welcomePending = () => pendingWelcomeProject !== undefined && route?.projectId === pendingWelcomeProject;
+  const wideScreen = globalThis.matchMedia?.('(min-width: 768px)');
 
   const viewKey = current => routeHash(current);
   const scrollKey = current => current.tab === 'tasks' ? routeHash({ ...current, item: undefined }) : viewKey(current);
@@ -1062,6 +1076,10 @@ export function startWorkbench({
   const projectList = () => projects?.state === 'ready' ? projects.value : [];
   const activeProject = () => projectList().find(item => item.project_id === route?.projectId);
   const currentWorkers = () => view?.workers ?? retainedWorkers;
+  const routerName = () => {
+    const space = view?.overview?.value?.space ?? activeProject();
+    return safeLabel(space?.session_name) || safeLabel(space?.display_name) || (mockRouter ? '模拟 Agent' : 'Codex');
+  };
   const routerStatus = () => view?.overview?.value?.router_activity_state ?? 'offline';
   const list = key => view?.[key]?.state === 'ready' ? view[key].value : [];
   const workerList = () => currentWorkers()?.state === 'ready' ? currentWorkers().value : [];
@@ -1102,8 +1120,23 @@ export function startWorkbench({
         statusDot(memberStatus(worker)),
         agentAvatar(worker.tool, agent),
         make('h3', { class: 'member-name', title: sessionName, 'data-field': 'session' }, sessionName)),
+      validID(worker.worker_id) && make('div', { class: 'member-actions' },
+        memberActionButton('改名', 'rename', worker.worker_id, sessionName),
+        memberActionButton('删除', 'delete', worker.worker_id, sessionName)),
       worker.activity_state === 'offline' && worker.activity_reason === 'daemon_unreachable' &&
         make('span', { class: 'member-activity-reason' }, '电脑不可达'));
+  }
+
+  function memberActionButton(label, action, id, name) {
+    const trigger = button(label, () => {
+      memberEdit = {
+        action, name, draft: name, id, project: route.projectId,
+        fromNav: layer.open && layer.dataset.mode === 'nav',
+      };
+      showLayer('member', trigger);
+    }, { 'aria-haspopup': 'dialog', 'aria-label': label + '「' + name + '」',
+      'data-focus': 'member:' + (id ? 'worker:' + id : 'router') + ':' + action });
+    return trigger;
   }
 
   function statusDot(status) {
@@ -1117,13 +1150,16 @@ export function startWorkbench({
     if (view?.overview?.state === 'forbidden') return [notice('forbidden')];
     const workersResult = currentWorkers();
     const workers = workerList();
+    const routerLabel = routerName();
     return [
       make('section', { class: 'member-section', 'aria-label': 'Router' },
         make('h2', { class: 'member-section-head' }, 'Router'),
-        make('p', { class: 'router-agent' },
+        make('div', { class: 'router-agent' },
           statusDot(routerStatus()),
           agentAvatar(mockRouter ? undefined : 'codex'),
-          mockRouter ? '模拟 Agent' : 'Codex')),
+          make('span', { class: 'router-name', title: routerLabel }, routerLabel),
+          make('div', { class: 'member-actions' },
+            memberActionButton('改名', 'rename', undefined, routerLabel)))),
       make('section', { class: 'member-section', 'aria-label': 'Worker' },
         make('header', { class: 'row spread member-section-head' },
           make('h2', {}, 'Worker'),
@@ -1266,12 +1302,14 @@ export function startWorkbench({
       create: '创建项目',
       delete: '删除项目',
       attach: '接入已有会话',
+      member: memberEdit?.action === 'rename' ? '改名' : '删除成员',
     };
     $('layer-title').textContent = titles[mode];
     fillLayer(mode);
     if (!layer.open) layer.showModal();
-    if (mode === 'create' || mode === 'delete') {
-      const focusKey = mode === 'create' ? 'create-name' : 'delete-cancel';
+    if (mode === 'create' || mode === 'delete' || mode === 'member') {
+      const focusKey = { create: 'create-name', delete: 'delete-cancel',
+        member: memberEdit?.action === 'rename' ? 'worker-name' : 'worker-cancel' }[mode];
       [...$('layer-content').querySelectorAll('[data-focus]')]
         .find(node => node.dataset.focus === focusKey)?.focus();
     }
@@ -1510,17 +1548,107 @@ export function startWorkbench({
     await navigate({ focus: true });
   }
 
+  function closeMemberLayer() {
+    const current = memberEdit;
+    memberEdit = undefined;
+    if (current?.fromNav && !wideScreen?.matches && route?.projectId === current.project) {
+      const trigger = opener;
+      $('close').disabled = false;
+      showLayer('nav', $('menu'));
+      restoreFocus($('layer-content'), trigger);
+      if (!$('layer-content').contains(document.activeElement)) $('close').focus();
+    } else {
+      layer.close();
+    }
+  }
+
+  async function submitMemberEdit(event) {
+    event.preventDefault();
+    const current = memberEdit;
+    if (!current || current.pending || route?.projectId !== current.project) return;
+    const renaming = current.action === 'rename';
+    const name = current.draft.normalize('NFC').replace(/^ +| +$/g, '');
+    if (renaming && (!/^[\p{L}\p{M}\p{N} ._·()-]+$/u.test(name) || [...name].length > 64 || new TextEncoder().encode(name).length > 256)) {
+      current.message = '请输入 1 至 64 个字符的名称，可使用文字、数字、空格和 -_.·()。';
+      fillLayer('member');
+      return;
+    }
+    current.requestId ??= crypto.randomUUID();
+    const body = { request_id: current.requestId, ...(renaming && { session_name: name }) };
+    current.pending = true;
+    current.message = '';
+    fillLayer('member');
+    const result = await whileWriting(() => {
+      if (!current.id) return api.renameRouter(current.project, body);
+      return renaming ? api.renameWorker(current.project, current.id, body)
+        : api.deleteWorker(current.project, current.id, body);
+    });
+    if (memberEdit !== current || route?.projectId !== current.project || !layer.open) return;
+    current.pending = false;
+    if (result.state !== 'ready') {
+      current.message = result.state === 'not_ready' ? '成员仍有执行中的任务或正在启动，请稍后重试。'
+        : result.code === 'invalid_display_name' ? '此名称不可用，请修改后重试。'
+          : result.state === 'forbidden' ? '当前用户无法操作此成员。'
+            : result.state === 'unknown' ? notices.unknown : '操作失败，请重试。';
+      fillLayer('member');
+      announce(current.message);
+      return;
+    }
+    if (!current.id) {
+      projects = { ...projects, value: projectList().map(project => project.project_id === current.project
+        ? { ...project, ...result.value } : project) };
+      if (view?.overview?.state === 'ready') {
+        view.overview = { ...view.overview, value: { ...view.overview.value,
+          space: { ...view.overview.value.space, ...result.value } } };
+      }
+    } else {
+      const workers = { state: 'ready', value: workerList().flatMap(worker =>
+        worker.worker_id !== current.id ? [worker] : renaming ? [result.value] : []) };
+      retainedWorkers = workers;
+      if (view) view = { ...view, workers };
+    }
+    render();
+    closeMemberLayer();
+    announce(renaming ? '成员已改名。' : '成员已删除。');
+  }
+
+  function memberEditForm() {
+    const { action, pending, message, draft, name } = memberEdit;
+    const renaming = action === 'rename';
+    const field = make('input', {
+      id: 'worker-name', name: 'session_name', required: true, readonly: pending,
+      value: draft, 'data-focus': 'worker-name', 'aria-describedby': 'worker-name-hint',
+    });
+    field.addEventListener('input', () => {
+      memberEdit.draft = field.value;
+      memberEdit.requestId = undefined;
+    });
+    $('close').disabled = Boolean(pending);
+    return make('form', { class: 'stack create-form', on: { submit: event => void submitMemberEdit(event) } },
+      renaming ? [
+        make('label', { class: 'stack', for: 'worker-name' }, '成员名称', field),
+        make('p', { id: 'worker-name-hint', class: 'muted' }, '最多 64 个字符'),
+      ] : make('p', { class: 'prose' }, `确定从项目删除「${name}」？`),
+      message && make('p', { class: 'callout create-status', role: 'alert' }, message),
+      pending && text('正在提交…', 'muted'),
+      make('div', { class: 'row form-actions' },
+        button('取消', closeMemberLayer, { 'data-focus': 'worker-cancel', disabled: pending }),
+        make('button', { type: 'submit', class: renaming ? 'primary' : 'danger',
+          'data-focus': 'worker-submit', disabled: pending }, renaming ? '保存' : '确认删除')));
+  }
+
   function fillLayer(mode) {
     const content = $('layer-content');
     const snapshot = JSON.stringify(
       mode === 'create'
         ? [mode, createForm.state, createForm.message]
+        : mode === 'member' ? [mode, memberEdit?.id, memberEdit?.action, memberEdit?.pending, memberEdit?.message]
         : mode === 'delete' ? [mode, deletion?.id, deletion?.state, deletion?.message]
         : mode === 'attach' ? [mode, sessionPicker?.id, sessionPicker?.state, sessionPicker?.tool]
         : [
           mode,
           route,
-          mode === 'nav' ? [mockRouter, view?.overview?.state, routerStatus(), currentWorkers()]
+          mode === 'nav' ? [mockRouter, view?.overview?.state, routerStatus(), routerName(), currentWorkers()]
             : mode === 'appearance' ? [themePreference, resolveTheme(themePreference, Boolean(colorSchemeQuery?.matches))]
               : projects,
         ],
@@ -1577,6 +1705,8 @@ export function startWorkbench({
         submitting && text('正在提交…', 'muted'),
         make('div', { class: 'row form-actions' }, submit));
       content.replaceChildren(form);
+    } else if (mode === 'member') {
+      content.replaceChildren(memberEditForm());
     } else if (mode === 'delete') {
       const pending = deletion.state === 'submitting';
       $('close').disabled = pending;
@@ -1604,6 +1734,7 @@ export function startWorkbench({
   layer.addEventListener('close', () => {
     sessionPicker?.controller.abort();
     sessionPicker = undefined;
+    memberEdit = undefined;
     memberGroupRefs.drawer.clear();
     $('layer-content').replaceChildren();
     renderedLayer = undefined;
@@ -1616,7 +1747,7 @@ export function startWorkbench({
     opener?.setAttribute('aria-expanded', 'false');
     let returnTarget = opener;
     const key = returnTarget?.dataset?.focus;
-    const root = key === 'attach-session:rail' ? $('members') : main;
+    const root = key === 'attach-session:rail' || key?.startsWith('member:') ? $('members') : main;
     if (key === 'attach-session:drawer') returnTarget = $('menu');
     else if (key && !root.contains(returnTarget)) {
       returnTarget = [...root.querySelectorAll('[data-focus]')].find(node => node.dataset.focus === key && !node.disabled) ?? null;
@@ -1625,11 +1756,20 @@ export function startWorkbench({
     if (returnTarget && !returnTarget.hidden) returnTarget.focus();
     else main.focus({ preventScroll: true });
   });
-  const layerWriting = () => layer.dataset.mode === 'delete' && deletion?.state === 'submitting' ||
-    layer.dataset.mode === 'attach' && sessionPicker?.state === 'submitting';
-  layer.addEventListener('cancel', event => { if (layerWriting()) event.preventDefault(); });
-  layer.addEventListener('click', event => { if (event.target === layer && !layerWriting()) layer.close(); });
-  $('close').addEventListener('click', () => layer.close());
+  const layerSubmitting = () => layer.dataset.mode === 'delete' && deletion?.state === 'submitting' ||
+    layer.dataset.mode === 'attach' && sessionPicker?.state === 'submitting' ||
+    layer.dataset.mode === 'member' && memberEdit?.pending;
+  const dismissLayer = () => {
+    if (layerSubmitting()) return;
+    if (layer.dataset.mode === 'member') closeMemberLayer();
+    else layer.close();
+  };
+  layer.addEventListener('cancel', event => {
+    event.preventDefault();
+    dismissLayer();
+  });
+  layer.addEventListener('click', event => { if (event.target === layer) dismissLayer(); });
+  $('close').addEventListener('click', dismissLayer);
   function closeTaskDrawer() {
     drawerReturnFocus = 'link:' + routeHash({ ...base(), tab: 'tasks', item: route.item });
     location.hash = routeHash({ ...base(), tab: 'tasks' });
@@ -1666,7 +1806,7 @@ export function startWorkbench({
     if (!projectMenu.hidden && !projectPicker.contains(event.target)) setProjectMenuOpen(false);
     renderedPmoView?.mention?.dismissOutside(event.target);
   });
-  globalThis.matchMedia?.('(min-width: 768px)')?.addEventListener?.('change', event => {
+  wideScreen?.addEventListener?.('change', event => {
     if (event.matches && layer.open && layer.dataset.mode === 'nav') layer.close();
     syncRailViewport();
   });
@@ -1783,7 +1923,8 @@ export function startWorkbench({
     }
     if (layer.open && (route.state !== 'ready' && layer.dataset.mode === 'nav' ||
         layer.dataset.mode === 'delete' && route.projectId !== deletion?.id ||
-        layer.dataset.mode === 'attach' && route.projectId !== sessionPicker?.id)) layer.close();
+        layer.dataset.mode === 'attach' && route.projectId !== sessionPicker?.id ||
+        layer.dataset.mode === 'member' && route.projectId !== memberEdit?.project)) layer.close();
     else if (layer.open) fillLayer(layer.dataset.mode);
     if (focus && !layer.open && !taskDrawer.open) {
       const returnFocus = drawerReturnFocus && [...main.querySelectorAll('[data-focus]')]
@@ -2353,7 +2494,8 @@ export function startWorkbench({
       .filter(e => e.kind === 'delivery_receipt' && validID(e.data.delivery_id))
       .map(e => [e.data.delivery_id, e.data]));
     const requests = new Set(events.filter(entry => entry.kind === 'spawn_requested').map(entry => entry.data.spawn_id));
-    const timeline = events.filter(entry => entry.kind !== 'spawn' || !requests.has(entry.data.spawn_id)).map(entry => {
+    const timeline = events.filter(entry => entry.kind !== 'worker_removed' &&
+      (entry.kind !== 'spawn' || !requests.has(entry.data.spawn_id))).map(entry => {
       const receipt = entry.kind !== 'delivery_receipt' && validID(entry.data.delivery_id) && receipts.get(entry.data.delivery_id);
       const answered = isUserMessage(entry) && validID(entry.data.message_id) && replied.has(entry.data.message_id);
       if ((!receipt && !answered) || entry.data.delivery_state === 'read') return entry;
@@ -2551,7 +2693,7 @@ export function startWorkbench({
           members.replaceChildren();
         }
       } else {
-        const railSnapshot = JSON.stringify([route.projectId, mockRouter, view?.overview?.state, routerStatus(), currentWorkers()]);
+        const railSnapshot = JSON.stringify([route.projectId, mockRouter, view?.overview?.state, routerStatus(), routerName(), currentWorkers()]);
         if (renderedRail !== railSnapshot) {
           const railActive = members.contains(active) ? active : null;
           const railScroll = [members.scrollLeft, members.scrollTop];

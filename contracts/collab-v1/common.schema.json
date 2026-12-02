@@ -311,7 +311,7 @@
           "$ref": "#/$defs/id"
         },
         "notification_only": {
-          "description": "A wake sent while the previous Router claim is active cannot be claimed for launch.",
+          "description": "A delivery-only notice does not claim or start a Router. This also applies to wake notices sent while a Router claim is active.",
           "$ref": "#/$defs/bool"
         },
         "router_only": {

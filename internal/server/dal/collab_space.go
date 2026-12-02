@@ -112,7 +112,7 @@ func DeliveryReceiptSource(tx *sql.Tx, workID any, daemon any, owner any) *sql.R
 	return tx.QueryRow(`SELECT e.data FROM collab_event e JOIN collab_space s ON s.id=e.space_id
   WHERE json_extract(e.data,'$.work_id')=? AND json_extract(e.data,'$.daemon_id')=?
   AND json_extract(s.data,'$.owner_id')=?
-  AND (e.kind IN ('message','reply','steer','result_available','wake','question','worker_joined')
+  AND (e.kind IN ('message','reply','steer','result_available','wake','question','worker_joined','worker_removed')
     OR (e.kind='cancel' AND json_extract(e.data,'$.target_role')='worker'))
   AND json_extract(e.data,'$.cooperative_worker_id') IS NULL
   AND (e.kind!='question' OR json_extract(e.data,'$.question_epoch') IS NOT NULL)`, workID, daemon, owner)

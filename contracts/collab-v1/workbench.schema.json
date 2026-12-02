@@ -9,6 +9,14 @@
         "space_id": {
           "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },
+        "session_name": {
+          "description": "Router name in the member list.",
+          "$ref": "urn:connie:collab:v1:common#/$defs/display_name"
+        },
+        "display_name": {
+          "description": "Router member name, synchronized with session_name.",
+          "$ref": "urn:connie:collab:v1:common#/$defs/display_name"
+        },
         "goal": {
           "$ref": "urn:connie:collab:v1:common#/$defs/text"
         },
@@ -86,6 +94,38 @@
         "execution_eligible": { "type": "boolean" }
       },
       "required": ["session_id", "worker_id", "state", "execution_eligible"],
+      "additionalProperties": false
+    },
+    "rename_member": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "session_name": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/display_name"
+        }
+      },
+      "required": [
+        "request_id",
+        "session_name"
+      ],
+      "additionalProperties": false
+    },
+    "deleted_worker": {
+      "type": "object",
+      "properties": {
+        "worker_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "deleted": {
+          "const": true
+        }
+      },
+      "required": [
+        "worker_id",
+        "deleted"
+      ],
       "additionalProperties": false
     },
     "user_task": {

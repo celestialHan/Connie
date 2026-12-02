@@ -228,6 +228,10 @@ func (c *Request) Apply() (model.Object, error) {
 		return c.Control()
 	}
 	if wirejson.Str(c.Auth, "role") == "user" {
+		switch c.Route.Path {
+		case model.RenameWorkerRoute, model.DeleteWorkerRoute:
+			return c.UserWorkerOperation()
+		}
 		return c.UserSpaceOperation()
 	}
 	if c.Route.Path == "spaces" {

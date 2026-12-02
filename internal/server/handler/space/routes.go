@@ -30,4 +30,6 @@ func Register(routes []model.Route) {
 	routes[55] = model.Route{Method: "GET", Path: model.WorkbenchRoutePrefix + "spaces/:space/log", Roles: "user", Status: 200}
 	routes[59] = model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + "spaces/:space/messages", Roles: "user", Status: 202}
 	routes[60] = model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + "spaces/:space/inbox/:item/replies", Roles: "user", Status: 202}
+	routes[64] = model.Route{Method: "POST", Path: model.RenameRouterRoute, Roles: "user", Status: 200}
+	routes[65] = model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + model.RenameRouterRoute, Roles: "user", Status: 200}
 }
