@@ -88,7 +88,7 @@ func (d *Daemon) attachment(ctx context.Context, space, id, session, name string
 	if err = d.Store.Transaction(func(t *localstore.Tx) error { return t.Save(localstore.Worker, w.ID, w) }); err != nil {
 		return worker{}, err
 	}
-	return w, d.Host.Refresh(ctx, host.Spec{Session: session, Space: space, Scope: scope}, token)
+	return w, d.Host.Refresh(ctx, host.Spec{Session: session, Space: space, Scope: scope, Worker: w.ID}, token)
 }
 
 func (d *Daemon) worker(id string) (w worker, found bool, err error) {
@@ -379,7 +379,10 @@ func (d *Daemon) dispatch(ctx context.Context, w work) error {
 		return err
 	}
 	spec := r.Spec
-	spec.Space, spec.Scope, spec.Text, spec.Credential = r.Space, claim.Scope, task.Text, token
+	spec.Space, spec.Scope, spec.Text, spec.Credential, spec.Worker = r.Space, claim.Scope, task.Text, token, worker.ID
+	if w.InboxWorker != "" {
+		spec.InboxItem, spec.Text = w.ID, managedInboxReminder(w.ID)+" Follow the task instructions within this turn's authorized scope and call report when finished."
+	}
 	// A claiming row guarantees Start has never been called. Once starting
 	// is durable, losing the acknowledgement requires host reconciliation.
 	r.State = "starting"

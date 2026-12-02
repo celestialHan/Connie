@@ -263,10 +263,10 @@ func (c *collabCall) authorizePath() error {
 		if role == "worker" && terminal(str(c.task, "state")) && c.route.path != "spaces/:space/tasks/:task/reports" {
 			return forbidden
 		}
-	} else if str(c.auth, "task_id") != "" {
+	} else if str(c.auth, "task_id") != "" && !workerInboxOperation(c.route.path) {
 		return forbidden
 	}
-	if key := c.p["worker"]; key != "" && key != str(c.auth, "subject") {
+	if key := c.p["worker"]; role == "worker" && key != "" && key != str(c.auth, "subject") {
 		return forbidden
 	}
 	if role == "daemon" {
@@ -280,7 +280,10 @@ func (c *collabCall) authorizePath() error {
 }
 
 func (c *collabCall) execute() (Object, error) {
-	if c.body == nil || c.route.path == cooperativeMembershipRoute {
+	// Inbox ACKs are idempotent by event stream. Check item scope before
+	// acknowledging every request, including retries with a different grant.
+	if c.body == nil || c.route.path == cooperativeMembershipRoute ||
+		c.route.path == workerInboxAckRoute || c.route.path == routerInboxAckRoute {
 		return c.apply()
 	}
 	nameRequest := has(c.body, "display_name") && (c.route.path == "spaces/:space/cooperative-registrations" || c.route.path == "spaces/:space/attachments")
@@ -584,7 +587,13 @@ func (c *collabCall) issue() (Object, error) {
 		if !slices.Contains(strings.Fields(route.roles), role) {
 			continue
 		}
-		if strings.Contains(route.path, "/workers/:worker/inbox") || route.path == "spaces/:space/workers/:worker/claims" {
+		if route.path == "spaces/:space/workers/:worker/claims" {
+			continue
+		}
+		if workerInboxOperation(route.path) {
+			if space != "" && auth["attach_mode"] == "controlled" {
+				commands = append(commands, route.path)
+			}
 			continue
 		}
 		if route.path == "wake" || space == "" && route.path == "spaces" ||
@@ -735,8 +744,20 @@ func (c *collabCall) spaceOperation() (Object, error) {
 		return c.cooperativeRegistration()
 	case cooperativeMembershipRoute, "spaces/:space/tasks/:task/cooperative-prepare":
 		return c.cooperativePrepare()
-	case "spaces/:space/workers/:worker/inbox", "spaces/:space/workers/:worker/inbox/:item/ack", "spaces/:space/workers/:worker/claims":
-		return c.cooperativeMemberOperation()
+	case workerInboxRoute, workerInboxItemRoute, workerInboxAckRoute,
+		routerInboxRoute, routerInboxItemRoute, routerInboxAckRoute:
+		return c.inbox()
+	case workerMessageRoute:
+		return c.sendWorkerMessage()
+	case "spaces/:space/workers/:worker/claims":
+		if c.auth["attach_mode"] != cooperative {
+			return nil, forbidden
+		}
+		w, err := c.worker()
+		if err != nil {
+			return nil, err
+		}
+		return c.cooperativeClaim(w)
 	case "spaces/:space":
 		items, err := collabList(c.tx, tasks, key)
 		if str(c.auth, "role") == "worker" {
@@ -819,10 +840,8 @@ func (c *collabCall) spaceOperation() (Object, error) {
 		if w["state"] != "attached" && !(w["attach_mode"] == cooperative && w["state"] == "detaching") {
 			return nil, notReady
 		}
-		data := Object{"text": c.body["text"], "worker_id": w["worker_id"]}
-		if w["attach_mode"] == cooperative {
-			data["question_epoch"], data["delivery_state"] = w["membership_epoch"], "queued"
-		}
+		data := Object{"text": c.body["text"], "worker_id": w["worker_id"],
+			"question_epoch": controlledEpoch(w), "attach_mode": w["attach_mode"], "delivery_state": "queued"}
 		return c.notice("question", data)
 	case "spaces/:space/decisions":
 		if !text(c.body["question"]) {
@@ -860,8 +879,10 @@ func (c *collabCall) spaceOperation() (Object, error) {
 			}
 		}
 		work := Object{"task_id": c.p["task"], field: c.body[field]}
-		if kind == "steer" {
-			work["delivery_state"] = "queued"
+		bindWorkerInbox(work, str(c.task, "worker_id"), controlledEpoch(c.task))
+		work["delivery_state"] = "queued"
+		if kind == "cancel" {
+			work["worker_id"], work["target_role"] = c.task["worker_id"], "worker"
 		}
 		return c.notice(kind, work)
 	}
@@ -888,7 +909,7 @@ func collabCapabilities(b Object, names ...string) bool {
 
 func (c *collabCall) attach() (Object, error) {
 	b := c.body
-	if str(b, "tool") == "claude_code" {
+	if enum("claude_code", "trae")(b["tool"]) {
 		return nil, notReady
 	}
 	if (has(b, "attach_mode") && b["attach_mode"] != "controlled") || str(b, "tool") != "codex" || !collabPath(b["cwd"]) || !id(b["session_id"]) || !text(b["attach_proof"]) {
@@ -1176,13 +1197,15 @@ func (c *collabCall) dispatch() (Object, error) {
 	if title != "" {
 		t["title"] = title
 	}
+	t["membership_epoch"] = controlledEpoch(w)
 	work := Object{"task": t}
+	bindWorkerInbox(work, str(w, "worker_id"), controlledEpoch(w))
 	out := Object{"task_id": key, "state": "accepted"}
 	if w["attach_mode"] == cooperative {
 		if w["execution_eligible"] != true || !within(str(w, "cwd"), obj(b, "scope")) {
 			return nil, forbidden
 		}
-		t["execution_mode"], t["membership_epoch"] = cooperative, w["membership_epoch"]
+		t["execution_mode"] = cooperative
 		work["cooperative_worker_id"], work["membership_epoch"] = w["worker_id"], w["membership_epoch"]
 		out["delivery_state"] = "waiting_for_claim"
 	}
@@ -1550,6 +1573,7 @@ func (c *collabCall) claim() (Object, error) {
 			break
 		}
 		if str(t, "state") != "accepted" || t["cancel_requested"] == true || b["revoked_before_start"] == true || str(w, "state") != "attached" ||
+			has(t, "membership_epoch") && controlledEpoch(t) != controlledEpoch(w) ||
 			!enum("ready", "running")(c.space["state"]) || !collabCapabilities(caps, "bind_existing", "input_busy", "exclusive_turn", "orphan_reconcile") {
 			return nil, notReady
 		}
@@ -2007,7 +2031,7 @@ func CollabSpawnBinding(spawn, space, daemon, role, cwd, tool, reason string, ex
 
 func (c *collabCall) requestSpawn() (Object, error) {
 	b := c.body
-	if str(b, "tool") == "claude_code" {
+	if enum("claude_code", "trae")(b["tool"]) {
 		return nil, notReady
 	}
 	if str(b, "tool") != "codex" || !id(b["role"]) || !text(b["reason"]) || !collabPath(b["cwd"]) {

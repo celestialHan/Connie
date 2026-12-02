@@ -180,33 +180,56 @@ flowchart TD
 | **`cancel`** | 锁存 `CollabQueue.cancel_requested=true`；若正处于 `running` 且有 `turn_id`，调 `Host.Interrupt` 发送 `turn/interrupt` 并入队一次 `cancel_ack`。 |
 | **投递类（`steer` / `message` / `reply` / `result_available` / `question` / 通知型 `wake`）** | 调用 `Host.Steer` 或 `Host.Input` 前**先将 `CollabInbox.delivery_state` 落盘为 `"dispatching"`**（崩溃重启后见到 `"dispatching"` 直接回执 `unknown` + `host_unconfirmed`，不重复注入；宿主返回 `ErrBusy` 则退回 `"queued"` 下轮重试）。 |
 
-## 已有会话自主协作链路
+<a id="工作台接入本机会话"></a>
 
-自主协作与受控宿主在会话归属、凭据续签及轮次驱动上完全分离：
+<a id="已有会话自主协作链路"></a>
+
+## 本地存量会话的接入与协作
 
 ```mermaid
-flowchart LR
-  subgraph CoopMode["自主协作会话 (CLI + Daemon 桥接)"]
-    BIND[("sessions/.../binding.json (lock 保护: pending_attach / pending_claim / pending_report)")]
-    CCLI["CLI (attach / inbox / claim / report)"]
-    CIPC["Daemon IPC (登记摘要 / 两阶段 prepare / 短时凭据)"]
-    CCLI <--> BIND
-    CCLI -- "Unix Socket" --> CIPC
-  end
+sequenceDiagram
+  actor U as 工作台用户
+  participant S as Server
+  participant D as 本机 Daemon
+  participant A as 本地存量会话
 
-  subgraph ControlledMode["受控宿主运行时 (Daemon + host.Runtime)"]
-    RUNT["Router (router-home · 8 个协调动态工具)"]
-    WUNT["受控 Worker (worker-home · Reserve/Start/CollabHost/Release · 4 个任务动态工具)"]
+  U->>S: 打开接入会话选择器
+  S->>S: 校验项目所有权
+  S->>D: 通过私有 Unix Socket 查询本机会话
+  D->>D: 解析 Agent 数据根目录并校验会话文件
+  D-->>S: 返回各 Agent 的候选会话
+  S-->>U: 显示会话标题或首条消息预览
+  U->>S: 选中会话并确认接入
+  S->>D: 校验项目所有权后转发接入请求
+  D->>D: 加锁读写 CLI 共用的 binding.json
+  alt 会话已接入同一项目
+    D-->>S: 返回已有成员
+  else 新登记
+    D->>S: 用会话名称登记 Worker
+    Note over D,S: 目录超出授权范围的会话可以加入，领取任务需要目录授权
+    S-->>D: 返回成员和成员代次
+    D-->>S: 返回接入结果
   end
+  S-->>U: 在项目中显示 Worker
 
-  SRV["Server (/v1/collab/*)"]
-  CIPC -- "registration_hash / cooperative-prepare / tokens" --> SRV
-  CCLI -- "Bearer 成员/任务凭据 (401 或 Stale 403 自动重签重试)" --> SRV
-  RUNT -- "item/tool/call 经 Daemon.hostTool 代理" --> SRV
-  WUNT -- "report 缓存 summary，turn/completed 落盘后上报" --> SRV
+  opt 宿主支持主动提醒
+    D->>D: 校验逻辑会话 ID、原生线程和工作目录
+    D->>S: 按成员和代次读取下一页收件箱
+    S-->>D: 返回收件箱条目
+    D->>D: 保存本机投递游标
+    D-->>A: 用 codex queue 为本页待处理条目发一条提醒
+  end
+  A->>D: 通过 CLI 获取短时成员凭据
+  A->>S: 用 connie inbox 读取正文并确认已读
+  A->>D: 通过 CLI 请求认领任务
+  D->>S: 校验目录和授权后认领
+  A->>S: 用任务凭据汇报进度和结果
 ```
 
-Daemon 侧在 `daemon/session.go` 中承担自主协作桥接。CLI 侧会话锁、`binding.json` 持久化、自报参数约束与重放规则见 [cli.md](cli.md#四类调用路由规则)。
+受管 Worker 通过宿主提醒和 `inbox` 工具读取条目。受管 Router 通过会话提醒和 `connie inbox` 读取项目收件箱。无法在会话内执行 CLI 的 Router 后端保留条目，投递回执记为 `unsupported`。详见 [收件箱与会话提醒](architecture.md#收件箱与会话提醒)。
+
+Daemon 在 `server/internal/daemon/session.go` 中处理本地存量会话的登记、任务认领和凭据申请。CLI 的会话绑定和重试规则见 [CLI 如何操作本地存量会话](cli.md#cli-如何操作本地存量会话)。
+
 1. **登记摘要校验与保存**。处理 `start_cooperative` / `attach_cooperative` 时校验 `cs_*` 会话 ID、64hex `registration` 和工作目录授权，只向 Server 提交 `SHA256(registration)` 并在 `LocalSession` 保存登记。CLI 更换项目时先通过 `cooperative_status` 查询旧绑定。确认 `detached` 后，CLI 才会生成新的登记摘要并请求加入。Daemon 收到新摘要时再次核对旧绑定。
 2. **两阶段认领准备与三态结果分类**：处理 `claim_cooperative` 时先经两次 `/cooperative-prepare` 校验本地 `cwd` 真实存在且位于任务 `scope` 与控制端 `grant` 内，再代调 `/claims`（遇认证失效时支持单次刷新重试）；失败时按 `claim_outcome` 返回 `not_sent`、结构化业务拒绝 `rejected` 或网络未决 `unknown`（`claim_outcome_unknown`），供 CLI 决定清空或保留本地 `pending_claim`。
 3. **短时凭据按需签发与刷新**：处理 `member_credential` 与 `task_credential` 时核对 `LocalSession` 登记摘要与 `membership_epoch`，调 `POST /v1/collab/tokens` 返回绑定当前 `server_epoch` 的短时凭据，并支持 `refresh=true` 绕过缓存强制重签。

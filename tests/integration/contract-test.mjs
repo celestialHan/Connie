@@ -243,7 +243,7 @@ test('collab-v1 modules are valid JSON and every $ref resolves', () => {
       seen.add(name);
     }
   }
-  assert.equal(seen.size, 91);
+  assert.equal(seen.size, 96);
 });
 
 test('collab-v1 rejects a relative file $ref under a URN $id', () => {
@@ -266,7 +266,7 @@ test('collab-v1 fixture, role routes and HTTP fallback', () => {
   assert.equal(fixture.spawn.state, 'pending');
   assert.equal(fixture.spawn.launch_state, 'not_started');
   const paths = contract['x-http'].map(operation => operation.method + ' ' + operation.path);
-  assert.equal(paths.length, 57);
+  assert.equal(paths.length, 64);
   assert.equal(new Set(paths).size, paths.length);
   for (const operation of contract['x-http']) {
     assert.ok(operation.path.startsWith('/v1/collab/'));
@@ -277,6 +277,17 @@ test('collab-v1 fixture, role routes and HTTP fallback', () => {
     }
   }
   assert.deepEqual(contract['x-http'].find(x => x.path === '/v1/collab/approvals').roles, ['user']);
+  const worker = '/v1/collab/spaces/{space_id}/workers/{worker_id}';
+  assert.deepEqual(contract['x-http'].find(x => x.path === worker + '/messages').roles, ['router']);
+  assert.deepEqual(contract['x-http'].find(x => x.path === worker + '/inbox/{item_id}').roles, ['worker']);
+  for (const suffix of ['', '/{item_id}', '/{item_id}/ack']) {
+    const routerInbox = '/v1/collab/spaces/{space_id}/inbox' + suffix;
+    const routerRoute = contract['x-http'].find(x => x.path === routerInbox);
+    const workerRoute = contract['x-http'].find(x => x.path === worker + '/inbox' + suffix);
+    assert.deepEqual(routerRoute.roles, ['router']);
+    assert.equal(routerRoute.method, workerRoute.method);
+    assert.deepEqual(routerRoute.response, workerRoute.response);
+  }
   const invalid = structuredClone(fixture);
   invalid.spawn.state = 'running';
   assert.equal(matches(invalid, contract), false);
@@ -307,6 +318,7 @@ test('collab-v1 declares all workbench routes with user-only roles', () => {
     'GET /spaces', 'POST /spaces', 'GET ' + space, 'GET ' + space + '/log', 'GET ' + space + '/workers',
     'GET ' + space + '/artifacts', 'GET ' + space + '/tasks', 'GET ' + space + '/tasks/{task_id}',
     'GET ' + space + '/spawns/{spawn_id}', 'POST ' + space + '/messages', 'POST ' + space + '/delete',
+    'POST ' + space + '/local-sessions', 'POST ' + space + '/local-sessions/attach',
     'POST ' + space + '/inbox/{item_id}/replies', 'GET /approvals', 'POST /approvals/{spawn_id}',
   ];
   assert.deepEqual(routes.map(route => route.method + ' ' + route.path.slice(prefix.length)).sort(), expected.sort());
@@ -314,10 +326,25 @@ test('collab-v1 declares all workbench routes with user-only roles', () => {
     assert.deepEqual(route.roles, ['user']);
     const legacy = contract['x-http'].find(item => item.method === route.method &&
       item.path === '/v1/collab' + route.path.slice(prefix.length));
+    if (route.path === prefix + space + '/local-sessions' || route.path === prefix + space + '/local-sessions/attach') {
+      assert.equal(legacy, undefined);
+      assert.equal(route.status, 200);
+      continue;
+    }
     assert.deepEqual(route.request, legacy.request);
     assert.deepEqual(route.response, legacy.responseByRole?.user ?? legacy.response);
     assert.equal(route.status, legacy.status);
   }
+});
+
+test('the Workbench only accepts a local session handle for attaching', () => {
+  const route = contract['x-http'].find(item => item.path.endsWith('/local-sessions/attach'));
+  const session = 'cs_' + 'a'.repeat(64);
+  const request = { request_id: 'join', session_id: session };
+  assert.ok(matches(request, route.request, contract));
+  assert.equal(matches({ ...request, cwd: '/somewhere' }, route.request, contract), false);
+  assert.ok(matches({ session_id: session, worker_id: 'worker', state: 'attached', execution_eligible: false },
+    route.response, contract));
 });
 
 test('workbench worker presence exposes only online, offline, and confirmed unreachability', () => {

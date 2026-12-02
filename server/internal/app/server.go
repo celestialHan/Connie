@@ -72,7 +72,11 @@ func run(args []string, logger *slog.Logger) string {
 	if err != nil {
 		return "config_invalid"
 	}
-	app, err := server.Open(cfg, *db, *artifacts, server.Options{Logger: logger})
+	opts := server.Options{Logger: logger}
+	if instanceKey != "" {
+		opts.WorkbenchSessions = workbenchSessions(*generation)
+	}
+	app, err := server.Open(cfg, *db, *artifacts, opts)
 	if err != nil {
 		return "server_open"
 	}

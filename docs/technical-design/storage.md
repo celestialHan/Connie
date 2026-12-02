@@ -16,7 +16,7 @@ Server 与本机端各自维护独立的 SQLite 数据库与受限目录，两�
    - `collab_task`：协同任务记录，关联 `space_id` 与 `worker_id`，记录指令、`scope`、任务 `state`、当前 `claim_id`、排队与取消锁存标记、原生 `session_id`/`turn_id`、结果与停止证据到达标记（`result_received`、`execution_stopped`、`result_conflict`）及自主完成依据（`completion_basis`、`self_reported_finished`）。
    - `collab_claim`：Daemon 或自主成员对工作项的认领记录（`wake`、`task`、`spawn`），维护 `claim_id`、`work_id`、认领 `state`、控制端身份摘要 `controller_grant`、`router_epoch` 与 `rewake_required` 标记。
    - `collab_spawn`：Router 发起的受控 Worker 新建审批记录，维护审批 `state`（`pending` | `approved` | `rejected` | `expired`）、`expires_at`、`binding_hash`、关联 `work_id`、`launch_state`（`not_started` | `claimed` | `started` | `unknown` | `failed`）、`launch_id` 与最终绑定的 `worker_id`。
-   - `collab_event`：按全局自增 `cursor` 与流内连续 `(stream, seq)` 组织的追加事件表，统一承载工作通知（`notice:<work_id>`）、任务报告（`task:<task_id>`）、认领事件（`claim:<claim_id>`）、用户消息与各方回复（`message:<id>`、`reply:<id>`、`router-reply:<id>`、`cooperative-reply:<id>`）、投递回执（`delivery:<work_id>`）及自主收件确认（`cooperative-ack:<stream>`）。
+   - `collab_event`：按全局自增 `cursor` 与流内连续 `(stream, seq)` 组织的追加事件表，统一承载工作通知（`notice:<work_id>`）、任务报告（`task:<task_id>`）、认领事件（`claim:<claim_id>`）、用户消息与各方回复（`message:<id>`、`reply:<id>`、`router-reply:<id>`、`cooperative-reply:<id>`）、投递回执（`delivery:<work_id>`）及收件箱已读确认（`cooperative-ack:<stream>`）。
    - `collab_artifact`：协同任务制品表，同时保存制品元数据 JSON 与上传后的原始字节 `bytes`（`BLOB`）。
    - `collab_token`：Daemon 签发的短时角色凭据表，以凭据明文的 SHA-256 摘要为主键，保存角色、`server_epoch`、`membership_epoch`/`router_epoch`、`expires_at`、授权 `scope` 与允许的路由命令列表。
    - `collab_request`：协作 `POST` 写请求持久幂等表，按请求主体摘要、路由操作与 `request_id` 保存请求体哈希、HTTP 状态码与原始响应 JSON（签发凭据时响应仅存 `nonce`）。
@@ -74,6 +74,7 @@ erDiagram
   COLLAB_SPACE ||..o{ COLLAB_EVENT : "space_id"
   COLLAB_SPACE ||..o{ COLLAB_TOKEN : "data.space_id"
   COLLAB_WORKER ||..o{ COLLAB_TASK : "data.worker_id"
+  COLLAB_WORKER |o..o{ COLLAB_EVENT : "收件人 ID 与成员代次"
   COLLAB_TASK ||..o| COLLAB_CLAIM : "data.claim_id"
   COLLAB_TASK ||..o{ COLLAB_ARTIFACT : "task_id"
   COLLAB_SPAWN ||..o| COLLAB_CLAIM : "data.work_id = id"
@@ -111,7 +112,7 @@ erDiagram
     TEXT stream "UNIQUE(stream, seq)"
     INTEGER seq "UNIQUE(stream, seq)"
     TEXT kind
-    TEXT data "JSON payload"
+    TEXT data "JSON: work_id, inbox_worker_id, membership_epoch"
   }
   COLLAB_ARTIFACT {
     TEXT task_id PK
@@ -456,9 +457,10 @@ erDiagram
 - **索引与唯一约束**：
   - `PRIMARY KEY(cursor)`
   - `UNIQUE(stream, seq)`
-  - `collab_cooperative_inbox`（部分表达式索引）：`(space_id, json_extract(data, '$.cooperative_worker_id'), json_extract(data, '$.membership_epoch'), cursor) WHERE json_extract(data, '$.cooperative_worker_id') IS NOT NULL`
+  - `collab_worker_inbox` 是 `collab_event` 上的索引，按空间、`inbox_worker_id`、`membership_epoch` 和游标定位 Worker 的收件项。图中 `COLLAB_WORKER` 与 `COLLAB_EVENT` 的连线表示这层关联。
+  - `collab_router_inbox` 也是 `collab_event` 上的索引，按空间和游标定位 Router 的收件项。图中 `COLLAB_SPACE` 与 `COLLAB_EVENT` 的连线表示事件所属空间。
 - **`data` JSON 结构（按 `stream` 区分）**：
-  - `notice:<work_id>`：`{"work_id", "space_id", "daemon_id", "kind", "created_at", ...}`（随 `kind` 附带 `scope`、`task`、`spawn_id`/`binding_hash`、`instruction`、`reason`、`text`、`question`、`delivery_id`/`delivery_state` 或 `cooperative_worker_id`/`membership_epoch`）。
+  - `notice:<work_id>`：`{"work_id", "space_id", "daemon_id", "kind", "created_at", ...}`。定向给 Worker 的条目包含 `inbox_worker_id` 和 `membership_epoch`。受管会话的提醒回执依 `delivery_id` 关联。
   - `task:<task_id>`：`{"kind": "progress | blocked | result", "summary": "...", "artifact_ids": ["..."], "evidence": {...}}`。
   - `claim:<claim_id>`：`{"kind": "started | bound | stopped | unknown | failed | resumed | cancel_ack | reconcile", "evidence": {...}}`。
   - `message:<id>` / `reply:<item_id>` / `router-reply:<item_id>`：`{"space_id", "kind", "text", "created_at", "message_id" | "item_id", "reply_id", ...}`（需投递时含 `work_id`、`delivery_id`、`target_role`、`delivery_state` 或自主收件箱路由字段）。
@@ -602,6 +604,7 @@ erDiagram
 6. **`LocalSession`**：
    - 受控开放会话（`id = "<session_id>"`）：`{"state": "open", "host_mode": "real|mock", "session_id", "launch_id", "visible": false, "intervenable": false, "cwd"}`。
    - 自主成员登记（`id = "cooperative:<session_id>"`）：`{"worker_id", "space_id", "session_id", "daemon_id", "cwd", "state": "attached", "scope"?, "membership_epoch": 1, "attach_mode": "cooperative", "registration_hash": "64-hex"}`。
+   - 自主成员的 Codex 投递游标（`id = "cooperative-delivery:<worker_id>:<membership_epoch>"`）保存为最后处理的收件条目游标整数。
 7. **`LocalClaimRecovery`**（`id = "<claim_id>"`）：保存 `/work` 响应 `claims` 数组中单条在途受控认领投影 JSON。
 8. **`LocalEvent`**（`id = "<outbox_id>"`）：`{"claim_id": "string", "work_id": "string", "last_seq": 1}`。
 9. **`LocalDiagnostic`**（`id = "delivery:<sha256(outbox_id)>"`）：`{"stage": "retry | quarantined", "attempts": 1, "next_attempt_at": 1700000001000}`。

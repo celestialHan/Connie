@@ -11,6 +11,7 @@ import (
 	"strconv"
 
 	"connie/server/internal/host"
+	"connie/server/internal/localsession"
 	"connie/server/internal/localstore"
 )
 
@@ -28,13 +29,17 @@ type sessionCommand struct {
 	Task         string `json:"task_id"`
 	Epoch        string `json:"membership_epoch"`
 	Refresh      bool   `json:"refresh"`
+	Tool         string `json:"tool"`
+	discovered   bool
 }
 
 type membership struct {
 	worker
-	Epoch int64  `json:"membership_epoch"`
-	Mode  string `json:"attach_mode"`
-	Hash  string `json:"registration_hash,omitempty"`
+	Epoch    int64  `json:"membership_epoch"`
+	Mode     string `json:"attach_mode"`
+	Hash     string `json:"registration_hash,omitempty"`
+	Tool     string `json:"tool,omitempty"`
+	Eligible bool   `json:"execution_eligible"`
 }
 
 var sessionID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,100}$`)
@@ -96,12 +101,13 @@ func (d *Daemon) coop(ctx context.Context, c sessionCommand) (value any, resultE
 	}
 	switch c.Op {
 	case "attach_cooperative", "start_cooperative":
-		if c.Request == "" || !filepath.IsAbs(c.CWD) {
+		tool := localsession.Tool(c.Tool)
+		if c.Request == "" || !filepath.IsAbs(c.CWD) || tool == "" {
 			return nil, host.ErrBinding
 		}
 		scopeJSON, _ := json.Marshal(object{"directories": []string{d.Workspace}, "actions": []string{"edit"}})
 		scope := json.RawMessage(scopeJSON)
-		if info, err := os.Stat(c.CWD); err != nil || !info.IsDir() || !scopeAllows(c.CWD, scope) {
+		if info, err := os.Stat(c.CWD); err != nil || !info.IsDir() || !c.discovered && !scopeAllows(c.CWD, scope) {
 			return nil, host.ErrBinding
 		}
 		space := c.Space
@@ -129,13 +135,17 @@ func (d *Daemon) coop(ctx context.Context, c sessionCommand) (value any, resultE
 			return nil, host.ErrBinding
 		}
 		var member membership
-		if err := d.post(ctx, Route("spaces", space, "cooperative-registrations"), c.Request+":attach", object{
+		registration := object{
 			"session_id": c.Session, "cwd": c.CWD, "registration_hash": hash, "display_name": c.Name,
-		}, &member); err != nil {
+		}
+		if tool != "codex" {
+			registration["tool"] = tool
+		}
+		if err := d.post(ctx, Route("spaces", space, "cooperative-registrations"), c.Request+":attach", registration, &member); err != nil {
 			return nil, err
 		}
 		if member.ID == "" || member.Space != space || member.Session != c.Session || member.State != "attached" ||
-			member.CWD != c.CWD || member.Mode != "cooperative" || member.Epoch < 1 {
+			member.CWD != c.CWD || member.Mode != "cooperative" || member.Epoch < 1 || localsession.Tool(member.Tool) != tool {
 			return nil, host.ErrBinding
 		}
 		member.Hash = hash
@@ -298,6 +308,8 @@ func (d *Daemon) controlledSession(ctx context.Context, c sessionCommand) (any, 
 	switch c.Op {
 	case "controlled_context":
 		err = d.asRole(ctx, token, http.MethodGet, path, "", nil, &result)
+	case "controlled_member_credential":
+		return object{"token": token}, nil
 	case "controlled_question":
 		if c.Goal == "" || c.Request == "" {
 			return nil, host.ErrBinding

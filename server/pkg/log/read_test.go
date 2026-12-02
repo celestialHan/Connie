@@ -76,3 +76,16 @@ func TestSafeLogPreservesDaemonConnectionStop(t *testing.T) {
 		}
 	}
 }
+
+func TestSafeLogPreservesCooperativeReminderEvents(t *testing.T) {
+	for _, event := range []string{"cooperative.inbox_unavailable", "cooperative.delivery_unconfirmed"} {
+		raw, err := json.Marshal(map[string]string{"event": event, "level": "WARN", "text": "private", "path": "private"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry := safeLog("daemon", raw)
+		if entry["event"] != event || entry["level"] != "WARN" || len(entry) != 3 {
+			t.Fatalf("unexpected reminder log: %v", entry)
+		}
+	}
+}

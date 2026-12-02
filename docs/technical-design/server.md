@@ -159,15 +159,34 @@ Daemon 传 `after` 与可选 `limit`（默认 `50`，`1..100`）或 HMAC 签名�
 - **派发与认领**：`POST /spaces/:space/tasks` 创建 `accepted`（`queued=true`）任务；Daemon 调 `POST /claims` 认领（要求 `input_busy=false`、`exclusive_turn=true` 且该 Worker 无其他在途已认领任务）。若认领前已收到 `cancel`，携带 `revoked_before_start=true` 直接结算为 `cancelled`，而重放未启动的原认领则返回 `409 task_cancel_pending`。
 - **认领事件流（`POST /claims/:claim/events`）**：按 `claim:<id>` 流从 `seq=1` 连续推进 `started`、`bound`、`stopped`、`unknown`、`failed`、`resumed`、`cancel_ack`、`reconcile`。未产生 `turn_id` 时可凭 `failed(not_started=true)` 结算（已请求取消则置 `cancelled` 与 `revoked_before_start=true`）；`started` 绑定 `turn_id` 进入 `running`；`stopped` 或终态 `reconcile` 核验 `(task_id, claim_id, session_id, turn_id)` 后置终态、`execution_stopped=true` 及认领 `completed`。
 - **任务报告与双事实对账（`POST /spaces/:space/tasks/:task/reports`）** 按 `task:<id>` 流连续写入 `progress`、`blocked` 或 `result`。受控任务的 `result` 可省略 `seq`，由 Server 核对原生轮次后在同一事务中分配下一序号。结果引用的制品必须已上传（单件上限 32 MiB，单任务上限 64 MiB 和 256 件）。提交结果会标记 `result_received=true` 并发出 `result_available`。若结果和原生停止证据的终态不一致，保留双份记录并置 `result_conflict=true`。
-- **消息与投递回执**：用户发消息（`/messages`）或单次回复问题/决策（`/inbox/:item/replies`），Router 回复消息或自主提问（`/messages/:item/replies`）；Daemon 向 `/daemons/:daemon/receipts` 提交 `delivered`（强校验目标 `session_id`/`turn_id`/`claim_id`）、`unsupported`、`failed` 或 `unknown` 回执。
+- **消息与投递回执**：用户发消息（`/messages`）或回复问题和决策（`/inbox/:item/replies`）。Router 可回复用户消息和 Worker 提问（`/messages/:item/replies`），也可直接给 Worker 发消息（`/workers/:worker/messages`）。Daemon 向 `/daemons/:daemon/receipts` 提交宿主回执。
+
+### 协作收件箱
+
+```mermaid
+flowchart TD
+  R["Router<br/>Worker 提问、用户消息、决策回复、任务结果通知"]
+  W["Worker<br/>任务、消息、回复、引导、取消"]
+  R -->|"GET /spaces/:space/inbox"| RA["核验当前项目的 Router 凭据和认领"]
+  W -->|"GET /spaces/:space/workers/:worker/inbox"| WA["核验项目、成员身份和代次<br/>任务凭据限于当前任务"]
+  RA --> H["共用收件箱处理器"]
+  WA --> H
+  H --> L["分页读取<br/>GET ?after=cursor"]
+  H --> I["读取单条<br/>GET /:item"]
+  H --> A["确认已读<br/>POST /:item/ack"]
+  L --> E[("collab_event")]
+  I --> E
+  A -->|"每个条目只记一次已读事件"| E
+```
+
+单条读取和确认路径均接在各自的收件箱路径之后。提醒与投递回执见 [收件箱与会话提醒](architecture.md#收件箱与会话提醒)。
 
 ### 已有会话自主协作协议
 
 自主模式（`attach_mode="cooperative"`）固定声明 `self_pull=true`、`self_report=true`，其余宿主受控能力均为 `false`（调用 `steer` 返回 `409 capability_unavailable`）：
 
-1. **本地登记（`POST /spaces/:space/cooperative-registrations`）**：`daemon` 提交 `cs_` 逻辑会话 ID、`cwd`、`registration_hash` 与经 UAX #15 NFC 归一化的 `display_name`（`<= 64` 码点、`<= 256` 字节）；`collab_retained_registration` 永久拦截同一 `(daemon_id, session_id)` 重用历史密钥。若空间处于 `awaiting_attach`，自动推进至 `ready` 并按需补发 `wake`。
-2. **专属收件箱与已读确认**：目标事件附带 `cooperative_worker_id` 与 `membership_epoch`；成员通过 `GET .../workers/:worker/inbox?after=N` 拉取（每页 `<= 50` 条且 `< 255 KiB`），经 `POST .../inbox/:item/ack` 写入 `cooperative-ack:<stream>` 将回复投影为 `delivery_state="read"`，并在每次有效访问时刷新 `last_seen_at`。
-   Router 写入自主 Worker 的提问回复前，校验提问对应 Worker 的 `space_id` 与当前空间一致、`attach_mode="cooperative"`、`state` 为 `attached` 或 `detaching`，且 `membership_epoch` 等于提问的 `question_epoch`。校验失败返回 `409 not_ready`，包括同一 Worker 退出后重新加入、再以新请求回答旧资格下的提问。校验通过的回复以 `delivery_state="queued"` 入队，不生成宿主 `delivery_id`。
+1. **本地登记（`POST /spaces/:space/cooperative-registrations`）**。`daemon` 提交 `cs_` 逻辑会话 ID、`cwd`、`registration_hash` 与经 UAX #15 NFC 归一化的 `display_name`（最多 64 码点、256 字节）。可选 `tool` 为 `codex`、`claude_code` 或 `trae`，旧请求默认 `codex`。`collab_retained_registration` 拦截同一 `(daemon_id, session_id)` 重用历史密钥。若空间处于 `awaiting_attach`，自动推进至 `ready` 并按需补发 `wake`。
+2. **成员凭据与收件箱**。通过自主成员凭据调用公共 Worker 收件箱接口，有效访问刷新 `last_seen_at`。
 3. **两阶段认领准备与自报结案**：Daemon 先两次调用 `POST .../tasks/:task/cooperative-prepare` 读取并回传校验通过的 `cwd`，开启 60 秒 `execution_checked_until` 窗口；成员在窗口内调 `POST .../workers/:worker/claims` 认领（单成员至多 1 项在途任务）直接进入 `running`，最终凭 `self_report`（`work_finished=true`）报告结算终态并记 `completion_basis="self_report"`。
 
 ### 重启降级与状态对账

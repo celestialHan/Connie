@@ -49,6 +49,7 @@ flowchart TB
     createLayer["创建项目：输入项目名称，创建后进入会话"]
     deleteLayer["确认删除项目"]
     navLayer["窄屏浮层：小于 768px 承载左栏成员列表"]
+    attachLayer["选择本机会话并接入项目"]
     helpLayer["帮助：当前源站、项目读取状态与能力边界"]
   end
 
@@ -59,6 +60,7 @@ flowchart TB
 
   leftCol --> router["上方 Router：所属 Agent"]
   leftCol --> worker["下方 Worker：Session 名称、在线状态、所属 Agent、所属用户"]
+  worker -->|"接入已有会话"| attachLayer
 
   rightPane --> tabPmo["会话"]
   rightPane --> tabTasks["任务"]

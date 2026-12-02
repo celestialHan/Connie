@@ -340,6 +340,13 @@ func (i *Instance) start(ctx context.Context, which string, user string) error {
 			cmd.Env = append(cmd.Env, key+"="+v)
 		}
 	}
+	if which == "daemon" {
+		for _, key := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "TRAECLI_HOME"} {
+			if v, ok := os.LookupEnv(key); ok {
+				cmd.Env = append(cmd.Env, key+"="+v)
+			}
+		}
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	gate, err := cmd.StdinPipe()
 	if err != nil {

@@ -187,7 +187,17 @@ func (d *Daemon) hostTool(ctx context.Context, proof host.Evidence, token, callI
 	method := http.MethodGet
 	var body object
 	switch name {
-	case "space", "context":
+	case "inbox":
+		offset, err := strconv.Atoi(args["offset"])
+		if err != nil || offset < 0 {
+			return nil, host.ErrBinding
+		}
+		return d.workerInboxTool(ctx, proof, token, args["item"], args["action"], offset)
+	case "context":
+		if proof.InboxItem != "" {
+			return d.workerInboxTool(ctx, proof, token, proof.InboxItem, "read", proof.InboxOffset)
+		}
+	case "space":
 	case "workers":
 		path += "/workers"
 	case "log":

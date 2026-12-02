@@ -1136,6 +1136,24 @@ func TestCollabL1LoopbackWorkbench(t *testing.T) {
 	binding := items[0].(Object)["binding_hash"]
 	decision := Object{"request_id": "local-approval", "decision": "approve", "binding_hash": binding}
 	sameOrigin := http.Header{"Origin": {"http://" + host}}
+	l.app.workbenchSessions = func(_ context.Context, space, session string) (Object, string) {
+		if space != strings.TrimPrefix(l.space, "/spaces/") {
+			t.Fatalf("local session request for unauthorized project %q", space)
+		}
+		return Object{"session_id": session}, ""
+	}
+	listSessions := "/workbench" + l.space + "/local-sessions"
+	sessionBody := Object{"request_id": "inventory"}
+	request("POST", listSessions, host, loopback, http.Header{}, sessionBody, 403)
+	request("POST", listSessions, host, "0.0.0.0", sameOrigin, sessionBody, 403)
+	request("POST", listSessions, host, loopback, http.Header{"Origin": {"http://" + host}, "Authorization": {"Bearer user-a"}}, sessionBody, 403)
+	request("POST", listSessions, host, loopback, sameOrigin, sessionBody, 200)
+	session := "cs_" + strings.Repeat("a", 64)
+	attached := request("POST", listSessions+"/attach", host, loopback, sameOrigin, Object{"request_id": "attach", "session_id": session}, 200)
+	if attached["session_id"] != session {
+		t.Fatal(attached)
+	}
+	request("POST", listSessions+"/attach", host, loopback, sameOrigin, Object{"request_id": "attach", "session_id": "../bad"}, 400)
 	for _, tc := range []struct {
 		name   string
 		header http.Header
@@ -1551,6 +1569,78 @@ func TestCollabRestartRecoversRunningClaimsWithNewEpoch(t *testing.T) {
 		if entry.(Object)["state"] != "started" {
 			t.Fatal("claim was not recovered", entry)
 		}
+	}
+}
+
+func TestCollabWorkerInboxRequiresRecipientAndEpoch(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	space := strings.TrimPrefix(l.space, "/spaces/")
+	workerPath := l.space + "/workers/" + l.workerID
+	legacy := []Object{
+		{"work_id": "cooperative-reply", "kind": "reply", "cooperative_worker_id": l.workerID, "membership_epoch": 1},
+		{"work_id": "controlled-task", "kind": "task", "task": Object{"worker_id": l.workerID}},
+		{"work_id": "controlled-reply", "kind": "reply", "worker_id": l.workerID, "target_role": "worker"},
+		{"work_id": "missing-epoch", "kind": "message", "inbox_worker_id": l.workerID},
+	}
+	for _, data := range legacy {
+		work := str(data, "work_id")
+		if _, err := l.app.db.Exec("INSERT INTO collab_event(space_id,stream,seq,kind,data) VALUES(?,?,1,?,?)",
+			space, "notice:"+work, data["kind"], string(jsonBytes(data))); err != nil {
+			t.Fatal(err)
+		}
+		l.call("GET", workerPath+"/inbox/"+work, l.worker, nil, 403)
+		l.write(workerPath+"/inbox/"+work+"/ack", l.worker, "ack-"+work, Object{}, 403)
+	}
+	message := l.write(workerPath+"/messages", l.router, "current-message", Object{"text": "New message"}, 202)
+	inbox := l.call("GET", workerPath+"/inbox", l.worker, nil, 200)
+	items := list(inbox, "items")
+	if len(items) != 1 || obj(items[0].(Object), "data")["work_id"] != message["work_id"] {
+		t.Fatal(inbox)
+	}
+}
+
+func TestCollabRouterInboxScopesMessagesAndAcknowledgements(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	path := l.space + "/inbox"
+	workerPath := l.space + "/workers/" + l.workerID
+	question := l.write(l.space+"/questions", l.worker, "question", Object{"text": "Worker question"}, 202)
+	message := l.write(l.space+"/messages", "user-a", "message", Object{"text": "User message"}, 202)
+	decision := l.write(l.space+"/decisions", l.router, "decision", Object{"question": "Continue?"}, 202)
+	reply := l.write(path+"/"+str(decision, "work_id")+"/replies", "user-a", "decision-reply", Object{"text": "Yes"}, 202)
+	private := l.write(workerPath+"/messages", l.router, "worker-message", Object{"text": "Worker only"}, 202)
+	entries := l.call("GET", path, l.router, nil, 200)
+	items := list(entries, "items")
+	wantIDs := []any{question["work_id"], message["message_id"], reply["reply_id"]}
+	if len(items) != len(wantIDs) || entries["has_more"] != false {
+		t.Fatal(entries)
+	}
+	for i, value := range items {
+		if obj(value.(Object), "data")["work_id"] != wantIDs[i] {
+			t.Fatal(items)
+		}
+	}
+	after := num(items[0].(Object), "cursor")
+	if next := l.call("GET", fmt.Sprintf("%s?after=%d", path, after), l.router, nil, 200); len(list(next, "items")) != 2 {
+		t.Fatal(next)
+	}
+	questionPath := path + "/" + str(question, "work_id")
+	l.call("GET", path, l.worker, nil, 403)
+	l.call("GET", path, "user-a", nil, 403)
+	l.call("GET", "/spaces/other/inbox", l.router, nil, 403)
+	l.call("GET", workerPath+"/inbox", l.router, nil, 403)
+	l.call("GET", path+"/"+str(private, "work_id"), l.router, nil, 403)
+	l.call("GET", workerPath+"/inbox/"+str(question, "work_id"), l.worker, nil, 403)
+	for _, request := range []string{"ack", "ack", "another-ack"} {
+		if ack := l.write(questionPath+"/ack", l.router, request, Object{}, 200); ack["state"] != "read" {
+			t.Fatal(ack)
+		}
+	}
+	l.write(path+"/"+str(private, "work_id")+"/ack", l.router, "ack", Object{}, 403)
+	entry := obj(l.call("GET", questionPath, l.router, nil, 200), "data")
+	if entry["read"] != true || entry["text"] != "Worker question" {
+		t.Fatal(entry)
 	}
 }
 
