@@ -456,9 +456,9 @@ erDiagram
 - **索引与唯一约束**：
   - `PRIMARY KEY(cursor)`
   - `UNIQUE(stream, seq)`
-  - `collab_cooperative_inbox`（部分表达式索引）：`(space_id, json_extract(data, '$.cooperative_worker_id'), json_extract(data, '$.membership_epoch'), cursor) WHERE json_extract(data, '$.cooperative_worker_id') IS NOT NULL`
+  - `collab_member_inbox` 按空间、收件人、成员代次和游标索引。收件人兼容 `cooperative_worker_id` 及旧受管条目的目标字段。
 - **`data` JSON 结构（按 `stream` 区分）**：
-  - `notice:<work_id>`：`{"work_id", "space_id", "daemon_id", "kind", "created_at", ...}`（随 `kind` 附带 `scope`、`task`、`spawn_id`/`binding_hash`、`instruction`、`reason`、`text`、`question`、`delivery_id`/`delivery_state` 或 `cooperative_worker_id`/`membership_epoch`）。
+  - `notice:<work_id>`：`{"work_id", "space_id", "daemon_id", "kind", "created_at", ...}`。定向给 Worker 的条目包含 `inbox_worker_id` 和 `membership_epoch`。受管会话的提醒回执依 `delivery_id` 关联。
   - `task:<task_id>`：`{"kind": "progress | blocked | result", "summary": "...", "artifact_ids": ["..."], "evidence": {...}}`。
   - `claim:<claim_id>`：`{"kind": "started | bound | stopped | unknown | failed | resumed | cancel_ack | reconcile", "evidence": {...}}`。
   - `message:<id>` / `reply:<item_id>` / `router-reply:<item_id>`：`{"space_id", "kind", "text", "created_at", "message_id" | "item_id", "reply_id", ...}`（需投递时含 `work_id`、`delivery_id`、`target_role`、`delivery_state` 或自主收件箱路由字段）。
@@ -601,7 +601,8 @@ erDiagram
    - `id = "completion:<claim_id>"`（`localstore.Completion`）：`{"result": {...}, "stopped": {...}, "without_result": false, "release_pending": false, "released": true}`。
 6. **`LocalSession`**：
    - 受控开放会话（`id = "<session_id>"`）：`{"state": "open", "host_mode": "real|mock", "session_id", "launch_id", "visible": false, "intervenable": false, "cwd"}`。
-   - 自主成员登记（`id = "cooperative:<session_id>"`）：`{"worker_id", "space_id", "session_id", "daemon_id", "cwd", "state": "attached", "scope"?, "membership_epoch": 1, "attach_mode": "cooperative", "registration_hash": "64-hex"}`。
+   - 自主成员登记（`id = "cooperative:<session_id>"`）：`{"worker_id", "space_id", "session_id", "daemon_id", "cwd", "state": "attached", "scope"?, "membership_epoch": 1, "attach_mode": "cooperative", "registration_hash": "64-hex", "native_thread_id"?}`。旧版随机会话 ID 经用户重新关联后才写入 `native_thread_id`。
+   - 自主成员的 Codex 投递游标（`id = "cooperative-delivery:<worker_id>:<membership_epoch>"`）保存为最后处理的收件条目游标整数。
 7. **`LocalClaimRecovery`**（`id = "<claim_id>"`）：保存 `/work` 响应 `claims` 数组中单条在途受控认领投影 JSON。
 8. **`LocalEvent`**（`id = "<outbox_id>"`）：`{"claim_id": "string", "work_id": "string", "last_seq": 1}`。
 9. **`LocalDiagnostic`**（`id = "delivery:<sha256(outbox_id)>"`）：`{"stage": "retry | quarantined", "attempts": 1, "next_attempt_at": 1700000001000}`。

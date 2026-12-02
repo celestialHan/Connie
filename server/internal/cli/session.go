@@ -149,6 +149,18 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 			return nil, errors.New("session binding mismatch")
 		}
 		if b.State == "attached" {
+			// An older CLI attachment used a random logical session ID.
+			// Repeating attach with that ID in the original Codex links its native queue.
+			if v["session"] != "" && len(session) == len("cs_")+32 && localsession.Tool(b.Tool) == "codex" {
+				if thread := os.Getenv("CODEX_THREAD_ID"); len(thread) == 36 {
+					var linked map[string]any
+					err = call(map[string]string{"op": "link_codex_thread", "session_id": b.Session, "space_id": b.Space,
+						"registration": b.Registration, "membership_epoch": strconv.FormatInt(b.Epoch, 10), "native_thread_id": thread}, &linked)
+					if err != nil {
+						return nil, err
+					}
+				}
+			}
 			return bindingView(b), nil
 		}
 		var result struct {
@@ -178,6 +190,22 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 	if b.Mode == "controlled" {
 		payload := map[string]string{"space_id": b.Space, "worker_id": b.Worker, "session_id": session}
 		switch name {
+		case "inbox":
+			payload["op"] = "controlled_member_credential"
+			var credential struct{ Token string }
+			if err := call(payload, &credential); err != nil {
+				return nil, err
+			}
+			if credential.Token == "" {
+				return nil, errors.New("missing session credential")
+			}
+			client, err := daemon.NewHTTP(b.Origin)
+			if err != nil {
+				return nil, err
+			}
+			return readWorkerInbox(b, v, func(method, path string, body any) (map[string]any, error) {
+				return serverCall(ctx, client, method, path, credential.Token, body)
+			})
 		case "detach":
 			payload["op"], payload["request_id"] = "detach_controlled", b.Request+":detach"
 		case "context":
@@ -362,21 +390,9 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 	}
 	switch name {
 	case "inbox":
-		if id := v["ack"]; id != "" {
-			if !localSessionID.MatchString(id) {
-				return nil, flag.ErrHelp
-			}
-			return send(false, http.MethodPost, worker+"/inbox/"+id+"/ack",
-				map[string]any{"request_id": "inbox:" + id})
-		}
-		after := int64(0)
-		if v["after"] != "" {
-			after, err = strconv.ParseInt(v["after"], 10, 64)
-			if err != nil || after < 0 {
-				return nil, flag.ErrHelp
-			}
-		}
-		return send(false, http.MethodGet, worker+"/inbox?after="+strconv.FormatInt(after, 10), nil)
+		return readWorkerInbox(b, v, func(method, path string, body any) (map[string]any, error) {
+			return send(false, method, path, body)
+		})
 	case "context":
 		return send(false, http.MethodGet, base, nil)
 	case "ask-router":
@@ -401,6 +417,27 @@ func localSession(ctx context.Context, i lifecycle.Instance, name string, v valu
 	default:
 		return nil, flag.ErrHelp
 	}
+}
+
+func readWorkerInbox(b sessionBinding, v values, send func(string, string, any) (map[string]any, error)) (map[string]any, error) {
+	path := daemon.Route("spaces", b.Space, "workers", b.Worker, "inbox")
+	if id := v["ack"]; id != "" {
+		if !localSessionID.MatchString(id) {
+			return nil, flag.ErrHelp
+		}
+		return send(http.MethodPost, path+"/"+id+"/ack", map[string]any{"request_id": "inbox:" + id})
+	}
+	if item := v["item"]; item != "" {
+		if !localSessionID.MatchString(item) || v["after"] != "" {
+			return nil, flag.ErrHelp
+		}
+		return send(http.MethodGet, path+"/"+item, nil)
+	}
+	after, err := strconv.ParseInt(first(v["after"], "0"), 10, 64)
+	if err != nil || after < 0 {
+		return nil, flag.ErrHelp
+	}
+	return send(http.MethodGet, path+"?after="+strconv.FormatInt(after, 10), nil)
 }
 
 func cooperativeRequest(credential func(refresh bool) (string, error), send func(string) (map[string]any, error)) (map[string]any, error) {

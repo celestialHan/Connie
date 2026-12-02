@@ -66,6 +66,48 @@ flowchart TB
 
 ## 业务核心流程图
 
+### Worker 收件箱与会话提醒
+
+Router 只用 `worker_id` 寻址。Server 为每个 Worker 提供一个收件箱。直发消息、问题回复、任务、引导和取消先写入同一份协作事件记录，再由 Daemon 触发会话提醒。Agent 类型只参与选择可用的会话提醒方式。
+
+```mermaid
+sequenceDiagram
+  participant R as Router
+  participant S as Server
+  participant D as Daemon
+  participant W as Worker 原会话
+
+  R->>S: 发送给 worker_id
+  S->>S: 按 Worker 和成员代次写入事件并生成 work_id
+  S-->>R: 已入箱
+  D->>S: 获取待提醒事项或受管任务
+  D-->>W: 有新消息，请查看收件箱
+  W->>S: 读取目标条目
+  W->>S: 确认已读
+```
+
+#### 存储与接口
+
+- `collab_event` 是消息正文的来源。新条目按 `space_id`、`inbox_worker_id` 和 `membership_epoch` 绑定收件人，使用 `work_id` 读取和确认。旧自主成员事件沿用 `cooperative_worker_id` 关联收件箱，旧受管任务和回复按原始事件中的目标读取。
+- `connie send --space SPACE --worker WORKER --text "消息" --json` 发送普通消息。`connie reply` 根据问题定位当前成员及其代次。派单、引导、取消沿用原入口。Server 用 `request_id` 对重复提交去重。
+- `connie inbox --session SESSION --json` 按游标读取，`--item WORK_ID` 读取单条，`--ack WORK_ID` 确认已读。Server 校验成员、项目和代次。受管任务凭据只可读取当前任务绑定的条目。列表中超出分页预算的条目保留索引，可按 `work_id` 单独读取。
+
+#### 提醒与执行
+
+| 会话 | 提醒方式 | 读取方式 |
+| --- | --- | --- |
+| Connie 托管的 Codex | Daemon 通过受管宿主发送提醒。自动认领的任务在启动任务轮次时携带提醒，运行中的引导通过原生 `turn/steer` 提醒，取消仍走宿主中断 | `inbox` 工具读取或确认指定条目。旧线程可通过已有的 `context` 工具读取当前提醒关联的条目 |
+| 已接入的本机 Codex | Daemon 每页合并一条提醒，用原生线程 UUID 调用 `codex queue` | 原会话运行 `connie inbox` |
+| 已接入的 Claude Code、TRAE CLI | 当前可从公共收件箱拉取，主动提醒取决于 Agent 的会话入口 | 原会话运行 `connie inbox` |
+
+提醒携带收件箱的读取位置。回复、任务指令和取消原因由 Worker 从 Server 读取。受管工具用 `next_offset` 分段读取超长正文。受管任务继续由 Daemon 预留、认领和核验轮次，自主任务继续由 Worker 先认领再执行。
+
+#### 状态和恢复
+
+- **已入箱**由 Server 的事务提交确认。会话忙、Agent 暂不可达或提醒结果未确认时，Worker 仍可从收件箱读取原条目。
+- **已提醒**由宿主或原生队列接受提醒确认。受管提醒沿用宿主投递回执，自主 Codex 提醒以本机成员游标记录投递边界。可确认未执行入队时重试，结果不明确时保留收件箱供读取并避免重复插入提醒。
+- **已读**由成员发送 ACK 确认。任务状态仍由认领及执行回执推进，两类状态独立。
+
 ### 受管实例冷启动与健康接管流程
 
 `connie up` 在独占文件锁内准备 `$CONNIE_HOME` 目录与初始身份，通过标准输入单字节门禁顺序拉起或复用 `server` 与 `daemon` 子进程，并分别通过 HMAC 健康挑战与私有 Unix Socket 校验就绪状态。CLI 命令入口与参数见 [cli.md](cli.md)，本机生命周期细节见 [daemon.md](daemon.md#受管生命周期安装与诊断)，服务端受管入口见 [server.md](server.md#模块边界与启动装配)。

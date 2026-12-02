@@ -162,6 +162,43 @@ func logicalID(tool, native string) string {
 	return "cs_" + hex.EncodeToString(key[:])
 }
 
+// CodexThreads resolves attached sessions by their exact logical ID or an
+// explicitly linked native ID. Display names are not session identities.
+func CodexThreads(ctx context.Context, codexHome string, sessions map[string]string) map[string]string {
+	match := make(map[string]string)
+	if len(sessions) == 0 {
+		return match
+	}
+	paths, _ := filepath.Glob(filepath.Join(codexHome, "sessions", "*", "*", "*", "rollout-*.jsonl"))
+	for _, path := range paths {
+		if ctx.Err() != nil {
+			break
+		}
+		native := strings.ToLower(nativeID.FindString(strings.TrimSuffix(filepath.Base(path), ".jsonl")))
+		if native == "" {
+			continue
+		}
+		logical := logicalID("codex", native)
+		file := transcript{path: path, tool: "codex", native: native}
+		for _, key := range []string{logical, native} {
+			if expected, found := sessions[key]; found {
+				cwd := file.workingDirectory()
+				if canonical, err := filepath.EvalSymlinks(expected); err == nil && canonical == cwd {
+					match[key] = native
+				}
+			}
+		}
+		if len(match) == len(sessions) {
+			break
+		}
+	}
+	return match
+}
+
+func CodexHome(home, configured string) string {
+	return firstHome(configured, home, ".codex")
+}
+
 func firstHome(configured, home, fallback string) string {
 	if filepath.IsAbs(configured) {
 		return filepath.Clean(configured)

@@ -27,6 +27,10 @@ const daemonConnectRoute = "daemons/:daemon/connect"
 const cooperativeMembershipRoute = "spaces/:space/cooperative-membership"
 const localSessionsRoute = "spaces/:space/local-sessions"
 const localSessionAttachRoute = localSessionsRoute + "/attach"
+const workerInboxRoute = "spaces/:space/workers/:worker/inbox"
+const workerInboxItemRoute = workerInboxRoute + "/:item"
+const workerInboxAckRoute = workerInboxItemRoute + "/ack"
+const workerMessageRoute = "spaces/:space/workers/:worker/messages"
 
 var collabRoutes = []collabRoute{
 	{"POST", "spaces", "worker user", 201},
@@ -36,8 +40,10 @@ var collabRoutes = []collabRoute{
 	{"POST", "spaces/:space/cooperative-registrations", "daemon", 200},
 	{"POST", cooperativeMembershipRoute, "daemon", 200},
 	{"POST", "spaces/:space/tasks/:task/cooperative-prepare", "daemon", 200},
-	{"GET", "spaces/:space/workers/:worker/inbox", "worker", 200},
-	{"POST", "spaces/:space/workers/:worker/inbox/:item/ack", "worker", 200},
+	{"GET", workerInboxRoute, "worker", 200},
+	{"GET", workerInboxItemRoute, "worker", 200},
+	{"POST", workerInboxAckRoute, "worker", 200},
+	{"POST", workerMessageRoute, "router", 202},
 	{"POST", "spaces/:space/workers/:worker/claims", "worker", 200},
 	{"POST", "spaces/:space/attachments", "worker", 201},
 	{"POST", "spaces/:space/workers/:worker/detach", "worker", 202},
@@ -434,8 +440,8 @@ func (c *collabCall) logOperation() string {
 		return "cooperative_prepare"
 	case "spaces/:space/workers/:worker/claims":
 		return "cooperative_claim"
-	case "spaces/:space/workers/:worker/inbox":
-		return "cooperative_inbox"
+	case workerInboxRoute, workerInboxItemRoute, workerInboxAckRoute:
+		return "worker_inbox"
 	case "claims":
 		return "claim"
 	case "spawns/:spawn/consume":

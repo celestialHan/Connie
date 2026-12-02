@@ -20,11 +20,11 @@ const help = `Usage: connie <command> [options]
   up, stop, status, logs, doctor
   login, session open, skill install, approvals
   daemon, collab, attach, detach, context, report, ask-router, inbox, claim
-  space view, workers list, worker spawn, dispatch, steer, cancel, reply
+  space view, workers list, worker spawn, dispatch, steer, cancel, send, reply
   decision request, artifact add, artifacts list
 `
 
-var localCommands = strings.Fields("up stop status logs doctor login session skill approvals daemon collab attach detach context report ask-router inbox claim space workers worker dispatch steer cancel reply decision artifact artifacts")
+var localCommands = strings.Fields("up stop status logs doctor login session skill approvals daemon collab attach detach context report ask-router inbox claim space workers worker dispatch steer cancel send reply decision artifact artifacts")
 
 func Run(args []string) int {
 	if len(args) > 0 && args[0] == "--json" {

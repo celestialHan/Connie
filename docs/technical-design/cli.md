@@ -102,7 +102,7 @@ Server 或 Daemon 返回下列错误时，CLI 会显示具体原因，退出码�
 | --- | --- |
 | `collab start --goal <text> [--session <id>] [--request-id <id>] [--mode controlled\|cooperative] [--cwd <abs>] [--name <display>]` | 为本机会话发起协作。受控模式接受创建请求后返回 `wake_accepted`，默认请求 ID 为 `<session>:create`。 |
 | `attach --space <id> [--mode controlled\|cooperative] [--session <id>] [--name <display>] [--cwd <abs>] [--request-id <id>]` | 把本机会话加入已有空间。受控模式默认请求 ID 为 `<session>:attach:<space>`。自主模式下，已经加入且参数一致时直接返回当前绑定。 |
-| `inbox [--session <id>] [--ack <item_id>] [--after <cursor>]` | 自主会话可从游标之后读取收件箱，或确认指定条目。游标默认 `0`，必须非负。同时传入时优先确认，确认请求 ID 为 `inbox:<id>`。 |
+| `inbox [--session <id>] [--item <item_id>] [--ack <item_id>] [--after <cursor>]` | 查看 Worker 收件箱、读取单条或确认已读。游标默认 `0`，必须非负。指定 `--ack` 时优先执行确认，确认请求 ID 为 `inbox:<id>`。 |
 | `claim [--session <id>] [--request-id <id>] <task_id>` | 自主会话加入空间后可以认领任务，同一时间只能认领一个。认领结果不明时须用同一任务重试。 |
 | `detach [--session <id>]` | 退出协作。受控会话由 Daemon 解绑并更新本地记录，请求 ID 为 `<attach_req>:detach`。自主会话须先处理待确认的认领，已退出时直接返回当前绑定，否则向 Server 申请退出并记录 `detached` 或 `detaching`。直连时按 Worker ID 退出。 |
 | `context [--session <id>] [--watch]` | 查看空间上下文，可每秒刷新。受控会话问 Daemon，自主会话和直连调用向 Server 查询。 |
@@ -130,7 +130,8 @@ Router 命令全部直连 Server，需要目标地址、`CONNIE_ROUTER_TOKEN` �
 | `steer [--task <id>] --instruction <text> [--request-id <id>]` | 给正在执行的受控任务发指导。 |
 | `cancel [--task <id>] --reason <text> [--request-id <id>]` | 请求取消任务。 |
 | `decision request --question <text> [--request-id <id>]` | 请用户做决定。 |
-| `reply --message <id> --text <text> [--request-id <id>]` | 回复用户消息或自主会话提问。 |
+| `send --worker <id> --text <text> [--request-id <id>]` | 写入指定 Worker 的收件箱。 |
+| `reply --message <id> --text <text> [--request-id <id>]` | 回复用户消息或 Worker 提问。 |
 | `collab finish --summary <text> [--request-id <id>]` | 提交结案摘要并结束空间。顶层帮助只列出 `collab`。 |
 | `worker spawn --role <role> --cwd <绝对路径> --tool codex --reason <text> [--request-id <id>]` | 申请创建受控 Worker，等待用户审批。 |
 
@@ -148,13 +149,15 @@ Router 命令全部直连 Server，需要目标地址、`CONNIE_ROUTER_TOKEN` �
 
 工作台接入本机 Codex、Claude Code 或 TRAE CLI 后，原会话中的 Connie Worker 命令可根据 Agent 导出的会话环境识别本地绑定。也可以显式传入工作台给出的 `--session`。用 CLI 新登记时，`attach` 和 `collab start` 的 `--tool` 支持 `codex`、`claude_code`、`trae`。
 
+使用旧版 CLI 生成的随机 `cs_` ID 加入的 Codex 会话，可以在原会话中再次执行 `connie attach --space <space_id> --session <原 cs_id> --json`，把现有绑定关联到原生消息队列。Daemon 核对本机 Codex 线程与登记目录后，可为该成员的收件箱发送新消息提醒。
+
 本机实例管理使用本地文件、Daemon 的 Unix Socket 和 Server 的管理接口。`status` 用 `/healthz` 检查 Server，`stop` 向 `/_connie/shutdown` 发停机请求。需要联系 Daemon 时，CLI 通过本机套接字调用 `POST /control`，以用户 Bearer 凭据鉴权。详见[本机控制通道](daemon.md#本机控制通道unix-socket)。
 
 ### 什么时候使用本机会话
 
 `collab start`、`attach`、`inbox`、`claim` 始终从本机会话开始。其余 Worker 命令在没有 `CONNIE_WORKER_TOKEN` 且给了 `--session` 或 `CONNIE_SESSION_ID` 时也走本地。目标地址必须是本机实例的地址，实例清单中也必须有 Daemon。CLI 在会话目录 `$CONNIE_HOME/sessions/<daemon_id>/<session_id>/` 持有 `lock`，在同一目录读写绑定记录 `binding.json`。文件字段见[本机私有文件与磁盘制品实体](storage.md#本机私有文件与磁盘制品实体)。
 
-- **受控会话**由 Daemon 管理。发起协作、加入、查上下文、提问和退出都交给 Daemon。对应的控制操作依次为 `start_controlled`、`attach`、`controlled_context`、`controlled_question`、`detach_controlled`。任务由宿主执行并提供原生证据，受控会话不能用 `inbox`、`claim`、`report` 或 `artifact add`。
+- **受控会话**由 Daemon 管理。发起协作、加入、查上下文、提问和退出都交给 Daemon。CLI 通过 `controlled_member_credential` 获取短时成员凭据来读取收件箱。任务认领和执行证据由宿主提供。
 - **自主会话**由已有会话自行认领任务并汇报。发起协作或加入空间时，CLI 先把待加入的记录 `pending_attach` 存到本地，再请 Daemon 登记本地密钥的摘要（`start_cooperative` 或 `attach_cooperative`）。查收件箱、看上下文、提问和退出时，CLI 从 Daemon 取成员凭据，再向 Server 发请求。汇报和上传改用任务凭据。凭据只在请求时使用，不写入磁盘。Server 返回 `401`，或返回带 `X-Connie-Credential-Stale: true` 的 `403` 时，CLI 会刷新一次凭据并重试。详见[已有会话自主协作链路](daemon.md#已有会话自主协作链路)。
 
 ### 认领或汇报中断后怎么继续

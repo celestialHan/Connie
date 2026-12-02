@@ -924,7 +924,9 @@ export function startWorkbench({
         `connie report result --task TASK_ID --session ${session} --summary "实际结果" --json`,
       ].join('\n');
       return make('div', { class: 'stack' },
-        text('会话已接入。请把以下指令发到原 Agent 会话中。'),
+        text(current.tool === 'codex'
+          ? '会话已接入。Connie 会尝试提醒原 Codex 会话查看收件箱。也可以用以下指令手动查看。'
+          : '会话已接入。请把以下指令发到原 Agent 会话中。'),
         current.member.execution_eligible === false && text('此会话目录在项目授权范围外，暂时无法领取任务。', 'muted'),
         make('pre', { class: 'session-handoff' }, instructions),
         make('div', { class: 'row form-actions' },
@@ -1716,11 +1718,14 @@ export function startWorkbench({
     const body = data.text ?? data.question ?? data.summary ?? data.instruction ?? data.reason ?? data.task?.instruction;
     const routerReply = chatRole === 'agent' && event.kind === 'reply';
     const message = chatRole === 'user' || routerReply;
-    const label = routerReply ? 'Router 回复' : eventNames[event.kind];
+    const workerMessage = event.kind === 'message' && validID(data.worker_id);
+    const label = routerReply ? 'Router 回复' : workerMessage ? 'Router 给 Worker 的消息' : eventNames[event.kind];
     const timestamp = Number.isFinite(data.created_at) ? date(data.created_at) : undefined;
     const references = data.artifact_ids?.filter(validID).map(id => make('span', { class: 'badge mono' }, '产物 ' + id));
     const taskID = data.task_id ?? data.task?.task_id;
-    const delivery = ({ queued: event.kind === 'reply' && !data.delivery_id ? '等待成员确认' : undefined, read: '成员已确认接收', unsupported: '宿主不支持此操作',
+    const delivery = ({ queued: (workerMessage || event.kind === 'reply') && !data.delivery_id ? '等待成员确认' : undefined,
+      delivered: workerMessage || (event.kind === 'reply' && data.worker_id) ? '已提醒成员' : undefined,
+      read: '成员已确认接收', unsupported: '宿主不支持此操作',
       failed: '投递失败', unknown: '投递结果待核实' })[data.delivery_state];
     const reason = ({ host_unavailable: '宿主缺少投递能力', host_rejected: '宿主拒绝投递',
       host_unconfirmed: '宿主未返回可验证回执', target_stopped: '目标任务已停止' })[data.delivery_reason];
@@ -1760,7 +1765,7 @@ export function startWorkbench({
     const timeline = events.filter(entry => entry.kind !== 'spawn' || !requests.has(entry.data.spawn_id)).map(entry => {
       const receipt = entry.kind !== 'delivery_receipt' && receipts.get(entry.data.delivery_id);
       const answered = entry.kind === 'message' && replied.has(entry.data.message_id);
-      if (!receipt && !answered) return entry;
+      if ((!receipt && !answered) || entry.data.delivery_state === 'read') return entry;
       return { ...entry, data: { ...entry.data, delivery_state: answered ? 'answered' : receipt.delivery_state,
         delivery_reason: answered ? undefined : receipt.delivery_reason } };
     });
@@ -1780,8 +1785,9 @@ export function startWorkbench({
       }
       // Router replies reference a user message or use a work item without a user reply ID.
       const routerReply = e.kind === 'reply' && (messageIDs.has(e.data.item_id) || (e.data.work_id && !e.data.reply_id));
-      const userEvent = e.kind === 'message' || (e.kind === 'reply' && !routerReply);
-      const agentEvent = routerReply || ['question', 'decision', 'result', 'blocked', 'failed'].includes(e.kind) ||
+      const workerMessage = e.kind === 'message' && validID(e.data.worker_id);
+      const userEvent = (e.kind === 'message' && !workerMessage) || (e.kind === 'reply' && !routerReply);
+      const agentEvent = workerMessage || routerReply || ['question', 'decision', 'result', 'blocked', 'failed'].includes(e.kind) ||
         (e.kind === 'wake' && e.data.delivery_state === 'failed');
       return userEvent || agentEvent ? eventCard(e, writable, replied, userEvent ? 'user' : 'agent') : [];
     });

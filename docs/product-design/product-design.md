@@ -20,7 +20,7 @@ Connie 是面向个人和团队的多 Agent 协作产品。个人可在本地部
 ## 功能设计
 
 1. Router 新创建 Worker 需要经过用户审批，并且 Router 创建的 Worker 用户无法在本机 code agent 看到，默认后台执行。
-2. 用户可以在成员列表选择已有的本机 Codex、Claude Code 或 TRAE CLI 会话接入。原会话使用 Connie CLI 领取 Router 派发的任务并回传结果，任务执行仍受项目的目录授权约束。
+2. 用户可以在成员列表选择已有的本机 Codex、Claude Code 或 TRAE CLI 会话接入。每个 Worker 都有同样的收件箱。Connie 向托管会话和已接入的 Codex 会话发送新消息提醒，Worker 再从收件箱读正文。自主会话使用 Connie CLI 认领任务并回传结果，认领受项目目录授权约束。
 
 ## 详细设计入口
 

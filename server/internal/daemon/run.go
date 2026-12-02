@@ -13,6 +13,7 @@ import (
 
 	"connie/server/internal/control"
 	"connie/server/internal/host"
+	"connie/server/internal/localsession"
 	"connie/server/internal/localstore"
 	"connie/server/internal/privatefs"
 	"connie/server/pkg/log"
@@ -75,6 +76,9 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 		mode = "mock"
 	}
 	d := &Daemon{Store: store, Host: runtime, HTTP: client, ID: identity.Daemon, Token: identity.Control, Mode: mode, Workspace: filepath.Join(home, "data", "workspace"), Instance: instance}
+	if userHome, err := os.UserHomeDir(); err == nil {
+		d.codexHome = localsession.CodexHome(userHome, os.Getenv("CODEX_HOME"))
+	}
 	if d.Instance == "" {
 		d.Instance = host.ID()
 	}
@@ -111,7 +115,7 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 				return object{"code": "unavailable"}, 503
 			}
 			return value, 200
-		case "attach_cooperative", "start_cooperative", "cooperative_status", "member_credential", "claim_cooperative", "task_credential":
+		case "attach_cooperative", "start_cooperative", "cooperative_status", "member_credential", "claim_cooperative", "task_credential", "link_codex_thread":
 			return d.cooperativeControl(ctx, command)
 		case "list_local_sessions", "attach_local_session":
 			return d.localSessions(ctx, home, command)
@@ -146,7 +150,7 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 				return object{"code": "not_ready"}, 409
 			}
 			return w, 200
-		case "controlled_context", "controlled_question", "detach_controlled":
+		case "controlled_context", "controlled_member_credential", "controlled_question", "detach_controlled":
 			d.mu.Lock()
 			defer d.mu.Unlock()
 			if !d.ready.Load() {
@@ -185,6 +189,17 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 		cancel()
 		<-presenceDone
 	}()
+	if !mock && d.codexHome != "" {
+		deliveryDone := make(chan struct{})
+		go func() {
+			defer close(deliveryDone)
+			d.deliverCooperativeInbox(ctx, logger)
+		}()
+		defer func() {
+			cancel()
+			<-deliveryDone
+		}()
+	}
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
 	for {

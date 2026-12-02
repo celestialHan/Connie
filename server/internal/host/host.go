@@ -54,6 +54,9 @@ type Spec struct {
 	Text       string          `json:"-"`
 
 	ReplyMessageID string `json:"-"`
+	InboxItem      string `json:"-"`
+	InboxOffset    int    `json:"-"`
+	Worker         string `json:"-"`
 }
 
 type Evidence struct {
@@ -110,6 +113,8 @@ type binding struct {
 	replyBuf                     strings.Builder
 	replyCapped, replyCommentary bool
 	workerFinal, workerFinalTurn string
+	inboxItem                    string
+	inboxOffset                  int
 
 	closed        bool
 	retired       bool
@@ -524,7 +529,7 @@ func (r *Runtime) Input(ctx context.Context, s Spec, text string) (Evidence, err
 		proof.Work, proof.State = s.Work, "delivered"
 		return proof, nil
 	}
-	if b.terminal != nil && (!b.delegate || b.reserved != "") {
+	if r.role == "worker" && (!b.delegate || b.reserved != "") {
 		r.mu.Unlock()
 		return Evidence{}, ErrBusy
 	}
@@ -534,7 +539,7 @@ func (r *Runtime) Input(ctx context.Context, s Spec, text string) (Evidence, err
 	if r.caps.Backend == "exec" {
 		proof, err = r.execTurn(ctx, b, text)
 	} else {
-		proof, err = r.startTurn(ctx, b, text, s.ReplyMessageID)
+		proof, err = r.startTurn(ctx, b, text, s)
 	}
 	if err != nil {
 		return Evidence{}, err
@@ -559,6 +564,9 @@ func (r *Runtime) turn(s Spec) (*codexrpc.Client, Evidence, error) {
 	b := r.binding[s.Claim]
 	if b == nil || b.rpc == nil || s.Session != b.proof.Session || s.Task != b.proof.Task || b.proof.Turn == "" || !b.active {
 		return nil, Evidence{}, ErrBinding
+	}
+	if s.InboxItem != "" {
+		b.inboxItem, b.inboxOffset = s.InboxItem, 0
 	}
 	return b.rpc, b.proof, nil
 }
@@ -634,6 +642,9 @@ func (r *Runtime) Refresh(ctx context.Context, s Spec, token string) error {
 		return ErrBinding
 	}
 	b.token = token
+	if s.Worker != "" {
+		b.proof.Worker = s.Worker
+	}
 	if s.Space != "" {
 		b.proof.Space = s.Space
 		b.proof.Scope = s.Scope

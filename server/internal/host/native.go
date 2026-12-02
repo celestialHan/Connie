@@ -28,7 +28,9 @@ var toolKeys = map[string][]string{
 	"dispatch": {"worker", "instruction"}, "steer": {"task", "instruction"}, "cancel": {"task", "reason"},
 	"finish": {"summary"},
 }
-var workerToolKeys = map[string][]string{"context": {}, "ask": {"text"}, "report": {"summary"}, "workspace_list": {}}
+var workerToolKeys = map[string][]string{
+	"context": {}, "inbox": {"item", "action", "offset"}, "ask": {"text"}, "report": {"summary"}, "workspace_list": {},
+}
 
 func specs(tools map[string][]string) []map[string]any {
 	out := make([]map[string]any, 0, len(tools))
@@ -54,7 +56,7 @@ const routerSkillInstruction = "Use the collaboration instructions below from th
 	"- When a turn is triggered by a user message in PMO, Connie automatically writes your final assistant response at the end of the turn back to the PMO conversation bound to that message. Do not call `connie reply` for PMO user messages; finish such turns with a clear, concise final response directly addressing the user.\n" +
 	"- Do not emit pre-tool narration or status filler (such as \"Let me check the space first\" or \"I will call the tool now\") before invoking tools or CLI commands. Execute needed calls silently first, then output only the final user-facing response after all calls complete.\n" +
 	"- To request a Worker, call `spawn` with all four arguments: a short `role` describing the Worker, an absolute `cwd` inside the space scope, `tool=\"codex\"`, and a `reason` for the launch. When the request succeeds, tell the user that it awaits approval in the PMO conversation without copying the approval payload into chat.\n" +
-	"- Agent-to-agent handoffs—including Worker questions and Router answers—use existing `connie` CLI commands rather than dedicated dynamic tools, and Worker questions are not automatically written back by PMO. When a cooperative Worker asks a question (via `connie ask-router`, recorded in `log` as `kind=\"question\"` with `question_epoch` and `work_id`), answer it by running `connie reply --space <SPACE_ID> --message <QUESTION_WORK_ID> --text \"<ANSWER>\" --json` (for a running controlled Worker task without `question_epoch`, guide it with `steer`).\n" +
+	"- Send a message to any attached Worker with `connie send --space <SPACE_ID> --worker <WORKER_ID> --text \"<MESSAGE>\" --json`. Answer a Worker's question with `connie reply --space <SPACE_ID> --message <QUESTION_WORK_ID> --text \"<ANSWER>\" --json`. Both write to the Worker's inbox.\n" +
 	"- Only Codex supports controlled Worker launches. Claude Code and TRAE CLI can join as existing cooperative sessions and pull tasks through Connie CLI.\n" +
 	"- Do not claim disconnected features such as production Feishu HTTP callbacks, observer policy in the default binary, or Workbench artifact downloads are available.\n" +
 	"- Never print, echo, or expose credentials, bearer tokens (including `CONNIE_ROUTER_TOKEN`), approval tickets, or auth/binding file contents in commands, tool arguments, or responses."
@@ -314,6 +316,7 @@ func (r *Runtime) tool(ctx context.Context, b *binding, keys map[string][]string
 		}()
 	}
 	proof, token := b.proof, b.token
+	proof.InboxItem, proof.InboxOffset = b.inboxItem, b.inboxOffset
 	if call.Tool == "report" {
 		if proof.Task == "" || b.summary != "" {
 			r.mu.Unlock()
@@ -332,8 +335,20 @@ func (r *Runtime) tool(ctx context.Context, b *binding, keys map[string][]string
 		return nil, err
 	}
 	data, err := json.Marshal(result)
-	if err != nil || len(data) > 24000 {
+	if err != nil || len(data) > 24000 && call.Tool != "inbox" && !(call.Tool == "context" && proof.InboxItem != "") {
 		return nil, ErrUnavailable
+	}
+	if call.Tool == "context" && proof.InboxItem != "" {
+		var part struct {
+			NextOffset int `json:"next_offset"`
+		}
+		if json.Unmarshal(data, &part) == nil {
+			r.mu.Lock()
+			if b.proof.Turn == call.TurnID && b.inboxItem == proof.InboxItem && b.inboxOffset == proof.InboxOffset {
+				b.inboxOffset = part.NextOffset
+			}
+			r.mu.Unlock()
+		}
 	}
 	return toolResult(string(data)), nil
 }
@@ -342,14 +357,15 @@ func toolResult(text string) any {
 	return map[string]any{"success": true, "contentItems": []map[string]string{{"type": "inputText", "text": text}}}
 }
 
-func (r *Runtime) startTurn(ctx context.Context, b *binding, text, replyMessageID string) (Evidence, error) {
+func (r *Runtime) startTurn(ctx context.Context, b *binding, text string, input Spec) (Evidence, error) {
 	r.mu.Lock()
-	if b.rpc == nil || !b.proof.Verified || b.retired || b.active || b.startingTurn {
+	if b.rpc == nil || !b.proof.Verified || b.retired || b.active || b.startingTurn ||
+		r.role == "worker" && input.InboxItem != "" && input.Task == "" && b.reserved != "" {
 		r.mu.Unlock()
 		return Evidence{}, ErrBusy
 	}
 	// Reserve room for the final reply before accepting another PMO turn.
-	if replyMessageID != "" && r.routerReplies != nil {
+	if input.ReplyMessageID != "" && r.routerReplies != nil {
 		reserved := len(r.pendingRouterReplies)
 		for _, candidate := range r.binding {
 			if candidate.replyMessageID != "" {
@@ -363,7 +379,14 @@ func (r *Runtime) startTurn(ctx context.Context, b *binding, text, replyMessageI
 	}
 	rpc, thread := b.rpc, b.proof.Thread
 	b.startingTurn = true
-	b.replyMessageID = replyMessageID
+	b.replyMessageID, b.inboxItem = input.ReplyMessageID, input.InboxItem
+	b.inboxOffset = 0
+	if input.Worker != "" {
+		b.proof.Worker = input.Worker
+	}
+	if input.Credential != "" {
+		b.token = input.Credential
+	}
 	b.clearReplyText()
 	b.workerFinal, b.workerFinalTurn = "", ""
 	b.interrupting = false

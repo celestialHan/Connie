@@ -592,34 +592,43 @@
         }
       }
     },
+    "worker_inbox_item": {
+      "type": "object",
+      "properties": {
+        "cursor": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/seq"
+        },
+        "kind": {
+          "enum": ["message", "task", "reply", "steer", "cancel"]
+        },
+        "data": {
+          "type": "object"
+        }
+      },
+      "required": ["cursor", "kind", "data"],
+      "additionalProperties": false
+    },
+    "worker_message": {
+      "type": "object",
+      "properties": {
+        "work_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+        "space_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+        "worker_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+        "delivery_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+        "created_at": {"$ref": "urn:connie:collab:v1:common#/$defs/millis"},
+        "kind": {"const": "message"},
+        "delivery_state": {"const": "queued"}
+      },
+      "required": ["work_id", "space_id", "worker_id", "created_at", "kind", "delivery_state"],
+      "additionalProperties": false
+    },
     "cooperative_inbox": {
       "type": "object",
       "properties": {
         "items": {
           "type": "array",
           "items": {
-            "type": "object",
-            "properties": {
-              "cursor": {
-                "$ref": "urn:connie:collab:v1:common#/$defs/seq"
-              },
-              "kind": {
-                "enum": [
-                  "task",
-                  "reply",
-                  "cancel"
-                ]
-              },
-              "data": {
-                "type": "object"
-              }
-            },
-            "required": [
-              "cursor",
-              "kind",
-              "data"
-            ],
-            "additionalProperties": false
+            "$ref": "#/$defs/worker_inbox_item"
           }
         },
         "cursor": {

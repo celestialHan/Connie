@@ -1,8 +1,6 @@
 package server
 
 import (
-	"database/sql"
-	"errors"
 	"regexp"
 	"strings"
 	"unicode"
@@ -152,7 +150,7 @@ func (c *collabCall) cooperativeCredential(auth Object) error {
 		return err
 	}
 	auth["subject"], auth["session_id"], auth["attach_mode"], auth["membership_epoch"] = w["worker_id"], w["session_id"], cooperative, w["membership_epoch"]
-	auth["commands"] = []string{"spaces/:space", "spaces/:space/workers/:worker/inbox", "spaces/:space/workers/:worker/inbox/:item/ack",
+	auth["commands"] = []string{"spaces/:space", workerInboxRoute, workerInboxItemRoute, workerInboxAckRoute,
 		"spaces/:space/workers/:worker/claims", "spaces/:space/questions", "spaces/:space/workers/:worker/detach"}
 	if tid := str(b, "task_id"); tid != "" {
 		t, err := collabGet(c.tx, tasks, tid)
@@ -216,63 +214,6 @@ func (c *collabCall) cooperativePrepare() (Object, error) {
 	}
 	t["execution_checked_until"] = c.now + 60_000
 	return Object{"state": "verified"}, collabSave(c.tx, tasks, c.p["task"], t)
-}
-
-// Both the member inbox and user log project the durable ACK onto the original delivery.
-const cooperativeDeliveryData = `CASE WHEN e.kind='reply'
- AND json_extract(e.data,'$.cooperative_worker_id') IS NOT NULL
- AND EXISTS (SELECT 1 FROM collab_event ack WHERE ack.stream='cooperative-ack:'||e.stream
-     AND ack.seq=1 AND ack.kind='read' AND ack.space_id=e.space_id
-     AND json_extract(ack.data,'$.item_id')=json_extract(e.data,'$.work_id'))
- THEN json_set(e.data,'$.delivery_state','read') ELSE e.data END`
-
-func (c *collabCall) cooperativeMemberOperation() (Object, error) {
-	if c.auth["attach_mode"] != cooperative {
-		return nil, forbidden
-	}
-	w, err := c.worker()
-	if err != nil {
-		return nil, err
-	}
-	switch c.route.path {
-	case "spaces/:space/workers/:worker/inbox":
-		items, err := collabRows(c.tx, `SELECT json_object('cursor',cursor,'kind',kind,'data',json(`+cooperativeDeliveryData+`))
-   FROM collab_event AS e WHERE space_id=? AND cursor>? AND
-   json_extract(data,'$.cooperative_worker_id')=? AND json_extract(data,'$.membership_epoch')=?
-   ORDER BY cursor LIMIT 51`, c.p["space"], c.after, w["worker_id"], num(w, "membership_epoch"))
-		if err != nil {
-			return nil, err
-		}
-		page := []Object{}
-		cursor := c.after
-		budget := collabPageBytes - 1024
-		for _, item := range items {
-			budget -= len(jsonBytes(item)) + 1
-			if len(page) == 50 || budget < 0 {
-				break
-			}
-			page = append(page, item)
-			cursor = num(item, "cursor")
-		}
-		return Object{"items": page, "cursor": cursor, "has_more": len(items) > len(page)}, nil
-	case "spaces/:space/workers/:worker/inbox/:item/ack":
-		if !shape(c.body, map[string]rule{"request_id": id}, nil) {
-			return nil, invalid
-		}
-		var item string
-		err := c.tx.QueryRow(`SELECT stream FROM collab_event WHERE space_id=? AND json_extract(data,'$.work_id')=?
-   AND json_extract(data,'$.cooperative_worker_id')=? AND json_extract(data,'$.membership_epoch')=?`,
-			c.p["space"], c.p["item"], w["worker_id"], num(w, "membership_epoch")).Scan(&item)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, forbidden
-		}
-		if err != nil {
-			return nil, err
-		}
-		_, err = c.event("cooperative-ack:"+item, "read", c.p["space"], 1, Object{"item_id": c.p["item"]})
-		return Object{"state": "read", "item_id": c.p["item"]}, err
-	}
-	return c.cooperativeClaim(w)
 }
 
 func (c *collabCall) cooperativeClaim(w Object) (Object, error) {
@@ -352,8 +293,9 @@ func (c *collabCall) cancelCooperative(t Object, reason any) (Object, error) {
 	if err := collabSave(c.tx, tasks, str(t, "task_id"), t); err != nil {
 		return nil, err
 	}
-	return c.notice("cancel", Object{"task_id": t["task_id"], "reason": reason, "state": t["state"],
-		"cooperative_worker_id": t["worker_id"], "membership_epoch": t["membership_epoch"]})
+	work := Object{"task_id": t["task_id"], "reason": reason, "state": t["state"], "cooperative_worker_id": t["worker_id"]}
+	bindWorkerInbox(work, str(t, "worker_id"), controlledEpoch(t))
+	return c.notice("cancel", work)
 }
 
 func (c *collabCall) cancelCooperativeQueue(w Object) error {

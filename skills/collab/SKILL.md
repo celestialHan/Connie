@@ -51,11 +51,11 @@ Follow these rules strictly on every Router turn:
    - In your final PMO response, state briefly what Worker launch was requested and that it awaits user approval in the approval card—do **not** copy the full approval binding fields (`binding_hash`, raw payload, etc.) into the conversation message.
 4. **Answering Worker questions via CLI (Agent Session handoff)**:
    - PMO automatic writeback applies **only** to PMO user messages. Turns triggered by `question`, `result_available`, `reply` (to a `decision`), or initial `wake` are **not** automatically written back to PMO or to Worker inboxes.
-   - When a **cooperative Worker** asks a question (via `connie ask-router`), inspect `log` (or the delivered question context) to find the `kind="question"` entry with `question_epoch` set and note its `data.work_id` (confirming no `kind="reply"` / `reply_binding` already references `item_id == data.work_id`). Answer the cooperative Worker by running the existing `connie reply` CLI command:
+   - When a Worker asks a question, find its unanswered `kind="question"` entry and `data.work_id` in `log` or the delivered question context. Write the answer to that Worker's inbox:
      ```sh
      connie reply --space SPACE_ID --message QUESTION_WORK_ID --text "Clear answer for the Worker" --json
      ```
-   - When a **controlled Worker** emits a `question` (no `question_epoch` in `log`; controlled Workers do not use `/inbox`), `connie reply` does not target controlled Workers (`404 not_found`). Instead, guide its active `running` task with `steer` (`steer` dynamic tool or `connie steer`), dispatch a follow-up task with `dispatch`, or escalate to the user if human input is required.
+   - To initiate a message for any attached Worker, run `connie send --space SPACE_ID --worker WORKER_ID --text "Message" --json`. Use `steer` to guide an active controlled task.
 
 ## Agent Session Handoff Workflow (Worker Question ↔ Router Answer via CLI)
 
@@ -188,11 +188,12 @@ connie dispatch [--space SPACE_ID] --worker WORKER_ID --instruction TEXT [--requ
 connie steer [--space SPACE_ID] --task TASK_ID --instruction TEXT [--request-id ID] --json
 connie cancel [--space SPACE_ID] --task TASK_ID --reason TEXT [--request-id ID] --json
 connie decision request [--space SPACE_ID] --question TEXT [--request-id ID] --json
+connie send [--space SPACE_ID] --worker WORKER_ID --text TEXT [--request-id ID] --json
 connie reply [--space SPACE_ID] --message ITEM_ID --text TEXT [--request-id ID] --json
 connie collab finish [--space SPACE_ID] --summary TEXT [--request-id ID] --json
 ```
 
-- `connie reply` answers a cooperative Worker `question` (`--message QUESTION_WORK_ID`, writing to that Worker's inbox) or posts a Router reply to a PMO user `message_id` (`--message MESSAGE_ID`). All existing Router CLI commands remain available; if `connie reply` already answered a PMO `message_id`, system PMO writeback skips duplicate writing.
+- `connie reply` answers a Worker `question` (`--message QUESTION_WORK_ID`, writing to that Worker's inbox) or posts a Router reply to a PMO user `message_id` (`--message MESSAGE_ID`). PMO writeback skips duplicate replies to the same message.
 - `connie dispatch` via CLI requires `scope` inside `CONNIE_SESSION` JSON.
 
 ## Security and Skill Installation

@@ -31,13 +31,14 @@ var collaborationCommands = map[string]collaborationCommand{
 	"approvals list": {"user", "", 0}, "approvals approve": {"user", "binding-hash request-id", 1},
 	"approvals reject": {"user", "binding-hash request-id", 1},
 	"collab start":     {"worker", "goal session request-id mode cwd name tool", 0}, "attach": {"worker", "space mode session name cwd request-id tool", 0},
-	"inbox": {"worker", "session ack after", 0}, "claim": {"worker", "session request-id", 1},
+	"inbox": {"worker", "session ack after item", 0}, "claim": {"worker", "session request-id", 1},
 	"detach": {"worker", "session", 0}, "context": {"worker", "session", 0}, "ask-router": {"worker", "session", 1},
 	"report": {"worker", "session task seq summary evidence request-id state outcome", 1}, "artifact add": {"worker", "session request-id", 1},
 	"space view": {"router", "space", 0}, "workers list": {"router", "space", 0}, "collab log": {"router", "space", 0},
 	"artifacts list": {"router", "space", 0}, "dispatch": {"router", "space worker instruction request-id", 0},
 	"steer": {"router", "space task instruction request-id", 0}, "cancel": {"router", "space task reason request-id", 0},
 	"decision request": {"router", "space question request-id", 0}, "reply": {"router", "space message text request-id", 0},
+	"send":          {"router", "space worker text request-id", 0},
 	"collab finish": {"router", "space summary request-id", 0}, "worker spawn": {"router", "space role cwd tool reason request-id", 0},
 }
 
@@ -224,6 +225,11 @@ func collaboration(ctx context.Context, home, name string, args []string) (map[s
 			return nil, flag.ErrHelp
 		}
 		return post(daemon.Route("spaces", space, "messages", v["message"], "replies"), map[string]any{"text": v["text"]})
+	case "send":
+		if !localSessionID.MatchString(v["worker"]) || v["text"] == "" {
+			return nil, flag.ErrHelp
+		}
+		return post(daemon.Route("spaces", space, "workers", v["worker"], "messages"), map[string]any{"text": v["text"]})
 	case "ask-router":
 		return post(base+"/questions", map[string]any{"text": pos[0]})
 	case "detach":

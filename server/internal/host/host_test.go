@@ -67,7 +67,7 @@ func TestSyntheticCodexProcess(t *testing.T) {
 				os.Exit(15)
 			}
 			instruction := "You are a Connie Worker. Work within the task scope and call report with a short summary before ending a delegated turn."
-			wantTools := []string{"ask", "context", "report", "workspace_list"}
+			wantTools := []string{"ask", "context", "inbox", "report", "workspace_list"}
 			origin, space, token := os.Getenv("CONNIE_SERVER"), os.Getenv("CONNIE_SPACE_ID"), os.Getenv("CONNIE_ROUTER_TOKEN")
 			if shell {
 				instruction = "You are the Connie Router. Use Connie coordination tools to read the space and coordinate work.\n\n" + routerSkillInstruction

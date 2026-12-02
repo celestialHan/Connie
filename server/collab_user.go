@@ -380,8 +380,13 @@ func (c *collabCall) userMessage() (Object, error) {
 		if err != nil {
 			return nil, err
 		}
-		if has(question, "question_epoch") {
-			data["work_id"], data["cooperative_worker_id"], data["membership_epoch"] = data["reply_id"], question["worker_id"], question["question_epoch"]
+		worker, err := c.questionWorker(question)
+		if err != nil {
+			return nil, err
+		}
+		bindWorkerInbox(data, str(worker, "worker_id"), controlledEpoch(worker))
+		if worker["attach_mode"] == cooperative {
+			data["work_id"], data["cooperative_worker_id"] = data["reply_id"], question["worker_id"]
 			data["delivery_state"] = "queued"
 			if len(jsonBytes(data)) > maxCooperativeInboxItem {
 				return nil, tooLarge
@@ -612,7 +617,9 @@ func (c *collabCall) deliveryReceipt() (Object, error) {
 	var raw string
 	err := c.tx.QueryRow(`SELECT e.data FROM collab_event e JOIN collab_space s ON s.id=e.space_id
   WHERE json_extract(e.data,'$.work_id')=? AND json_extract(e.data,'$.daemon_id')=?
-  AND json_extract(s.data,'$.owner_id')=? AND e.kind IN ('message','reply','steer','result_available','wake','question')
+  AND json_extract(s.data,'$.owner_id')=?
+  AND (e.kind IN ('message','reply','steer','result_available','wake','question')
+    OR (e.kind='cancel' AND json_extract(e.data,'$.target_role')='worker'))
   AND json_extract(e.data,'$.cooperative_worker_id') IS NULL
   AND (e.kind!='question' OR json_extract(e.data,'$.question_epoch') IS NOT NULL)`,
 		b["work_id"], c.auth["daemon_id"], c.auth["owner_id"]).Scan(&raw)
@@ -658,21 +665,12 @@ func (c *collabCall) routerReply() (Object, error) {
 	if err != nil && err != notFound {
 		return nil, err
 	}
-	if question["kind"] == "question" && has(question, "question_epoch") {
-		if question["space_id"] != space {
-			return nil, forbidden
-		}
-		worker, err := collabGet(c.tx, workers, str(question, "worker_id"))
-		if err != nil && err != notFound {
+	if question["kind"] == "question" {
+		worker, err := c.questionWorker(question)
+		if err != nil {
 			return nil, err
 		}
-		if worker["space_id"] != space || worker["attach_mode"] != cooperative ||
-			!enum("attached", "detaching")(worker["state"]) || num(worker, "membership_epoch") != num(question, "question_epoch") {
-			return nil, notReady
-		}
-		data := Object{"item_id": item, "text": c.body["text"], "cooperative_worker_id": question["worker_id"],
-			"membership_epoch": question["question_epoch"], "delivery_state": "queued"}
-		out, err := c.notice("reply", data)
+		out, err := c.workerNotice("reply", Object{"item_id": item, "text": c.body["text"]}, worker)
 		if err != nil {
 			return nil, err
 		}
@@ -718,7 +716,8 @@ func (c *collabCall) verifyDeliveryTarget(work, receipt Object) error {
 		if err != nil {
 			return err
 		}
-		if session != worker["session_id"] || worker["space_id"] != work["space_id"] {
+		if session != worker["session_id"] || worker["space_id"] != work["space_id"] ||
+			has(work, "membership_epoch") && controlledEpoch(worker) != controlledEpoch(work) {
 			return conflict
 		}
 	default:

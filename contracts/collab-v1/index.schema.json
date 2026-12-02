@@ -841,6 +841,31 @@
       }
     },
     {
+      "method": "GET",
+      "path": "/v1/collab/spaces/{space_id}/workers/{worker_id}/inbox/{item_id}",
+      "roles": [
+        "worker"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "urn:connie:collab:v1:task#/$defs/worker_inbox_item"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/workers/{worker_id}/messages",
+      "roles": [
+        "router"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_text"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:task#/$defs/worker_message"
+      }
+    },
+    {
       "method": "POST",
       "path": "/v1/collab/spaces/{space_id}/workers/{worker_id}/inbox/{item_id}/ack",
       "roles": [

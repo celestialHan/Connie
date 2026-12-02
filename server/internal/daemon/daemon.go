@@ -40,6 +40,7 @@ type Daemon struct {
 	credentials     map[string]credential
 	routerRetryAt   map[string]time.Time
 	workerRetryAt   map[string]time.Time
+	codexHome       string
 }
 
 type credential struct {
@@ -106,7 +107,10 @@ type work struct {
 	Text         string          `json:"text"`
 	Instruction  string          `json:"instruction"`
 
-	QuestionEpoch int64 `json:"question_epoch"`
+	QuestionEpoch int64  `json:"question_epoch"`
+	AttachMode    string `json:"attach_mode"`
+	InboxWorker   string `json:"inbox_worker_id"`
+	InboxEpoch    int64  `json:"membership_epoch"`
 }
 
 type row struct {
@@ -750,6 +754,9 @@ func (d *Daemon) process(ctx context.Context) error {
 			err = d.dispatch(ctx, w)
 		case w.Kind == "cancel":
 			err = d.cancelTask(ctx, w)
+			if err == nil && w.TargetRole == "worker" {
+				err = d.deliver(ctx, w, record)
+			}
 		case w.Kind == "wake" && !w.Notification:
 			if err = d.wake(ctx, w); err != nil {
 				var fault *HTTPError
@@ -846,6 +853,7 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 		return d.receipt(w, "unsupported", object{"delivery_reason": "host_unavailable"})
 	}
 	target, exists, err := d.get(localstore.Router, w.Space)
+	var token string
 	if w.Kind == "steer" {
 		target, exists, err = d.get(localstore.Queue, w.Task)
 	}
@@ -854,8 +862,26 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 		if e != nil || !ok || worker.State != "attached" || worker.Space != w.Space {
 			return e
 		}
-		target = row{Space: w.Space, State: "running", Spec: host.Spec{Session: worker.Session}}
+		target = row{Space: w.Space, State: "running", Worker: worker.ID, Spec: host.Spec{Session: worker.Session, Space: w.Space}}
 		exists = true
+		if w.InboxWorker != "" {
+			if w.InboxWorker != worker.ID {
+				return host.ErrBinding
+			}
+			token, err = d.controlledInboxCredential(ctx, worker, w.InboxEpoch)
+			if err != nil {
+				return err
+			}
+			var entry struct{ Data struct{ Read bool } }
+			path := Route("spaces", w.Space, "workers", worker.ID, "inbox", w.ID)
+			if err := d.asRole(ctx, token, http.MethodGet, path, "", nil, &entry); err != nil {
+				return err
+			}
+			if entry.Data.Read {
+				w.Delivery = "read"
+				return d.Store.Transaction(func(t *localstore.Tx) error { return t.Save(localstore.Inbox, w.ID, w) })
+			}
+		}
 	}
 	if err != nil {
 		return err
@@ -872,18 +898,22 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 		return err
 	}
 	spec := target.Spec
-	spec.Work = w.ID
+	spec.Space, spec.Work = w.Space, w.ID
+	spec.Worker, spec.Credential = target.Worker, token
 	text := w.Text
 	switch {
+	case w.InboxWorker != "":
+		spec.InboxItem = w.ID
+		text = managedInboxReminder(w.ID)
 	case w.Kind == "message" && w.TargetRole == "router" && !w.Notification:
 		spec.ReplyMessageID = w.ID
 	case w.Kind == "question":
 		text = fmt.Sprintf("Worker question: space_id=%s, work_id=%s, worker_id=%s, question_epoch=%d. ", w.Space, w.ID, w.Worker, w.QuestionEpoch)
-		if w.QuestionEpoch > 0 {
-			text += fmt.Sprintf("The Worker is cooperative (attach_mode=cooperative). Check live state, then answer its inbox using connie reply --space %s --message %s --text \"<answer>\" --json.", w.Space, w.ID)
-		} else {
-			text += "The Worker is controlled (attach_mode=controlled). Use steer or dispatch for guidance. Do not use connie reply."
+		mode := w.AttachMode
+		if mode == "" && w.QuestionEpoch > 0 {
+			mode = "cooperative"
 		}
+		text += fmt.Sprintf("Worker attach_mode=%s. Answer its inbox using connie reply --space %s --message %s --text \"<answer>\" --json.", mode, w.Space, w.ID)
 		text += "\n\n" + w.Text
 	}
 	if text == "" {
