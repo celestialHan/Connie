@@ -1,0 +1,139 @@
+package handler
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"connie/internal/pkg/slogx"
+	"connie/internal/server/dal"
+	mockdal "connie/internal/server/dal/mock"
+	imhttp "connie/internal/server/handler/im"
+	mockhttp "connie/internal/server/handler/mock"
+	"connie/internal/server/httpx"
+	"connie/internal/server/service"
+	imservice "connie/internal/server/service/im"
+	mockservice "connie/internal/server/service/mock"
+)
+
+type Options struct {
+	Logger              *slog.Logger
+	Router              mockservice.Router
+	Sender              mockservice.Sender
+	Now                 func() time.Time
+	FeishuApps          map[string]FeishuApp
+	FeishuConfirmations FeishuConfirmationResolver
+	Observer            *ObserverConfig
+	WorkbenchSessions   func(context.Context, string, string) (Object, string)
+}
+type Server struct {
+	serverEpoch       string
+	observer          observerState
+	collabHub         collabHub
+	logger            *slog.Logger
+	db                *sql.DB
+	dir               string
+	config            Config
+	mockRoutes        *mockhttp.Handler
+	now               func() time.Time
+	feishu            imhttp.Handler
+	workbenchSessions func(context.Context, string, string) (Object, string)
+}
+
+func Open(cfg Config, dbPath, artifacts string, opts Options) (_ *Server, openErr error) {
+	logger := opts.Logger
+	if logger == nil {
+		logger = slogx.NewJSONLogger(nil)
+	}
+	slogx.Emit(logger, slog.LevelInfo, "server", "server.starting")
+	stage := "config"
+	defer func() {
+		if openErr != nil {
+			slogx.Emit(logger, slog.LevelError, "server", "server.start_failed", "reason", stage)
+		}
+	}()
+	if cfg.agents == nil || dbPath == "" || artifacts == "" {
+		return nil, fmt.Errorf("server config and paths required")
+	}
+	apps, err := imservice.CopyApps(opts.FeishuApps)
+	if err != nil {
+		return nil, err
+	}
+	db, dir, failureStage, err := dal.Open(dbPath, artifacts)
+	if err != nil {
+		stage = failureStage
+		return nil, err
+	}
+	s := &Server{serverEpoch: service.RandomID(), logger: logger, db: db, dir: dir, config: cfg, now: opts.Now,
+		workbenchSessions: opts.WorkbenchSessions}
+	if err := s.SetObserverConfig(opts.Observer); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if s.now == nil {
+		s.now = time.Now
+	}
+	s.feishu = imhttp.Handler{Logger: logger, Service: imservice.Service{
+		Apps: apps, Confirmations: opts.FeishuConfirmations, Registered: cfg.registered, Now: s.now, Transact: s.transact,
+	}}
+	if cfg.mock {
+		router, sender := opts.Router, opts.Sender
+		if router == nil {
+			router = mockservice.MockRouter{}
+		}
+		if sender == nil {
+			sender = mockservice.MockSender{}
+		}
+		s.mockRoutes = s.newMockRoutes(router, sender)
+	}
+	stage = "sqlite_initialize"
+	var existing bool
+	if err := s.initialize(&existing); err != nil {
+		db.Close()
+		return nil, err
+	}
+	slogx.Emit(logger, slog.LevelInfo, "server", "sqlite.ready", "existing", existing)
+	if existing {
+		slogx.Emit(logger, slog.LevelInfo, "server", "server.restarted")
+	}
+	slogx.Emit(logger, slog.LevelInfo, "server", "server.ready")
+	return s, nil
+}
+func (s *Server) Close() error {
+	s.CloseDaemonConnections()
+	err := s.db.Close()
+	if err != nil {
+		httpx.Log(s.logger, slog.LevelError, "sqlite.close_failed", httpx.Link{}, "reason", "close")
+	} else {
+		httpx.Log(s.logger, slog.LevelInfo, "server.closed", httpx.Link{})
+	}
+	return err
+}
+
+func (s *Server) newMockRoutes(router mockservice.Router, sender mockservice.Sender) *mockhttp.Handler {
+	cfg := s.config
+	return &mockhttp.Handler{
+		Service: &mockservice.Service{Config: mockservice.Config{Sources: cfg.sources, Seeds: cfg.seeds, Media: cfg.media, Registered: cfg.registered, TTL: cfg.ttl},
+			Router: router, Sender: sender, Now: s.now, Artifacts: mockdal.Artifacts{Dir: s.dir}},
+		Fixture: cfg.fixture, Executors: cfg.executors, Logger: s.logger, Transact: s.transact,
+	}
+}
+
+func (s *Server) initialize(existing *bool) error {
+	if err := dal.ProbeArtifacts(s.dir); err != nil {
+		return err
+	}
+	return s.transact(context.Background(), func(tx *sql.Tx) error {
+		var err error
+		*existing, err = dal.Initialize(tx, s.config.agents)
+		return err
+	})
+}
+
+func (s *Server) transact(ctx context.Context, fn func(*sql.Tx) error) error {
+	return dal.Transact(ctx, s.db, fn, func(stage string) {
+		httpx.Log(s.logger, slog.LevelError, "sqlite.transaction_failed", httpx.RequestLink(ctx), "reason", stage)
+	})
+}

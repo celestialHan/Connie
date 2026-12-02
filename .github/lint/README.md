@@ -8,7 +8,7 @@
 
 引擎：`scripts/lint/` 里自写的小 Go 程序。规则在 [repository.json](repository.json)。
 
-根目录只允许 `contracts/`、`docs/`、`scripts/`、`server/`、`skills/`、`tests/`、`web/` 和 `.github/`。根上能放哪些文件也写死了。符号链接不能冒充这些目录或文件。本地缓存和数据库可以存在，但不能被 git 跟踪。
+根目录只允许 `contracts/`、`docs/`、`scripts/`、`cmd/`、`internal/`、`skills/`、`tests/`、`web/` 和 `.github/`。根上能放哪些文件也写死了。符号链接不能冒充这些目录或文件。本地缓存和数据库可以存在，但不能被 git 跟踪。
 
 本地：`sh scripts/lint.sh structure`
 

@@ -1,0 +1,122 @@
+package space
+
+import (
+	"database/sql"
+	"errors"
+
+	"connie/internal/pkg/wirejson"
+	"connie/internal/server/dal"
+	"connie/internal/server/model"
+	"connie/internal/server/service/internal/collab"
+)
+
+func (c *Request) Inbox() (model.Object, error) {
+	inbox := dal.Inbox{Space: c.Params["space"], Router: c.Auth["role"] == "router"}
+	if !inbox.Router {
+		w, err := c.Dependencies.Worker()
+		if err != nil {
+			return nil, err
+		}
+		if !wirejson.Enum("attached", "detaching")(w["state"]) {
+			return nil, model.Forbidden
+		}
+		inbox.Worker, inbox.Epoch = w["worker_id"], collab.ControlledEpoch(w)
+		inbox.Task = wirejson.Str(c.Auth, "task_id")
+	}
+	if item := c.Params["item"]; item != "" {
+		if c.Route.Method == "GET" {
+			var raw []byte
+			err := dal.FindInboxItem(c.Tx, inbox, item).Scan(&raw)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, model.Forbidden
+			}
+			if err != nil {
+				return nil, err
+			}
+			return dal.CollabObject(raw)
+		}
+		if !wirejson.Shape(c.Body, map[string]wirejson.Rule{"request_id": wirejson.ID}, nil) {
+			return nil, model.Invalid
+		}
+		var stream string
+		err := dal.FindInboxStream(c.Tx, inbox, item).Scan(&stream)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, model.Forbidden
+		}
+		if err != nil {
+			return nil, err
+		}
+		_, err = c.Dependencies.Event("cooperative-ack:"+stream, "read", c.Params["space"], 1, model.Object{"item_id": item})
+		return model.Object{"state": "read", "item_id": item}, err
+	}
+	items, err := dal.InboxPage(c.Tx, inbox, c.After)
+	if err != nil {
+		return nil, err
+	}
+	page, cursor, budget := []model.Object{}, c.After, collab.CollabPageBytes-1024
+	for _, item := range items {
+		if len(page) == 50 {
+			break
+		}
+		if len(wirejson.JSONBytes(item))+1 > collab.CollabPageBytes-1024 {
+			data := wirejson.Obj(item, "data")
+			summary := collab.PublicFields(data, "work_id", "space_id", "inbox_worker_id", "membership_epoch", "delivery_state", "read")
+			summary["detail_required"] = true
+			item["data"] = summary
+		}
+		budget -= len(wirejson.JSONBytes(item)) + 1
+		if budget < 0 {
+			break
+		}
+		page, cursor = append(page, item), wirejson.Num(item, "cursor")
+	}
+	return model.Object{"items": page, "cursor": cursor, "has_more": len(items) > len(page)}, nil
+}
+
+func (c *Request) SendWorkerMessage() (model.Object, error) {
+	if !wirejson.Shape(c.Body, map[string]wirejson.Rule{"request_id": wirejson.ID, "text": wirejson.Text}, nil) {
+		return nil, model.Invalid
+	}
+	worker, err := dal.CollabGet(c.Tx, dal.Workers, c.Params["worker"])
+	if err != nil {
+		return nil, err
+	}
+	if worker["space_id"] != c.Params["space"] {
+		return nil, model.Forbidden
+	}
+	if worker["state"] != "attached" || !collab.DispatchableSpace(c.Space["state"]) {
+		return nil, model.NotReady
+	}
+	work, err := c.WorkerNotice("message", model.Object{"text": c.Body["text"]}, worker)
+	return collab.PublicFields(work, "work_id", "space_id", "worker_id", "kind", "created_at", "delivery_id", "delivery_state"), err
+}
+
+func (c *Request) WorkerNotice(kind string, data, worker model.Object) (model.Object, error) {
+	collab.BindWorkerInbox(data, wirejson.Str(worker, "worker_id"), collab.ControlledEpoch(worker))
+	data["worker_id"], data["delivery_state"] = worker["worker_id"], "queued"
+	if worker["attach_mode"] == collab.Cooperative {
+		data["cooperative_worker_id"] = worker["worker_id"]
+	} else {
+		data["target_role"] = "worker"
+	}
+	return c.Notice(kind, data)
+}
+
+func (c *Request) QuestionWorker(question model.Object) (model.Object, error) {
+	if question["space_id"] != c.Params["space"] {
+		return nil, model.Forbidden
+	}
+	worker, err := dal.CollabGet(c.Tx, dal.Workers, wirejson.Str(question, "worker_id"))
+	if err != nil && err != model.NotFound {
+		return nil, err
+	}
+	epoch := wirejson.Num(question, "question_epoch")
+	if epoch == 0 {
+		epoch = 1 // Controlled questions created before membership binding.
+	}
+	if worker["space_id"] != c.Params["space"] || !wirejson.Enum("attached", "detaching")(worker["state"]) ||
+		collab.ControlledEpoch(worker) != epoch {
+		return nil, model.NotReady
+	}
+	return worker, nil
+}

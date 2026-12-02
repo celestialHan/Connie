@@ -7,7 +7,6 @@
     "local-artifacts",
     "node_modules",
     "server-artifacts",
-    "server/.gocache",
     "tmp",
     "vendor"
   ],
@@ -24,6 +23,159 @@
     "local.db-*"
   ],
   "managed": {
+    "cmd": {
+      "dirs": [
+        "connie"
+      ],
+      "files": []
+    },
+    "cmd/connie": {
+      "dirs": [],
+      "files": [
+        "main.go"
+      ]
+    },
+    "internal": {
+      "dirs": [
+        "cli",
+        "local",
+        "pkg",
+        "server"
+      ],
+      "files": []
+    },
+    "internal/cli": {
+      "dirs": [
+        "home"
+      ],
+      "files": [
+        "AGENTS.md",
+        "artifact.go",
+        "artifact_test.go",
+        "cli.go",
+        "cli_test.go",
+        "collaboration.go",
+        "logs.go",
+        "native.go",
+        "session.go",
+        "session_test.go",
+        "workbench_sessions.go"
+      ]
+    },
+    "internal/local": {
+      "dirs": [
+        "agentadapter",
+        "collabclient",
+        "daemon",
+        "host",
+        "identity",
+        "ipc",
+        "localstore"
+      ],
+      "files": [
+        "AGENTS.md"
+      ]
+    },
+    "internal/pkg": {
+      "dirs": [
+        "privatefs",
+        "process",
+        "slogx",
+        "sqlitecheck",
+        "textnorm",
+        "wirejson"
+      ],
+      "files": [
+        "AGENTS.md"
+      ]
+    },
+    "internal/server": {
+      "dirs": [
+        "dal",
+        "handler",
+        "httpx",
+        "model",
+        "service"
+      ],
+      "files": [
+        "AGENTS.md",
+        "managed.go",
+        "managed_test.go",
+        "server.go"
+      ]
+    },
+    "internal/server/handler": {
+      "dirs": [
+        "im",
+        "member",
+        "mock",
+        "space",
+        "task"
+      ],
+      "files": [
+        "FEISHU.md",
+        "OBSERVER.md",
+        "boundaries_test.go",
+        "collab_cooperative_test.go",
+        "collab_http.go",
+        "collab_hub.go",
+        "collab_hub_test.go",
+        "collab_test.go",
+        "config.go",
+        "errors.go",
+        "feishu.go",
+        "feishu_test.go",
+        "http.go",
+        "logging_test.go",
+        "managed.go",
+        "observer.go",
+        "observer_read.go",
+        "observer_test.go",
+        "server_test.go",
+        "store.go",
+        "wire.go",
+        "wire_test.go"
+      ]
+    },
+    "internal/server/service": {
+      "dirs": [
+        "im",
+        "internal",
+        "member",
+        "mock",
+        "space",
+        "task"
+      ],
+      "files": [
+        "collab.go",
+        "collab_store.go",
+        "collab_user.go",
+        "request.go"
+      ]
+    },
+    "internal/server/dal": {
+      "dirs": [
+        "mock"
+      ],
+      "files": [
+        "collab_inbox.go",
+        "collab_member.go",
+        "collab_replay.go",
+        "collab_space.go",
+        "collab_store.go",
+        "collab_task.go",
+        "feishu.go",
+        "observer.go",
+        "redaction.go",
+        "sqlite.go"
+      ]
+    },
+    "tests/integration/testserver": {
+      "dirs": [],
+      "files": [
+        "server.go"
+      ]
+    },
     ".github": {
       "dirs": [
         "lint",
@@ -126,7 +278,7 @@
       ]
     },
     "tests/integration": {
-      "dirs": [],
+      "dirs": ["testserver"],
       "files": [
         "canonical-hash.mjs",
         "contract-test.mjs",
@@ -141,7 +293,8 @@
       "contracts",
       "docs",
       "scripts",
-      "server",
+      "cmd",
+      "internal",
       "skills",
       "tests",
       "web"

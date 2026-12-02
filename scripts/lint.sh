@@ -66,7 +66,7 @@ run_check() {
             ' {} +
             # The contract suite imports tests/integration/canonical-hash.mjs.
             node --test tests/integration/contract-test.mjs
-            go test -mod=readonly ./server -run 'Test(FrozenHashVectors|FrozenMessageShapes|StrictRawJSON|FixtureAuthorizationAndGate)$'
+            go test -mod=readonly ./internal/server/handler -run 'Test(FrozenHashVectors|FrozenMessageShapes|StrictRawJSON|FixtureAuthorizationAndGate)$'
             ;;
         security-workflow)
             require_tool gitleaks

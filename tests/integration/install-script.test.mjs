@@ -196,7 +196,7 @@ test('workflow, builder and WSL installer use the four native release targets', 
   const targets = /for target in (.*); do/.exec(workflow)[1].split(' ');
   assert.deepEqual(targets, ['darwin/amd64', 'darwin/arm64', 'linux/amd64', 'linux/arm64']);
   assert.match(builder, /CGO_ENABLED=0/);
-  assert.match(builder, /\.\/server\/cmd\/connie\)/);
+  assert.match(builder, /\.\/cmd\/connie\)/);
   assert.match(powershell, /wsl\.exe --exec/);
   assert.match(powershell, /scripts\/install\.sh/);
 });

@@ -27,8 +27,8 @@ trap 'exit 1' HUP INT TERM
 stage=$scratch/stage
 mkdir "$stage"
 (cd "$root" && CGO_ENABLED=0 GOOS=${target%/*} GOARCH=${target#*/} GOPROXY=off GOTOOLCHAIN=local \
-    go build -mod=readonly -trimpath -buildvcs=false -ldflags "-X connie/server/internal/cli.version=$version" \
-    -o "$stage/connie" ./server/cmd/connie)
+    go build -mod=readonly -trimpath -buildvcs=false -ldflags "-X connie/internal/cli.version=$version" \
+    -o "$stage/connie" ./cmd/connie)
 printf '{"schema_version":1,"version":"%s","target":"%s"}\n' "$version" "$target" > "$stage/release.json"
 (cd "$stage" && sha256 connie release.json > SHA256SUMS)
 name="connie-$version-${target%/*}-${target#*/}.tar.gz"

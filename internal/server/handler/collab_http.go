@@ -1,0 +1,348 @@
+package handler
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"connie/internal/pkg/slogx"
+	"connie/internal/pkg/wirejson"
+	"connie/internal/server/handler/member"
+	"connie/internal/server/handler/space"
+	"connie/internal/server/handler/task"
+	"connie/internal/server/httpx"
+	"connie/internal/server/model"
+	"connie/internal/server/service"
+)
+
+type collabRoute = model.Route
+
+var collabRoutes = registerCollabRoutes()
+
+func registerCollabRoutes() []model.Route {
+	// Preserve route order for the command list issued with role tokens.
+	routes := make([]model.Route, 64)
+	space.Register(routes)
+	member.Register(routes)
+	task.Register(routes)
+	return routes
+}
+
+func matchCollab(method string, segments []string) (collabRoute, map[string]string, error) {
+	err := error(model.NotFound)
+	for _, route := range collabRoutes {
+		parts := strings.Split(route.Path, "/")
+		if len(parts) != len(segments) {
+			continue
+		}
+		params := map[string]string{}
+		for i, part := range parts {
+			if strings.HasPrefix(part, ":") {
+				params[part[1:]] = segments[i]
+			} else if part != segments[i] {
+				params = nil
+				break
+			}
+		}
+		if params != nil {
+			if route.Method == method {
+				return route, params, nil
+			}
+			err = model.WrongMethod
+		}
+	}
+	return collabRoute{}, nil, err
+}
+
+type collaboration interface {
+	Begin(*sql.Tx, int64)
+	Authenticate() error
+	AuthorizePath() error
+	Execute() (model.Object, error)
+	RedactUserResponse(context.Context, model.Object) error
+	RefreshWorkerPresence() error
+}
+
+type collabCall struct {
+	*model.CollabInput
+	collaboration
+	s *Server
+}
+
+func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr error) {
+	w.Header().Set("X-Connie-Server-Epoch", s.serverEpoch)
+	started := time.Now()
+	input := &model.CollabInput{Secret: httpx.BearerToken(r)}
+	request := service.NewRequest(input, s.config.collab, s.serverEpoch, collabRoutes, func(id string) (string, string) {
+		return s.collabHub.activity(id, s.now)
+	}, s.db.QueryContext)
+	c := collabCall{s: s, CollabInput: input, collaboration: request}
+	stage := "authenticate"
+	var status int
+	defer func() {
+		if stage != "upgrade" || outErr != nil {
+			c.logRequest(stage, outErr, status, started)
+		}
+	}()
+	routeErr := c.matchRequest(r)
+	if c.Route.Path == model.DaemonConnectRoute {
+		stage = "upgrade"
+	}
+	if len(r.CookiesNamed(observerCookie)) != 0 {
+		return model.Forbidden
+	}
+	if stage == "upgrade" {
+		return c.connectDaemon(w, r, started)
+	}
+	workbench := strings.HasPrefix(c.Route.Path, model.WorkbenchRoutePrefix)
+	_, hasAuthorization := r.Header["Authorization"]
+	localUser := workbench && !hasAuthorization && space.IsLoopbackWorkbench(r)
+	localSessions := c.Route.Path == model.WorkbenchRoutePrefix+model.LocalSessionsRoute || c.Route.Path == model.WorkbenchRoutePrefix+model.LocalSessionAttachRoute
+	if localSessions && (!localUser || s.workbenchSessions == nil) {
+		return model.Forbidden
+	}
+	if c.Secret == "" && !localUser {
+		return model.Forbidden
+	}
+	if workbench && r.Method == http.MethodPost && !space.WorkbenchOriginAllowed(r) {
+		return model.Forbidden
+	}
+	decodeErr := routeErr
+	if decodeErr == nil {
+		decodeErr = c.decodeRequest(r)
+	}
+	var rejection error
+	err := s.transact(r.Context(), func(tx *sql.Tx) error {
+		c.Begin(tx, s.now().UnixMilli())
+		if localUser {
+			c.Auth = Object{"role": "user", "subject": "local-user"}
+		} else if err := c.Authenticate(); err != nil {
+			return err
+		}
+		c.logRequest("authenticate", nil, 200, started)
+		stage = "authorize"
+		if c.Route.Path == "" {
+			return decodeErr
+		}
+		if !strings.Contains(" "+c.Route.Roles+" ", " "+wirejson.Str(c.Auth, "role")+" ") {
+			return model.Forbidden
+		}
+		// The matched route enforces its role before sharing the operation and replay key.
+		c.Route.Path = strings.TrimPrefix(c.Route.Path, model.WorkbenchRoutePrefix)
+		if err := c.AuthorizePath(); err != nil {
+			return err
+		}
+		if decodeErr != nil {
+			stage = "decode"
+			return decodeErr
+		}
+		stage = "transaction"
+		status = c.Route.Status
+		if localSessions {
+			required := map[string]wirejson.Rule{"request_id": wirejson.ID}
+			if c.Route.Path == model.LocalSessionAttachRoute {
+				required["session_id"] = func(v any) bool { return wirejson.ID(v) && service.ValidLogicalSession(v.(string)) }
+			}
+			if !wirejson.Shape(c.Body, required, nil) {
+				return model.Invalid
+			}
+			return nil
+		}
+		result, err := c.Execute()
+		if err == expired {
+			rejection = err
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		c.Result = result
+		return c.RefreshWorkerPresence()
+	})
+	if err != nil {
+		if err == service.StaleCooperativeCredential {
+			w.Header().Set("X-Connie-Credential-Stale", "true")
+		}
+		return err
+	}
+	if rejection != nil {
+		return rejection
+	}
+	if localSessions {
+		// The Daemon calls the coordination API to register the member.
+		// This must happen after releasing the authorization transaction.
+		result, code := s.workbenchSessions(r.Context(), c.Params["space"], wirejson.Str(c.Body, "session_id"))
+		switch code {
+		case "":
+			c.Result = result
+		case "session_not_found":
+			return model.NotFound
+		case "binding_conflict":
+			return service.BindingConflict
+		default:
+			return model.NotReady
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		httpx.WriteJSON(w, status, c.Result)
+		return nil
+	}
+	if status == 204 {
+		w.WriteHeader(status)
+		return nil
+	}
+	if wirejson.Str(c.Auth, "role") == "user" {
+		if err := c.RedactUserResponse(r.Context(), c.Result); err != nil {
+			return err
+		}
+	}
+	httpx.WriteJSON(w, status, json.RawMessage(wirejson.JSONBytes(c.Result)))
+	return nil
+}
+
+func (c *collabCall) matchRequest(r *http.Request) error {
+	segments, err := httpx.EscapedSegments(r.URL.EscapedPath())
+	if err != nil {
+		return err
+	}
+	c.Route, c.Params, err = matchCollab(r.Method, segments[2:])
+	return err
+}
+
+func (c *collabCall) decodeRequest(r *http.Request) error {
+	switch r.Method {
+	case "GET":
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			return model.Invalid
+		}
+		if c.Route.Path == "daemons/:daemon/work" {
+			c.After, c.WorkPage, c.WorkLimit, err = member.WorkQuery(query)
+			return err
+		}
+		if len(query) != 0 {
+			if len(query) != 1 || len(query["after"]) != 1 ||
+				!strings.HasSuffix(c.Route.Path, "/log") && !strings.HasSuffix(c.Route.Path, "/work") && !strings.HasSuffix(c.Route.Path, "/inbox") {
+				return model.Invalid
+			}
+			c.After, err = strconv.ParseInt(query.Get("after"), 10, 64)
+			if err != nil || c.After < 0 {
+				return model.Invalid
+			}
+		}
+	case "POST":
+		if !httpx.ContentType(r, "application/json") || !httpx.IdentityEncoding(r) {
+			return model.Invalid
+		}
+		raw, err := io.ReadAll(io.LimitReader(r.Body, model.MaxEnvelope+1))
+		if err != nil {
+			return model.Invalid
+		}
+		if len(raw) > model.MaxEnvelope {
+			return model.TooLarge
+		}
+		decoded, err := wirejson.Decode(raw)
+		c.Body, _ = decoded.(Object)
+		if err != nil || !wirejson.ID(c.Body["request_id"]) {
+			return model.Invalid
+		}
+	case "PUT":
+		data, err := task.ReadArtifact(r)
+		c.ArtifactBytes = data
+		return err
+	}
+	return nil
+}
+
+func (c *collabCall) logRequest(stage string, err error, status int, started time.Time) {
+	level, reason, result := slog.LevelInfo, "ok", "accepted"
+	if err != nil {
+		level, reason, status = httpx.LogFailure(err)
+		result = "rejected"
+	} else if status == 409 {
+		level, reason, result = slog.LevelWarn, "not_ready", "rejected"
+	}
+	operation := "authenticate"
+	if stage != "authenticate" {
+		operation = c.logOperation()
+	}
+	fields := []any{"operation", operation, "stage", stage, "result", result, "reason", reason,
+		"http_status", status, "elapsed_ms", time.Since(started).Milliseconds()}
+	for _, pair := range []struct{ label, value string }{
+		{"space_id", firstCollabID(c.Params["space"], wirejson.Str(c.Space, "space_id"), wirejson.Str(c.Auth, "space_id"), wirejson.Str(c.Result, "space_id"))},
+		{"claim_id", firstCollabID(c.Params["claim"], wirejson.Str(c.Body, "claim_id"), wirejson.Str(c.Auth, "claim_id"), wirejson.Str(c.Result, "claim_id"))},
+		{"spawn_id", firstCollabID(c.Params["spawn"], wirejson.Str(c.Result, "spawn_id"))}, {"request_id", wirejson.Str(c.Body, "request_id")},
+		{"daemon_id", firstCollabID(wirejson.Str(c.Auth, "daemon_id"), c.Params["daemon"])},
+	} {
+		fields = slogx.AppendID(fields, pair.label, pair.value)
+	}
+	httpx.Log(c.s.logger, level, "collab.request", httpx.Link{}, fields...)
+}
+
+func firstCollabID(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func (c *collabCall) logOperation() string {
+	switch c.Route.Path {
+	case "spaces/:space/cooperative-registrations":
+		return "cooperative_register"
+	case model.CooperativeMembershipRoute:
+		return "cooperative_status"
+	case "spaces/:space/tasks/:task/cooperative-prepare":
+		return "cooperative_prepare"
+	case "spaces/:space/workers/:worker/claims":
+		return "cooperative_claim"
+	case model.WorkerInboxRoute, model.WorkerInboxItemRoute, model.WorkerInboxAckRoute:
+		return "worker_inbox"
+	case model.RouterInboxRoute, model.RouterInboxItemRoute, model.RouterInboxAckRoute:
+		return "router_inbox"
+	case "claims":
+		return "claim"
+	case "spawns/:spawn/consume":
+		return "consume"
+	case "claims/:claim/events":
+		switch wirejson.Str(c.Body, "kind") {
+		case "started", "bound":
+			return "start"
+		case "stopped", "cancel_ack":
+			return "stop"
+		case "reconcile", "resumed", "unknown", "failed":
+			return "reconcile"
+		}
+		return "claim_event"
+	case "spaces/:space/tasks/:task/cancel":
+		return "cancel"
+	case "spaces/:space/tasks/:task/reports":
+		return "report"
+	case "tokens":
+		return "issue_token"
+	case "approvals/:spawn":
+		return "approval"
+	case "spaces/:space/spawns":
+		return "request_spawn"
+	case model.DaemonConnectRoute:
+		return "connect"
+	case "daemons/:daemon/work":
+		return "work"
+	case "daemons/:daemon/receipts":
+		return "delivery_receipt"
+	case "spaces/:space/wake":
+		return "wake"
+	}
+	if c.Route.Method == "GET" {
+		return "read"
+	}
+	return "write"
+}

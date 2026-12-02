@@ -1,0 +1,107 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"math/rand/v2"
+	"net/http"
+	"strings"
+	"time"
+
+	"connie/internal/local/collabclient"
+	"connie/internal/pkg/slogx"
+	"github.com/gorilla/websocket"
+)
+
+const presenceIdleTimeout = 75 * time.Second
+
+func (d *Daemon) maintainPresence(ctx context.Context, logger *slog.Logger) {
+	scheme, authority, _ := strings.Cut(d.HTTP.Origin(), "://")
+	address := "ws" + strings.TrimPrefix(strings.ToLower(scheme), "http") + "://" + authority + collabclient.Route("daemons", d.ID, "connect")
+	headers := http.Header{"Authorization": {"Bearer " + d.Token}}
+	dialer := websocket.Dialer{Proxy: nil, HandshakeTimeout: 10 * time.Second}
+	attempts := 0
+	for ctx.Err() == nil {
+		conn, response, err := dialer.DialContext(ctx, address, headers)
+		if err == nil {
+			attempts = 0
+			err = readPresence(ctx, conn)
+		}
+		if response != nil {
+			_ = response.Body.Close()
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		var closeErr *websocket.CloseError
+		errors.As(err, &closeErr)
+		switch {
+		case response != nil && response.StatusCode == http.StatusForbidden:
+			logDaemonPresence(logger, "denied")
+			return
+		case closeErr != nil && closeErr.Code == 4002:
+			logDaemonPresence(logger, "daemon_replaced")
+			return
+		case closeErr != nil && closeErr.Code == 4004:
+			logDaemonPresence(logger, "credential_expired")
+			return
+		}
+		delay := presenceRetryDelay(attempts)
+		attempts = min(attempts+1, 5)
+		if closeErr != nil && closeErr.Code == 4005 {
+			delay = 200 * time.Millisecond
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+func presenceRetryDelay(attempts int) time.Duration {
+	base := min(30*time.Second, time.Second<<min(attempts, 5))
+	jittered := time.Duration(float64(base) * (0.8 + 0.4*rand.Float64()))
+	return max(time.Second, min(30*time.Second, jittered))
+}
+
+func logDaemonPresence(logger *slog.Logger, reason string) {
+	slogx.Emit(logger, slog.LevelWarn, "daemon", "daemon.presence_stopped", "reason", reason)
+}
+
+func readPresence(ctx context.Context, conn *websocket.Conn) error {
+	stopped := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(stopped)
+		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(1000, "client_shutdown"), time.Now().Add(time.Second))
+		_ = conn.Close()
+	})
+	defer func() {
+		if !stop() {
+			<-stopped
+		}
+		_ = conn.Close()
+	}()
+
+	conn.SetReadLimit(1024)
+	refresh := func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(presenceIdleTimeout))
+	}
+	_ = refresh("")
+	conn.SetPongHandler(refresh)
+	conn.SetPingHandler(func(payload string) error {
+		if err := refresh(""); err != nil {
+			return err
+		}
+		return conn.WriteControl(websocket.PongMessage, []byte(payload), time.Now().Add(5*time.Second))
+	})
+	for {
+		if _, _, err := conn.ReadMessage(); err != nil {
+			return err
+		}
+		_ = refresh("")
+	}
+}

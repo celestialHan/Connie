@@ -13,11 +13,11 @@
 
 ### 日志规范
 
-服务日志统一通过 [`server/pkg/log`](../../server/pkg/log/log.go) 输出。事件与脱敏约定见[日志说明](../../server/pkg/log/LOGGING.md)。
+服务日志统一通过 [`internal/pkg/slogx`](../../internal/pkg/slogx/log.go) 输出。事件与脱敏约定见[日志说明](../../internal/pkg/slogx/LOGGING.md)。
 
 1. **统一构造、输出与摘要**。Server 和 Daemon 使用 `NewJSONLogger` 构造默认日志器，用 `Emit` 输出结构化事件，用 `AppendID` 生成标识符摘要。Server 可在领域适配中填充关联字段和固定原因码，并保留 `Options.Logger` 注入。业务代码禁止直接使用 `fmt.Print*`、`log.Print*`、裸写 `os.Stderr`、自行构造 JSON 日志处理器或手工拼接标识符哈希与日志 JSON。CLI 帮助、版本、命令结果和错误原因属于用户输出，沿用 CLI 输出接口。
-2. **统一受管读写与脱敏**。受管日志写入和轮转走 [`ManagedLog`](../../server/pkg/log/managed.go)，`connie logs` 的读取、跟随和字段过滤走 [`ReadLogs`](../../server/pkg/log/read.go)。禁止旁路直接读写受管日志文件。事件禁止输出原始错误、凭据、本机路径或业务载荷。HTTP 运行时诊断经 [`httpErrorLog`](../../server/internal/app/server.go) 转为固定事件和原因码。
-3. **同步维护约定与测试**。修改事件名、原因码、关联字段或白名单时，在对应的事件入口或共享封装集中修改，同步更新[日志说明](../../server/pkg/log/LOGGING.md)及对应测试，例如 [Server 事件测试](../../server/logging_test.go)或[受管读取测试](../../server/pkg/log/read_test.go)。
+2. **统一受管读写与脱敏**。受管日志写入和轮转走 [`ManagedLog`](../../internal/pkg/slogx/managed.go)，`connie logs` 的读取、跟随和字段过滤走 [`ReadLogs`](../../internal/pkg/slogx/read.go)。禁止旁路直接读写受管日志文件。事件禁止输出原始错误、凭据、本机路径或业务载荷。HTTP 运行时诊断经 [`httpErrorLog`](../../internal/server/server.go) 转为固定事件和原因码。
+3. **同步维护约定与测试**。修改事件名、原因码、关联字段或白名单时，在对应的事件入口或共享封装集中修改，同步更新[日志说明](../../internal/pkg/slogx/LOGGING.md)及对应测试，例如 [Server 事件测试](../../internal/server/handler/logging_test.go)或[受管读取测试](../../internal/pkg/slogx/read_test.go)。
 
 ### 设计文档同步
 

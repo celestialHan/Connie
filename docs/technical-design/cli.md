@@ -221,9 +221,9 @@ CLI 读取协作接口的 JSON 响应时，单份响应上限是 4 MiB，并保�
 
 ## 未决事项
 
-1. 协作技能模板提到 `CONNIE_COLLAB_SESSION` 和同步到 `~/.codex/skills/connie-collab`。当前 CLI 读取 `CONNIE_SESSION_ID` 或 `CONNIE_SESSION`，只把技能写到 `$CONNIE_HOME/skills/collab/SKILL.md`。模板和实现以哪一侧为准仍待确认。见 [技能模板](../../skills/collab/SKILL.md)、[协作命令](../../server/internal/cli/collaboration.go)、[本机会话](../../server/internal/cli/session.go)和[技能安装实现](../../server/internal/lifecycle/instance.go)。
-2. `approvals list` 直接查询 Server。Daemon 已实现的 `approvals` 控制操作是否保留或复用仍待确认。见 [Daemon 控制入口](../../server/internal/daemon/run.go)和[协作命令](../../server/internal/cli/collaboration.go)。
-3. 生命周期代码直接调用存储和进程检查，仓库的生命周期代码、脚本和测试均未以子进程调用六个隐藏诊断入口。是否继续维护这些入口仍待确认。见 [CLI 入口](../../server/internal/cli/cli.go)和[诊断实现](../../server/internal/app/managed.go)。
-4. `CONNIE_HOME` 显式为空字符串时，`logs` 报错，其他常规命令回退到默认目录。是否统一仍待确认。见 [日志命令](../../server/internal/cli/logs.go)和[主目录解析](../../server/internal/lifecycle/instance.go)。
-5. CLI 目前只直接显示九种业务错误。是否扩展到 `not_intervenable`、`capability_unavailable`、`task_cancel_pending` 等仍待确认。见 [CLI 错误处理](../../server/internal/cli/native.go)。
-6. `--no-open`、`worker-terminal` 和 `--intervene` 后续是否接入可用功能或清理仍待确认。`--no-open` 仍由集成测试传入。见 [生命周期测试](../../tests/integration/lifecycle_test.go)、[终端实现](../../server/internal/host/terminal.go)和[Worker 介入实现](../../server/internal/daemon/worker.go)。
+1. 协作技能模板提到 `CONNIE_COLLAB_SESSION` 和同步到 `~/.codex/skills/connie-collab`。当前 CLI 读取 `CONNIE_SESSION_ID` 或 `CONNIE_SESSION`，只把技能写到 `$CONNIE_HOME/skills/collab/SKILL.md`。模板和实现以哪一侧为准仍待确认。见 [技能模板](../../skills/collab/SKILL.md)、[协作命令](../../internal/cli/collaboration.go)、[本机会话](../../internal/cli/session.go)和[技能安装实现](../../internal/cli/home/instance.go)。
+2. `approvals list` 直接查询 Server。Daemon 已实现的 `approvals` 控制操作是否保留或复用仍待确认。见 [Daemon 控制入口](../../internal/local/daemon/run.go)和[协作命令](../../internal/cli/collaboration.go)。
+3. 生命周期代码直接调用存储和进程检查，仓库的生命周期代码、脚本和测试均未以子进程调用六个隐藏诊断入口。是否继续维护这些入口仍待确认。见 [CLI 入口](../../internal/cli/cli.go)和[诊断实现](../../internal/server/managed.go)。
+4. `CONNIE_HOME` 显式为空字符串时，`logs` 报错，其他常规命令回退到默认目录。是否统一仍待确认。见 [日志命令](../../internal/cli/logs.go)和[主目录解析](../../internal/cli/home/instance.go)。
+5. CLI 目前只直接显示九种业务错误。是否扩展到 `not_intervenable`、`capability_unavailable`、`task_cancel_pending` 等仍待确认。见 [CLI 错误处理](../../internal/cli/native.go)。
+6. `--no-open`、`worker-terminal` 和 `--intervene` 后续是否接入可用功能或清理仍待确认。`--no-open` 仍由集成测试传入。见 [生命周期测试](../../tests/integration/lifecycle_test.go)、[终端实现](../../internal/local/host/terminal.go)和[Worker 介入实现](../../internal/local/daemon/worker.go)。

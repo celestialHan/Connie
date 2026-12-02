@@ -8,7 +8,7 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 
 - **研发规范（`docs/engineering/`）**：见[代码审查规范](docs/engineering/code-review.md)。
 - **产品交互设计（`docs/product-design/`）**：以[产品设计](docs/product-design/product-design.md)为基线，改动 `web/` 时补读[产品信息架构](docs/product-design/information-architecture.md)与[工作台设计](docs/product-design/ui-design.md)。
-- **技术设计（`docs/technical-design/`）**：从[技术设计目录](docs/technical-design/AGENTS.md)按需查阅。改动 `server/` 或 `contracts/` 时，查阅[架构](docs/technical-design/architecture.md)中的组件职责、协作协议、执行与恢复及本机运行说明，并对照[协作契约](contracts/collab-v1/index.schema.json)和[任务信封模式](contracts/v1.schema.json)。
+- **技术设计（`docs/technical-design/`）**：从[技术设计目录](docs/technical-design/AGENTS.md)按需查阅。改动 `internal/server/` 或 `contracts/` 时，查阅[架构](docs/technical-design/architecture.md)中的组件职责、协作协议、执行与恢复及本机运行说明，并对照[协作契约](contracts/collab-v1/index.schema.json)和[任务信封模式](contracts/v1.schema.json)。
 
 如果任务是评审这个仓库的 PR，必须严格按照[代码审查规范](docs/engineering/code-review.md)执行。
 
@@ -18,7 +18,8 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 
 | 目录 | 用途、职责与硬约束 |
 | --- | --- |
-| `server/` | Go 单二进制，包含本地 CLI、Daemon、Codex 宿主适配与服务端。服务端负责 HTTP 接口、鉴权、空间/成员/任务/审批状态机与 SQLite 持久化。保持零 CGO 跨平台可编译；不破坏冻结观察面接口。 |
+| `cmd/connie/` | Go 单二进制的唯一入口，构建目标为 `./cmd/connie`。 |
+| `internal/` | 内部 Go 实现。改动前阅读对应分组的说明：[CLI](internal/cli/AGENTS.md)、[协调服务端](internal/server/AGENTS.md)、[本机端](internal/local/AGENTS.md)、[跨端基础包](internal/pkg/AGENTS.md)。保持零 CGO 跨平台编译及冻结观察面行为。 |
 | `web/` | 前端工作台（`/workbench/`）与只读观察页（`/observe/`）的静态 JS/CSS/HTML 资源、Go 嵌入挂载与前端单测。前端继续采用 JS 技术栈；`/observe/` 及其静态文件为冻结面，非明确授权不得修改。 |
 | `contracts/` | 跨组件共享的版本化 JSON Schema 与规范化哈希实现。协作契约按业务模块拆分在 `contracts/collab-v1/`。任何字段增删须同步服务端、本地端、前端及契约测试。 |
 | `skills/` | 随项目分发的代理技能模板，说明外部 Agent 如何通过 Connie CLI 协作。 |
@@ -39,7 +40,7 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 
 | 改动范围 | 推荐检查命令 |
 | --- | --- |
-| Go 服务端（`server/`） | `npm run test:go`（覆盖全部 Go 包和黑盒测试） |
+| Go 实现（`cmd/`、`internal/`） | `npm run test:go`（覆盖全部 Go 包和黑盒测试） |
 | 契约、工作台和安装器 | `npm test` |
 | 工作台前端（`web/`） | `node --check web/workbench.js && node --test --test-isolation=none web/workbench.test.mjs` |
 | 无 Node 黑盒生命周期 | `go test -mod=readonly -v ./tests/integration` |
