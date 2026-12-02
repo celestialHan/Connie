@@ -1,11 +1,11 @@
 package feishuim
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"connie/server/pkg/log"
 
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 )
@@ -148,7 +150,7 @@ func newTestBridge(t *testing.T, path string, connie *fakeConnie, feishu *fakeFe
 	}
 	t.Cleanup(func() { _ = store.db.Close() })
 	return &bridge{config: testConfig, journal: store, connie: connie, feishu: feishu, wake: make(chan struct{}, 1),
-		logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+		logger: log.NewJSONLogger(io.Discard)}
 }
 
 func replyEvent(cursor int64, item, id, text string) (event logEntry) {
@@ -270,5 +272,48 @@ func TestUnconfirmedReplyStopsAfterDeduplicationWindow(t *testing.T) {
 	entries, err = b.journal.selectEntries(ctx, `stop_reason='reply_unconfirmed' AND sent_id='' AND received_reaction=''`)
 	if err != nil || len(entries) != 1 || len(f.replies) != 1 || slices.Contains(f.operations, "DONE:om_request") {
 		t.Fatalf("expired reply did not preserve its uncertain state: %d, %v, operations %v", len(entries), err, f.operations)
+	}
+}
+
+func TestBridgeLogsStructuredEventsWithoutRawIDsOrErrors(t *testing.T) {
+	ctx := t.Context()
+	const privateError = "https://example.invalid/socket?session=fixture-session-value /private/fixture-path"
+	c := &fakeConnie{loseSubmit: true, events: []logEntry{replyEvent(1, "connie-message", "reply-one", "private reply body")}}
+	f := &fakeFeishu{firstReplyErr: errors.New(privateError), failReactions: true}
+	b := newTestBridge(t, journalPath(t), c, f)
+	var out bytes.Buffer
+	b.logger = log.NewJSONLogger(&out)
+	if err := b.receive(ctx, decodeEvent(t, exampleEvent)); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	b.cycle(ctx, now)
+	b.cycle(ctx, now.Add(10*time.Second))
+	b.cycle(ctx, now.Add(20*time.Second))
+	for _, raw := range []string{"om_request", "connie-message", "reply-one", "om_posted", "fixture-session-value", "/private/fixture-path",
+		"private reply body", "lost Connie response", "reaction unavailable", `"error"`} {
+		if strings.Contains(out.String(), raw) {
+			t.Errorf("diagnostics exposed %q", raw)
+		}
+	}
+	entries := make(map[string]map[string]any)
+	for _, line := range bytes.Split(bytes.TrimSpace(out.Bytes()), []byte{'\n'}) {
+		var entry map[string]any
+		if err := json.Unmarshal(line, &entry); err != nil || entry["component"] != "feishu" || entry["msg"] != entry["event"] {
+			t.Fatalf("invalid structured event: %s (%v)", line, err)
+		}
+		event, _ := entry["event"].(string)
+		entries[event] = entry
+	}
+	for event, field := range map[string]string{
+		"feishu.message_accepted": "message_id_hash", "feishu.message_submitted": "connie_message_id_hash",
+		"feishu.reply_failed": "reply_id_hash", "feishu.reply_posted": "reply_message_id_hash", "feishu.reaction_failed": "message_id_hash",
+	} {
+		if hash, _ := entries[event][field].(string); !strings.HasPrefix(hash, "sha256:") || len(hash) != 71 {
+			t.Errorf("%s did not include %s: %v", event, field, entries[event])
+		}
+	}
+	if entries["feishu.reply_failed"]["reason"] != "outcome_unknown" || entries["feishu.work_retry"]["stage"] != "submit" {
+		t.Fatalf("missing fixed diagnostics: %v", entries)
 	}
 }

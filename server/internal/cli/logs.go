@@ -24,7 +24,7 @@ func logs(args []string) int {
 	follow := flags.Bool("follow", false, "follow the logs")
 	asJSON := flags.Bool("json", false, "write JSON")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 ||
-		*tail < 0 || *tail > 100000 || !slices.Contains([]string{"all", "server", "daemon"}, *component) {
+		*tail < 0 || *tail > 100000 || !slices.Contains([]string{"all", "server", "daemon", "feishu"}, *component) {
 		return failure("logs", args, "invalid_options", 2)
 	}
 	seen := make(map[string]bool)

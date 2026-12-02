@@ -56,7 +56,7 @@ Server 与本机端各自维护独立的 SQLite 数据库与受限目录，两�
   - `run/instance.json` 与 `run/lifecycle.lock`、`run/go-daemon.lock`：受管子进程 PID、内核进程身份、启动代次、Server HMAC 密钥及跨进程文件锁。
   - `user.json`：`connie login` 保存的用户端连接地址与 Bearer 凭据。
   - `sessions/<daemon_id>/<session_id>/binding.json`（及同目录 `lock`）：CLI 维护的受控或自主会话绑定、待确认认领（`pending_claim`、`claim_request`）与待重放报告（`pending_report`）。
-  - `logs/server.log[.1]`、`logs/daemon.log[.1]`：受管 JSON 轮转日志。
+  - `logs/server.log[.1]`、`logs/daemon.log[.1]`、`logs/feishu.log[.1]`：受管 JSON 轮转日志。
   - `skills/collab/SKILL.md`：同步至本机目录的协作技能模板。
   - `config/feishu.json` 与 `config/feishu-secret`：飞书群绑定和应用凭据配置。`run/feishu-im.lock` 保证同一实例只有一个飞书接入进程。
   - `data/feishu-im.db`：飞书接入进程的独立 SQLite WAL。`feishu_message` 保存事件去重键、冻结的提交请求、两端消息 ID、回复发送进度及表情状态。`feishu_cursor` 保存目标 Space 的事件游标，和待发送回复在同一事务推进。
@@ -620,7 +620,7 @@ erDiagram
 | `$CONNIE_HOME/user.json` | JSON（`0600`） | `{"server": "http://...", "token": "string"}` |
 | `$CONNIE_HOME/sessions/<daemon_id>/<session_id>/binding.json` | JSON（`0600`） | `{"membership_epoch"?, "session_id", "space_id"?, "worker_id"?, "server", "registration", "cwd", "display_name"?, "attach_mode": "controlled\|cooperative", "state", "request_id", "task_id"?, "claim_id"?, "seq": 0, "pending_report"?, "pending_claim"?, "claim_request"?}` |
 | `--artifacts/blob-*` | 二进制文件（`0400`） | F1 已发布制品字节（由 `artifact.storage_key` 引用，读取经 `os.OpenRoot` 重验长度与 SHA-256） |
-| `$CONNIE_HOME/logs/{server,daemon}.log[.1]` | 行分隔 JSON（`0600`） | 受管实例结构化日志（单文件 `1 MiB` 轮转，保留 `.1` 一代历史） |
+| `$CONNIE_HOME/logs/{server,daemon,feishu}.log[.1]` | 行分隔 JSON（`0600`） | 本机结构化日志（单文件 `1 MiB` 轮转，保留 `.1` 一代历史） |
 | `$CONNIE_HOME/run/{lifecycle,go-daemon}.lock`、`sessions/.../lock` | 锁文件（`0600`） | `flock` 独占互斥锁文件 |
 | `$CONNIE_HOME/skills/collab/SKILL.md` | Markdown（`0600`） | 同步至本机的外部 Agent 协作技能说明 |
 | `$CONNIE_HOME/router-home/skills/collab/SKILL.md` | Markdown（`0600`） | 同步至隔离 Codex Home 的 Router 协作技能说明 |

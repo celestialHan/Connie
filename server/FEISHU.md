@@ -21,11 +21,11 @@
    ```
 
 3. 将 App Secret 写入权限为 `0600` 的 `$CONNIE_HOME/config/feishu-secret`，或通过 `CONNIE_FEISHU_APP_SECRET` 传给接入进程。命令默认使用本机 Connie 管理的 `user` 凭据，也支持 `CONNIE_USER_TOKEN` 指定有目标 Space 权限的用户凭据。
-4. 启动 `connie feishu run`。日志出现 `Feishu WebSocket connected` 后，在开放平台配置长连接订阅 `im.message.receive_v1` 并发布版本。将机器人添加到目标群，由授权用户发送 `@机器人` 文本验证收发。可用 `--config PATH` 指定配置文件，文件及其父目录仍须为本机用户私有。 [飞书长连接](https://open.feishu.cn/document/ukTMukTMukTM/uYDNxYjL2QTM24iN0EjN/event-subscription-configure-)
+4. 启动 `connie feishu run`，在另一个终端用 `connie logs --component feishu --follow` 查看日志。出现 `feishu.websocket_connected` 后，在开放平台配置长连接订阅 `im.message.receive_v1` 并发布版本。将机器人添加到目标群，由授权用户发送 `@机器人` 文本验证收发。可用 `--config PATH` 指定配置文件，文件及其父目录仍须为本机用户私有。 [飞书长连接](https://open.feishu.cn/document/ukTMukTMukTM/uYDNxYjL2QTM24iN0EjN/event-subscription-configure-)
 
-接入进程确认授权后保存消息，异步贴 `GoGoGo`。Router 的最终答复沿用工作台的 `reply` 事件，按原飞书消息回帖，飞书确认发送后换成 `DONE`。超过单条回复限制的内容分条回复。投递失败、Router 回合取消或结束时没有可发送文本，均会清掉 `GoGoGo`。未收到终态时，接收表情保留两小时。表情调用失败会记录在标准错误，正式消息可继续投递。 [回写流程](../docs/technical-design/architecture.md#pmo-最终回复写回流程)
+接入进程确认授权后保存消息，异步贴 `GoGoGo`。Router 的最终答复沿用工作台的 `reply` 事件，按原飞书消息回帖，飞书确认发送后换成 `DONE`。超过单条回复限制的内容分条回复。投递失败、Router 回合取消或结束时没有可发送文本，均会清掉 `GoGoGo`。未收到终态时，接收表情保留两小时。表情调用失败记录为 `feishu.reaction_failed`，正式消息可继续投递。 [回写流程](../docs/technical-design/architecture.md#pmo-最终回复写回流程)
 
-入站、日志游标和回复发送进度保存在 `$CONNIE_HOME/data/feishu-im.db`，重启后继续处理。回复发送 50 分钟后仍无确认时，接入进程停止自动重试并保留待核对状态，日志带有飞书原消息 ID 和 Connie 回复 ID。
+入站、日志游标和回复发送进度保存在 `$CONNIE_HOME/data/feishu-im.db`，重启后继续处理。回复发送 50 分钟后仍无确认时，接入进程停止自动重试并保留待核对状态，通过 `feishu.reply_unconfirmed` 事件里的飞书消息和 Connie 回复摘要关联诊断。接入进程的 JSON 日志写入 `$CONNIE_HOME/logs/feishu.log`，使用固定原因码和可用的 HTTP 状态。 [日志说明](pkg/log/LOGGING.md)
 
 ## HTTP 回调校验
 

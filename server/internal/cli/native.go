@@ -94,9 +94,8 @@ func native(command string, args []string) int {
 		if e != nil {
 			return failure(command, args, "invalid_options", 2)
 		}
-		if err := runFeishu(ctx, home, v["config"]); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return failure(command, args, "feishu_unavailable", 3)
+		if reason := runFeishu(ctx, home, v["config"]); reason != "" {
+			return failure(command, args, reason, 3)
 		}
 		return 0
 	case "up", "daemon start":

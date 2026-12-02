@@ -1,4 +1,4 @@
-# Server logs
+# Connie logs
 
 The default logger emits one JSON object per line to stderr using Go's `log/slog`. Supply `Options.Logger` to inject a logger. Every record includes `component="server"` and the stable event name in both `event` and `msg`. INFO records accepted work and lifecycle events, WARN records request rejections and unresolved replies, and ERROR records service failures.
 
@@ -13,8 +13,22 @@ The default logger emits one JSON object per line to stderr using Go's `log/slog
 | Daemon WebSocket | Server uses `collab.request` with `operation=connect`, `stage=upgrade\|disconnect` and `daemon_id_hash`. Accepted upgrades and disconnects use HTTP status `101`. Daemon uses `daemon.presence_stopped` with reason `denied\|daemon_replaced\|credential_expired`. Logs omit raw credentials, handshake headers, URLs, and client addresses. |
 | Feishu verification | `feishu.accepted` and `feishu.rejected`, including `signature_invalid`, `signature_stale`, `token_mismatch`, and `nonce_replay`. |
 
+## Feishu IM
+
+The local bridge writes JSON lines with `component="feishu"` through `ManagedLog` to `$CONNIE_HOME/logs/feishu.log`. Use `connie logs --component feishu --follow` to read the filtered stream. After the process acquires its lock, startup failures are logged with fixed reasons such as `config_read`, `app_secret_unavailable`, or `space_unavailable`.
+
+| Path | Events |
+| --- | --- |
+| Lifecycle | `feishu.start_failed`, `feishu.stopped`, `feishu.websocket_connected`, `feishu.websocket_reconnecting`, `feishu.websocket_reconnected`, `feishu.websocket_stopped` |
+| Inbox and submission | `feishu.inbox_failed`, `feishu.message_accepted`, `feishu.message_submitted`, `feishu.submit_rejected`, `feishu.work_retry` |
+| Replies and reactions | `feishu.reply_failed`, `feishu.reply_unconfirmed`, `feishu.reply_posted`, `feishu.reaction_failed` |
+
+Feishu events correlate the original Feishu message with `message_id_hash` and may include `connie_message_id_hash`, `reply_id_hash`, or `reply_message_id_hash`. Failure diagnostics use fixed reasons and an HTTP status in the range 100–599 when available. The fields `stage` and `result` identify work the bridge will retry. The SDK's runtime tracing is suppressed.
+
+## Correlation and privacy
+
 The linkage keys are `task_id_hash`, `message_id_hash`, `executor_id_hash`,
-`agent_id_hash`, `threadId_hash`, and `turnId_hash`. Both components use
+`agent_id_hash`, `threadId_hash`, and `turnId_hash`. The components use
 `"sha256:" + lowercase_hex(SHA256(raw_UTF8_bytes))` for nonempty valid Unicode
 IDs of at most 1024 UTF-8 bytes. Inputs are used without normalization.
 Match the same hash key across components. Logs include `event_seq` only
@@ -45,4 +59,4 @@ container. Local host stderr rotation is configured independently.
 
 受管冷启动将结构化 Server 日志写入 `CONNIE_HOME/logs/server.log`，并保留一代约 1 MiB 的轮转日志。直接启动入口仍默认写入标准错误。
 
-Go `connie logs` 在快照和跟随模式下使用同一字段白名单。符合既有摘要格式的 `task_id_hash`、`message_id_hash` 和有效 `event_seq` 可用于关联诊断。
+Go `connie logs` 在快照和跟随模式下使用同一字段白名单。符合既有摘要格式的 `task_id_hash`、`message_id_hash` 和有效 `event_seq` 可用于关联诊断。飞书组件还支持上述回复摘要和 HTTP 状态。

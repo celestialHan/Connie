@@ -80,3 +80,25 @@ func TestLogsFollowIncludesTextDiagnostics(t *testing.T) {
 		t.Fatalf("follow diagnostics = %v, want %v", got, want)
 	}
 }
+
+func TestFeishuLogsComponent(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(home, "logs")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "feishu.log"), []byte(`{"event":"feishu.websocket_connected"}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := cliProcess(t, "logs", "--component", "feishu")
+	cmd.Env = append(cmd.Env, "CONNIE_HOME="+home)
+	if output, err := cmd.CombinedOutput(); err != nil || string(output) != "logs logs\n{\"component\":\"feishu\",\"event\":\"feishu.websocket_connected\"}\n" {
+		t.Fatalf("Feishu logs = %q (%v)", output, err)
+	}
+}

@@ -23,12 +23,17 @@ var logHash = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 var logTime = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$`)
 
 var logValues = map[string][]string{
-	"level":     strings.Fields("DEBUG INFO WARN ERROR debug info warn error"),
-	"event":     strings.Fields("http.listening process.failed http.runtime_error daemon.ready daemon.failed daemon.stopped daemon.presence_stopped"),
+	"level": strings.Fields("DEBUG INFO WARN ERROR debug info warn error"),
+	"event": strings.Fields(`http.listening process.failed http.runtime_error daemon.ready daemon.failed daemon.stopped daemon.presence_stopped
+		feishu.start_failed feishu.stopped feishu.websocket_connected feishu.websocket_reconnecting feishu.websocket_reconnected feishu.websocket_stopped
+		feishu.inbox_failed feishu.message_accepted feishu.message_submitted feishu.submit_rejected feishu.work_retry
+		feishu.reply_failed feishu.reply_unconfirmed feishu.reply_posted feishu.reaction_failed`),
 	"operation": strings.Fields("poll recover report release claim consume start attach router worker"),
-	"stage":     strings.Fields("execute backoff grant"),
+	"stage":     strings.Fields("execute backoff grant reaction submit read_replies post_replies"),
 	"result":    strings.Fields("retry failed ok skipped unknown"),
-	"reason":    strings.Fields("unavailable denied conflict expired host_timeout ok argument arguments config_read config_invalid server_open listen serve shutdown startup_cancelled http_server daemon_replaced credential_expired"),
+	"reason": strings.Fields(`unavailable denied conflict expired host_timeout ok argument arguments config_read config_invalid
+		server_open listen serve shutdown startup_cancelled http_server daemon_replaced credential_expired app_secret_unavailable
+		user_credential_unavailable space_unavailable journal_unavailable connection_lost request_rejected outcome_unknown rate_limited`),
 }
 
 type LogEntry map[string]any
@@ -54,7 +59,15 @@ func safeLog(component string, line []byte) LogEntry {
 		elapsed >= -(1<<53-1) && elapsed <= 1<<53-1 {
 		out["elapsed_ms"] = elapsed
 	}
-	for _, key := range []string{"task_id_hash", "message_id_hash"} {
+	hashKeys := []string{"task_id_hash", "message_id_hash"}
+	if component == "feishu" {
+		hashKeys = append(hashKeys, "connie_message_id_hash", "reply_id_hash", "reply_message_id_hash")
+		var status int
+		if json.Unmarshal(raw["http_status"], &status) == nil && status >= 100 && status <= 599 {
+			out["http_status"] = status
+		}
+	}
+	for _, key := range hashKeys {
 		var value string
 		if json.Unmarshal(raw[key], &value) == nil && logHash.MatchString(value) {
 			out[key] = value
@@ -87,10 +100,10 @@ func readLog(path string) ([]byte, error) {
 // ReadLogs reads the existing managed log files and applies the public field
 // whitelist before returning entries. Follow mode emits one entry at a time.
 func ReadLogs(ctx context.Context, home, component string, tail int, follow bool, emit func(LogEntry) error) ([]LogEntry, error) {
-	names := []string{"server", "daemon"}
+	names := []string{"server", "daemon", "feishu"}
 	switch component {
 	case "all":
-	case "server", "daemon":
+	case "server", "daemon", "feishu":
 		names = []string{component}
 	default:
 		return nil, fmt.Errorf("invalid log component")

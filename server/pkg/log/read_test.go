@@ -25,19 +25,27 @@ func TestReadLogsUsesPrivateFilesAndRedacts(t *testing.T) {
 		"server.log.1": "{\"event\":\"http.listening\",\"time\":\"2026-11-01T09:00:00Z\",\"token\":\"SYNTHETIC-SECRET\"}\n",
 		"server.log":   "SYNTHETIC-SECRET\n",
 		"daemon.log":   "{\"event\":\"daemon.ready\",\"time\":\"2026-11-01T10:00:00Z\",\"reason\":\"SYNTHETIC-SECRET\"}\n",
+		"feishu.log": `{"event":"feishu.reply_failed","time":"2026-11-01T11:00:00Z","reason":"rate_limited","http_status":400,` +
+			`"reply_id_hash":"sha256:` + strings.Repeat("c", 64) + `","message_id":"om_private","error":"SYNTHETIC-SECRET"}` + "\n",
 	}
 	for name, contents := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	entries, err := ReadLogs(context.Background(), home, "all", 2, false, nil)
-	if err != nil || len(entries) != 2 || entries[0]["event"] != "http.listening" || entries[1]["event"] != "daemon.ready" {
+	entries, err := ReadLogs(context.Background(), home, "all", 3, false, nil)
+	if err != nil || len(entries) != 3 || entries[0]["event"] != "http.listening" || entries[1]["event"] != "daemon.ready" ||
+		entries[2]["event"] != "feishu.reply_failed" {
 		t.Fatalf("unexpected entries: %v (%v)", entries, err)
 	}
 	serialized, err := json.Marshal(entries)
-	if err != nil || strings.Contains(string(serialized), "SYNTHETIC-SECRET") {
+	if err != nil || strings.Contains(string(serialized), "SYNTHETIC-SECRET") || strings.Contains(string(serialized), "om_private") {
 		t.Fatalf("unsafe serialized entries: %s (%v)", serialized, err)
+	}
+	feishu, err := ReadLogs(context.Background(), home, "feishu", 2, false, nil)
+	if err != nil || len(feishu) != 1 || feishu[0]["reason"] != "rate_limited" || feishu[0]["http_status"] != 400 ||
+		feishu[0]["reply_id_hash"] != "sha256:"+strings.Repeat("c", 64) {
+		t.Fatalf("unexpected filtered Feishu entries: %v (%v)", feishu, err)
 	}
 	path := filepath.Join(dir, "daemon.log")
 	if err := os.Remove(path); err != nil {

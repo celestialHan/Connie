@@ -21,7 +21,7 @@ flowchart TB
   DAEMON -->|自主会话取到凭据后由 CLI 发请求| SERVER
 ```
 
-`connie feishu run [--config PATH]` 在前台运行可选的飞书接入进程。它通过本机 Server 向指定 Space 的 Router 提交用户消息，自动回帖和更新表情。运行诊断写到标准错误，使用 `SIGINT` 或 `SIGTERM` 停止。 [飞书配置](../../server/FEISHU.md#将飞书群接到-router)
+`connie feishu run [--config PATH]` 在前台运行可选的飞书接入进程。它通过本机 Server 向指定 Space 的 Router 提交用户消息，自动回帖和更新表情。使用 `connie logs --component feishu --follow` 查看运行日志，使用 `SIGINT` 或 `SIGTERM` 停止。 [飞书配置](../../server/FEISHU.md#将飞书群接到-router)
 
 ## 在终端怎么传参数、读结果
 
@@ -79,7 +79,7 @@ Server 或 Daemon 返回下列错误时，CLI 会显示具体原因，退出码�
 | 看本机运行情况 | `status [--watch] [--worker <id>] [--intervene]` | 默认检查 Server 的 HMAC 健康响应和 Daemon 状态。指定 Worker 时用本机身份向 Daemon 查询。`--intervene` 需要 `--worker`，且不能与 `--watch` 共用，当前受控 Worker 无法介入。 |
 | 只看守护进程状态 | `daemon status`，选项同 `status` | 只查询 Daemon。指定 Worker 时与 `status --worker` 相同。 |
 | 检查本机数据目录 | `doctor`，选项同 `status` | 检查主目录和 `data/` 的权限，对已有的 `server.db`、`daemon.db` 做只读 `quick_check(1)`，并尝试写入临时库。实例清单没有受管端口时直接报告 `ready`，否则继续查运行状态。 |
-| 看本机日志 | `logs [--component all\|server\|daemon] [--tail 0..100000] [--follow] [--json]` | 读取 `$CONNIE_HOME/logs/` 下的 `server.log`、`daemon.log` 及其 `.1` 轮转文件，并只输出允许公开的字段。默认读取两类日志、尾部 100 条。 |
+| 看本机日志 | `logs [--component all\|server\|daemon\|feishu] [--tail 0..100000] [--follow] [--json]` | 读取 `$CONNIE_HOME/logs/` 下的 `server.log`、`daemon.log`、`feishu.log` 及其 `.1` 轮转文件，并只输出允许公开的字段。默认读取全部组件、尾部 100 条。 |
 | 安装协作技能 | `skill install [--force]` | 把内置技能写到 `$CONNIE_HOME/skills/collab/SKILL.md`。文件有本地修改时，必须传 `--force` 才会覆盖。 |
 
 用 `up --foreground` 或 `daemon start --foreground` 时，命令在就绪后先输出一次状态，然后等终止信号。退出时只停止这次新启动的组件代次。带 `--watch` 的 `status`、`daemon status`、`doctor` 和 `context` 每秒输出一份状态，直到信号中断或查询失败。实例清单没有受管端口时，`doctor` 直接返回一次诊断结果。启停细节见[实例启停与门禁协议](daemon.md#实例启停与门禁协议connie-up--connie-stop)。

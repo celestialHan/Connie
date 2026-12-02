@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"path/filepath"
@@ -13,7 +12,7 @@ import (
 	"unicode/utf8"
 
 	"connie/server/internal/daemon"
-	"connie/server/internal/privatefs"
+	"connie/server/pkg/log"
 
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 )
@@ -49,34 +48,33 @@ type bridge struct {
 	wake    chan struct{}
 }
 
-// Run attaches the Feishu channel to an existing local Connie Server.
+// Run attaches the Feishu channel to an existing local Connie Server. The
+// caller holds the channel lock through startup, processing, and shutdown.
 func Run(ctx context.Context, cfg Config, home, origin, token, appSecret string, logger *slog.Logger) error {
-	if err := cfg.validate(); err != nil {
-		return err
+	fail := func(reason string, err error) error {
+		log.Emit(logger, slog.LevelError, "feishu", "feishu.start_failed", failureFields(reason, err)...)
+		return errors.New("Feishu startup failed")
 	}
-	if token == "" || appSecret == "" {
-		return errors.New("Connie user credential and CONNIE_FEISHU_APP_SECRET are required")
+	if err := cfg.validate(); err != nil {
+		return fail("config_invalid", err)
+	}
+	if token == "" {
+		return fail("user_credential_unavailable", nil)
+	}
+	if appSecret == "" {
+		return fail("app_secret_unavailable", nil)
 	}
 	client, err := daemon.NewHTTP(origin)
 	if err != nil {
-		return err
+		return fail("config_invalid", err)
 	}
 	if _, err := client.Request(ctx, http.MethodGet, daemon.Route("spaces", cfg.SpaceID), token, nil, 4<<20); err != nil {
-		return fmt.Errorf("Feishu bound space is unavailable: %w", err)
+		return fail("space_unavailable", err)
 	}
-	runDir := filepath.Join(home, "run")
-	if err := privatefs.CheckDirectory(runDir); err != nil {
-		return err
-	}
-	lock, err := privatefs.Lock(filepath.Join(runDir, "feishu-im.lock"), false)
-	if err != nil {
-		return fmt.Errorf("Feishu channel lock: %w", err)
-	}
-	defer lock.Close()
 	bound := digest(cfg.TenantKey, cfg.AppID, cfg.BotOpenID, cfg.ChatID, cfg.SpaceID)
 	store, err := openJournal(filepath.Join(home, "data", "feishu-im.db"), bound)
 	if err != nil {
-		return err
+		return fail("journal_unavailable", err)
 	}
 	defer store.db.Close()
 	b := &bridge{config: cfg, journal: store, connie: &connieClient{client, token, cfg.SpaceID}, logger: logger, wake: make(chan struct{}, 1)}
@@ -88,17 +86,16 @@ func Run(ctx context.Context, cfg Config, home, origin, token, appSecret string,
 		defer close(done)
 		b.run(ctx)
 	}()
-	err = ws.Start(ctx)
+	// SDK errors may contain endpoint details or credentials.
+	_ = ws.Start(ctx)
 	wasActive := ctx.Err() == nil
 	cancel()
 	<-done
 	if wasActive {
-		// SDK errors can carry response bodies or connection URLs with credentials.
-		if err != nil {
-			return errors.New("Feishu WebSocket stopped; check the application credentials, event subscription and connectivity")
-		}
-		return errors.New("Feishu WebSocket closed")
+		log.Emit(logger, slog.LevelError, "feishu", "feishu.websocket_stopped", "reason", "connection_lost")
+		return errors.New("Feishu WebSocket stopped")
 	}
+	log.Emit(logger, slog.LevelInfo, "feishu", "feishu.stopped")
 	return nil
 }
 
@@ -112,11 +109,11 @@ func (b *bridge) receive(ctx context.Context, event *larkim.P2MessageReceiveV1) 
 	defer cancel()
 	inserted, err := b.journal.accept(ctx, id, incoming, time.Now())
 	if err != nil {
-		b.logger.Error("Feishu message could not be saved", "message_id", incoming.Origin.MessageID, "error", err)
+		b.logMessage(slog.LevelError, "feishu.inbox_failed", incoming.Origin.MessageID, "reason", "journal_unavailable")
 		return errors.New("Feishu inbox unavailable")
 	}
 	if inserted {
-		b.logger.Info("Feishu message accepted", "message_id", incoming.Origin.MessageID)
+		b.logMessage(slog.LevelInfo, "feishu.message_accepted", incoming.Origin.MessageID)
 		select {
 		case b.wake <- struct{}{}:
 		default:
@@ -141,18 +138,19 @@ func (b *bridge) run(ctx context.Context) {
 func (b *bridge) cycle(ctx context.Context, now time.Time) {
 	report := func(stage string, err error) {
 		if err != nil && !errors.Is(err, errPendingSubmission) && ctx.Err() == nil {
-			b.logger.Warn("Feishu channel work will be retried", "stage", stage, "error", err)
+			fields := append(failureFields("unavailable", err), "stage", stage, "result", "retry")
+			log.Emit(b.logger, slog.LevelWarn, "feishu", "feishu.work_retry", fields...)
 		}
 	}
-	report("reactions", b.reactions(ctx, now))
+	report("reaction", b.reactions(ctx, now))
 	if err := b.submit(ctx, now); err != nil {
 		// Connie may have accepted a POST whose response we did not receive.
 		// Recover its original message ID before advancing past any reply to it.
 		report("submit", err)
 	} else {
-		report("read replies", b.readReplies(ctx))
+		report("read_replies", b.readReplies(ctx))
 	}
-	report("post replies", b.postReplies(ctx, now))
+	report("post_replies", b.postReplies(ctx, now))
 }
 
 var errPendingSubmission = errors.New("a Feishu submission is waiting to retry")
@@ -193,7 +191,7 @@ func (b *bridge) submit(ctx context.Context, now time.Time) error {
 		if err != nil {
 			var fault *daemon.HTTPError
 			if errors.As(err, &fault) && (fault.Status == http.StatusBadRequest || fault.Status == http.StatusConflict || fault.Status == http.StatusRequestEntityTooLarge) {
-				b.logger.Warn("Connie rejected Feishu message", "message_id", incoming.Origin.MessageID, "error", err)
+				b.logMessage(slog.LevelWarn, "feishu.submit_rejected", incoming.Origin.MessageID, failureFields("request_rejected", err)...)
 				if err := b.journal.update(ctx, e.ID, `stop_reason='connie_rejected',reaction_retry_at=0`); err != nil {
 					return err
 				}
@@ -208,7 +206,7 @@ func (b *bridge) submit(ctx context.Context, now time.Time) error {
 		if err := b.journal.update(ctx, e.ID, `connie_id=?,retry_at=0`, connieID); err != nil {
 			return err
 		}
-		b.logger.Info("Feishu message submitted to Connie", "message_id", incoming.Origin.MessageID, "connie_message_id", connieID)
+		b.logMessage(slog.LevelInfo, "feishu.message_submitted", incoming.Origin.MessageID, log.AppendID(nil, "connie_message_id", connieID)...)
 	}
 	var uncertain bool
 	if err := b.journal.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM feishu_message
@@ -286,7 +284,7 @@ func (b *bridge) postReply(ctx context.Context, now time.Time, e entry) error {
 			return err
 		}
 	} else if now.Sub(time.UnixMilli(e.FirstSend)) >= replyRetryWindow {
-		b.logger.Warn("Feishu reply outcome needs review", "message_id", o.MessageID, "reply_id", e.ReplyID)
+		b.logMessage(slog.LevelWarn, "feishu.reply_unconfirmed", o.MessageID, log.AppendID([]any{"reason", "outcome_unknown"}, "reply_id", e.ReplyID)...)
 		return b.journal.update(ctx, e.ID, `stop_reason='reply_unconfirmed',reaction_retry_at=0`)
 	}
 	if e.Offset < 0 || e.Offset >= len(e.ReplyText) {
@@ -299,15 +297,21 @@ func (b *bridge) postReply(ctx context.Context, now time.Time, e entry) error {
 	uuid := digest(b.config.AppID, o.MessageID, e.ReplyID, strconv.Itoa(e.Offset))[:32]
 	posted, err := b.feishu.reply(ctx, o, e.ReplyText[e.Offset:end], uuid)
 	if err != nil {
-		b.logger.Warn("Feishu reply attempt could not be completed", "message_id", o.MessageID, "reply_id", e.ReplyID, "error", err)
 		var fault providerError
-		if errors.As(err, &fault) && fault.definiteRejection() {
+		rejected := errors.As(err, &fault) && fault.definiteRejection()
+		reason := "outcome_unknown"
+		if rejected {
+			reason = "request_rejected"
+		}
+		fields := log.AppendID(failureFields(reason, err), "reply_id", e.ReplyID)
+		b.logMessage(slog.LevelWarn, "feishu.reply_failed", o.MessageID, fields...)
+		if rejected {
 			return b.journal.update(ctx, e.ID, `stop_reason='feishu_rejected',reaction_retry_at=0`)
 		}
 		return b.journal.update(ctx, e.ID, `retry_at=?`, now.Add(backgroundRetry).UnixMilli())
 	}
 	if end == len(e.ReplyText) {
-		b.logger.Info("Feishu reply posted", "message_id", o.MessageID, "reply_message_id", posted)
+		b.logMessage(slog.LevelInfo, "feishu.reply_posted", o.MessageID, log.AppendID(nil, "reply_message_id", posted)...)
 		return b.journal.update(ctx, e.ID, `sent_id=?,reply_offset=?,retry_at=0,reaction_retry_at=0`, posted, end)
 	}
 	return b.journal.update(ctx, e.ID, `reply_offset=?,first_send=0,retry_at=0`, end)
@@ -340,7 +344,7 @@ func (b *bridge) reactions(ctx context.Context, now time.Time) error {
 
 func (b *bridge) updateReaction(ctx, call context.Context, now time.Time, e entry, o origin) error {
 	deferRetry := func(err error) error {
-		b.logger.Warn("Feishu reaction could not be updated", "message_id", o.MessageID, "error", err)
+		b.logMessage(slog.LevelWarn, "feishu.reaction_failed", o.MessageID, failureFields("unavailable", err)...)
 		return b.journal.update(ctx, e.ID, `reaction_retry_at=?`, now.Add(30*time.Second).UnixMilli())
 	}
 	_, allowed := b.config.AllowedSenders[o.SenderOpenID]

@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"time"
 
+	"connie/server/pkg/log"
+
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 	larkevent "github.com/larksuite/oapi-sdk-go/v3/event"
@@ -38,11 +40,12 @@ func (e providerError) Error() string {
 }
 
 func (e providerError) definiteRejection() bool {
+	return !e.rateLimited() && (e.status == http.StatusBadRequest || e.status == http.StatusNotFound || e.status == http.StatusForbidden)
+}
+
+func (e providerError) rateLimited() bool {
 	// Feishu uses HTTP 400 for some rate limits.
-	if e.code == 230020 || e.code == 99991400 {
-		return false
-	}
-	return e.status == http.StatusBadRequest || e.status == http.StatusNotFound || e.status == http.StatusForbidden
+	return e.status == http.StatusTooManyRequests || e.code == 230020 || e.code == 99991400
 }
 
 func providerFailure(response *larkcore.ApiResp, code int) error {
@@ -64,9 +67,10 @@ func newFeishuClient(cfg Config, secret string, logger *slog.Logger,
 	events := dispatcher.NewEventDispatcher("", "").OnP2MessageReceiveV1(receive)
 	events.InitConfig(larkevent.WithLogLevel(logLevel))
 	ws := larkws.NewClient(cfg.AppID, secret, larkws.WithLogLevel(logLevel), larkws.WithHttpClient(httpClient),
-		larkws.WithEventHandler(events), larkws.WithOnReady(func() { logger.Info("Feishu WebSocket connected") }),
-		larkws.WithOnReconnecting(func() { logger.Warn("Feishu WebSocket reconnecting") }),
-		larkws.WithOnReconnected(func() { logger.Info("Feishu WebSocket reconnected") }))
+		larkws.WithEventHandler(events),
+		larkws.WithOnReady(func() { log.Emit(logger, slog.LevelInfo, "feishu", "feishu.websocket_connected") }),
+		larkws.WithOnReconnecting(func() { log.Emit(logger, slog.LevelWarn, "feishu", "feishu.websocket_reconnecting") }),
+		larkws.WithOnReconnected(func() { log.Emit(logger, slog.LevelInfo, "feishu", "feishu.websocket_reconnected") }))
 	return &feishuClient{sdk: sdk, users: make(map[string]cachedName)}, ws
 }
 
