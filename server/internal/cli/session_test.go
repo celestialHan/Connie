@@ -17,6 +17,7 @@ import (
 )
 
 func TestAttachReplacesBindingAfterConfirmedDetach(t *testing.T) {
+	t.Setenv("CODEX_THREAD_ID", "")
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -45,6 +46,9 @@ func TestAttachReplacesBindingAfterConfirmedDetach(t *testing.T) {
 			}
 			return json.Unmarshal(raw, out)
 		case "attach_cooperative":
+			if req["display_name"] != "已有会话" {
+				t.Fatalf("session name lost: %q", req["display_name"])
+			}
 			if req["space_id"] == "old" {
 				oldRegistration = req["registration"]
 			} else if state != "detached" || req["space_id"] != "new" || req["registration"] == oldRegistration {
@@ -61,11 +65,12 @@ func TestAttachReplacesBindingAfterConfirmedDetach(t *testing.T) {
 			return nil
 		}
 	}
-	options := values{"session": "cs_switch", "space": "old", "cwd": home}
+	options := values{"session": "cs_switch", "space": "old", "cwd": home, "name": "已有会话"}
 	if _, err := localSession(t.Context(), i, "attach", options, nil, call, nil); err != nil {
 		t.Fatal(err)
 	}
 	options["space"] = "new"
+	delete(options, "name")
 	if _, err := localSession(t.Context(), i, "attach", options, nil, call, nil); err == nil {
 		t.Fatal("switched projects while the prior membership was still attached")
 	}
@@ -273,5 +278,63 @@ func TestCooperativeClaimRejectionAllowsNextClaimAndDetach(t *testing.T) {
 	}
 	if reply, err := localSession(t.Context(), i, "detach", options, nil, controlCall, serverCall); err != nil || reply["state"] != "detached" {
 		t.Fatalf("detach: %v, %v", reply, err)
+	}
+}
+
+func TestCooperativeAttachUsesCodexThreadName(t *testing.T) {
+	for _, tc := range []struct {
+		name, command, session, thread, explicit, want string
+	}{
+		{"attach", "attach", "cs_existing", "native", "", "项目审阅"},
+		{"start", "collab start", "cs_existing", "native", "", "项目审阅"},
+		{"explicit", "attach", "cs_existing", "native", "我的名称", "我的名称"},
+		{"unrelated thread", "attach", "cs_existing", "other", "", "cs_existing"},
+		{"invalid title", "attach", "cs_existing", "invalid", "", "cs_existing"},
+		{"new unnamed session", "collab start", "", "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(home, "config"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			identity := daemon.Identity{Version: 1, User: "ipc-token", Control: "control-token", Daemon: "daemon"}
+			if err := privatefs.WriteJSON(filepath.Join(home, "config", "identity.json"), identity); err != nil {
+				t.Fatal(err)
+			}
+			index := "{\"id\":\"native\",\"thread_name\":\"旧名称\"}\n" +
+				"{\"id\":\"native\",\"thread_name\":\"项目审阅\"}\n" +
+				"{\"id\":\"invalid\",\"thread_name\":\"invalid/title\"}\n"
+			if err := os.WriteFile(filepath.Join(home, "session_index.jsonl"), []byte(index), 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CODEX_HOME", home)
+			t.Setenv("CODEX_THREAD_ID", tc.thread)
+			t.Setenv("CONNIE_SESSION_ID", "")
+			instance := lifecycle.Instance{Home: home, Port: 8080, Daemon: &lifecycle.Component{Generation: "0123456789abcdef"}}
+			options := values{"session": tc.session, "cwd": home, "name": tc.explicit, "goal": "goal"}
+			if tc.command == "attach" {
+				options["space"] = "space"
+			}
+			call := func(_ context.Context, _, _ string, payload, out any) error {
+				req := payload.(map[string]string)
+				session := req["session_id"]
+				want := first(tc.want, session)
+				if !cooperativeSessionID.MatchString(session) || (tc.session != "" && session != tc.session) || req["display_name"] != want {
+					t.Fatalf("session %q name %q, want %q", session, req["display_name"], want)
+				}
+				raw, err := json.Marshal(map[string]any{"session_id": session, "space_id": "space",
+					"worker_id": "member", "attach_mode": "cooperative", "membership_epoch": 1})
+				if err != nil {
+					return err
+				}
+				return json.Unmarshal(raw, out)
+			}
+			if _, err := localSession(t.Context(), instance, tc.command, options, nil, call, nil); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

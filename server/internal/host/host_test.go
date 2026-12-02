@@ -324,8 +324,15 @@ func TestWorkerLaunchUsesApprovedCWDAndCleansBindings(t *testing.T) {
 	if err != nil || !proof.Verified || !proof.Owned || proof.CWD != approved || proof.Visible || proof.Intervenable {
 		t.Fatalf("Worker launch: %+v, %v", proof, err)
 	}
-	if _, secret, err := r.Attachment(spec.Session); err != nil || secret == "" {
-		t.Fatalf("background attachment unavailable: %v", err)
+	index, err := json.Marshal(map[string]string{"id": proof.Thread, "thread_name": "后台审阅"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profile, "session_index.jsonl"), index, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if attached, secret, err := r.Attachment(spec.Session); err != nil || secret == "" || attached.SessionName != "后台审阅" {
+		t.Fatalf("expected the name of the verified native thread, got %q: %v", attached.SessionName, err)
 	}
 	if err := r.Takeover(t.Context(), spec.Session); err != ErrUnavailable {
 		t.Fatalf("background takeover: %v", err)

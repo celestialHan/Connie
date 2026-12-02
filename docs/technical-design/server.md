@@ -133,6 +133,7 @@ stateDiagram-v2
 ```
 
 - **空间并发上限**：每个 `daemon_id` 处于 `running`、`waiting_user`、`unknown` 的空间总数上限为 `3`；`POST /spaces/:space/finish` 提交后将空间全部 `wake` 认领置为 `completed`。
+- **项目引导**：创建空间时在同一事务内将固定的 Router 引导写入协作日志，工作台将其呈现为 Router 消息。引导无需等待宿主启动。
 - **用户创建空间**：服务端在同一事务内保存 `ready` 空间并排入 Router 的 `wake` 工作项。用户可在 Router 启动期间发消息，投递在 Router 就绪后进行。旧版创建后停在 `awaiting_attach` 的用户空间，在下一条 PMO 消息入队前补发一次唤醒。
 - **受控成员挂载（`POST /spaces/:space/attachments`）**：当前仅开放 `tool="codex"`（`claude_code` 返回 `409 not_ready`），要求 Daemon 已申报 `bind_existing`、`input_busy`、`exclusive_turn` 与 `codex`，且 `SHA256(attach_proof)` 匹配凭据；同一 `(daemon_id, tool, session_id)` 至多一个非 `detached` 成员，重挂载递增 `membership_epoch`。
 - **发起人唤醒与成员退出**：`POST /spaces/:space/wake` 仅限已挂载的空间 `initiator` 在 `ready`/`running` 下调用（若前序 Router 尚未 `completed` 则置 `notification_only=true`）。`POST .../detach` 在仍有已认领未结任务时置 `detaching`（任务清空后自动转 `detached`），否则直接置 `detached`。
@@ -166,6 +167,7 @@ Daemon 传 `after` 与可选 `limit`（默认 `50`，`1..100`）或 HMAC 签名�
 
 1. **本地登记（`POST /spaces/:space/cooperative-registrations`）**：`daemon` 提交 `cs_` 逻辑会话 ID、`cwd`、`registration_hash` 与经 UAX #15 NFC 归一化的 `display_name`（`<= 64` 码点、`<= 256` 字节）；`collab_retained_registration` 永久拦截同一 `(daemon_id, session_id)` 重用历史密钥。若空间处于 `awaiting_attach`，自动推进至 `ready` 并按需补发 `wake`。
 2. **专属收件箱与已读确认**：目标事件附带 `cooperative_worker_id` 与 `membership_epoch`；成员通过 `GET .../workers/:worker/inbox?after=N` 拉取（每页 `<= 50` 条且 `< 255 KiB`），经 `POST .../inbox/:item/ack` 写入 `cooperative-ack:<stream>` 将回复投影为 `delivery_state="read"`，并在每次有效访问时刷新 `last_seen_at`。
+   Router 写入自主 Worker 的提问回复前，校验提问对应 Worker 的 `space_id` 与当前空间一致、`attach_mode="cooperative"`、`state` 为 `attached` 或 `detaching`，且 `membership_epoch` 等于提问的 `question_epoch`。校验失败返回 `409 not_ready`，包括同一 Worker 退出后重新加入、再以新请求回答旧资格下的提问。校验通过的回复以 `delivery_state="queued"` 入队，不生成宿主 `delivery_id`。
 3. **两阶段认领准备与自报结案**：Daemon 先两次调用 `POST .../tasks/:task/cooperative-prepare` 读取并回传校验通过的 `cwd`，开启 60 秒 `execution_checked_until` 窗口；成员在窗口内调 `POST .../workers/:worker/claims` 认领（单成员至多 1 项在途任务）直接进入 `running`，最终凭 `self_report`（`work_finished=true`）报告结算终态并记 `completion_basis="self_report"`。
 
 ### 重启降级与状态对账

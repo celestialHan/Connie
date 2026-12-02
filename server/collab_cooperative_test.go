@@ -98,10 +98,14 @@ func TestCooperativeMembershipLifecycle(t *testing.T) {
 	question := l.write(l.space+"/questions", token, "ask", Object{"text": "Need a decision"}, 202)
 	answer := l.write(l.space+"/messages/"+str(question, "work_id")+"/replies", l.router, "answer", Object{"text": "Proceed"}, 202)
 	page := l.call("GET", worker+"/inbox?after="+string(jsonBytes(inbox["cursor"])), token, nil, 200)
-	if len(list(page, "items")) != 1 {
+	if len(list(page, "items")) != 1 || obj(list(page, "items")[0].(Object), "data")["delivery_state"] != "queued" {
 		t.Fatal(page)
 	}
 	l.write(worker+"/inbox/"+str(answer, "work_id")+"/ack", token, "ack", Object{}, 200)
+	read := l.call("GET", worker+"/inbox?after="+string(jsonBytes(inbox["cursor"])), token, nil, 200)
+	if obj(list(read, "items")[0].(Object), "data")["delivery_state"] != "read" {
+		t.Fatal(read)
+	}
 	other := l.call("GET", l.space+"/workers/"+str(b, "worker_id")+"/inbox", tokenB, nil, 200)
 	if len(list(other, "items")) != 0 {
 		t.Fatal(other)
@@ -134,6 +138,13 @@ func TestCooperativeMembershipLifecycle(t *testing.T) {
 	l.write(worker+"/inbox/"+replyID+"/ack", token, "user-reply-ack-repeated", Object{}, 200)
 	checkDelivery(worker+"/inbox", token, "read")
 	checkDelivery(log, "user-a", "read")
+	staleQuestion := l.write(l.space+"/questions", tokenB, "ask-before-detach", Object{"text": "Is this still needed?"}, 202)
+	l.write(l.space+"/workers/"+str(b, "worker_id")+"/detach", tokenB, "detach-b", Object{}, 202)
+	register("cs_b", "reattach-b", "new-secret-b", "/workspace/project", 200)
+	staleReply := l.write(l.space+"/messages/"+str(staleQuestion, "work_id")+"/replies", l.router, "answer-old-membership", Object{"text": "No"}, 409)
+	if staleReply["code"] != "not_ready" {
+		t.Fatal(staleReply)
+	}
 	queued := dispatch("later-task")
 	detach := l.write(worker+"/detach", token, "detach", Object{}, 202)
 	if detach["state"] != "detaching" {
@@ -211,7 +222,7 @@ func TestCooperativeRegistrationNormalizesDisplayName(t *testing.T) {
 		"a" + strings.Repeat("\u0301", 40): "á" + strings.Repeat("\u0301", 39),
 		"\u0344":                           "\u0308\u0301",
 	} {
-		if actual, valid := normalizedDisplayName(input); !valid || actual != expected {
+		if actual, valid := NormalizeDisplayName(input); !valid || actual != expected {
 			t.Errorf("%q: got %q (%v), want %q", input, actual, valid, expected)
 		}
 	}

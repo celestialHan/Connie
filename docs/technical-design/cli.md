@@ -110,7 +110,7 @@ Server 或 Daemon 返回下列错误时，CLI 会显示具体原因，退出码�
 | `report [--session <id>] [--task <id>] [--seq <n>] [--summary <text>] [--evidence <json>] [--request-id <id>] [--state <值>] [--outcome <值>] <progress\|blocked\|result>` | 反馈进展、阻塞或结果。自主会话与直连的参数规则见下文。受控会话由宿主提供执行证据，不能用这条命令自报。 |
 | `artifact add [--session <id>] [--request-id <id>] <file_path>` | 发布任务文件。自主会话需要先认领任务，直连时用 `CONNIE_SESSION.task_id` 或 `CONNIE_TASK_ID` 选择任务。受控会话不能用此命令上传。 |
 
-`collab start` 和 `attach` 默认使用自主模式 `cooperative`。自主会话 ID 省略时生成 `cs_<32位十六进制>`，显式指定时须匹配 `^cs_[A-Za-z0-9_-]{1,80}$`。首次登记时，工作目录默认取当前目录，显式指定时须为绝对路径。省略 `--name` 时用会话 ID 作显示名。受控模式 `controlled` 需要通过 `--session` 或 `CONNIE_SESSION_ID` 指定已有会话，ID 须匹配 `^[a-zA-Z0-9_-]{1,100}$`，目录与显示名沿用已有会话。
+`collab start` 和 `attach` 默认使用自主模式 `cooperative`。自主会话 ID 省略时生成 `cs_<32位十六进制>`，显式指定时须匹配 `^cs_[A-Za-z0-9_-]{1,80}$`。首次登记时，工作目录默认取当前目录，显式指定时须为绝对路径。显式传入 `--name` 时使用该名称。省略时优先按 `CODEX_THREAD_ID` 读取 Codex 会话索引中的名称，其次沿用已有本地绑定的显示名，新建或无可用名称时使用会话 ID。受控模式 `controlled` 需要通过 `--session` 或 `CONNIE_SESSION_ID` 指定已有会话，ID 须匹配 `^[a-zA-Z0-9_-]{1,100}$`，目录沿用已有会话。省略 `--name` 时可使用宿主已验证的 Codex 线程名称，并保留已登记的显式名称。无名称时沿用服务端工作台的受控成员显示回退。
 
 自主会话的 `report` 只能针对已认领且匹配的任务，不接受 `--evidence`。如果指定 `--seq`，它必须等于本地记录的序号加一。只有 `result` 接受 `--outcome` 或 `--state`，取值为 `succeeded`、`failed`、`cancelled`。优先使用 `--outcome`，其次是 `--state`，默认 `succeeded`。`result` 会附上 `self_report` 证据和 `work_finished=true`。
 

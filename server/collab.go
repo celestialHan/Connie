@@ -285,7 +285,7 @@ func (c *collabCall) execute() (Object, error) {
 	}
 	nameRequest := has(c.body, "display_name") && (c.route.path == "spaces/:space/cooperative-registrations" || c.route.path == "spaces/:space/attachments")
 	if nameRequest {
-		name, ok := normalizedDisplayName(c.body["display_name"])
+		name, ok := NormalizeDisplayName(c.body["display_name"])
 		if !ok {
 			return nil, invalidDisplayName
 		}
@@ -676,6 +676,19 @@ func (c *collabCall) createSpace() (Object, error) {
 			return nil, err
 		}
 	}
+	// An unsolicited Router reply is a log entry, with no Daemon delivery target.
+	for _, text := range []string{
+		"我是这个项目的 Router。我可以查看项目、成员和协作日志，给已加入的 Worker 分派任务。受控 Worker 由 Daemon 自动认领并启动任务，自主 Worker 需要自己认领。",
+		"我可以申请启动受控 Worker，待你批准后在后台启动。后台 Worker 没有终端窗口，也不能接管。我可以指导正在运行的受控任务、请求取消任务，并在任务结清后结束项目。",
+		"使用 app-server 运行时，你在这里发来的消息会在本轮成功结束后自动收到我的最终回复。",
+	} {
+		id := randomCollabID()
+		if _, err := c.event("router-intro:"+id, "reply", key, 1, Object{
+			"work_id": id, "space_id": key, "kind": "reply", "text": text, "created_at": c.now,
+		}); err != nil {
+			return nil, err
+		}
+	}
 	return value, nil
 }
 
@@ -909,8 +922,15 @@ func (c *collabCall) attach() (Object, error) {
 	if name == "" {
 		name = str(c.auth, "session_name")
 	}
-	if strings.Contains(name, str(b, "attach_proof")) {
-		name = ""
+	displayName := str(b, "display_name")
+	if displayName != "" {
+		name, err = c.safeCollabName(displayName)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if strings.Contains(name, str(b, "attach_proof")) || strings.Contains(displayName, str(b, "attach_proof")) {
+		name, displayName = "", ""
 	}
 	caps := obj(b, "capabilities")
 	caps["self_pull"], caps["self_report"] = false, true
@@ -918,6 +938,12 @@ func (c *collabCall) attach() (Object, error) {
 	existing, err := collabGet(c.tx, workers, key)
 	if existing["attach_mode"] == cooperative {
 		return nil, forbidden
+	}
+	if displayName == "" {
+		displayName = str(existing, "display_name")
+		if displayName != "" || name == "" {
+			name = str(existing, "session_name")
+		}
 	}
 	if err == nil && str(existing, "state") != "detached" {
 		previousCaps := obj(existing, "capabilities")
@@ -932,7 +958,11 @@ func (c *collabCall) attach() (Object, error) {
 		if update {
 			existing["attach_mode"], existing["identity_source"], existing["membership_epoch"] = "controlled", "host_verified", int64(1)
 		}
-		if name != "" && name != str(existing, "session_name") {
+		if displayName != "" && displayName != str(existing, "display_name") {
+			existing["display_name"] = displayName
+			update = true
+		}
+		if name != str(existing, "session_name") {
 			existing["session_name"] = name
 			update = true
 		}
@@ -943,9 +973,6 @@ func (c *collabCall) attach() (Object, error) {
 	}
 	if err != nil && err != notFound {
 		return nil, err
-	}
-	if name == "" {
-		name = str(existing, "session_name")
 	}
 	var n int
 	if err = c.tx.QueryRow(`SELECT count(*) FROM collab_worker WHERE json_extract(data,'$.daemon_id')=? AND
@@ -963,8 +990,8 @@ func (c *collabCall) attach() (Object, error) {
 	}
 	epoch := num(c.auth, "membership_epoch")
 	w["attach_mode"], w["identity_source"], w["membership_epoch"] = "controlled", "host_verified", epoch
-	if has(b, "display_name") {
-		w["display_name"] = b["display_name"]
+	if displayName != "" {
+		w["display_name"] = displayName
 	}
 	if err := collabSave(c.tx, workers, key, w); err != nil {
 		return nil, err
@@ -1044,7 +1071,7 @@ func (c *collabCall) settleSpace() error {
 func (c *collabCall) notice(kind string, data Object) (Object, error) {
 	key := randomCollabID()
 	data["work_id"], data["space_id"], data["daemon_id"], data["kind"], data["created_at"] = key, c.space["space_id"], c.space["daemon_id"], kind, c.now
-	if has(data, "delivery_state") {
+	if has(data, "delivery_state") && !has(data, "cooperative_worker_id") {
 		data["delivery_id"] = key
 	}
 	if (has(data, "cooperative_worker_id") || has(data, "question_epoch")) && len(jsonBytes(data)) > maxCooperativeInboxItem {

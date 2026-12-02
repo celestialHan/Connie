@@ -662,7 +662,16 @@ func (c *collabCall) routerReply() (Object, error) {
 		if question["space_id"] != space {
 			return nil, forbidden
 		}
-		data := Object{"item_id": item, "text": c.body["text"], "cooperative_worker_id": question["worker_id"], "membership_epoch": question["question_epoch"]}
+		worker, err := collabGet(c.tx, workers, str(question, "worker_id"))
+		if err != nil && err != notFound {
+			return nil, err
+		}
+		if worker["space_id"] != space || worker["attach_mode"] != cooperative ||
+			!enum("attached", "detaching")(worker["state"]) || num(worker, "membership_epoch") != num(question, "question_epoch") {
+			return nil, notReady
+		}
+		data := Object{"item_id": item, "text": c.body["text"], "cooperative_worker_id": question["worker_id"],
+			"membership_epoch": question["question_epoch"], "delivery_state": "queued"}
 		out, err := c.notice("reply", data)
 		if err != nil {
 			return nil, err
