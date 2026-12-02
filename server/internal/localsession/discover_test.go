@@ -2,10 +2,12 @@ package localsession
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestDiscoverMatchesNativeAgentEnvironment(t *testing.T) {
@@ -62,5 +64,49 @@ func TestDiscoverMatchesNativeAgentEnvironment(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("discovery does not match Agent environments: got %v want %v", got, want)
+	}
+}
+
+func TestDiscoverReservesSpaceForOtherProviders(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(dir, filename string, value any, updated time.Time) {
+		t.Helper()
+		path := filepath.Join(home, dir, filename)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, append(raw, '\n'), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, updated, updated); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	for n := range MaxCandidates + 5 {
+		native := fmt.Sprintf("01900000-0000-4000-a000-%012d", n)
+		write(".codex/sessions/2026/12/01", "rollout-"+native+".jsonl",
+			map[string]any{"type": "session_meta", "payload": map[string]string{"id": native, "cwd": home}}, now)
+	}
+	const claude = "01900000-0000-4000-a000-000000000099"
+	write(".claude/projects/project", claude+".jsonl",
+		map[string]string{"type": "user", "sessionId": claude, "cwd": home}, now.Add(-time.Hour))
+	const trae = "01900000-0000-4000-a000-000000000100"
+	write(".trae/cli/sessions/2026/12/01", "rollout-"+trae+".jsonl",
+		map[string]any{"type": "session_meta", "payload": map[string]string{"id": trae, "cwd": home}}, now.Add(-time.Hour))
+	results := Discover(t.Context(), home, "", "", "")
+	counts := make(map[string]int)
+	for _, item := range results {
+		counts[item.Tool]++
+	}
+	if len(results) != MaxCandidates || counts["claude_code"] != 1 || counts["trae"] != 1 {
+		t.Fatalf("session picker excluded less recent providers: %v", counts)
 	}
 }

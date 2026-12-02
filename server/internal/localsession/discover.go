@@ -20,6 +20,7 @@ import (
 )
 
 const MaxCandidates = 24
+const reservedPerTool = MaxCandidates / 3
 
 var nativeID = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
@@ -77,10 +78,15 @@ func Discover(ctx context.Context, home, codexHome, claudeHome, traeHome string)
 		return cmp.Compare(a.path, b.path)
 	})
 	out := make([]Candidate, 0, MaxCandidates)
+	var remaining []Candidate
+	byTool := make(map[string]int)
 	seen := make(map[string]bool)
 	for _, file := range files {
 		if ctx.Err() != nil || len(out) == MaxCandidates {
 			break
+		}
+		if byTool[file.tool] >= reservedPerTool && len(remaining) == MaxCandidates-reservedPerTool {
+			continue
 		}
 		id := logicalID(file.tool, file.native)
 		if seen[id] {
@@ -91,8 +97,16 @@ func Discover(ctx context.Context, home, codexHome, claudeHome, traeHome string)
 			continue
 		}
 		seen[id] = true
-		out = append(out, Candidate{id, file.tool, sessionName(cwd, file.native), file.updated.UnixMilli(), cwd})
+		item := Candidate{id, file.tool, sessionName(cwd, file.native), file.updated.UnixMilli(), cwd}
+		if byTool[file.tool] < reservedPerTool {
+			byTool[file.tool]++
+			out = append(out, item)
+		} else {
+			remaining = append(remaining, item)
+		}
 	}
+	out = append(out, remaining[:min(len(remaining), MaxCandidates-len(out))]...)
+	slices.SortStableFunc(out, func(a, b Candidate) int { return cmp.Compare(b.Updated, a.Updated) })
 	return out
 }
 
