@@ -846,6 +846,9 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 	if (w.TargetRole == "worker" || w.Kind == "steer") && !d.Host.Probe().Exclusive {
 		return d.receipt(w, "unsupported", object{"delivery_reason": "host_unavailable"})
 	}
+	if w.Kind == "message" && w.TargetRole == "router" && len(w.Origin) != 0 && d.Host.Probe().Backend != "app-server" {
+		return d.receipt(w, "unsupported", object{"delivery_reason": "host_unavailable"})
+	}
 	target, exists, err := d.get(localstore.Router, w.Space)
 	if w.Kind == "steer" {
 		target, exists, err = d.get(localstore.Queue, w.Task)

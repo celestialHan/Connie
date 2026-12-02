@@ -111,6 +111,8 @@ func (c *collabCall) userSpaceOperation() (Object, error) {
 		return Object{"items": items}, err
 	case deleteSpaceRoute:
 		return c.deleteSpace()
+	case spaceIMRoute:
+		return c.spaceIM()
 	case "spaces/:space", "spaces/:space/tasks":
 		items, err := collabList(c.tx, tasks, space)
 		for i, item := range items {
@@ -179,6 +181,9 @@ func (c *collabCall) deleteSpace() (Object, error) {
 	}
 	c.space["deleted_at"] = c.now
 	if err := c.saveSpace("finished"); err != nil {
+		return nil, err
+	}
+	if _, err := c.tx.Exec(`DELETE FROM collab_space_im WHERE space_id=?`, space); err != nil {
 		return nil, err
 	}
 	if _, err := c.tx.Exec(`UPDATE collab_claim SET data=json_set(data,'$.state','completed')

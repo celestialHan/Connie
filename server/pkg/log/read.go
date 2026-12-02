@@ -29,11 +29,11 @@ var logValues = map[string][]string{
 		feishu.inbox_failed feishu.message_accepted feishu.message_submitted feishu.submit_rejected feishu.work_retry
 		feishu.reply_failed feishu.reply_unconfirmed feishu.reply_posted feishu.reaction_failed`),
 	"operation": strings.Fields("poll recover report release claim consume start attach router worker"),
-	"stage":     strings.Fields("execute backoff grant reaction submit read_replies post_replies"),
+	"stage":     strings.Fields("execute backoff grant reaction submit read_replies post_replies read_bindings"),
 	"result":    strings.Fields("retry failed ok skipped unknown"),
 	"reason": strings.Fields(`unavailable denied conflict expired host_timeout ok argument arguments config_read config_invalid
 		server_open listen serve shutdown startup_cancelled http_server daemon_replaced credential_expired app_secret_unavailable
-		user_credential_unavailable space_unavailable journal_unavailable connection_lost request_rejected outcome_unknown rate_limited`),
+		user_credential_unavailable space_unavailable journal_unavailable lock_unavailable logs_unavailable connection_lost request_rejected outcome_unknown rate_limited`),
 }
 
 type LogEntry map[string]any

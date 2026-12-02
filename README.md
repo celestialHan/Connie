@@ -80,9 +80,9 @@ See the [cooperative protocol](docs/technical-design/server.md#已有会话自�
 
 ### 飞书 Router / Feishu Router
 
-`connie feishu run` 可把一个飞书群连接到已有 Space，提供表情回执和 Router 自动回复。见[飞书配置](server/FEISHU.md#将飞书群接到-router)。
+Server 注册飞书机器人后，在项目的「设置 → 关联 IM」选择飞书并绑定群。Server 管理长连接、表情回执和 Router 自动回复。见[飞书配置](server/FEISHU.md#将飞书群接到-router)。
 
-`connie feishu run` connects a Feishu group to an existing space, with reaction acknowledgements and automatic Router replies. See [Feishu setup](server/FEISHU.md#将飞书群接到-router).
+Register a bot with the Server and bind a Feishu group in the project's IM settings. The Server manages the connection, reactions, and Router replies. See [Feishu setup](server/FEISHU.md#将飞书群接到-router).
 
 ## 开发检查 / Development checks
 

@@ -2,30 +2,31 @@
 
 ## 将飞书群接到 Router
 
-`connie feishu run` 使用企业自建应用的 WebSocket 长连接，把一个飞书群接到一个已存在的本机 Space。它需要运行真实 `app-server` Router 的 Connie 实例。Worker 启动审批可在工作台处理。
+Connie Server 使用企业自建应用的 WebSocket 长连接，把飞书群接到项目。每个项目可关联一个群。同一机器人可关联不同项目的不同群，并共用一条连接。Router 使用真实 `app-server` 后端，Worker 启动审批在工作台处理。
 
 1. 在飞书开放平台创建或选用企业自建应用并启用机器人。开通接收群聊 `@`、回复消息、读取单条引用消息的应用权限。使用表情回执时，也开通添加和删除表情的权限。自动补齐名称需要群信息及相应用户的查询权限，试点可用配置里的别名。
-2. 将下列 JSON 写入权限为 `0600` 的 `$CONNIE_HOME/config/feishu.json`，填写真实 ID。`allowed_senders` 的键是该应用视角下的用户 `open_id`，值可留空以尝试查询。机器人 `open_id` 可通过获取机器人信息接口取得，`tenant_key` 可从飞书事件头或企业信息接口取得。默认 `CONNIE_HOME` 为 `~/.connie`。 [机器人接口](https://open.feishu.cn/document/client-docs/bot-v3/bot-overview) · [飞书租户标识](https://open.feishu.cn/document/server-docs/api-call-guide/calling-process/get-access-token?lang=zh-CN)
+2. 将机器人注册到权限为 `0600` 的 `$CONNIE_HOME/config/feishu-bots.json`，填写下列数组里的真实值。默认 `CONNIE_HOME` 为 `~/.connie`。`bot_open_id` 可通过获取机器人信息接口取得，`tenant_key` 可从企业信息接口或飞书事件头取得。凭据由 Server 私有配置持有。选填 `owner_id` 可将机器人授权给指定 Connie 用户，默认是本机工作台的 `local-user`。 [机器人接口](https://open.feishu.cn/document/client-docs/bot-v3/bot-overview) · [飞书租户标识](https://open.feishu.cn/document/server-docs/api-call-guide/calling-process/get-access-token?lang=zh-CN)
 
    ```json
-   {
-     "app_id": "cli_example",
-     "tenant_key": "tenant_example",
-     "bot_open_id": "ou_bot",
-     "chat_id": "oc_test_group",
-     "chat_name": "Connie 测试群",
-     "space_id": "space_example",
-     "allowed_senders": {"ou_sender": "林乔"},
-     "disable_reactions": false
-   }
+   [
+     {
+       "app_id": "cli_example",
+       "tenant_key": "tenant_example",
+       "bot_open_id": "ou_bot",
+       "name": "Connie 测试机器人",
+       "app_secret": "<App Secret>"
+     }
+   ]
    ```
 
-3. 将 App Secret 写入权限为 `0600` 的 `$CONNIE_HOME/config/feishu-secret`，或通过 `CONNIE_FEISHU_APP_SECRET` 传给接入进程。命令默认使用本机 Connie 管理的 `user` 凭据，也支持 `CONNIE_USER_TOKEN` 指定有目标 Space 权限的用户凭据。
-4. 启动 `connie feishu run`，在另一个终端用 `connie logs --component feishu --follow` 查看日志。出现 `feishu.websocket_connected` 后，在开放平台配置长连接订阅 `im.message.receive_v1` 并发布版本。将机器人添加到目标群，由授权用户发送 `@机器人` 文本验证收发。可用 `--config PATH` 指定配置文件，文件及其父目录仍须为本机用户私有。 [飞书长连接](https://open.feishu.cn/document/ukTMukTMukTM/uYDNxYjL2QTM24iN0EjN/event-subscription-configure-)
+3. 用 `connie up` 启动 Server。修改机器人注册表后重启 Server 以载入新凭据。打开目标项目的「设置 → 关联 IM」，选择「飞书」，选择机器人并填写群 ID 和授权成员，每行一个该应用视角的用户 `open_id`，可用 `ou_sender=林乔` 设置别名。保存即启用，选择「未关联」并保存可关闭。项目绑定可随时修改。
+4. 用 `connie logs --component feishu --follow` 查看连接。注册表无法读取或接入锁被占用时，可用 `connie logs --component server` 查看启动原因。首次出现 `feishu.websocket_connected` 后，在开放平台配置长连接订阅 `im.message.receive_v1` 并发布版本。将机器人添加到目标群，由授权成员 `@机器人` 发送文本验证收发。 [飞书长连接](https://open.feishu.cn/document/ukTMukTMukTM/uYDNxYjL2QTM24iN0EjN/event-subscription-configure-)
 
 接入进程确认授权后保存消息，异步贴 `GoGoGo`。Router 的最终答复沿用工作台的 `reply` 事件，按原飞书消息回帖，飞书确认发送后换成 `DONE`。超过单条回复限制的内容分条回复。投递失败、Router 回合取消或结束时没有可发送文本，均会清掉 `GoGoGo`。未收到终态时，接收表情保留两小时。表情调用失败记录为 `feishu.reaction_failed`，正式消息可继续投递。 [回写流程](../docs/technical-design/architecture.md#pmo-最终回复写回流程)
 
-入站、日志游标和回复发送进度保存在 `$CONNIE_HOME/data/feishu-im.db`，重启后继续处理。回复发送 50 分钟后仍无确认时，接入进程停止自动重试并保留待核对状态，通过 `feishu.reply_unconfirmed` 事件里的飞书消息和 Connie 回复摘要关联诊断。接入进程的 JSON 日志写入 `$CONNIE_HOME/logs/feishu.log`，使用固定原因码和可用的 HTTP 状态。 [日志说明](pkg/log/LOGGING.md)
+绑定保存在 Server 数据库。飞书入站、日志游标和回复发送进度保存在 `$CONNIE_HOME/data/feishu-im.db`，重启后继续处理。回复发送 50 分钟后仍无确认时，接入模块停止自动重试并保留待核对状态，通过 `feishu.reply_unconfirmed` 事件里的飞书消息和 Connie 回复摘要关联诊断。受管 Server 的飞书日志写入 `$CONNIE_HOME/logs/feishu.log`。 [日志说明](pkg/log/LOGGING.md)
+
+独立部署的 Server 可通过 `--feishu-bots PATH` 指定同样格式的私有注册表。既有单群脚本仍可用 `connie feishu run [--config PATH]`，从 `$CONNIE_HOME/config/feishu.json` 读取绑定，从 `CONNIE_FEISHU_APP_SECRET` 或私有 `config/feishu-secret` 读取 App Secret。两种方式共用本机飞书接入锁，使用项目关联方式前需停止旧接入进程。
 
 ## HTTP 回调校验
 
@@ -42,4 +43,4 @@ The same SDK file documents `EventDecrypt` through its implementation. Decode th
 
 ### HTTP Integration status
 
-The opt-in production IM process uses WebSocket events. `VerifyFeishu` remains a library interface for trusted embedding, with no mounted HTTP callback route. The fixture executor remains available in mock mode. Offline tests exercise the verifier directly and existing HTTP handlers with recorder requests and temporary SQLite databases.
+The opt-in production IM connector uses WebSocket events. `VerifyFeishu` remains a library interface for trusted embedding, with no mounted HTTP callback route. The fixture executor remains available in mock mode. Offline tests exercise the verifier directly and existing HTTP handlers with recorder requests and temporary SQLite databases.

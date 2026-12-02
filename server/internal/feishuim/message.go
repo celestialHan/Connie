@@ -45,6 +45,10 @@ func (c Config) validate() error {
 	return nil
 }
 
+func (c Config) bindingKey() string {
+	return digest(c.TenantKey, c.AppID, c.BotOpenID, c.ChatID, c.SpaceID)
+}
+
 type message struct {
 	Text   string `json:"text"`
 	Origin origin `json:"origin"`

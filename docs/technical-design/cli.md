@@ -21,7 +21,7 @@ flowchart TB
   DAEMON -->|自主会话取到凭据后由 CLI 发请求| SERVER
 ```
 
-`connie feishu run [--config PATH]` 在前台运行可选的飞书接入进程。它通过本机 Server 向指定 Space 的 Router 提交用户消息，自动回帖和更新表情。使用 `connie logs --component feishu --follow` 查看运行日志，使用 `SIGINT` 或 `SIGTERM` 停止。 [飞书配置](../../server/FEISHU.md#将飞书群接到-router)
+Server 在启动时读取私有机器人注册表，并接管从工作台项目设置启用的飞书连接。独立 Server 可用 `--feishu-bots PATH` 指定注册表。`connie feishu run [--config PATH]` 保留为旧单群脚本的前台入口。使用 `connie logs --component feishu --follow` 查看受管实例的飞书日志。 [飞书配置](../../server/FEISHU.md#将飞书群接到-router)
 
 ## 在终端怎么传参数、读结果
 

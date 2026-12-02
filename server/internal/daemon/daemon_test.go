@@ -439,6 +439,29 @@ func (h *replyTestHost) Input(ctx context.Context, spec host.Spec, text string) 
 	return h.Host.Input(ctx, spec, text)
 }
 
+func TestFeishuDeliveryRequiresRouterWriteback(t *testing.T) {
+	runtime := host.New(t.Context(), "", "", "", true)
+	defer runtime.Close()
+	d := &Daemon{Host: runtime, Store: setupStore(t)}
+	w := work{ID: "feishu-message", Space: "space", Kind: "message", TargetRole: "router",
+		Text: "飞书问题", Origin: json.RawMessage(`{"channel":"feishu"}`)}
+	if err := d.deliver(t.Context(), w, localstore.Record{}); err != nil {
+		t.Fatal(err)
+	}
+	var saved work
+	var found bool
+	if err := d.Store.Transaction(func(tx *localstore.Tx) error {
+		var err error
+		found, err = tx.Get(localstore.Inbox, w.ID, &saved)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !found || saved.Delivery != "unsupported" {
+		t.Fatalf("delivery state = %q, found = %v", saved.Delivery, found)
+	}
+}
+
 func testRouterWriteback(t *testing.T, d *Daemon, app http.Handler, userToken, routerToken string, router row) {
 	t.Helper()
 	ctx := t.Context()

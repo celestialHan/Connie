@@ -77,6 +77,7 @@ const keywords = new Set([
   'additionalProperties', 'dependentRequired', 'minLength', 'maxLength',
   'minimum', 'maximum', 'pattern', 'items', 'const', 'enum', 'if', 'then',
   'else', 'not', 'allOf', 'anyOf', 'oneOf', '$id', 'description', 'x-http', 'minItems', 'maxItems',
+  'propertyNames', 'minProperties', 'maxProperties',
 ]);
 function matches(value, rule, resource = rule) {
   if (typeof rule === 'boolean') return rule;
@@ -84,7 +85,7 @@ function matches(value, rule, resource = rule) {
   const check = (subrule) => matches(value, subrule, resource);
   if (Object.hasOwn(rule, '$ref') && !matches(value, ...resolveRef(rule.$ref, resource))) return false;
   const object = value !== null && typeof value === 'object' && !Array.isArray(value);
-  const kinds = { object, boolean: typeof value === 'boolean', array: Array.isArray(value), string: typeof value === 'string', integer: Number.isSafeInteger(value) };
+  const kinds = { object, null: value === null, boolean: typeof value === 'boolean', array: Array.isArray(value), string: typeof value === 'string', integer: Number.isSafeInteger(value) };
   if (rule.type && !kinds[rule.type]) return false;
   if (Object.hasOwn(rule, 'const') && value !== rule.const) return false;
   if (rule.enum && !rule.enum.includes(value)) return false;
@@ -97,14 +98,18 @@ function matches(value, rule, resource = rule) {
     if (branch && !check(branch)) return false;
   }
   if (object) {
+    const size = Object.keys(value).length;
+    if (size < rule.minProperties || size > rule.maxProperties) return false;
     if (rule.required?.some((key) => !Object.hasOwn(value, key))) return false;
     for (const [key, dependencies] of Object.entries(rule.dependentRequired ?? {})) {
       if (Object.hasOwn(value, key) && dependencies.some((dep) => !Object.hasOwn(value, dep))) return false;
     }
     for (const [key, child] of Object.entries(value)) {
+      if (rule.propertyNames && !matches(key, rule.propertyNames, resource)) return false;
       if (Object.hasOwn(rule.properties ?? {}, key)) {
         if (!matches(child, rule.properties[key], resource)) return false;
       } else if (rule.additionalProperties === false) return false;
+      else if (rule.additionalProperties && !matches(child, rule.additionalProperties, resource)) return false;
     }
   }
   if (typeof value === 'string') {
@@ -133,6 +138,21 @@ test('Feishu origin extends new user messages and preserves plain Workbench inpu
   assert.equal(matches({ ...request, origin: { ...origin, mentions: Array(51).fill(origin.mentions[0]) } }, route.request, contract), false);
   const { parent_id, ...missingParent } = origin;
   assert.equal(matches({ ...request, origin: missingParent }, route.request, contract), false);
+});
+
+test('IM settings require a scoped binding and expose only public bot fields', () => {
+  const route = contract['x-http'].find(item => item.method === 'POST' && item.path === '/v1/collab/workbench/spaces/{space_id}/im');
+  const binding = { provider: 'feishu', bot_id: 'cli_bot', chat_id: 'oc_team', allowed_senders: { ou_sender: '' } };
+  assert.ok(matches({ ...binding, request_id: 'select-feishu' }, route.request, contract));
+  assert.ok(matches({ provider: 'none', request_id: 'disable-feishu' }, route.request, contract));
+  assert.equal(matches({ ...binding, request_id: 'bad', allowed_senders: { other: 'missing open ID' } }, route.request, contract), false);
+  assert.equal(matches({ ...binding, request_id: 'bad', allowed_senders: {} }, route.request, contract), false);
+  assert.equal(matches({ ...binding, request_id: 'bad', app_secret: 'private' }, route.request, contract), false);
+  const view = { binding, bots: [{ id: 'cli_bot', display_name: '值班机器人' }] };
+  assert.ok(matches(view, route.response, contract));
+  assert.ok(matches({ ...view, binding: null }, route.response, contract));
+  view.bots[0].app_secret = 'private';
+  assert.equal(matches(view, route.response, contract), false);
 });
 
 for (const type of types) {
@@ -261,7 +281,7 @@ test('collab-v1 modules are valid JSON and every $ref resolves', () => {
       seen.add(name);
     }
   }
-  assert.equal(seen.size, 98);
+  assert.equal(seen.size, 103);
 });
 
 test('collab-v1 rejects a relative file $ref under a URN $id', () => {
@@ -284,7 +304,7 @@ test('collab-v1 fixture, role routes and HTTP fallback', () => {
   assert.equal(fixture.spawn.state, 'pending');
   assert.equal(fixture.spawn.launch_state, 'not_started');
   const paths = contract['x-http'].map(operation => operation.method + ' ' + operation.path);
-  assert.equal(paths.length, 57);
+  assert.equal(paths.length, 61);
   assert.equal(new Set(paths).size, paths.length);
   for (const operation of contract['x-http']) {
     assert.ok(operation.path.startsWith('/v1/collab/'));
@@ -329,6 +349,7 @@ test('collab-v1 declares all workbench routes with user-only roles', () => {
     'GET ' + space + '/artifacts', 'GET ' + space + '/tasks', 'GET ' + space + '/tasks/{task_id}',
     'GET ' + space + '/spawns/{spawn_id}', 'POST ' + space + '/messages', 'POST ' + space + '/delete',
     'POST ' + space + '/inbox/{item_id}/replies', 'GET /approvals', 'POST /approvals/{spawn_id}',
+    'GET ' + space + '/im', 'POST ' + space + '/im',
   ];
   assert.deepEqual(routes.map(route => route.method + ' ' + route.path.slice(prefix.length)).sort(), expected.sort());
   for (const route of routes) {

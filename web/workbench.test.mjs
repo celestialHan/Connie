@@ -1322,6 +1322,8 @@ async function workbench(t, {
         '/spaces/space-a': { space: { space_id: 'space-a', goal: '项目 A', state: 'running' }, tasks: [{ task_id: 'task-a', instruction: '任务 A', state: 'running' }] },
         '/spaces/space-b': { space: { space_id: 'space-b', goal: '项目 B', state: 'ready' }, tasks: [] },
         '/spaces/space-a/log?after=0': { items: log },
+        '/spaces/space-a/im': { binding: null, bots: [] },
+        '/spaces/space-b/im': { binding: null, bots: [] },
         '/spaces/space-b/log?after=0': { items: [{ cursor: 2, kind: 'message', data: { text: '空间 B' } }] },
         '/spaces/space-a/tasks': { items: [{ task_id: 'task-a', instruction: '任务 A', state: 'running' }] },
         '/spaces/space-a/tasks/task-a': { task: { task_id: 'task-a', instruction: '任务 A', state: 'running' }, artifacts: [], result: { summary: '任务 A 摘要' } },
@@ -2696,6 +2698,60 @@ test('project settings confirms deletion, retries the same request, and returns 
   click(wb.ids.projects);
   assert.doesNotMatch(wb.ids['project-menu'].textContent, /项目 A/);
   assert.match(wb.ids['project-menu'].textContent, /项目 B/);
+});
+
+test('project settings binds and disables Feishu with a per-project draft', async t => {
+  const bots = [{ id: 'cli_robot', display_name: '机器人 A' }];
+  let binding = null;
+  const writes = [];
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'settings' }),
+    fetch: (path, options) => {
+      if (path !== '/spaces/space-a/im') return;
+      if (options.method === 'POST') {
+        const { request_id, ...body } = JSON.parse(options.body);
+        writes.push({ request_id, ...body });
+        binding = body.provider === 'none' ? null : body;
+      }
+      return response({ binding, bots });
+    },
+  });
+  const field = key => [...wb.ids.main.walk()].find(node => node.dataset.focus === 'im:' + key);
+  const change = (key, value, event = 'input') => {
+    const node = field(key);
+    node.value = value;
+    node.dispatchEvent(new Event(event));
+  };
+  const submit = async () => {
+    wb.ids.main.querySelectorAll('form')[0].dispatchEvent(new Event('submit', { cancelable: true }));
+    await flush();
+  };
+  assert.equal(field('provider').value, 'none');
+  change('provider', 'feishu', 'change');
+  assert.match(field('bot_id').textContent, /机器人 A/);
+  change('bot_id', 'cli_robot', 'change');
+  change('chat_id', 'oc_team');
+  change('chat_name', '项目讨论群');
+  change('senders', 'ou_owner=项目主理人\nou_member');
+  await wb.tick();
+  assert.equal(field('senders').value, 'ou_owner=项目主理人\nou_member');
+  await submit();
+  assert.equal(typeof writes[0].request_id, 'string');
+  assert.deepEqual(binding, { provider: 'feishu', bot_id: 'cli_robot', chat_id: 'oc_team', chat_name: '项目讨论群',
+    allowed_senders: { ou_owner: '项目主理人', ou_member: '' } });
+  assert.match(wb.ids.main.textContent, /已关联飞书群 项目讨论群/);
+
+  await wb.goto('#/p/space-b/settings');
+  assert.equal(field('provider').value, 'none');
+  await wb.goto('#/p/space-a/settings');
+  assert.equal(field('provider').value, 'feishu');
+  assert.equal(field('chat_id').value, 'oc_team');
+  change('provider', 'none', 'change');
+  await submit();
+  assert.deepEqual(Object.keys(writes[1]).sort(), ['provider', 'request_id']);
+  assert.equal(writes[1].provider, 'none');
+  assert.equal(binding, null);
+  assert.doesNotMatch(wb.ids.main.textContent, /已关联飞书群/);
 });
 
 test('project dropdown supports keyboard navigation and opens the create project form', async t => {

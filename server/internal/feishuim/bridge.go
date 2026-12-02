@@ -46,6 +46,7 @@ type bridge struct {
 	feishu  feishuAPI
 	logger  *slog.Logger
 	wake    chan struct{}
+	active  func(context.Context) (bool, error)
 }
 
 // Run attaches the Feishu channel to an existing local Connie Server. The
@@ -71,8 +72,7 @@ func Run(ctx context.Context, cfg Config, home, origin, token, appSecret string,
 	if _, err := client.Request(ctx, http.MethodGet, daemon.Route("spaces", cfg.SpaceID), token, nil, 4<<20); err != nil {
 		return fail("space_unavailable", err)
 	}
-	bound := digest(cfg.TenantKey, cfg.AppID, cfg.BotOpenID, cfg.ChatID, cfg.SpaceID)
-	store, err := openJournal(filepath.Join(home, "data", "feishu-im.db"), bound)
+	store, err := openJournal(filepath.Join(home, "data", "feishu-im.db"), cfg.bindingKey())
 	if err != nil {
 		return fail("journal_unavailable", err)
 	}
@@ -107,6 +107,9 @@ func (b *bridge) receive(ctx context.Context, event *larkim.P2MessageReceiveV1) 
 	id := digest(b.config.TenantKey, b.config.AppID, incoming.Origin.MessageID)
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	if active, err := b.isActive(ctx); !active || err != nil {
+		return err
+	}
 	inserted, err := b.journal.accept(ctx, id, incoming, time.Now())
 	if err != nil {
 		b.logMessage(slog.LevelError, "feishu.inbox_failed", incoming.Origin.MessageID, "reason", "journal_unavailable")
@@ -136,6 +139,9 @@ func (b *bridge) run(ctx context.Context) {
 }
 
 func (b *bridge) cycle(ctx context.Context, now time.Time) {
+	if active, err := b.isActive(ctx); !active || err != nil {
+		return
+	}
 	report := func(stage string, err error) {
 		if err != nil && !errors.Is(err, errPendingSubmission) && ctx.Err() == nil {
 			fields := append(failureFields("unavailable", err), "stage", stage, "result", "retry")
@@ -151,6 +157,16 @@ func (b *bridge) cycle(ctx context.Context, now time.Time) {
 		report("read_replies", b.readReplies(ctx))
 	}
 	report("post_replies", b.postReplies(ctx, now))
+}
+
+func (b *bridge) isActive(ctx context.Context) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if b.active == nil {
+		return true, nil
+	}
+	return b.active(ctx)
 }
 
 var errPendingSubmission = errors.New("a Feishu submission is waiting to retry")
@@ -295,6 +311,9 @@ func (b *bridge) postReply(ctx context.Context, now time.Time, e entry) error {
 		end--
 	}
 	uuid := digest(b.config.AppID, o.MessageID, e.ReplyID, strconv.Itoa(e.Offset))[:32]
+	if active, err := b.isActive(ctx); !active || err != nil {
+		return err
+	}
 	posted, err := b.feishu.reply(ctx, o, e.ReplyText[e.Offset:end], uuid)
 	if err != nil {
 		var fault providerError
@@ -343,6 +362,9 @@ func (b *bridge) reactions(ctx context.Context, now time.Time) error {
 }
 
 func (b *bridge) updateReaction(ctx, call context.Context, now time.Time, e entry, o origin) error {
+	if active, err := b.isActive(call); !active || err != nil {
+		return err
+	}
 	deferRetry := func(err error) error {
 		b.logMessage(slog.LevelWarn, "feishu.reaction_failed", o.MessageID, failureFields("unavailable", err)...)
 		return b.journal.update(ctx, e.ID, `reaction_retry_at=?`, now.Add(30*time.Second).UnixMilli())
@@ -354,6 +376,9 @@ func (b *bridge) updateReaction(ctx, call context.Context, now time.Time, e entr
 			return deferRetry(err)
 		}
 		if err := b.journal.update(ctx, e.ID, `received_reaction='',reaction_retry_at=0`); err != nil {
+			return err
+		}
+		if active, err := b.isActive(call); !active || err != nil {
 			return err
 		}
 	}
@@ -415,6 +440,10 @@ func (c *connieClient) log(ctx context.Context, after int64) ([]logEntry, error)
 	if err != nil {
 		return nil, err
 	}
+	return decodeReplyLog(raw)
+}
+
+func decodeReplyLog(raw json.RawMessage) ([]logEntry, error) {
 	var response struct {
 		Items []logEntry `json:"items"`
 	}

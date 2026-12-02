@@ -299,6 +299,13 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
     if (entry.data.task) data.task = pick(entry.data.task, taskFields);
     return { ...pick(entry, ['cursor', 'kind', 'seq']), data };
   });
+  const im = value => ({
+    bots: listOf('bots', ['id', 'display_name'])(value),
+    binding: value.binding ? {
+      ...pick(value.binding, ['provider', 'bot_id', 'chat_id', 'chat_name', 'disable_reactions']),
+      allowed_senders: pick(value.binding.allowed_senders, Object.keys(value.binding.allowed_senders)),
+    } : null,
+  });
   return Object.freeze({
     spaces: signal => request('/spaces', listOf('items', spaceFields), { signal }),
     createSpace: ({ request_id, goal }) => request('/spaces', value => {
@@ -314,6 +321,10 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
       space: pick(value.space, spaceFields), tasks: listOf('tasks', taskFields)(value),
       router_activity_state: value.router_activity_state === 'online' ? 'online' : 'offline',
     }), { signal, detail: true }),
+    im: (id, signal) => request(space(id) + '/im', im, { signal, detail: true }),
+    saveIM: (id, { request_id, provider, bot_id, chat_id, chat_name, allowed_senders, disable_reactions }) =>
+      request(space(id) + '/im', im, { body: { request_id, provider, bot_id, chat_id, chat_name, allowed_senders, disable_reactions },
+        readError: true, detail: true }),
     log: (id, signal, after = 0) => request(space(id) + '/log?after=' + String(after), log, { signal }),
     tasks: (id, signal) => request(space(id) + '/tasks', listOf('items', taskFields), { signal }),
     task: (id, task, signal) => request(space(id) + '/tasks/' + esc(task), value => ({
@@ -343,6 +354,8 @@ export async function loadView(api, route, signal) {
   } else if (route.tab === 'tasks') {
     jobs.tasks = api.tasks(id, signal);
     if (route.item) jobs.task = api.task(id, route.item, signal);
+  } else if (route.tab === 'settings') {
+    jobs.im = api.im(id, signal);
   }
   const entries = await Promise.all(Object.entries(jobs).map(async ([key, pending]) => [key, await pending]));
   const result = Object.fromEntries(entries);
@@ -644,6 +657,7 @@ export function startWorkbench({
   let renderedView, renderedRail, renderedLayer, renderedProjectMenu, renderedPmoView, projectScroller, staleView;
   let renderedTaskDrawer, drawerItem, drawerReturnFocus, handledHash = location.hash;
   const drafts = new Map(), positions = new Map(), expanded = new Map(), deliveries = new Map();
+  const imDrafts = new Map();
   const mentionControllers = new WeakMap();
   const memberGroupRefs = { rail: new Map(), drawer: new Map() };
   const createForm = { draft: '', state: 'idle', message: '', body: undefined };
@@ -943,6 +957,7 @@ export function startWorkbench({
     }
 
     projects = { state: 'ready', value: projectList().filter(project => project.project_id !== current.id) };
+    imDrafts.delete(current.id);
     deletion = undefined;
     if (layer.open && layer.dataset.mode === 'delete') layer.close();
     announce('项目已删除。');
@@ -1762,7 +1777,104 @@ export function startWorkbench({
       showLayer('delete', remove);
     }, { class: 'danger', 'data-focus': 'delete-project', 'aria-haspopup': 'dialog',
       'aria-expanded': String(Boolean(layer.open && layer.dataset.mode === 'delete')) });
-    return make('div', { class: 'reading' }, remove);
+    return make('div', { class: 'reading stack' }, imSettings(), make('div', { class: 'row' }, remove));
+  }
+
+  function imSettings() {
+    const project = route.projectId;
+    const source = view.im;
+    const heading = make('h2', {}, '关联 IM');
+    if (source?.state !== 'ready') {
+      return make('section', { class: 'card stack' }, heading, notice(source?.state ?? 'loading'));
+    }
+    const { binding, bots } = source.value;
+    const draft = imDrafts.get(project) ?? { provider: binding?.provider ?? 'none', bot_id: binding?.bot_id ?? '',
+      chat_id: binding?.chat_id ?? '', chat_name: binding?.chat_name ?? '', disable_reactions: Boolean(binding?.disable_reactions),
+      senders: Object.entries(binding?.allowed_senders ?? {}).map(([id, name]) => name ? `${id}=${name}` : id).join('\n') };
+    const busy = draft.state === 'submitting';
+    const set = (key, value) => {
+      imDrafts.set(project, draft);
+      draft[key] = value;
+      draft.message = '';
+    };
+    const select = (key, label, options, refresh = false) => {
+      const field = make('select', { 'data-focus': 'im:' + key, disabled: busy, on: { change: event => {
+        set(key, event.target.value);
+        if (refresh) render();
+      } } }, options.map(([value, label]) => make('option', { value, selected: value === draft[key] }, label)));
+      field.value = draft[key];
+      return make('label', { class: 'stack im-field' }, label, field);
+    };
+    const input = (key, label, tag = 'input', attrs = {}, description) => make('label', { class: 'stack im-field' }, label,
+      make(tag, { value: draft[key], 'data-focus': 'im:' + key, disabled: busy,
+        on: {
+          input: event => set(key, event.target.value),
+          compositionstart: event => { composing = event.target; },
+          compositionend: event => { composing = undefined; set(key, event.target.value); render(); },
+        }, ...attrs }), description);
+    const showError = message => {
+      draft.message = message;
+      if (route?.projectId === project && route.tab === 'settings') {
+        announce(message);
+        render();
+      }
+    };
+    const submit = async event => {
+      event.preventDefault();
+      if (busy || draft.state === 'submitting') return;
+      imDrafts.set(project, draft);
+      let settings = { provider: 'none' };
+      if (draft.provider === 'feishu') {
+        const pairs = draft.senders.split('\n').map(line => line.trim()).filter(Boolean).map(line => {
+          const separator = line.indexOf('=');
+          return separator === -1 ? [line, ''] : [line.slice(0, separator).trim(), line.slice(separator + 1).trim()];
+        });
+        const senders = Object.fromEntries(pairs);
+        const chat = draft.chat_id.trim(), name = draft.chat_name.trim();
+        if (!bots.some(bot => bot.id === draft.bot_id) || !/^oc_[A-Za-z0-9_-]{1,124}$/.test(chat) || [...name].length > 160 ||
+            !pairs.length || pairs.length > 100 || Object.keys(senders).length !== pairs.length ||
+            pairs.some(([id, label]) => !/^ou_[A-Za-z0-9_-]{1,124}$/.test(id) || [...label].length > 160)) {
+          return showError('请选择机器人，填写有效的群 ID 和至少一位授权成员。成员 ID 不能重复。');
+        }
+        settings = { provider: 'feishu', bot_id: draft.bot_id, chat_id: chat, allowed_senders: senders,
+          ...(name && { chat_name: name }), ...(draft.disable_reactions && { disable_reactions: true }) };
+      }
+      const input = JSON.stringify(settings);
+      if (draft.pending?.input !== input) draft.pending = { input, id: crypto.randomUUID() };
+      draft.state = 'submitting';
+      render();
+      const result = await whileWriting(() => api.saveIM(project, { ...settings, request_id: draft.pending.id }));
+      draft.state = 'idle';
+      if (result.state === 'ready') {
+        imDrafts.delete(project);
+        if (route?.projectId === project && route.tab === 'settings' && view) {
+          view.im = result;
+          announce(result.value.binding ? '飞书关联已保存。' : '已取消 IM 关联。');
+          render();
+        }
+      } else {
+        showError(result.state === 'conflict' ? '保存发生冲突，请确认该机器人和群是否已关联其他项目，以及当前项目的状态。'
+          : result.state === 'unknown' ? notices.unknown : '保存失败，请检查关联配置后重试。');
+      }
+    };
+    const botOptions = [['', '请选择机器人'], ...bots.map(bot => [bot.id, bot.display_name])];
+    if (binding && !bots.some(bot => bot.id === binding.bot_id)) botOptions.push([binding.bot_id, '原机器人已不可用']);
+    return make('section', { class: 'card stack im-setting' }, heading,
+      binding && text('已关联飞书群 ' + (binding.chat_name || binding.chat_id), 'muted'),
+      make('form', { class: 'stack', on: { submit } }, select('provider', '渠道', [['none', '未关联'], ['feishu', '飞书']], true),
+        draft.provider === 'feishu' && [
+          select('bot_id', '机器人', botOptions),
+          !bots.length && text('请先在 Server 注册飞书机器人。', 'muted'),
+          input('chat_id', '群 ID', 'input', { placeholder: 'oc_…', required: true }),
+          input('chat_name', '群名称（可选）'),
+          input('senders', '授权成员', 'textarea', { rows: 3, required: true },
+            make('small', { class: 'muted' }, '每行一个成员 open_id，可写成 ou_…=显示名。')),
+          make('label', { class: 'row' }, make('input', { type: 'checkbox', checked: !draft.disable_reactions,
+            'data-focus': 'im:reactions', disabled: busy, on: { change: event => set('disable_reactions', !event.target.checked) } }), '发送表情回执'),
+        ],
+        draft.message && make('p', { role: 'alert' }, draft.message),
+        make('div', { class: 'row form-actions' }, make('button', { class: 'primary', type: 'submit', disabled: busy,
+          'data-focus': 'im:save' }, busy ? '正在保存…' : '保存关联'))));
   }
 
   function render() {
@@ -1805,8 +1917,10 @@ export function startWorkbench({
     if (composing && view?.overview?.state !== 'forbidden') return;
     composing = undefined;
     const mainActive = main.contains(active) ? active : null;
+    const imDraft = route?.tab === 'settings' ? imDrafts.get(route.projectId) : undefined;
     const snapshot = JSON.stringify([route, isProject ? activeProject()?.goal : projectList(), view, staleView,
-      approvals.forSpace(route?.projectId), [...deliveries]]);
+      approvals.forSpace(route?.projectId), [...deliveries], imDraft?.provider ?? view?.im?.value?.binding?.provider ?? 'none',
+      imDraft?.state, imDraft?.message]);
     if (renderedView === snapshot) return;
     renderedView = snapshot;
     hideMessageTime();

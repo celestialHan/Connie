@@ -374,6 +374,12 @@ textarea {
 }
 textarea::placeholder { color: var(--ink-4); }
 textarea[readonly] { background: var(--bg-inset); color: var(--ink-2); }
+.im-field { gap: 5px; }
+.im-field select, .im-field input {
+  width: 100%; min-height: 44px; padding: 8px 12px; color: inherit; font: inherit;
+  border: 1px solid var(--border-control); border-radius: var(--radius-md); background: var(--bg-surface-raised);
+}
+.im-setting input[type="checkbox"] { accent-color: var(--accent); }
 .composer { background: var(--bg-surface-raised); border-radius: var(--radius-xl); }
 .pmo-composer { position: relative; display: grid; gap: 6px; }
 .mention-menu {

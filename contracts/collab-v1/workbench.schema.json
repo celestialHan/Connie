@@ -425,6 +425,74 @@
         }
       ]
     },
+    "feishu_bot_id": {"type": "string", "pattern": "^cli_[A-Za-z0-9_-]{1,124}$"},
+    "feishu_project_senders": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 100,
+      "propertyNames": {"$ref": "#/$defs/feishu_open_id"},
+      "additionalProperties": {"type": "string", "maxLength": 160}
+    },
+    "feishu_im_binding": {
+      "type": "object",
+      "properties": {
+        "provider": {"const": "feishu"},
+        "bot_id": {"$ref": "#/$defs/feishu_bot_id"},
+        "chat_id": {"type": "string", "pattern": "^oc_[A-Za-z0-9_-]{1,124}$"},
+        "chat_name": {"$ref": "#/$defs/feishu_display_name"},
+        "allowed_senders": {"$ref": "#/$defs/feishu_project_senders"},
+        "disable_reactions": {"type": "boolean"}
+      },
+      "required": ["provider", "bot_id", "chat_id", "allowed_senders"],
+      "additionalProperties": false
+    },
+    "im_settings_write": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "request_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+            "provider": {"const": "none"}
+          },
+          "required": ["request_id", "provider"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "request_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+            "provider": {"const": "feishu"},
+            "bot_id": {"$ref": "#/$defs/feishu_bot_id"},
+            "chat_id": {"type": "string", "pattern": "^oc_[A-Za-z0-9_-]{1,124}$"},
+            "chat_name": {"$ref": "#/$defs/feishu_display_name"},
+            "allowed_senders": {"$ref": "#/$defs/feishu_project_senders"},
+            "disable_reactions": {"type": "boolean"}
+          },
+          "required": ["request_id", "provider", "bot_id", "chat_id", "allowed_senders"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "im_settings_view": {
+      "type": "object",
+      "properties": {
+        "binding": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/feishu_im_binding"}]},
+        "bots": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {"$ref": "#/$defs/feishu_bot_id"},
+              "display_name": {"$ref": "#/$defs/feishu_display_name"}
+            },
+            "required": ["id", "display_name"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["binding", "bots"],
+      "additionalProperties": false
+    },
     "feishu_reply_outcome": {"enum": ["failed", "cancelled", "no_answer"]},
     "feishu_message_id": {"type": "string", "pattern": "^om_[A-Za-z0-9_-]{1,124}$"},
     "feishu_open_id": {"type": "string", "pattern": "^ou_[A-Za-z0-9_-]{1,124}$"},

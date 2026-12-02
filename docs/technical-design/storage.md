@@ -12,6 +12,7 @@ Server 与本机端各自维护独立的 SQLite 数据库与受限目录，两�
 
 1. **协作域实体（Collab v1，`server/collab_store.go`）**：
    - `collab_space`：协同空间记录，承载目标 `goal`、所属 `owner_id`、绑定 `daemon_id`、目录与动作授权 `scope`、发起者 `initiator`、当前空间 `state` 及结案 `summary`。
+   - `collab_space_im`：按 `space_id` 存储飞书机器人、群、授权成员和表情选项。`(bot_id, chat_id)` 唯一，`revision` 校验接入模块正在使用的绑定版本。取消关联或删除项目会删除绑定。
    - `collab_worker`：空间成员记录，区分受控模式（`controlled`，`identity_source="host_verified"`）与自主模式（`cooperative`，`identity_source="local_registration"`），维护 `session_id`、`cwd`、`state`（`attached` | `detaching` | `detached`）、`membership_epoch`、`capabilities`、展示名及自主登记摘要。
    - `collab_task`：协同任务记录，关联 `space_id` 与 `worker_id`，记录指令、`scope`、任务 `state`、当前 `claim_id`、排队与取消锁存标记、原生 `session_id`/`turn_id`、结果与停止证据到达标记（`result_received`、`execution_stopped`、`result_conflict`）及自主完成依据（`completion_basis`、`self_reported_finished`）。
    - `collab_claim`：Daemon 或自主成员对工作项的认领记录（`wake`、`task`、`spawn`），维护 `claim_id`、`work_id`、认领 `state`、控制端身份摘要 `controller_grant`、`router_epoch` 与 `rewake_required` 标记。
@@ -58,8 +59,8 @@ Server 与本机端各自维护独立的 SQLite 数据库与受限目录，两�
   - `sessions/<daemon_id>/<session_id>/binding.json`（及同目录 `lock`）：CLI 维护的受控或自主会话绑定、待确认认领（`pending_claim`、`claim_request`）与待重放报告（`pending_report`）。
   - `logs/server.log[.1]`、`logs/daemon.log[.1]`、`logs/feishu.log[.1]`：受管 JSON 轮转日志。
   - `skills/collab/SKILL.md`：同步至本机目录的协作技能模板。
-  - `config/feishu.json` 与 `config/feishu-secret`：飞书群绑定和应用凭据配置。`run/feishu-im.lock` 保证同一实例只有一个飞书接入进程。
-  - `data/feishu-im.db`：飞书接入进程的独立 SQLite WAL。`feishu_message` 保存事件去重键、冻结的提交请求、两端消息 ID、回复发送进度及表情状态。`feishu_cursor` 保存目标 Space 的事件游标，和待发送回复在同一事务推进。
+  - `config/feishu-bots.json`：Server 的私有机器人注册表。旧脚本使用 `config/feishu.json` 与 `config/feishu-secret`。`run/feishu-im.lock` 保证 Server 和旧入口互斥使用同一接入数据库。
+  - `data/feishu-im.db`：飞书接入的 SQLite WAL。`feishu_message` 保存事件去重键、冻结的提交请求、两端消息 ID、回复发送进度及表情状态。`feishu_cursor` 按绑定保存 Space 事件游标，和待发送回复在同一事务推进。
 
 ## 实体关系图
 

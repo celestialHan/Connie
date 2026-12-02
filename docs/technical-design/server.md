@@ -190,6 +190,10 @@ F1 接口遵循 [contracts/v1.schema.json](../../contracts/v1.schema.json)，服
   - `POST /v1/events`：仅 `mock == true` 下处理模拟任务的 `status`、`result`（按 `event_seq = last_event_seq + 1` 连续推进，首次 `result` 校验已发布制品并记录 `Sender.Outcome` 回执）与不推进水位的 `sync`。
   - `POST /v1/artifacts/manifest` 与 `PUT/GET /v1/artifacts/{task_id}/{artifact_id}`：暂存 `blob-*` 校验长度（单件 `<= 32 MiB`、单任务 `<= 64 MiB`）与 SHA-256 后置 `0400`、`fsync` 并提交 `storage_key`；下载经 `os.OpenRoot` 重验长度与哈希后流式返回。
 
+## 项目 IM 绑定
+
+项目所有者通过 `GET` 和 `POST /v1/collab/spaces/{space_id}/im` 或对应的 Workbench 路由管理一个飞书群绑定。写入按现有用户请求 ID 去重，`provider=none` 用于取消关联。读取只返回项目绑定和此用户可选择的机器人摘要。Server 启动时载入私有机器人注册表，运行期间按已保存的绑定启动、更新和停止收发，按项目版本检查投递和回帖。 [飞书配置](../../server/FEISHU.md#将飞书群接到-router)
+
 ## 只读观察页接口与飞书回调校验器
 
 - **观察页只读 API（`/observe/v1`）**：详见 [OBSERVER.md](../../server/OBSERVER.md)。CLI 默认未注入策略返回 `503 observer_disabled`；宿主注入 HTTPS `Origin` 与 `Scope="production"` 后，强制直连 TLS，通过 `POST /observe/v1/session`（每分钟限 8 次失败）签发 15 分钟 `__Host-connie_observer` Cookie，提供 `GET /observe/v1/tasks`、`.../tasks/{t_id}` 与 `.../tasks/{t_id}/events` 只读快照查询（仅 `ProductionConnected=true` 时读取 `task.source_kind='production'` 行，映射为 `t_<sha256>`，快照 TTL `5 分钟`、全局内存上限 `8 MiB`）。

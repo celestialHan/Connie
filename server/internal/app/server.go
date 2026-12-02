@@ -11,10 +11,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"connie/server"
+	"connie/server/internal/feishuim"
 	"connie/server/pkg/log"
 	"connie/web"
 )
@@ -41,6 +43,7 @@ func run(args []string, logger *slog.Logger) string {
 	db := flags.String("db", "", "SQLite database path")
 	artifacts := flags.String("artifacts", "", "artifact storage directory")
 	config := flags.String("config", "", "server config JSON path")
+	feishuBots := flags.String("feishu-bots", "", "private Feishu bot registry JSON path")
 	generation := flags.String("managed-generation", "", "managed startup identifier")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -72,7 +75,8 @@ func run(args []string, logger *slog.Logger) string {
 	if err != nil {
 		return "config_invalid"
 	}
-	app, err := server.Open(cfg, *db, *artifacts, server.Options{Logger: logger})
+	profiles, catalog := serverFeishuProfiles(*feishuBots, *config, instanceKey != "", logger)
+	app, err := server.Open(cfg, *db, *artifacts, server.Options{Logger: logger, FeishuBots: catalog})
 	if err != nil {
 		return "server_open"
 	}
@@ -85,6 +89,22 @@ func run(args []string, logger *slog.Logger) string {
 	log.Emit(logger, slog.LevelInfo, "server", "http.listening")
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if len(profiles) != 0 {
+		feishuCtx, cancel := context.WithCancel(ctx)
+		journalPath, lockPath := *db+".feishu-im", *db+".feishu.lock"
+		var logPath string
+		if instanceKey != "" {
+			home := filepath.Dir(filepath.Dir(*config))
+			journalPath, lockPath = filepath.Join(home, "data", "feishu-im.db"), filepath.Join(home, "run", "feishu-im.lock")
+			logPath = filepath.Join(home, "logs", "feishu.log")
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			feishuim.RunManaged(feishuCtx, app, profiles, journalPath, lockPath, logPath, logger)
+		}()
+		defer func() { cancel(); <-done }()
+	}
 	httpServer := &http.Server{
 		BaseContext: func(listener net.Listener) context.Context {
 			return server.WorkbenchListenerContext(context.Background(), listener.Addr())
@@ -112,6 +132,33 @@ func run(args []string, logger *slog.Logger) string {
 		}
 		return ""
 	}
+}
+
+func serverFeishuProfiles(path, config string, managed bool, logger *slog.Logger) ([]feishuim.BotProfile, []server.FeishuBot) {
+	explicit := path != ""
+	if !explicit {
+		if !managed {
+			return nil, nil
+		}
+		path = filepath.Join(filepath.Dir(config), "feishu-bots.json")
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		log.Emit(logger, slog.LevelWarn, "feishu", "feishu.start_failed", "reason", "config_read")
+		return nil, nil
+	}
+	profiles, err := feishuim.LoadBotProfiles(absolute)
+	if err != nil {
+		if explicit || !errors.Is(err, os.ErrNotExist) {
+			log.Emit(logger, slog.LevelWarn, "feishu", "feishu.start_failed", "reason", "config_read")
+		}
+		return nil, nil
+	}
+	catalog := make([]server.FeishuBot, 0, len(profiles))
+	for _, profile := range profiles {
+		catalog = append(catalog, server.FeishuBot{ID: profile.AppID, Name: profile.Name, Owner: profile.Owner})
+	}
+	return profiles, catalog
 }
 
 // net/http diagnostics can contain request data, network addresses or panic values.

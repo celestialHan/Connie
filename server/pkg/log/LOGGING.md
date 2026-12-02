@@ -15,7 +15,7 @@ The default logger emits one JSON object per line to stderr using Go's `log/slog
 
 ## Feishu IM
 
-The local bridge writes JSON lines with `component="feishu"` through `ManagedLog` to `$CONNIE_HOME/logs/feishu.log`. Use `connie logs --component feishu --follow` to read the filtered stream. After the process acquires its lock, startup failures are logged with fixed reasons such as `config_read`, `app_secret_unavailable`, or `space_unavailable`.
+On a managed Server, the project connector writes JSON lines with `component="feishu"` through `ManagedLog` to `$CONNIE_HOME/logs/feishu.log`. Use `connie logs --component feishu --follow` to read the filtered stream. Startup failures use fixed reasons such as `config_read`, `lock_unavailable`, or `journal_unavailable`.
 
 | Path | Events |
 | --- | --- |

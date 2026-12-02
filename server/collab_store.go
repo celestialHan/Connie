@@ -8,6 +8,10 @@ import (
 func initializeCollab(tx *sql.Tx) error {
 	_, err := tx.Exec(`
 CREATE TABLE IF NOT EXISTS collab_space(id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS collab_space_im(
+ space_id TEXT PRIMARY KEY REFERENCES collab_space(id), bot_id TEXT NOT NULL, chat_id TEXT NOT NULL,
+ revision TEXT NOT NULL, data TEXT NOT NULL, UNIQUE(bot_id,chat_id)
+) STRICT;
 CREATE TABLE IF NOT EXISTS collab_worker(id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS collab_worker_session ON collab_worker(
  json_extract(data,'$.daemon_id'), json_extract(data,'$.tool'), json_extract(data,'$.session_id')

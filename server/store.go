@@ -46,6 +46,7 @@ type Options struct {
 	Now                 func() time.Time
 	FeishuApps          map[string]FeishuApp
 	FeishuConfirmations FeishuConfirmationResolver
+	FeishuBots          []FeishuBot
 	Observer            *ObserverConfig
 }
 type Server struct {
@@ -61,6 +62,7 @@ type Server struct {
 	now                 func() time.Time
 	feishuApps          map[string]FeishuApp
 	feishuConfirmations FeishuConfirmationResolver
+	feishuBots          []FeishuBot
 }
 
 func Open(cfg Config, dbPath, artifacts string, opts Options) (_ *Server, openErr error) {
@@ -105,7 +107,8 @@ func Open(cfg Config, dbPath, artifacts string, opts Options) (_ *Server, openEr
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	s := &Server{serverEpoch: randomCollabID(), logger: logger, db: db, dir: dir, config: cfg, now: opts.Now, feishuApps: apps, feishuConfirmations: opts.FeishuConfirmations}
+	s := &Server{serverEpoch: randomCollabID(), logger: logger, db: db, dir: dir, config: cfg, now: opts.Now, feishuApps: apps,
+		feishuConfirmations: opts.FeishuConfirmations, feishuBots: append([]FeishuBot(nil), opts.FeishuBots...)}
 	if err := s.SetObserverConfig(opts.Observer); err != nil {
 		db.Close()
 		return nil, err
