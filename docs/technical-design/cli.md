@@ -145,32 +145,43 @@ Router 命令全部直连 Server，需要目标地址、`CONNIE_ROUTER_TOKEN` �
 受管 Server 启动时会收到 `CONNIE_MANAGED_INSTANCE`、`CONNIE_MANAGED_LOG` 和 `CONNIE_HOST_MODE`，分别用于门禁与 HMAC 校验、指定受管日志路径（默认 `$CONNIE_HOME/logs/server.log`）和工作台 `/workbench/host.json` 的宿主模式。受管启动仅透传 `PATH`、`HOME`、`LANG`、`LC_ALL`、`LC_CTYPE`、`TERM`、`CONNIE_CODEX_BIN`、`DISPLAY`、`WAYLAND_DISPLAY`、`XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS`、`TMUX`。其中 `CONNIE_CODEX_BIN` 指定 Daemon 在真实模式下使用的 Codex 可执行文件，默认是 `codex`。
 
 <a id="四类调用路由规则"></a>
+<a id="cli-如何选择会话和服务端"></a>
 
-## CLI 如何选择会话和服务端
+## CLI 如何操作本地存量会话
 
-| 场景 | CLI 如何处理 |
+本地存量会话是已经在本机 Agent 中创建的会话。接入 Connie 项目后，可以回到原会话运行 `connie inbox` 查消息、用 `connie claim` 领取任务，再用 `connie report` 汇报进展或结果。
+
+### 识别并接入会话
+
+CLI 优先使用 `--session` 指定的会话 ID，其次读取 `CONNIE_SESSION_ID`。两者都未指定时，CLI 会尝试从原 Agent 会话提供的环境信息识别会话。也可以从其他终端用工作台给出的 ID 指定会话，例如 `connie inbox --session <id> --json`。
+
+用 `connie attach --space <id>` 可以把当前会话接入已有项目，用 `connie collab start --goal <text>` 可以从当前会话发起协作。这两个命令均可通过 `--tool` 指定 Agent 类型。CLI 在本机加锁保存会话与项目的绑定，由 Daemon 向 Server 提交登记。详见 [本机私有文件](storage.md#本机私有文件与磁盘制品实体)和[本地存量会话的接入与协作](daemon.md#本地存量会话的接入与协作)。
+
+### 在会话中协作
+
+| 要做什么 | CLI 如何处理 |
 | --- | --- |
-| 用 `status` 或 `stop` 管理本机实例 | CLI 从本机实例文件找到进程和服务地址。`status` 请求 Server 的 `/healthz`，`stop` 请求 `/_connie/shutdown`。需要找 Daemon 时，CLI 通过本机 Unix Socket 发送控制请求。 |
-| 用 `attach`、`collab start`、`claim` 或 Worker 的 `inbox` 操作本机会话 | CLI 从本机会话出发，使用本机 Daemon。 |
-| 用 `login`、`approvals` 或 Router 命令操作项目 | CLI 用相应角色的凭据直接请求 Server 的 `/v1/collab/*`。例如 Router 可在自己的会话里运行 `connie inbox --space <id> --json` 查看项目收件箱。 |
-| 用 Worker 凭据运行 `context`、`ask-router`、`detach`、`report` 或 `artifact add` | 设置 `CONNIE_WORKER_TOKEN` 时直接请求 Server。未设置时，如果能识别本机会话，CLI 通过本机 Daemon 获取所需凭据或执行操作。 |
+| 查消息、看项目上下文、提问或退出 | 从 Daemon 取得短时成员凭据，再向 Server 发请求。 |
+| 认领任务 | 由 Daemon 核对工作目录是否经过授权，再向 Server 提交认领。 |
+| 汇报进度和结果、上传文件 | 从 Daemon 取得当前任务的短时凭据，再向 Server 发请求。 |
 
-本机控制请求用用户 Bearer 凭据鉴权，目标地址必须与本机实例一致。直连 Server 的 HTTP 请求超时为 15 秒，客户端禁用代理、压缩和重定向。支持 `--request-id` 的直连写请求可指定请求 ID，省略时由 CLI 生成。详见 [本机控制通道](daemon.md#本机控制通道unix-socket)和[服务端协作协议](server.md#协作协议面v1collab-与-v1collabworkbench)。
-
-### CLI 如何识别本机会话
-
-在工作台接入一个已有会话后，可回到原 Agent 会话中运行 `connie inbox`。CLI 会尝试从 Agent 提供的会话信息识别它。也可以用工作台显示的 ID 明确指定，例如 `connie inbox --session <id> --json`。CLI 优先使用 `--session`，其次读取 `CONNIE_SESSION_ID`。用 CLI 新登记会话时，`attach` 和 `collab start` 的 `--tool` 可指定 Agent 类型。
-
-CLI 在 `$CONNIE_HOME/sessions/<daemon_id>/<session_id>/` 下加锁读写 `binding.json`，记录会话加入的项目和待确认的操作。详见[本机私有文件与磁盘制品实体](storage.md#本机私有文件与磁盘制品实体)。
-
-- **Daemon 管理的会话**由 Daemon 处理发起协作、加入、查上下文、提问和退出。查看收件箱时，CLI 向 Daemon 获取短时成员凭据，再向 Server 读取。任务的认领和执行证据由宿主提供。
-- **用户接入的已有会话**由会话自己认领任务并汇报结果。加入时，CLI 先保存待确认的绑定，再由 Daemon 向 Server 登记本地密钥的摘要。查收件箱、看上下文、提问和退出时，CLI 使用成员凭据。汇报和上传使用任务凭据。短时凭据只在请求时使用。Server 返回 `401` 或用 `X-Connie-Credential-Stale: true` 标记凭据已失效时，CLI 刷新凭据并重试一次。详见[已有会话自主协作链路](daemon.md#已有会话自主协作链路)。
+短时凭据仅用于当次请求。Server 返回 `401`，或在 `403` 响应中通过 `X-Connie-Credential-Stale: true` 标记凭据失效时，CLI 会刷新凭据并重试一次。
 
 ### 认领或汇报中断后怎么继续
 
 **认领任务**时，CLI 先保存任务和请求 ID，再请 Daemon 发起认领。第一次就连不上 Daemon，或 Daemon 明确拒绝认领时，CLI 清除待确认记录。Daemon 表明本次请求尚未发出时，首次尝试可以清除记录，后续尝试还需确认 Server 返回了任务不存在（`404`）。结果仍无法确认时，CLI 保留原记录。再次认领同一任务会沿用原请求 ID，直到结果明确后才能认领其他任务或退出。
 
 **汇报任务**时，CLI 先保存报告和序号。Server 确认已处理到该序号后，CLI 才清除待发送报告并更新本地序号。最终结果确认后，CLI 清除当前任务和认领 ID。如果会话正在退出，这时完成退出。
+
+## CLI 如何访问 Connie 服务端
+
+登录、审批和 Router 命令会直接请求 Server 的 `/v1/collab/*`，并使用相应角色的凭据。例如，Router 可以在自己的会话里运行 `connie inbox --space <id> --json` 查看项目收件箱。Worker 设置 `CONNIE_WORKER_TOKEN` 后，也可直接执行 `context`、`ask-router`、`detach`、`report` 和 `artifact add`。
+
+直连的 HTTP 请求超时为 15 秒，客户端禁用代理、压缩和重定向。支持 `--request-id` 的命令可指定写请求的 ID，省略时由 CLI 生成。详见[服务端协作协议](server.md#协作协议面v1collab-与-v1collabworkbench)。
+
+### 管理本机运行的 Connie
+
+`connie status` 和 `connie stop` 从本机实例文件找到服务进程和地址，分别请求 Server 的 `/healthz` 和 `/_connie/shutdown`。需要操作本机会话或 Daemon 时，CLI 用本机用户凭据通过 Unix Socket 发送控制请求，此时 Server 地址须与本机实例一致。详见[本机控制通道](daemon.md#本机控制通道unix-socket)。
 
 ## 输出和文件上传的保护
 

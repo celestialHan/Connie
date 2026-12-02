@@ -182,14 +182,16 @@ flowchart TD
 
 <a id="工作台接入本机会话"></a>
 
-## 已有会话自主协作链路
+<a id="已有会话自主协作链路"></a>
+
+## 本地存量会话的接入与协作
 
 ```mermaid
 sequenceDiagram
   actor U as 工作台用户
   participant S as Server
   participant D as 本机 Daemon
-  participant A as 已有 Agent 会话
+  participant A as 本地存量会话
 
   U->>S: 打开接入会话选择器
   S->>S: 校验项目所有权
@@ -203,7 +205,7 @@ sequenceDiagram
   alt 会话已接入同一项目
     D-->>S: 返回已有成员
   else 新登记
-    D->>S: 登记自主成员，使用会话名称
+    D->>S: 用会话名称登记 Worker
     Note over D,S: 目录超出授权范围的会话可以加入，领取任务需要目录授权
     S-->>D: 返回成员和成员代次
     D-->>S: 返回接入结果
@@ -226,7 +228,7 @@ sequenceDiagram
 
 受管 Worker 通过宿主提醒和 `inbox` 工具读取条目。受管 Router 通过会话提醒和 `connie inbox` 读取项目收件箱。无法在会话内执行 CLI 的 Router 后端保留条目，投递回执记为 `unsupported`。详见 [收件箱与会话提醒](architecture.md#收件箱与会话提醒)。
 
-Daemon 侧在 `daemon/session.go` 中承担自主协作桥接。CLI 的会话绑定和重试规则见 [CLI 如何选择会话和服务端](cli.md#cli-如何选择会话和服务端)。
+Daemon 在 `server/internal/daemon/session.go` 中处理本地存量会话的登记、任务认领和凭据申请。CLI 的会话绑定和重试规则见 [CLI 如何操作本地存量会话](cli.md#cli-如何操作本地存量会话)。
 
 1. **登记摘要校验与保存**。处理 `start_cooperative` / `attach_cooperative` 时校验 `cs_*` 会话 ID、64hex `registration` 和工作目录授权，只向 Server 提交 `SHA256(registration)` 并在 `LocalSession` 保存登记。CLI 更换项目时先通过 `cooperative_status` 查询旧绑定。确认 `detached` 后，CLI 才会生成新的登记摘要并请求加入。Daemon 收到新摘要时再次核对旧绑定。
 2. **两阶段认领准备与三态结果分类**：处理 `claim_cooperative` 时先经两次 `/cooperative-prepare` 校验本地 `cwd` 真实存在且位于任务 `scope` 与控制端 `grant` 内，再代调 `/claims`（遇认证失效时支持单次刷新重试）；失败时按 `claim_outcome` 返回 `not_sent`、结构化业务拒绝 `rejected` 或网络未决 `unknown`（`claim_outcome_unknown`），供 CLI 决定清空或保留本地 `pending_claim`。

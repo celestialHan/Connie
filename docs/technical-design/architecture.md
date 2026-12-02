@@ -310,7 +310,7 @@ sequenceDiagram
 
 ### 已有会话自主协作（Cooperative）流程
 
-外部已有会话通过 CLI 经 Daemon Unix Socket 提交本地登记摘要加入空间；Router 派发的任务进入成员收件箱，CLI 在认领前由 Daemon 执行两阶段目录与授权核验，凭短时成员/任务凭据拉取收件箱、认领任务并自报进度与终态（`self_report`）。服务端自主协作接口见 [server.md](server.md#已有会话自主协作协议)，CLI 会话命令与本地绑定规则见 [cli.md](cli.md)，Daemon 侧协作桥接见 [daemon.md](daemon.md#已有会话自主协作链路)。
+外部已有会话通过 CLI 经 Daemon Unix Socket 提交本地登记摘要加入空间；Router 派发的任务进入成员收件箱，CLI 在认领前由 Daemon 执行两阶段目录与授权核验，凭短时成员/任务凭据拉取收件箱、认领任务并自报进度与终态（`self_report`）。服务端自主协作接口见 [server.md](server.md#已有会话自主协作协议)，CLI 命令见 [CLI 如何操作本地存量会话](cli.md#cli-如何操作本地存量会话)，Daemon 侧流程见 [本地存量会话的接入与协作](daemon.md#本地存量会话的接入与协作)。
 
 ```mermaid
 sequenceDiagram
