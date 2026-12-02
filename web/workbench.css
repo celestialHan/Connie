@@ -235,9 +235,12 @@ main { min-width: 0; padding: 20px 32px 40px; overflow-wrap: anywhere; }
 .reading { max-width: 44rem; }
 .stack { display: grid; align-content: start; gap: 12px; min-width: 0; }
 .section { gap: 16px; }
-.project-detail { height: 100%; grid-template-rows: auto minmax(0, 1fr); }
+.project-detail { height: 100%; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
 .project-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
-.pmo-layout { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 12px; min-height: 0; }
+.pmo-layout {
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto;
+  gap: 12px; width: 100%; min-width: 0; min-height: 0; justify-self: center; margin-inline: auto;
+}
 .project-summary { margin-bottom: 12px; color: var(--ink-2); }
 .row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .form-actions { justify-content: flex-end; }
@@ -370,7 +373,29 @@ textarea {
 textarea::placeholder { color: var(--ink-4); }
 textarea[readonly] { background: var(--bg-inset); color: var(--ink-2); }
 .composer { background: var(--bg-surface-raised); border-radius: var(--radius-xl); }
-.pmo-composer { display: grid; gap: 6px; }
+.pmo-composer { position: relative; display: grid; gap: 6px; }
+.mention-menu {
+  position: absolute; inset-block-end: calc(100% + 6px); inset-inline: 0; z-index: 4;
+  max-height: min(240px, 40dvh); overflow-y: auto; overscroll-behavior: contain;
+  display: grid; gap: 2px; padding: 6px;
+  border: 1px solid var(--border-hairline-strong); border-radius: var(--radius-lg);
+  background: var(--bg-surface-raised); box-shadow: var(--shadow-float);
+}
+.mention-option {
+  display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 40px;
+  padding: 6px 10px; border-radius: var(--radius-md); cursor: pointer;
+  color: var(--ink-1);
+  transition: color var(--duration-sm) var(--ease-out), background-color var(--duration-sm) var(--ease-out);
+}
+.mention-option:hover, .mention-option[aria-selected="true"] {
+  background: var(--accent-soft); color: var(--accent);
+}
+.mention-name {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-weight: 500;
+}
+.mention-meta { flex: 0 1 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mention-empty { padding: 8px 10px; }
 .composer-bar {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px;
   padding: 4px 4px 4px 14px; border: 1px solid var(--border-control); border-radius: 27px;
