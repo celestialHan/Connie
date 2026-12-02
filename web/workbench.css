@@ -239,8 +239,10 @@ main { min-width: 0; padding: 20px 32px 40px; overflow-wrap: anywhere; }
 .project-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .pmo-layout {
   display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto;
-  gap: 12px; width: 100%; min-width: 0; min-height: 0; justify-self: center; margin-inline: auto;
+  gap: 12px; width: 100%; max-width: 72rem; min-width: 0; min-height: 0; justify-self: center; margin-inline: auto;
 }
+.pmo-layout > .project-scroll { scrollbar-gutter: auto; scrollbar-width: none; }
+.pmo-layout > .project-scroll::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .project-summary { margin-bottom: 12px; color: var(--ink-2); }
 .row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .form-actions { justify-content: flex-end; }

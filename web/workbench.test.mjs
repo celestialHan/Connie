@@ -3090,29 +3090,109 @@ test('PMO composer supports accessible @ member mention from existing workers wi
   assert.match(listbox().textContent, /暂无可提及成员/);
 });
 
-test('PMO conversation layout centers the reading column and composer in wide and collapsed-rail modes without altering bubble styles', async t => {
+test('PMO conversation layout matches the centered 72rem page column in wide and collapsed-rail modes without altering bubble styles or reading columns', async t => {
   const wb = await workbench(t, { hash: routeHash({ ...base, tab: 'pmo' }) });
+  const page = [...wb.ids.main.walk()].find(node => hasClass(node, 'project-detail'));
   const layout = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-layout'));
   const stream = [...wb.ids.main.walk()].find(node => hasClass(node, 'chat-stream'));
   const composerForm = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
+  assert.ok(page);
+  assert.ok(hasClass(page, 'page'));
   assert.ok(layout);
-  assert.ok(hasClass(layout, 'reading'));
+  assert.equal(page.contains(layout), true);
+  assert.equal(hasClass(layout, 'reading'), false);
   assert.equal(layout.contains(stream), true);
   assert.equal(layout.contains(composerForm), true);
 
-  // Collapsing the member rail keeps the same centered .pmo-layout.reading container.
+  // Collapsing the member rail keeps the same widened, centered .pmo-layout container.
   wb.ids['rail-toggle'].dispatchEvent(new Event('click'));
   assert.equal(wb.ids.workspace.dataset.rail, 'collapsed');
   const layoutCollapsed = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-layout'));
   assert.equal(layoutCollapsed, layout);
-  assert.ok(hasClass(layoutCollapsed, 'reading'));
+  assert.equal(hasClass(layoutCollapsed, 'reading'), false);
+
+  // Other reading columns (settings and workbench fallback) keep .reading at 44rem.
+  await wb.goto(routeHash({ ...base, tab: 'settings' }));
+  assert.ok([...wb.ids.main.walk()].some(node => hasClass(node, 'reading')));
+  await wb.goto('#/workbench');
+  const fallback = [...wb.ids.main.walk()].find(node => hasClass(node, 'workbench-fallback'));
+  assert.ok(fallback && hasClass(fallback, 'reading'));
 
   const css = readFileSync(new URL('./workbench.css', import.meta.url), 'utf8');
+  const pmoLayoutRule = css.match(/\.pmo-layout\s*\{[^}]*\}/);
+  assert.ok(pmoLayoutRule);
+  assert.doesNotMatch(pmoLayoutRule[0], /44rem/);
   assert.match(css, /\.page\s*\{[^}]*max-width:\s*72rem;[^}]*margin-inline:\s*auto;/);
   assert.match(css, /\.reading\s*\{[^}]*max-width:\s*44rem;/);
   assert.match(css, /\.project-detail\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/);
-  assert.match(css, /\.pmo-layout\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);[^}]*width:\s*100%;[^}]*justify-self:\s*center;[^}]*margin-inline:\s*auto;/);
+  assert.match(css, /\.pmo-layout\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);[^}]*width:\s*100%;[^}]*max-width:\s*72rem;[^}]*min-width:\s*0;[^}]*justify-self:\s*center;[^}]*margin-inline:\s*auto;/);
   assert.match(css, /\.chat-bubble\s*\{[^}]*max-width:\s*78%;[^}]*border-radius:\s*var\(--radius-xl\);/);
   assert.match(css, /\.chat-user\s*\{[^}]*justify-self:\s*end;/);
   assert.match(css, /\.chat-agent\s*\{[^}]*justify-self:\s*start;/);
+  assert.match(css, /@media\s*\(max-width:\s*767px\)\s*\{[\s\S]*\.chat-bubble\s*\{\s*max-width:\s*88%;\s*\}/);
+});
+
+test('PMO conversation hides visible scrollbars while preserving scrolling, bottom-pinned composer, and other page scrollbars', async t => {
+  const wb = await workbench(t, { hash: routeHash({ ...base, tab: 'pmo' }), scrollHeight: 1600, clientHeight: 600 });
+  const layout = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-layout'));
+  const stream = [...wb.ids.main.walk()].find(node => hasClass(node, 'chat-stream'));
+  const composerForm = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
+  assert.ok(layout);
+  assert.equal(layout.childNodes.length, 2);
+  const [scroller, editorWrap] = layout.childNodes;
+  assert.ok(hasClass(scroller, 'project-scroll'));
+  assert.equal(scroller.parentNode, layout);
+  assert.equal(editorWrap.parentNode, layout);
+  assert.equal(scroller.attributes.get('tabindex'), '0');
+  assert.equal(wb.scroll, scroller);
+  assert.equal(scroller.contains(stream), true);
+  assert.equal(scroller.contains(composerForm), false);
+  assert.equal(editorWrap.contains(composerForm), true);
+
+  // Conversation scroller remains programmatically scrollable and keeps reading position.
+  assert.equal(scroller.scrollTop, 1000);
+  scroller.scrollTop = 320;
+  assert.equal(scroller.scrollTop, 320);
+
+  // Tasks and settings keep .project-scroll directly under .project-detail (outside .pmo-layout).
+  for (const tab of ['tasks', 'settings']) {
+    await wb.goto(routeHash({ ...base, tab }));
+    const detail = [...wb.ids.main.walk()].find(node => hasClass(node, 'project-detail'));
+    const pmoLayout = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-layout'));
+    assert.ok(detail);
+    assert.equal(pmoLayout, undefined);
+    assert.equal(wb.scroll.parentNode, detail);
+    assert.ok(hasClass(wb.scroll, 'project-scroll'));
+  }
+
+  const css = readFileSync(new URL('./workbench.css', import.meta.url), 'utf8');
+  const mainRule = css.match(/^main\s*\{[^}]*\}/m);
+  const projectMainRule = css.match(/\.workspace\[data-page="project"\]\s+main\s*\{[^}]*\}/);
+  const pageRule = css.match(/^\.page\s*\{[^}]*\}/m);
+  const projectScrollRule = css.match(/^\.project-scroll\s*\{[^}]*\}/m);
+  const pmoScrollRule = css.match(/\.pmo-layout\s*>\s*\.project-scroll\s*\{[^}]*\}/);
+  const pmoWebkitRule = css.match(/\.pmo-layout\s*>\s*\.project-scroll::-webkit-scrollbar\s*\{[^}]*\}/);
+  assert.ok(mainRule && projectMainRule && pageRule && projectScrollRule && pmoScrollRule && pmoWebkitRule);
+
+  // Page/main do not steal scrolling; .project-detail and .pmo-layout keep the composer pinned at the bottom.
+  assert.doesNotMatch(mainRule[0], /\boverflow(?:-[xy])?\s*:\s*(?:auto|scroll)/);
+  assert.doesNotMatch(projectMainRule[0], /\boverflow(?:-[xy])?\s*:\s*(?:auto|scroll)/);
+  assert.doesNotMatch(pageRule[0], /\boverflow(?:-[xy])?\s*:\s*(?:auto|scroll)/);
+  assert.match(css, /\.workspace\[data-page="project"\]\s*\{[^}]*height:\s*calc\(100dvh - var\(--topbar-height\)\);[^}]*overflow:\s*hidden;/);
+  assert.match(css, /\.project-detail\s*\{[^}]*height:\s*100%;[^}]*grid-template-rows:\s*auto minmax\(0,\s*1fr\);/);
+  assert.match(css, /\.pmo-layout\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\)\s+auto;[^}]*min-height:\s*0;/);
+
+  // Base .project-scroll keeps overflow scrolling and stable gutter for non-PMO pages.
+  assert.match(projectScrollRule[0], /min-height:\s*0;[^}]*overflow:\s*auto;[^}]*overscroll-behavior:\s*contain;[^}]*scrollbar-gutter:\s*stable;/);
+  assert.doesNotMatch(projectScrollRule[0], /scrollbar-width:\s*none/);
+  assert.doesNotMatch(css, /^\.project-scroll::-webkit-scrollbar/m);
+
+  // Only .pmo-layout > .project-scroll hides visible scrollbars and drops the reserved gutter without disabling overflow.
+  assert.match(pmoScrollRule[0], /scrollbar-gutter:\s*auto;/);
+  assert.match(pmoScrollRule[0], /scrollbar-width:\s*none;/);
+  assert.doesNotMatch(pmoScrollRule[0], /\boverflow(?:-[xy])?\s*:\s*hidden/);
+  assert.match(pmoWebkitRule[0], /display:\s*none;/);
+  assert.match(css, /\.rail-inner\s*\{[^}]*overflow-y:\s*auto;/);
+  assert.doesNotMatch(css, /\.rail-inner[^{]*\{[^}]*scrollbar-width:\s*none/);
+  assert.doesNotMatch(css, /\.rail-inner::-webkit-scrollbar/);
 });

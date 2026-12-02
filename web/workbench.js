@@ -1851,7 +1851,7 @@ export function startWorkbench({
         const editor = make('div');
         renderedPmoView = { key: currentViewKey, header, events, editor };
         projectScroller = events;
-        main.replaceChildren(make('div', pageAttrs, header, make('div', { class: 'pmo-layout reading' }, events, editor)));
+        main.replaceChildren(make('div', pageAttrs, header, make('div', { class: 'pmo-layout' }, events, editor)));
       }
       const { stream, writable } = conversation();
       const delivery = deliveries.get(composerKey(currentViewKey));
