@@ -1062,7 +1062,15 @@
         "$ref": "urn:connie:collab:v1:approval#/$defs/worker_command_approval_notice"
       },
       "response": {
-        "$ref": "urn:connie:collab:v1:common#/$defs/notice"
+        "anyOf": [
+          { "$ref": "urn:connie:collab:v1:common#/$defs/notice" },
+          {
+            "type": "object",
+            "required": ["approval_id"],
+            "properties": { "approval_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" } },
+            "additionalProperties": false
+          }
+        ]
       }
     },
     {

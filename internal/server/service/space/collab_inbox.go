@@ -156,7 +156,7 @@ func (c *Request) NoticeWorkerCommandApproval() (model.Object, error) {
 	if !wirejson.Shape(b, map[string]wirejson.Rule{
 		"request_id": wirejson.ID, "approval_id": wirejson.ID, "worker_id": wirejson.ID,
 		"task_id": wirejson.ID, "claim_id": wirejson.ID, "session_id": wirejson.ID,
-	}, nil) || b["approval_id"] != b["request_id"] {
+	}, map[string]wirejson.Rule{"membership_epoch": wirejson.Integer(1, 1<<62)}) || b["approval_id"] != b["request_id"] {
 		return nil, model.Invalid
 	}
 	task, err := dal.CollabGet(c.Tx, dal.Tasks, wirejson.Str(b, "task_id"))
@@ -180,6 +180,20 @@ func (c *Request) NoticeWorkerCommandApproval() (model.Object, error) {
 	}
 	if !wirejson.Enum("claimed", "started")(claim["state"]) {
 		return nil, model.NotReady
+	}
+	// When using a session grant, revalidate the task and membership without
+	// delivering a new review request to the Router.
+	if wirejson.Has(b, "membership_epoch") {
+		worker, err := dal.CollabGet(c.Tx, dal.Workers, wirejson.Str(b, "worker_id"))
+		if err != nil {
+			return nil, err
+		}
+		epoch := wirejson.Num(b, "membership_epoch")
+		if worker["state"] != "attached" || worker["space_id"] != task["space_id"] ||
+			collab.ControlledEpoch(worker) != epoch || collab.ControlledEpoch(task) != epoch {
+			return nil, model.NotReady
+		}
+		return model.Object{"approval_id": b["approval_id"]}, nil
 	}
 	return c.Notice("message", model.Object{
 		"approval_id": b["approval_id"], "worker_id": b["worker_id"], "task_id": b["task_id"],

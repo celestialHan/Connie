@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -2674,6 +2675,18 @@ func TestWorkerCommandApprovalNoticeUsesPrivateRouterInbox(t *testing.T) {
 	body["session_id"] = "other-session"
 	l.write(path, "daemon-a", "approval-a", body, 403)
 	body["session_id"] = "terminal"
+	check := maps.Clone(body)
+	check["approval_id"], check["membership_epoch"] = "check-worker-approval", 2
+	l.write(path, "daemon-a", "check-worker-approval", check, 409)
+	check["membership_epoch"] = 1
+	validated := l.write(path, "daemon-a", "check-worker-approval", check, 202)
+	if len(validated) != 1 || validated["approval_id"] != "check-worker-approval" {
+		t.Fatal(validated)
+	}
+	routerInbox := l.call("GET", l.space+"/inbox", l.router, nil, 200)
+	if strings.Contains(string(wirejson.JSONBytes(routerInbox)), "check-worker-approval") {
+		t.Fatal("session approval validation sent a Router notification")
+	}
 	notice := l.write(path, "daemon-a", "approval-a", body, 202)
 	if notice["router_only"] != true || notice["notification_only"] != true || notice["approval_id"] != "approval-a" {
 		t.Fatal(notice)

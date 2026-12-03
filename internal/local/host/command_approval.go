@@ -17,10 +17,10 @@ import (
 const routerCommandApprovalTimeout = 2 * time.Minute
 const workerApprovalReviewTimeout = 20 * time.Second
 
-type WorkerApprovalNotice func(ctx context.Context, proof Evidence, id string) error
+type WorkerApprovalRequest func(ctx context.Context, proof Evidence, id string, notifyRouter bool) error
 
-func (r *Runtime) ConfigureWorkerApprovalNotice(notice WorkerApprovalNotice) {
-	r.workerApprovalNotice = notice
+func (r *Runtime) ConfigureWorkerApproval(request WorkerApprovalRequest) {
+	r.workerApprovalRequest = request
 }
 
 type CommandApproval struct {
@@ -42,9 +42,15 @@ type pendingCommandApproval struct {
 }
 
 type routerApprovalStatus struct {
-	Pending           *pendingCommandApproval `json:"pending"`
-	SessionApprovalID string                  `json:"session_approval_id,omitempty"`
-	WorkerPending     []CommandApproval       `json:"worker_pending,omitempty"`
+	Pending                *pendingCommandApproval `json:"pending"`
+	SessionApprovalID      string                  `json:"session_approval_id,omitempty"`
+	WorkerPending          []CommandApproval       `json:"worker_pending,omitempty"`
+	WorkerSessionApprovals []workerSessionApproval `json:"worker_session_approvals,omitempty"`
+}
+
+type workerSessionApproval struct {
+	ID     string `json:"id"`
+	Worker string `json:"worker_id"`
 }
 
 func (r *Runtime) localApprovalOrigin() bool {
@@ -58,7 +64,7 @@ func (r *Runtime) routerApprovalAvailable() bool {
 }
 
 func (r *Runtime) workerApprovalAvailable() bool {
-	return r.role == "worker" && r.mode == "real" && r.workerApprovalNotice != nil && r.localApprovalOrigin()
+	return r.role == "worker" && r.mode == "real" && r.workerApprovalRequest != nil && r.localApprovalOrigin()
 }
 
 func (r *Runtime) commandApproval(ctx context.Context, b *binding, raw json.RawMessage) map[string]string {
@@ -86,13 +92,16 @@ func (r *Runtime) commandApproval(ctx context.Context, b *binding, raw json.RawM
 		return decision
 	}
 	b.proof.Turn = call.TurnID
-	if !worker && b.sessionApprovalID != "" {
-		r.mu.Unlock()
-		decision["decision"] = "accept"
-		return decision
-	}
 	if b.commandApproval != nil {
 		r.mu.Unlock()
+		return decision
+	}
+	if grant := b.sessionApprovalID; grant != "" {
+		proof := b.proof
+		r.mu.Unlock()
+		if !worker || r.checkWorkerSessionApproval(ctx, b, proof, grant) {
+			decision["decision"] = "accept"
+		}
 		return decision
 	}
 	deadline, _ := ctx.Deadline()
@@ -110,7 +119,7 @@ func (r *Runtime) commandApproval(ctx context.Context, b *binding, raw json.RawM
 
 	if worker {
 		notifyCtx, cancelNotice := context.WithTimeout(ctx, 3*time.Second)
-		err := r.workerApprovalNotice(notifyCtx, proof, request.ID)
+		err := r.workerApprovalRequest(notifyCtx, proof, request.ID, true)
 		cancelNotice()
 		if err != nil {
 			r.mu.Lock()
@@ -137,6 +146,19 @@ func (r *Runtime) commandApproval(ctx context.Context, b *binding, raw json.RawM
 		decision["decision"] = "accept"
 	}
 	return decision
+}
+
+func (r *Runtime) checkWorkerSessionApproval(ctx context.Context, b *binding, proof Evidence, grant string) bool {
+	checkCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if r.workerApprovalRequest(checkCtx, proof, identity.ID(), false) != nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return checkCtx.Err() == nil && b.sessionApprovalID == grant && r.commandApprovalBinding(b, true) &&
+		!b.interrupting && (b.active || b.startingTurn) && b.token != "" &&
+		b.proof.Claim == proof.Claim && b.proof.Turn == proof.Turn
 }
 
 func (r *Runtime) commandApprovalBinding(b *binding, worker bool) bool {
@@ -187,6 +209,10 @@ func (r *Runtime) RouterApprovalStatus(space string) routerApprovalStatus {
 		worker.mu.Lock()
 		defer worker.mu.Unlock()
 		for key, b := range worker.binding {
+			if key == b.proof.Session && b.hasWorkerSessionApproval(space) {
+				status.WorkerSessionApprovals = append(status.WorkerSessionApprovals,
+					workerSessionApproval{ID: b.sessionApprovalID, Worker: b.proof.Worker})
+			}
 			if key != b.proof.Claim || b.proof.Space != space || b.interrupting ||
 				b.token == "" || !worker.commandApprovalBinding(b, true) {
 				continue
@@ -201,6 +227,9 @@ func (r *Runtime) RouterApprovalStatus(space string) routerApprovalStatus {
 			}
 			return strings.Compare(a.ID, b.ID)
 		})
+		slices.SortFunc(status.WorkerSessionApprovals, func(a, b workerSessionApproval) int {
+			return strings.Compare(a.Worker, b.Worker)
+		})
 	}
 	return status
 }
@@ -208,7 +237,7 @@ func (r *Runtime) RouterApprovalStatus(space string) routerApprovalStatus {
 func (r *Runtime) ResolveRouterApproval(space, id, action string) (string, error) {
 	if r.routerApprovalAvailable() {
 		state, err := r.resolveOwnApproval(space, id, action)
-		if err == nil || action == "approve_session" || action == "revoke_session" {
+		if err == nil {
 			return state, err
 		}
 	}
@@ -254,17 +283,29 @@ func (req *pendingCommandApproval) awaitingRouterReview() bool {
 	return time.Now().Before(req.reviewUntil)
 }
 
+func (b *binding) hasWorkerSessionApproval(space string) bool {
+	return b.proof.Space == space && b.proof.Worker != "" && b.proof.Verified && b.proof.Owned &&
+		!b.closed && !b.retired && b.sessionApprovalID != ""
+}
+
+// Keep the grant only while the same membership owns this live session.
+func (b *binding) preserveWorkerSessionApproval(spec Spec) {
+	if spec.Space != b.proof.Space || spec.Worker != b.proof.Worker || spec.MemberEpoch != b.proof.MemberEpoch {
+		b.sessionApprovalID = ""
+	}
+}
+
 // workerApproval is looked up by the original local pending request and space.
-func (r *Runtime) workerApproval(space, id string) *pendingCommandApproval {
+func (r *Runtime) workerApproval(space, id string) (*binding, *pendingCommandApproval) {
 	for key, b := range r.binding {
 		if key == b.proof.Claim && b.proof.Space == space && r.commandApprovalBinding(b, true) &&
 			!b.interrupting && b.token != "" {
 			if req := b.pendingCommand(); req != nil && req.ID == id {
-				return req
+				return b, req
 			}
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 func (r *Runtime) WorkerApprovalForReview(space, id string) (CommandApproval, bool) {
@@ -274,7 +315,7 @@ func (r *Runtime) WorkerApprovalForReview(space, id string) (CommandApproval, bo
 	}
 	worker.mu.Lock()
 	defer worker.mu.Unlock()
-	req := worker.workerApproval(space, id)
+	_, req := worker.workerApproval(space, id)
 	if req == nil || !req.awaitingRouterReview() {
 		return CommandApproval{}, false
 	}
@@ -288,7 +329,16 @@ func (r *Runtime) resolveWorkerApproval(space, id, action string, routerReview b
 	}
 	worker.mu.Lock()
 	defer worker.mu.Unlock()
-	req := worker.workerApproval(space, id)
+	if action == "revoke_session" && !routerReview && id != "" {
+		for key, b := range worker.binding {
+			if key == b.proof.Session && b.hasWorkerSessionApproval(space) && b.sessionApprovalID == id {
+				b.sessionApprovalID = ""
+				return "session_revoked", nil
+			}
+		}
+		return "", ErrBinding
+	}
+	b, req := worker.workerApproval(space, id)
 	if req == nil || req.awaitingRouterReview() != routerReview {
 		return "", ErrBinding
 	}
@@ -302,11 +352,16 @@ func (r *Runtime) resolveWorkerApproval(space, id, action string, routerReview b
 		req.decided = true
 		req.answer <- false
 		return "rejected", nil
-	case "approve":
+	case "approve", "approve_session":
 		if !routerReview {
+			state := "approved"
+			if action == "approve_session" {
+				b.sessionApprovalID = req.ID
+				state = "session_approved"
+			}
 			req.decided = true
 			req.answer <- true
-			return "approved", nil
+			return state, nil
 		}
 	}
 	return "", ErrBinding

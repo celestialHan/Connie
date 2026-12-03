@@ -437,6 +437,26 @@ test('Router rename returns a public space with optional member name fields', ()
   assert.equal(matches({ ...space, ...name, owner_id: 'private' }, rename.response, contract), false);
 });
 
+test('Worker session approvals expose isolated grants and support checking without a notification', () => {
+  const space = '/v1/collab/spaces/{space_id}';
+  const check = contract['x-http'].find(route => route.path === space + '/worker-command-approvals');
+  const status = contract['x-http'].find(route => route.method === 'GET' &&
+    route.path === '/v1/collab/workbench/spaces/{space_id}/router/command-approval');
+  const request = {
+    request_id: 'approval-a', approval_id: 'approval-a', worker_id: 'worker-a', task_id: 'task-a',
+    claim_id: 'claim-a', session_id: 'session-a',
+  };
+  assert.ok(matches(request, check.request, contract));
+  assert.ok(matches({ ...request, membership_epoch: 1 }, check.request, contract));
+  assert.equal(matches({ ...request, membership_epoch: 0 }, check.request, contract), false);
+  assert.ok(matches({ approval_id: 'approval-a' }, check.response, contract));
+
+  const grant = { id: 'approval-a', worker_id: 'worker-a' };
+  const pending = { id: 'approval-b', command: 'echo b', cwd: '/work', expires_at: 1000 };
+  assert.ok(matches({ pending, worker_session_approvals: [grant] }, status.response, contract));
+  assert.equal(matches({ pending, worker_session_approvals: [{ id: grant.id }] }, status.response, contract), false);
+});
+
 test('workbench worker presence exposes only online, offline, and confirmed unreachability', () => {
   const route = contract['x-http'].find(item => item.path === '/v1/collab/workbench/spaces/{space_id}/workers');
   const worker = { worker_id: 'worker-a', space_id: 'space-a', tool: 'codex', state: 'attached' };

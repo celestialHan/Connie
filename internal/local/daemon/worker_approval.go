@@ -11,12 +11,16 @@ import (
 	"connie/internal/local/localstore"
 )
 
-func (d *Daemon) publishWorkerApproval(ctx context.Context, proof host.Evidence, id string) error {
+func (d *Daemon) requestWorkerApproval(ctx context.Context, proof host.Evidence, id string, notifyRouter bool) error {
 	path := collabclient.Route("spaces", proof.Space, "worker-command-approvals")
-	err := d.post(ctx, path, id, object{
+	body := object{
 		"approval_id": id, "worker_id": proof.Worker, "task_id": proof.Task,
 		"claim_id": proof.Claim, "session_id": proof.Session,
-	}, nil)
+	}
+	if !notifyRouter {
+		body["membership_epoch"] = proof.MemberEpoch
+	}
+	err := d.post(ctx, path, id, body, nil)
 	var fault *collabclient.HTTPError
 	if errors.As(err, &fault) && fault.Status >= 400 && fault.Status < 500 &&
 		fault.Status != http.StatusRequestTimeout && fault.Status != http.StatusTooManyRequests {

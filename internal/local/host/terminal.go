@@ -295,7 +295,7 @@ func (r *Runtime) EnableWorker(home, workspace string) {
 	}
 	worker := newRuntime(r.ctx, home, r.cwd, "app-server", "worker", false)
 	worker.tools, worker.store, worker.bootstrap = r.tools, r.store, r.bootstrap
-	worker.serverOrigin, worker.workerApprovalNotice = r.serverOrigin, r.workerApprovalNotice
+	worker.serverOrigin, worker.workerApprovalRequest = r.serverOrigin, r.workerApprovalRequest
 	r.worker = worker
 	r.workspace = workspace
 	if worker.caps.Resume {
@@ -433,6 +433,7 @@ func (r *Runtime) Start(ctx context.Context, s Spec) (Evidence, error) {
 	s.Launch = b.proof.Launch
 	b.token = s.Credential
 	s.Credential = ""
+	b.preserveWorkerSessionApproval(s)
 	b.proof.Spec = s
 	b.proof.State, b.proof.Turn, b.proof.Summary = "starting", "", ""
 	wr.binding[s.Claim] = b

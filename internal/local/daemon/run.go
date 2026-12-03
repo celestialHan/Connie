@@ -71,7 +71,7 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 		_, err := d.startControlled(ctx, sessionCommand{Session: session, Goal: goal, Request: session + ":create"})
 		return err
 	})
-	runtime.ConfigureWorkerApprovalNotice(d.publishWorkerApproval)
+	runtime.ConfigureWorkerApproval(d.requestWorkerApproval)
 	runtime.EnableWorker(filepath.Join(home, "worker-home"), d.Workspace)
 	logger := slogx.NewJSONLogger(&slogx.ManagedLog{Path: filepath.Join(home, "logs", "daemon.log")})
 	endpoint, listener, err := ipc.Listen(socket, managedIdentity.User, func(ctx context.Context, raw json.RawMessage) (any, int) {

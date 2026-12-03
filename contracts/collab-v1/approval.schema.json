@@ -12,7 +12,13 @@
         "worker_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
         "task_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
         "claim_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
-        "session_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" }
+        "session_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "membership_epoch": {
+          "description": "When present, verify the bound task and membership without notifying the Router.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4611686018427387904
+        }
       },
       "additionalProperties": false
     },

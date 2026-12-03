@@ -57,6 +57,7 @@ type Spec struct {
 	InboxOffset    int    `json:"-"`
 	ApprovalReview string `json:"-"`
 	Worker         string `json:"-"`
+	MemberEpoch    int64  `json:"-"`
 	ApprovedSpawn  bool   `json:"-"`
 }
 
@@ -93,7 +94,7 @@ type Runtime struct {
 	role, serverOrigin, exeDir string
 	routerReplies              RouterReplyRecorder
 	pendingRouterReplies       []pendingRouterReply
-	workerApprovalNotice       WorkerApprovalNotice
+	workerApprovalRequest      WorkerApprovalRequest
 
 	bootstrap         func(ctx context.Context, session, goal string) error
 	workspace         string
@@ -664,6 +665,10 @@ func (r *Runtime) Refresh(ctx context.Context, s Spec, token string) error {
 		return ErrBinding
 	}
 	b.token = token
+	if r.role == "worker" && s.MemberEpoch > 0 {
+		b.preserveWorkerSessionApproval(s)
+		b.proof.MemberEpoch = s.MemberEpoch
+	}
 	if s.Worker != "" {
 		b.proof.Worker = s.Worker
 	}
@@ -714,6 +719,9 @@ func (r *Runtime) InvalidateCredentials() {
 	defer r.mu.Unlock()
 	for _, b := range r.binding {
 		b.token = ""
+		if r.role == "worker" {
+			b.sessionApprovalID = ""
+		}
 	}
 }
 

@@ -281,7 +281,7 @@ sequenceDiagram
 
 ### 后台 Worker 命令审批流程
 
-受管 Worker 的宿主在命令执行前向 Daemon 发起审批。Daemon 保存单条命令的本机审批请求，并复用 Router 收件箱投递审批引用。Router 审查回合只会拒绝或转交。在审查超时后，同一申请自动显示给项目工作台的用户。工作台确认由 Daemon 交回原来的 Worker 回合。详见 [Worker 命令审批](daemon.md#worker-命令审批)。
+受管 Worker 的宿主在命令执行前向 Daemon 发起审批。逐次审批复用 Router 收件箱投递审批引用，Router 可拒绝或转交，审查超时后同一申请自动显示在项目工作台。用户选择始终批准后，Daemon 对该 Worker 会话的后续命令核验任务和成员绑定后直接放行。每次决定都由 Daemon 交回原来的 Worker 回合。详见 [Worker 命令审批](daemon.md#worker-命令审批)。
 
 ```mermaid
 sequenceDiagram
@@ -296,7 +296,7 @@ sequenceDiagram
     D-->>W: 拒绝命令
   else 转交用户或审查超时
     D-->>U: 显示 Worker 命令审批卡
-    U->>D: 批准本次或拒绝
+    U->>D: 拒绝、批准本次或始终批准
     D-->>W: 返回原命令的审批结果
   end
 ```

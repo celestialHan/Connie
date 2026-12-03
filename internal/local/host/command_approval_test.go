@@ -172,9 +172,12 @@ func TestWorkerCommandApprovalRequiresRouterReviewOrFallback(t *testing.T) {
 				router.worker = worker
 				routerBinding.sessionApprovalID = "router-grant"
 				notices := make(chan string, 1)
-				worker.workerApprovalNotice = func(ctx context.Context, proof Evidence, id string) error {
+				worker.workerApprovalRequest = func(ctx context.Context, proof Evidence, id string, notifyRouter bool) error {
 					if proof.Worker != "worker" || proof.Task != "task" || proof.Turn != "turn" {
 						t.Errorf("unexpected worker notice proof: %+v", proof)
+					}
+					if !notifyRouter {
+						t.Error("expected a Router notification")
 					}
 					notices <- id
 					if scenario.invalidTask {
@@ -202,11 +205,13 @@ func TestWorkerCommandApprovalRequiresRouterReviewOrFallback(t *testing.T) {
 					if !pending || review.Worker != "worker" || review.Task != "task" || review.Command != "touch demo" {
 						t.Fatalf("unexpected review request: %+v", review)
 					}
-					if _, err := router.ResolveRouterApproval("space", id, "approve"); !errors.Is(err, ErrBinding) {
-						t.Fatalf("user action before handoff returned %v", err)
-					}
-					if _, err := router.resolveWorkerApproval("space", id, "approve", true); !errors.Is(err, ErrBinding) {
-						t.Fatalf("Router approval returned %v", err)
+					for _, action := range []string{"approve", "approve_session"} {
+						if _, err := router.ResolveRouterApproval("space", id, action); !errors.Is(err, ErrBinding) {
+							t.Fatalf("user action %s before handoff returned %v", action, err)
+						}
+						if _, err := router.resolveWorkerApproval("space", id, action, true); !errors.Is(err, ErrBinding) {
+							t.Fatalf("Router action %s returned %v", action, err)
+						}
 					}
 				}
 				if scenario.invalidTask && len(router.RouterApprovalStatus("space").WorkerPending) != 0 {
@@ -241,9 +246,6 @@ func TestWorkerCommandApprovalRequiresRouterReviewOrFallback(t *testing.T) {
 					if _, err := router.ResolveRouterApproval("other-space", id, scenario.userAnswer); !errors.Is(err, ErrBinding) {
 						t.Fatalf("cross-project response returned %v", err)
 					}
-					if _, err := router.ResolveRouterApproval("space", id, "approve_session"); !errors.Is(err, ErrBinding) {
-						t.Fatalf("session approval for Worker returned %v", err)
-					}
 					if _, err := router.ResolveRouterApproval("space", id, scenario.userAnswer); err != nil {
 						t.Fatal(err)
 					}
@@ -257,4 +259,108 @@ func TestWorkerCommandApprovalRequiresRouterReviewOrFallback(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestWorkerSessionApprovalStaysWithOneLiveMembership(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		router, routerBinding := approvalRuntime()
+		routerBinding.sessionApprovalID = "router-grant"
+		worker := &Runtime{role: "worker", mode: "real", serverOrigin: router.serverOrigin, binding: make(map[string]*binding)}
+		router.worker = worker
+		addWorker := func(id string) *binding {
+			b := &binding{active: true, token: "task-token", workspace: "/workspace", reserved: id + "-task", proof: Evidence{
+				Spec:   Spec{Space: "space", Claim: id + "-claim", Session: id + "-session", Worker: id, Task: id + "-task", MemberEpoch: 1},
+				Thread: "thread", Turn: "turn", Verified: true, Owned: true,
+			}}
+			worker.binding[b.proof.Session], worker.binding[b.proof.Claim] = b, b
+			return b
+		}
+		a, b := addWorker("worker-a"), addWorker("worker-b")
+		notices, checks := make(chan string, 1), make(chan Evidence, 1)
+		var checkErr error
+		worker.workerApprovalRequest = func(ctx context.Context, proof Evidence, id string, notifyRouter bool) error {
+			if notifyRouter {
+				notices <- id
+				return nil
+			}
+			checks <- proof
+			return checkErr
+		}
+		command := func(binding *binding) string {
+			return worker.commandApproval(t.Context(), binding, json.RawMessage(routerApprovalPayload))["decision"]
+		}
+		review := func(binding *binding, action, state, decision string) string {
+			t.Helper()
+			result := make(chan string, 1)
+			go func() { result <- command(binding) }()
+			synctest.Wait()
+			var id string
+			select {
+			case id = <-notices:
+			default:
+				t.Fatal("command did not go through Router review")
+			}
+			if _, err := router.resolveWorkerApproval("space", id, "forward", true); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := router.ResolveRouterApproval("space", id, action); err != nil || got != state {
+				t.Fatalf("%s = %s, %v", action, got, err)
+			}
+			if got := <-result; got != decision {
+				t.Fatalf("native decision = %s, want %s", got, decision)
+			}
+			return id
+		}
+
+		grant := review(a, "approve_session", "session_approved", "accept")
+		status := router.RouterApprovalStatus("space")
+		if len(status.WorkerSessionApprovals) != 1 ||
+			status.WorkerSessionApprovals[0] != (workerSessionApproval{ID: grant, Worker: "worker-a"}) ||
+			status.SessionApprovalID != "router-grant" {
+			t.Fatalf("unexpected grants: %+v", status)
+		}
+		review(b, "reject", "rejected", "decline")
+		a.active = false
+		if err := router.Release(a.proof.Spec); err != nil {
+			t.Fatal(err)
+		}
+		next := a.proof.Spec
+		next.Claim, next.Task = "next-claim", "next-task"
+		a.preserveWorkerSessionApproval(next)
+		a.proof.Spec, a.reserved, a.active = next, next.Task, true
+		worker.binding[next.Claim] = a
+		if got := command(a); got != "accept" {
+			t.Fatalf("session approval did not carry to the next task: %s", got)
+		}
+		if proof := <-checks; proof.Task != next.Task || proof.MemberEpoch != next.MemberEpoch {
+			t.Fatalf("incorrect task validation: %+v", proof)
+		}
+		checkErr = ErrBinding
+		if got := command(a); got != "decline" {
+			t.Fatalf("unverified task was approved: %s", got)
+		}
+		<-checks
+		a.active = false
+		if err := router.Release(a.proof.Spec); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := router.ResolveRouterApproval("other-space", grant, "revoke_session"); !errors.Is(err, ErrBinding) {
+			t.Fatalf("cross-project revocation returned %v", err)
+		}
+		if _, err := router.resolveWorkerApproval("space", grant, "revoke_session", true); !errors.Is(err, ErrBinding) {
+			t.Fatalf("Router revocation returned %v", err)
+		}
+		if got, err := router.ResolveRouterApproval("space", grant, "revoke_session"); err != nil || got != "session_revoked" {
+			t.Fatalf("idle grant revocation = %s, %v", got, err)
+		}
+		a.proof.Spec, a.reserved, a.active = next, next.Task, true
+		worker.binding[next.Claim] = a
+		review(a, "approve_session", "session_approved", "accept")
+		if err := router.Refresh(t.Context(), Spec{Space: next.Space, Session: next.Session, Worker: next.Worker, MemberEpoch: 2}, "new-token"); err != nil {
+			t.Fatal(err)
+		}
+		if status := router.RouterApprovalStatus("space"); len(status.WorkerSessionApprovals) != 0 || status.SessionApprovalID != "router-grant" {
+			t.Fatalf("unexpected grants after reattachment: %+v", status)
+		}
+	})
 }

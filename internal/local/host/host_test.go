@@ -813,7 +813,7 @@ func TestBackgroundWorkerNativeCommandApproval(t *testing.T) {
 	defer r.Close()
 	r.ConfigureServerOrigin("http://127.0.0.1:8080")
 	notices := make(chan string, 1)
-	r.ConfigureWorkerApprovalNotice(func(ctx context.Context, proof Evidence, id string) error {
+	r.ConfigureWorkerApproval(func(ctx context.Context, proof Evidence, id string, notifyRouter bool) error {
 		if proof.Task != "task" || proof.Worker != "worker" || proof.Thread != "native-thread" || proof.Turn != "native-turn" {
 			t.Errorf("unexpected Worker approval: %+v", proof)
 		}

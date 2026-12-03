@@ -34,6 +34,7 @@ type worker struct {
 	CWD     string          `json:"cwd"`
 	State   string          `json:"state"`
 	Scope   json.RawMessage `json:"scope"`
+	Epoch   int64           `json:"membership_epoch,omitempty"`
 }
 
 type workerHost interface {
@@ -89,7 +90,7 @@ func (d *Daemon) attachment(ctx context.Context, space, id, session, name string
 	if err = d.Store.Transaction(func(t *localstore.Tx) error { return t.Save(localstore.Worker, w.ID, w) }); err != nil {
 		return worker{}, err
 	}
-	return w, d.Host.Refresh(ctx, host.Spec{Session: session, Space: space, Scope: scope, Worker: w.ID}, token)
+	return w, d.Host.Refresh(ctx, host.Spec{Session: session, Space: space, Scope: scope, Worker: w.ID, MemberEpoch: max(w.Epoch, 1)}, token)
 }
 
 func (d *Daemon) worker(id string) (w worker, found bool, err error) {
@@ -383,6 +384,10 @@ func (d *Daemon) dispatch(ctx context.Context, w work) error {
 	}
 	spec := r.Spec
 	spec.Space, spec.Scope, spec.Text, spec.Credential, spec.Worker = r.Space, claim.Scope, task.Text, token, worker.ID
+	spec.MemberEpoch = w.InboxEpoch
+	if spec.MemberEpoch == 0 {
+		spec.MemberEpoch = max(worker.Epoch, 1)
+	}
 	if w.InboxWorker != "" {
 		spec.InboxItem, spec.Text = w.ID, managedInboxReminder(w.ID)+" Follow the task instructions and the session's command approval policy, then call report when finished."
 	}

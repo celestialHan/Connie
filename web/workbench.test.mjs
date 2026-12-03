@@ -1990,7 +1990,7 @@ test('Router command approval can reject, approve once, and grant or revoke sess
   ]);
 });
 
-test('Worker command cards are independent and offer only a one-time approval', async t => {
+test('Worker command cards can grant and revoke approval for one session', async t => {
   const host = deferred();
   const result = deferred();
   const calls = [];
@@ -1999,13 +1999,21 @@ test('Worker command cards are independent and offer only a one-time approval', 
     { id: 'worker-approval-a', worker_id: 'worker-a', task_id: 'task-a', command: 'echo a', cwd: '/work/a', expires_at },
     { id: 'worker-approval-b', worker_id: 'worker-b', task_id: 'task-b', command: 'echo b', cwd: '/work/b', expires_at },
   ];
+  let grants = [];
   const wb = await workbench(t, {
     hash: routeHash({ ...base, tab: 'pmo' }),
     fetch: (path, options) => {
       if (path === '/workbench/host.json') return host.promise;
       if (!path.endsWith('/router/command-approval')) return;
-      if (options.method === 'GET') return response({ pending: null, worker_pending: pending });
-      calls.push(JSON.parse(options.body));
+      if (options.method === 'GET') return response({
+        pending: null, worker_pending: pending, worker_session_approvals: grants,
+      });
+      const { id, action } = JSON.parse(options.body);
+      calls.push({ id, action });
+      if (action === 'revoke_session') {
+        grants = grants.filter(grant => grant.id !== id);
+        return response({ state: 'session_revoked' });
+      }
       return result.promise;
     },
   });
@@ -2015,19 +2023,33 @@ test('Worker command cards are independent and offer only a one-time approval', 
   assert.equal(cards().length, 2);
   assert.match(cards()[0].textContent, /主会话 A/);
   assert.match(cards()[0].textContent, /task-a/);
-  assert.deepEqual(cards()[0].querySelectorAll('button').map(node => node.textContent), ['拒绝', '批准本次']);
+  assert.deepEqual(cards()[0].querySelectorAll('button').map(node => node.textContent), ['拒绝', '始终批准', '批准本次']);
   cards()[0].querySelectorAll('button')[1].dispatchEvent(new Event('click'));
   assert.ok(cards()[0].querySelectorAll('button').every(node => node.attributes.has('disabled')));
   assert.ok(cards()[1].querySelectorAll('button').every(node => !node.attributes.has('disabled')));
-  assert.deepEqual(calls.map(({ id, action }) => ({ id, action })), [{ id: 'worker-approval-a', action: 'approve' }]);
+  assert.deepEqual(calls, [{ id: 'worker-approval-a', action: 'approve_session' }]);
 
   pending = pending.slice(1);
-  result.resolve(response({ state: 'approved' }));
+  grants = [{ id: 'worker-approval-a', worker_id: 'worker-a' }];
+  result.resolve(response({ state: 'session_approved' }));
   await flush();
   assert.equal(cards().length, 1);
   assert.match(cards()[0].textContent, /task-b/);
+  assert.doesNotMatch(wb.ids.main.textContent, /主会话 A · 本会话始终批准/);
   await wb.goto(routeHash({ ...base, tab: 'settings' }));
   assert.equal(cards().length, 0);
+  assert.match(wb.ids.main.textContent, /Worker 命令审批 · 主会话 A · 本会话始终批准/);
+  const revoke = wb.ids.main.querySelectorAll('button').find(node => node.textContent === '恢复逐次审批');
+  revoke.dispatchEvent(new Event('click'));
+  await flush();
+  assert.doesNotMatch(wb.ids.main.textContent, /主会话 A · 本会话始终批准/);
+  assert.deepEqual(calls, [
+    { id: 'worker-approval-a', action: 'approve_session' },
+    { id: 'worker-approval-a', action: 'revoke_session' },
+  ]);
+  await wb.goto(routeHash({ ...base, tab: 'pmo' }));
+  assert.equal(cards().length, 1);
+  assert.match(cards()[0].textContent, /task-b/);
 });
 
 test('single modal layer hosts narrow-screen members, live updates, switches modes, and closes when unavailable', async t => {

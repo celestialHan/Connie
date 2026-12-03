@@ -8,6 +8,18 @@
       "required": ["pending"],
       "properties": {
         "session_approval_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "worker_session_approvals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "worker_id"],
+            "properties": {
+              "id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+              "worker_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" }
+            },
+            "additionalProperties": false
+          }
+        },
         "pending": {
           "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/command_approval" }]
         },

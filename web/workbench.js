@@ -399,6 +399,9 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
       workerPending: Array.isArray(value.worker_pending)
         ? value.worker_pending.map(request => pick(request, ['id', 'command', 'cwd', 'expires_at', 'worker_id', 'task_id'])) : [],
       sessionApprovalID: validID(value.session_approval_id) ? value.session_approval_id : null,
+      workerSessionApprovals: Array.isArray(value.worker_session_approvals)
+        ? value.worker_session_approvals.filter(grant => validID(grant?.id) && validID(grant.worker_id))
+          .map(grant => pick(grant, ['id', 'worker_id'])) : [],
     }), { signal }),
     respondToRouterApproval: (id, body) => request(space(id) + '/router/command-approval', value => value,
       { body, detail: true, readError: true }),
@@ -2105,8 +2108,11 @@ export function startWorkbench({
     const previousView = view;
     view = { ...loaded };
     if (loaded.routerApproval?.state === 'ready') {
-      const { pending, workerPending, sessionApprovalID } = loaded.routerApproval.value;
-      const activeApprovals = new Set([pending?.id, sessionApprovalID, ...workerPending.map(request => request.id)]);
+      const { pending, workerPending, sessionApprovalID, workerSessionApprovals } = loaded.routerApproval.value;
+      const activeApprovals = new Set([
+        pending?.id, sessionApprovalID, ...workerPending.map(request => request.id),
+        ...workerSessionApprovals.map(grant => grant.id),
+      ]);
       for (const id of commandApprovalForms.keys()) {
         if (!activeApprovals.has(id)) commandApprovalForms.delete(id);
       }
@@ -2749,10 +2755,13 @@ export function startWorkbench({
       entries.length ? entries : failure(view.log, '暂无协作消息')) };
   }
 
-  function commandApprovalControls(kind, pending) {
-    const session = kind === 'session';
-    const id = session ? view.routerApproval?.value?.sessionApprovalID : pending?.id;
-    if (!validID(id) || (!session && !(pending.expires_at > now()))) return null;
+  function commandApprovalControls(kind, approval) {
+    const session = kind === 'session' || kind === 'worker-session';
+    const worker = kind === 'worker' || kind === 'worker-session';
+    const id = approval?.id;
+    if (!validID(id) || (!session && !(approval.expires_at > now()))) return null;
+    const member = worker && workerList().find(candidate => candidate.worker_id === approval.worker_id);
+    const workerName = worker && (memberName(member, approval.worker_id) ?? approval.worker_id);
     let form = commandApprovalForms.get(id);
     if (form?.kind !== kind) {
       form = { kind };
@@ -2761,7 +2770,7 @@ export function startWorkbench({
     const space = route.projectId;
     if (form.done) return null;
     const submit = async (action, expectedState, message) => {
-      if (form.busy || form.done || (!session && pending.expires_at <= now())) return;
+      if (form.busy || form.done || (!session && approval.expires_at <= now())) return;
       form.busy = true;
       form.error = '';
       render();
@@ -2779,28 +2788,28 @@ export function startWorkbench({
     };
     const error = form.error && make('p', { role: 'status', class: 'muted' }, form.error);
     if (session) return make('div', { class: 'row' },
-      text('Router 命令审批 · 本会话始终批准'),
-      button('恢复逐次审批', () => submit('revoke_session', 'session_revoked', '已恢复 Router 命令的逐次审批。'),
-        { disabled: form.busy, 'data-focus': 'router-approval:revoke' }), error);
+      text(worker ? 'Worker 命令审批 · ' + workerName + ' · 本会话始终批准' : 'Router 命令审批 · 本会话始终批准'),
+      button('恢复逐次审批', () => submit('revoke_session', 'session_revoked',
+        worker ? '已恢复该 Worker 命令的逐次审批。' : '已恢复 Router 命令的逐次审批。'),
+      { disabled: form.busy, 'data-focus': 'command-approval:' + id + ':revoke' }), error);
 
-    const worker = kind === 'worker';
-    const member = worker && workerList().find(candidate => candidate.worker_id === pending.worker_id);
     const details = worker ? [
-      ['Worker', memberName(member, pending.worker_id) ?? pending.worker_id],
-      ['任务', pending.task_id, true],
+      ['Worker', workerName],
+      ['任务', approval.task_id, true],
     ] : [];
     return make('article', { class: 'card stack approval' },
       make('h3', {}, worker ? 'Worker 命令审批' : 'Router 命令审批'),
-      facts([...details, ['工作目录', pending.cwd, true]]),
-      make('pre', { class: 'prose mono' }, pending.command),
+      facts([...details, ['工作目录', approval.cwd, true]]),
+      make('pre', { class: 'prose mono' }, approval.command),
       worker
-        ? text('批准后，仅这条命令会在沙箱外执行。', 'muted')
+        ? text('始终批准会自动放行该 Worker 本会话后续申请在沙箱外执行的命令。', 'muted')
         : text('始终批准会自动放行本会话后续申请在沙箱外执行的命令。', 'muted'),
       error,
       make('div', { class: 'row form-actions' },
         button('拒绝', () => submit('reject', 'rejected', '已拒绝这条命令。'),
           { disabled: form.busy, 'data-focus': 'command-approval:' + id + ':reject' }),
-        !worker && button('始终批准', () => submit('approve_session', 'session_approved', '已为本会话启用始终批准。'),
+        button('始终批准', () => submit('approve_session', 'session_approved',
+          worker ? '已为该 Worker 会话启用始终批准。' : '已为本会话启用始终批准。'),
           { disabled: form.busy, 'data-focus': 'command-approval:' + id + ':session' }),
         button('批准本次', () => submit('approve', 'approved', '已批准本次命令。'),
           { class: 'primary', disabled: form.busy, 'data-focus': 'command-approval:' + id + ':approve' })));
@@ -3018,7 +3027,8 @@ export function startWorkbench({
         enabled && button('恢复每次确认', disable, {
           disabled: disablingSpawnAutoApproval.has(id), 'data-focus': 'disable-spawn-auto-approval',
         })),
-      commandApprovalControls('session'),
+      commandApprovalControls('session', { id: view.routerApproval?.value?.sessionApprovalID }),
+      ...(view.routerApproval?.value?.workerSessionApprovals ?? []).map(grant => commandApprovalControls('worker-session', grant)),
       make('div', {}, remove));
   }
 
