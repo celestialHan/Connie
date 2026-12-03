@@ -51,6 +51,12 @@ func (c *Request) EligibleWork(item model.Object) (bool, error) {
 	if !collab.Narrower(wirejson.Obj(space, "scope"), wirejson.Obj(c.Auth, "scope")) {
 		return false, nil
 	}
+	if wirejson.Str(item, "kind") == "task" {
+		var revoked bool
+		if err := dal.HasRevokedWorkerTask(c.Tx, wirejson.Str(wirejson.Obj(item, "task"), "task_id")).Scan(&revoked); err != nil || revoked {
+			return false, err
+		}
+	}
 	if wirejson.Str(item, "kind") == "spawn" {
 		sp, err := dal.CollabGet(c.Tx, dal.Spawns, wirejson.Str(item, "spawn_id"))
 		if err != nil {

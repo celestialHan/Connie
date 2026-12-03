@@ -9,6 +9,14 @@
         "space_id": {
           "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },
+        "session_name": {
+          "description": "Router name in the member list.",
+          "$ref": "urn:connie:collab:v1:common#/$defs/display_name"
+        },
+        "display_name": {
+          "description": "Router member name, synchronized with session_name.",
+          "$ref": "urn:connie:collab:v1:common#/$defs/display_name"
+        },
         "goal": {
           "$ref": "urn:connie:collab:v1:common#/$defs/text"
         },

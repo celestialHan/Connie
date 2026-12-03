@@ -52,6 +52,16 @@ func (c *Request) UserSpaceOperation() (model.Object, error) {
 		return model.Object{"items": items}, err
 	case model.DeleteSpaceRoute:
 		return c.DeleteSpace()
+	case model.RenameRouterRoute:
+		name, err := c.Dependencies.RequestedMemberName()
+		if err != nil {
+			return nil, err
+		}
+		c.Space["session_name"], c.Space["display_name"] = name, name
+		if err := dal.CollabSave(c.Tx, dal.Spaces, space, c.Space); err != nil {
+			return nil, err
+		}
+		return collab.PublicSpace(c.Space), nil
 	case "spaces/:space", "spaces/:space/tasks":
 		items, err := dal.CollabList(c.Tx, dal.Tasks, space)
 		for i, item := range items {

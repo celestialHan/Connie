@@ -19,6 +19,13 @@ const WorkerInboxItemRoute = WorkerInboxRoute + "/:item"
 const WorkerInboxAckRoute = WorkerInboxItemRoute + "/ack"
 const WorkerMessageRoute = "spaces/:space/workers/:worker/messages"
 
+const (
+	RenameRouterRoute   = "spaces/:space/router/rename"
+	RenameWorkerRoute   = "spaces/:space/workers/:worker/rename"
+	DeleteWorkerRoute   = "spaces/:space/workers/:worker/delete"
+	WorkerRemovedNotice = "worker_removed"
+)
+
 const DeleteSpaceRoute = "spaces/:space/delete"
 
 // CollabInput holds decoded collaboration request fields and their response.

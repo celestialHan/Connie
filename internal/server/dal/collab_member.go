@@ -69,7 +69,7 @@ func RetainRegistration(tx *sql.Tx, daemon any, session string, registration any
 	return tx.Exec("INSERT INTO collab_retained_registration VALUES(?,?,?)", daemon, session, registration)
 }
 
-func ProjectedWorkers(tx *sql.Tx, space string, directSpace string, deliverySpace string) ([]wirejson.Object, error) {
+func ProjectedWorkers(tx *sql.Tx, space, worker string) ([]wirejson.Object, error) {
 	return CollabRows(tx, `SELECT json_set(w.data,
 		'$.role', (SELECT json_extract(s.data,'$.role') FROM collab_spawn s
 			WHERE json_extract(s.data,'$.space_id')=? AND json_extract(s.data,'$.worker_id')=w.id
@@ -80,7 +80,8 @@ func ProjectedWorkers(tx *sql.Tx, space string, directSpace string, deliverySpac
 			AND json_type(t.data,'$.title')='text'
 			ORDER BY CASE json_extract(t.data,'$.state') WHEN 'running' THEN 0 WHEN 'accepted' THEN 1 ELSE 2 END,
 			t.id LIMIT 1))
-		FROM collab_worker w WHERE json_extract(w.data,'$.space_id')=? ORDER BY w.id`, space, directSpace, deliverySpace)
+		FROM collab_worker w WHERE json_extract(w.data,'$.space_id')=?
+		AND json_extract(w.data,'$.removed_at') IS NULL AND (?='' OR w.id=?) ORDER BY w.id`, space, space, space, worker, worker)
 }
 
 func WorkWaterline(tx *sql.Tx, daemon any, owner any) *sql.Row {
@@ -121,4 +122,28 @@ func WorkDelivery(tx *sql.Tx, cursor int64, daemon any, owner any) *sql.Row {
 	return tx.QueryRow(`SELECT json_set(e.data,'$.cursor',e.cursor) FROM collab_event e
 		JOIN collab_space s ON s.id=e.space_id WHERE e.cursor=? AND
 		json_extract(e.data,'$.daemon_id')=? AND json_extract(s.data,'$.owner_id')=?`, cursor, daemon, owner)
+}
+
+func CancelUnclaimedControlledWorkerTasks(tx *sql.Tx, now int64, space, worker string) (sql.Result, error) {
+	return tx.Exec(`UPDATE collab_task SET data=json_set(data,'$.state','cancelled',
+		'$.queued',json('false'),'$.cancel_requested',json('true'),'$.revoked_before_start',json('true'),'$.finished_at',?)
+		WHERE json_extract(data,'$.space_id')=? AND json_extract(data,'$.worker_id')=?
+		AND COALESCE(json_extract(data,'$.execution_mode'),'controlled')!='cooperative'
+		AND json_extract(data,'$.state')='accepted' AND COALESCE(json_extract(data,'$.claim_id'),'')=''`, now, space, worker)
+}
+
+func RejectUnstartedWorkerSpawns(tx *sql.Tx, space, worker string) (sql.Result, error) {
+	return tx.Exec(`UPDATE collab_spawn SET data=json_set(data,'$.state','rejected')
+		WHERE json_extract(data,'$.space_id')=? AND json_extract(data,'$.worker_id')=?
+		AND json_extract(data,'$.launch_state')='not_started' AND json_extract(data,'$.state') IN ('pending','approved')`, space, worker)
+}
+
+func VisibleWorkers(tx *sql.Tx, space string) ([]wirejson.Object, error) {
+	return CollabRows(tx, `SELECT data FROM collab_worker WHERE json_extract(data,'$.space_id')=?
+		AND json_extract(data,'$.removed_at') IS NULL ORDER BY id`, space)
+}
+
+func HasRevokedWorkerTask(tx *sql.Tx, task string) *sql.Row {
+	return tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM collab_task WHERE id=?
+		AND json_extract(data,'$.state')='cancelled' AND json_extract(data,'$.revoked_before_start')=1)`, task)
 }

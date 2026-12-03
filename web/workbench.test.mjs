@@ -716,7 +716,7 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
     assert.equal(get('rail').hidden, false);
     const [routerSection, workerSection] = get('members').children;
     assert.deepEqual(get('members').children.map(node => node.attributes['aria-label']), ['Router', 'Worker']);
-    assert.equal(routerSection.textContent, 'Router离线Codex');
+    assert.equal(routerSection.textContent, 'Router离线Codex改名');
     assert.equal([...routerSection.walk()].find(element => classIs(element, 'router-agent')).children[0].attributes.title, '离线');
     assert.equal([...routerSection.walk()].find(element => element.tag === 'img').attributes.src, '/workbench/agent-icons/codex.svg');
     const railElements = [...get('members').walk()];
@@ -1913,7 +1913,7 @@ test('single modal layer hosts narrow-screen members, live updates, switches mod
   for (const container of [wb.ids.members, wb.ids['layer-content']]) {
     const sections = container.querySelectorAll('section').filter(node => hasClass(node, 'member-section'));
     assert.deepEqual(sections.map(node => node.attributes.get('aria-label')), ['Router', 'Worker']);
-    assert.equal(sections[0].textContent, 'Router离线模拟 Agent');
+    assert.equal(sections[0].textContent, 'Router离线模拟 Agent改名');
     assert.match(sections[1].textContent, /初始会话/);
   }
   assert.ok(wb.ids['layer-content'].textContent.includes('初始会话'));
@@ -2429,7 +2429,7 @@ test('member list groups by user with unknown last, applies default expansion, a
     const list = container.querySelectorAll('div').find(node => hasClass(node, 'member-list'));
     assert.equal(list.attributes.get('role'), 'list');
     assert.deepEqual(list.querySelectorAll('h3').map(node => node.textContent), ['Alice-1', 'Alice-2']);
-    assert.equal(list.querySelectorAll('button').length, 0);
+    assert.deepEqual(list.querySelectorAll('button').map(node => node.textContent), ['改名', '删除', '改名', '删除']);
   }
   workers = initialWorkers;
   await wb.tick();
@@ -4734,4 +4734,122 @@ test('conversation bubbles omit informational delivery and reply badges while ke
   assert.deepEqual(badgesOf(retriedOptimistic), []);
   assert.equal([...wb.ids.main.walk()].filter(node => hasClass(node, 'chat-retry')).length, 0);
   assert.doesNotMatch(wb.ids.main.textContent, /等待成员确认|已提醒成员|成员已确认接收|已回复/);
+});
+
+test('Router rename and Worker actions share the layer and restore narrow member navigation', async t => {
+  let workers = [{ worker_id: 'worker-a', session_name: '旧名称', display_name: '旧名称' }];
+  let finishDelete;
+  const space = { space_id: 'space-a', project_id: 'space-a', goal: '项目 A', state: 'running' };
+  let rejectDelete = true;
+  const workerPath = '/spaces/space-a/workers';
+  const wb = await workbench(t, {
+    viewportWidth: 640,
+    fetch: async (path, options) => {
+      if (path === '/spaces/space-a') return response({ space, tasks: [] });
+      if (path === '/spaces/space-a/router/rename') {
+        space.session_name = space.display_name = JSON.parse(options.body).session_name;
+        return response(space);
+      }
+      if (path === workerPath) return response({ workers });
+      if (path === workerPath + '/worker-a/rename') {
+        const { session_name } = JSON.parse(options.body);
+        workers = [{ ...workers[0], session_name, display_name: session_name }];
+        return response(workers[0]);
+      }
+      if (path === workerPath + '/worker-a/delete') {
+        if (rejectDelete) {
+          rejectDelete = false;
+          return response({ code: 'not_ready' }, 409);
+        }
+        return new Promise(resolve => {
+          finishDelete = () => {
+            workers = [];
+            resolve(response({ worker_id: 'worker-a', deleted: true }));
+          };
+        });
+      }
+    },
+  });
+  const { layer, members, menu, close, announcement, 'layer-content': content } = wb.ids;
+  const control = (root, label) => root.querySelectorAll('button').find(node => node.textContent === label);
+  const click = node => node.dispatchEvent(new Event('click'));
+  const submit = () => content.querySelectorAll('form')[0].requestSubmit();
+  const router = [...members.walk()].find(node => node.attributes.get('aria-label') === 'Router');
+  assert.ok(control(router, '改名'));
+  assert.equal(control(router, '删除'), undefined);
+  assert.ok(control(members, '删除'));
+
+  click(control([...members.walk()].find(node => node.attributes.get('aria-label') === 'Worker'), '改名'));
+  assert.equal(layer.open, true);
+  assert.equal(layer.dataset.mode, 'member');
+  const [field] = content.querySelectorAll('input');
+  assert.equal(field, wb.doc.activeElement);
+  assert.equal(field.value, '旧名称');
+  field.value = '  新名称  ';
+  field.dispatchEvent(new Event('input'));
+  submit();
+  await flush();
+  assert.equal(layer.open, false);
+  assert.match(members.textContent, /新名称/);
+  const rename = wb.calls.find(call => call.path.endsWith('/rename'));
+  assert.equal(rename.options.method, 'POST');
+  assert.equal(JSON.parse(rename.options.body).session_name, '新名称');
+  assert.ok(JSON.parse(rename.options.body).request_id);
+
+  click(menu);
+  assert.equal(layer.dataset.mode, 'nav');
+  const routerIn = root => [...root.walk()].find(node => node.attributes.get('aria-label') === 'Router');
+  click(control(routerIn(content), '改名'));
+  const [routerField] = content.querySelectorAll('input');
+  assert.equal(routerField.value, 'Codex');
+  routerField.value = '项目协调员';
+  routerField.dispatchEvent(new Event('input'));
+  submit();
+  await flush();
+  assert.equal(layer.open, true);
+  assert.equal(layer.dataset.mode, 'nav');
+  assert.match(routerIn(members).textContent, /项目协调员/);
+  assert.match(routerIn(content).textContent, /项目协调员/);
+  assert.equal(wb.doc.activeElement, control(routerIn(content), '改名'));
+  assert.equal(wb.ids['project-name'].textContent, '项目 A');
+  const renameRouter = wb.calls.find(call => call.path === '/spaces/space-a/router/rename');
+  assert.equal(renameRouter.options.method, 'POST');
+  assert.equal(JSON.parse(renameRouter.options.body).session_name, '项目协调员');
+  click(control(content, '删除'));
+  assert.equal(layer.dataset.mode, 'member');
+  assert.match(content.textContent, /删除「新名称」/);
+  assert.equal(wb.doc.activeElement, control(content, '取消'));
+  assert.ok(hasClass(control(content, '确认删除'), 'danger'));
+  click(control(content, '取消'));
+  assert.equal(layer.dataset.mode, 'nav');
+  assert.equal(wb.doc.activeElement, control(content, '删除'));
+  click(control(content, '删除'));
+  submit();
+  await flush();
+  assert.match(content.textContent, /仍有执行中的任务或正在启动/);
+  submit();
+  await flush();
+  assert.equal(close.disabled, true);
+  assert.ok(control(content, '取消').attributes.has('disabled'));
+  layer.dispatchEvent(new Event('cancel', { cancelable: true }));
+  assert.equal(layer.dataset.mode, 'member');
+
+  finishDelete();
+  await flush();
+  assert.equal(layer.open, true);
+  assert.equal(layer.dataset.mode, 'nav');
+  assert.match(content.textContent, /暂无会话/);
+  assert.match(members.textContent, /暂无会话/);
+  assert.equal(announcement.textContent, '成员已删除。');
+  const deletions = wb.calls.filter(call => call.path === workerPath + '/worker-a/delete');
+  assert.equal(deletions.length, 2);
+  assert.equal(deletions[0].options.method, 'POST');
+  assert.deepEqual(Object.keys(JSON.parse(deletions[0].options.body)), ['request_id']);
+  assert.equal(deletions[0].options.body, deletions[1].options.body);
+  wb.log.push({ cursor: 2, kind: 'worker_removed', data: { text: '仅发给 Router 的后台通知' } });
+  const readsBefore = wb.calls.filter(call => call.path === workerPath).length;
+  await wb.tick();
+  assert.equal(wb.calls.filter(call => call.path === workerPath).length, readsBefore + 1);
+  assert.match(content.textContent, /暂无会话/);
+  assert.doesNotMatch(wb.ids.main.textContent, /仅发给 Router 的后台通知/);
 });
