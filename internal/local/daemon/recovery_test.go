@@ -726,9 +726,9 @@ type workerReadyTestHost struct {
 	prompt    string
 }
 
-func (h *workerReadyTestHost) Input(ctx context.Context, spec host.Spec, text string) (host.Evidence, error) {
+func (h *workerReadyTestHost) Input(ctx context.Context, spec host.Spec, text string, images ...host.Image) (host.Evidence, error) {
 	h.lastInput, h.prompt = spec, text
-	return h.recoveryWorker.Input(ctx, spec, text)
+	return h.recoveryWorker.Input(ctx, spec, text, images...)
 }
 
 func TestApprovedBackgroundSpawnRegistersAndAcceptsWork(t *testing.T) {
