@@ -85,7 +85,7 @@ func TestIMProjectSettingsAndDelivery(t *testing.T) {
 
 	worker := wirejson.Str(l.write("/tokens", "daemon-a", "im-create-second", Object{"role": "worker", "session_id": "second-session",
 		"create_request": "create-second", "cwd": "/workspace/project", "scope": l.scope}, 200), "token")
-	second := wirejson.Str(l.write("/spaces", worker, "create-second", Object{"goal": "second", "scope": l.scope}, 201), "space_id")
+	second := wirejson.Str(l.write("/spaces", worker, "create-second", Object{"name": "second", "scope": l.scope}, 201), "space_id")
 	l.write("/spaces/"+second+"/im", "user-a", "duplicate", settings, 409)
 	l.write("/spaces/"+second+"/im", "user-a", "same-ids-other-provider", Object{"provider": "test_chat", "bot_id": "cli_bot",
 		"chat_id": "oc_group", "allowed_senders": Object{"user:42": "其他渠道成员"}}, 200)
