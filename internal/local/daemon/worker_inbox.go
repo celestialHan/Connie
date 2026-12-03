@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 	"unicode/utf8"
 
 	"connie/internal/local/collabclient"
@@ -32,6 +33,37 @@ func routerInboxReminder(w work) string {
 		prompt += " Inspect the task and its result in the space log."
 	}
 	return prompt
+}
+
+func (d *Daemon) workerReadyReminder(ctx context.Context, w work, routerClaim string) string {
+	data := object{
+		"inbox_item_id": w.ID, "worker_id": w.Worker, "spawn_id": w.Spawn, "reason": w.Reason,
+	}
+	if w.SourceItem != "" {
+		data["source_item_id"] = w.SourceItem
+		deadline, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		token, err := d.role(deadline, object{"role": "router", "space_id": w.Space, "claim_id": routerClaim})
+		if err == nil {
+			var entry struct {
+				Data struct{ Text, Question, Instruction string }
+			}
+			path := collabclient.Route("spaces", w.Space, "inbox", w.SourceItem)
+			if d.asRole(deadline, token, http.MethodGet, path, "", nil, &entry) == nil {
+				for _, original := range []string{entry.Data.Text, entry.Data.Question, entry.Data.Instruction} {
+					if original != "" {
+						data["original_request"] = original
+						break
+					}
+				}
+			}
+		}
+	}
+	body, _ := json.Marshal(data)
+	return "Connie inbox update: the approved Worker is attached and available for work. " +
+		"The JSON includes any original request fetched for this notice. Check workers and space to verify the Worker and avoid duplicate tasks. " +
+		"If the original request included work for the Worker and it is still pending, dispatch it to the worker_id now. " +
+		"If the user only requested starting the Worker, leave it available for a future task.\n" + string(body)
 }
 
 func managedInboxReminder(item string) string {

@@ -3,6 +3,25 @@
   "$id": "urn:connie:collab:v1:approval",
   "title": "Connie collaboration v1 approvals",
   "$defs": {
+    "worker_command_approval_notice": {
+      "type": "object",
+      "required": ["request_id", "approval_id", "worker_id", "task_id", "claim_id", "session_id"],
+      "properties": {
+        "request_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "approval_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "worker_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "task_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "claim_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "session_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "membership_epoch": {
+          "description": "When present, verify the bound task and membership without notifying the Router.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4611686018427387904
+        }
+      },
+      "additionalProperties": false
+    },
     "spawn": {
       "type": "object",
       "properties": {
@@ -82,6 +101,9 @@
         },
         "reason": {
           "$ref": "urn:connie:collab:v1:common#/$defs/text"
+        },
+        "source_item_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
         }
       },
       "required": [

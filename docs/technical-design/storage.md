@@ -472,7 +472,7 @@ erDiagram
   - `PRIMARY KEY(cursor)`
   - `UNIQUE(stream, seq)`
   - `collab_worker_inbox` 是 `collab_event` 上的索引，按空间、`inbox_worker_id`、`membership_epoch` 和游标定位 Worker 的收件项。图中 `COLLAB_WORKER` 与 `COLLAB_EVENT` 的连线表示这层关联。
-  - `collab_router_inbox` 也是 `collab_event` 上的索引，按空间和游标定位 Router 的收件项。图中 `COLLAB_SPACE` 与 `COLLAB_EVENT` 的连线表示事件所属空间。
+  - `collab_router_inbox_v3` 也是 `collab_event` 上的索引，按空间和游标定位 Router 的收件项。图中 `COLLAB_SPACE` 与 `COLLAB_EVENT` 的连线表示事件所属空间。
 - **`data` JSON 结构（按 `stream` 区分）**：
   - `notice:<work_id>`：`{"work_id", "space_id", "daemon_id", "kind", "created_at", ...}`。定向给 Worker 的条目包含 `inbox_worker_id` 和 `membership_epoch`。受管会话的提醒回执依 `delivery_id` 关联。
   - `task:<task_id>`：`{"kind": "progress | blocked | result", "summary": "...", "artifact_ids": ["..."], "evidence": {...}}`。

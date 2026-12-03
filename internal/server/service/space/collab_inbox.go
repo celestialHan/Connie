@@ -150,3 +150,53 @@ func (c *Request) QuestionWorker(question model.Object) (model.Object, error) {
 	}
 	return worker, nil
 }
+
+func (c *Request) NoticeWorkerCommandApproval() (model.Object, error) {
+	b := c.Body
+	if !wirejson.Shape(b, map[string]wirejson.Rule{
+		"request_id": wirejson.ID, "approval_id": wirejson.ID, "worker_id": wirejson.ID,
+		"task_id": wirejson.ID, "claim_id": wirejson.ID, "session_id": wirejson.ID,
+	}, map[string]wirejson.Rule{"membership_epoch": wirejson.Integer(1, 1<<62)}) || b["approval_id"] != b["request_id"] {
+		return nil, model.Invalid
+	}
+	task, err := dal.CollabGet(c.Tx, dal.Tasks, wirejson.Str(b, "task_id"))
+	if err != nil {
+		return nil, err
+	}
+	if task["space_id"] != c.Space["space_id"] || task["worker_id"] != b["worker_id"] ||
+		task["claim_id"] != b["claim_id"] || task["session_id"] != b["session_id"] ||
+		task["execution_mode"] == collab.Cooperative {
+		return nil, model.Forbidden
+	}
+	if collab.TaskTerminal(wirejson.Str(task, "state")) || task["cancel_requested"] == true {
+		return nil, model.NotReady
+	}
+	claim, err := dal.CollabGet(c.Tx, dal.Claims, wirejson.Str(b, "claim_id"))
+	if err != nil {
+		return nil, err
+	}
+	if claim["task_id"] != b["task_id"] || claim["space_id"] != task["space_id"] || !c.Dependencies.ControlsClaim(claim) {
+		return nil, model.Forbidden
+	}
+	if !wirejson.Enum("claimed", "started")(claim["state"]) {
+		return nil, model.NotReady
+	}
+	// When using a session grant, revalidate the task and membership without
+	// delivering a new review request to the Router.
+	if wirejson.Has(b, "membership_epoch") {
+		worker, err := dal.CollabGet(c.Tx, dal.Workers, wirejson.Str(b, "worker_id"))
+		if err != nil {
+			return nil, err
+		}
+		epoch := wirejson.Num(b, "membership_epoch")
+		if worker["state"] != "attached" || worker["space_id"] != task["space_id"] ||
+			collab.ControlledEpoch(worker) != epoch || collab.ControlledEpoch(task) != epoch {
+			return nil, model.NotReady
+		}
+		return model.Object{"approval_id": b["approval_id"]}, nil
+	}
+	return c.Notice("message", model.Object{
+		"approval_id": b["approval_id"], "worker_id": b["worker_id"], "task_id": b["task_id"],
+		"target_role": "router", "router_only": true, "notification_only": true, "delivery_state": "queued",
+	})
+}

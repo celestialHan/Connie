@@ -101,8 +101,10 @@ type work struct {
 	State        string          `json:"state"`
 	Detail       string          `json:"detail_cursor"`
 	Delivery     string          `json:"delivery_state"`
+	SourceItem   string          `json:"source_item_id"`
 	TargetRole   string          `json:"target_role"`
 	Notification bool            `json:"notification_only"`
+	Approval     string          `json:"approval_id"`
 	Rewake       bool            `json:"requires_rewake"`
 	LastSeq      int64           `json:"last_seq"`
 	Text         string          `json:"text"`
@@ -765,7 +767,7 @@ func (d *Daemon) process(ctx context.Context) error {
 				}
 				return err
 			}
-		case w.Notification || slices.Contains([]string{"steer", "message", "reply", "result_available", "question", "worker_joined", "worker_message_notice"}, w.Kind):
+		case w.Notification || slices.Contains([]string{"steer", "message", "reply", "result_available", "question", "worker_joined", "worker_message_notice", "worker_ready"}, w.Kind):
 			err = d.deliver(ctx, w, record)
 		}
 		if err != nil {
@@ -849,7 +851,18 @@ func (d *Daemon) wake(ctx context.Context, w work) error {
 }
 
 func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) error {
-	routerInbox := w.Kind == "question" || w.Kind == "result_available" ||
+	var review string
+	if w.Kind == "message" && w.TargetRole == "router" && w.Approval != "" && w.Notification {
+		var err error
+		review, err = d.workerApprovalReminder(w)
+		if err != nil {
+			return err
+		}
+		if review == "" || d.Host.Probe().Backend == "exec" {
+			return d.receipt(w, "unsupported", object{"delivery_reason": "host_unavailable"})
+		}
+	}
+	routerInbox := w.Kind == "question" || w.Kind == "result_available" || w.Kind == "worker_ready" ||
 		w.TargetRole == "router" && (w.Kind == "message" || w.Kind == "reply" || w.Kind == "worker_message_notice")
 	if routerInbox && d.Host.Probe().Backend == "exec" {
 		return d.receipt(w, "unsupported", object{"delivery_reason": "host_unavailable"})
@@ -910,10 +923,18 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 	spec.Worker, spec.Credential = target.Worker, token
 	text := w.Text
 	switch {
+	case review != "":
+		spec.ApprovalReview, text = w.Approval, review
 	case w.InboxWorker != "":
 		spec.InboxItem = w.ID
 		text = managedInboxReminder(w.ID)
+	case w.Kind == "worker_ready":
+		spec.InboxItem, text = w.SourceItem, d.workerReadyReminder(ctx, w, target.Claim)
 	case routerInbox:
+		spec.InboxItem = w.ID
+		if w.SourceItem != "" {
+			spec.InboxItem = w.SourceItem
+		}
 		text = routerInboxReminder(w)
 		if w.Kind == "message" && !w.Notification {
 			spec.ReplyMessageID = w.ID

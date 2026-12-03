@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -330,8 +331,12 @@ func TestCollabL1HTTP(t *testing.T) {
 func TestCollabL1Spawn(t *testing.T) {
 	l := newCollabL1(t)
 	l.setup()
+	message := l.write(l.space+"/messages", "user-a", "scope-spawn", Object{"text": "Review the project"}, 202)
+	l.write(l.space+"/spawns", l.router, "foreign-source", Object{
+		"role": "reviewer", "cwd": "/workspace/project", "tool": "codex", "reason": "review", "source_item_id": "missing-item",
+	}, 403)
 	create := func(req string) (string, Object) {
-		b := Object{"role": "reviewer", "cwd": "/workspace/project", "tool": "codex", "reason": "review"}
+		b := Object{"role": "reviewer", "cwd": "/workspace/project", "tool": "codex", "reason": "review", "source_item_id": message["message_id"]}
 		sp := l.write(l.space+"/spawns", l.router, req, b, 202)
 		key := wirejson.Str(sp, "spawn_id")
 		return key, l.call("GET", l.space+"/spawns/"+key, l.router, nil, 200)
@@ -425,9 +430,12 @@ func TestCollabL1Spawn(t *testing.T) {
 		"tool": "codex", "session_id": "spawn-session", "cwd": sp["cwd"], "attach_proof": "spawn-proof",
 		"capabilities": Object{"bind_existing": true, "input_busy": true, "exclusive_turn": true},
 	}, 201)
-	l.write(launchPath, "daemon-a", "spawn-bound", Object{"seq": 2, "kind": "bound", "evidence": Object{
+	bound := Object{"seq": 2, "kind": "bound", "evidence": Object{
 		"launch_id": launch["launch_id"], "session_id": "spawn-session", "worker_id": worker["worker_id"],
-	}}, 200)
+	}}
+	for _, req := range []string{"spawn-bound", "spawn-bound-replay"} {
+		l.write(launchPath, "daemon-a", req, bound, 200)
+	}
 	if starts := workerStarts(); len(starts) != 1 {
 		t.Fatal("worker binding duplicated the start event", starts)
 	}
@@ -443,6 +451,28 @@ func TestCollabL1Spawn(t *testing.T) {
 		t.Fatal("missing bound member with reviewer role")
 	}
 	l.router = l.rewake("spawn-rewake")
+	entries := wirejson.List(l.call("GET", l.space+"/inbox", l.router, nil, 200), "items")
+	ready := 0
+	for _, entry := range entries {
+		item := entry.(Object)
+		if item["kind"] != "worker_ready" {
+			continue
+		}
+		ready++
+		data := wirejson.Obj(item, "data")
+		if data["spawn_id"] != key || data["worker_id"] != worker["worker_id"] ||
+			data["source_item_id"] != message["message_id"] || data["reason"] != "review" {
+			t.Fatal(data)
+		}
+	}
+	if ready != 1 {
+		t.Fatalf("want one Worker ready notice after bound replay, got %d", ready)
+	}
+	for _, entry := range wirejson.List(l.call("GET", "/workbench"+l.space+"/log", "user-a", nil, 200), "items") {
+		if entry.(Object)["kind"] == "worker_ready" {
+			t.Fatal("internal notice appeared in the workbench", entry)
+		}
+	}
 	key2, sp2 := create("reject")
 	l.write("/approvals/"+key2, "user-a", "reject", Object{"decision": "reject", "binding_hash": sp2["binding_hash"]}, 200)
 	l.write("/spawns/"+key2+"/consume", "daemon-a", "rejected-consume", consume, 403)
@@ -1268,6 +1298,39 @@ func TestCollabL1LoopbackWorkbench(t *testing.T) {
 		t.Fatal(attached)
 	}
 	request("POST", listSessions+"/attach", host, loopback, sameOrigin, Object{"request_id": "attach", "session_id": "../bad"}, 400)
+	commandPath := "/workbench" + l.space + "/router/command-approval"
+	decisions := map[string]string{
+		"approve": "approved", "reject": "rejected", "approve_session": "session_approved", "revoke_session": "session_revoked",
+	}
+	var confirmations int
+	l.app.workbenchRouterApproval = func(ctx context.Context, space string, body Object) (Object, int) {
+		if space != strings.TrimPrefix(l.space, "/spaces/") {
+			t.Fatalf("command approval request for unexpected project %q", space)
+		}
+		if body["action"] == "status" {
+			return Object{"pending": nil}, 200
+		}
+		state := decisions[wirejson.Str(body, "action")]
+		if state == "" || body["id"] != "command-a" {
+			t.Fatalf("unexpected command approval request: %v", body)
+		}
+		confirmations++
+		return Object{"state": state}, 200
+	}
+	request("GET", commandPath, host, loopback, http.Header{}, nil, 200)
+	confirm := Object{"request_id": "confirm-command", "id": "command-a", "action": "approve"}
+	request("POST", commandPath, host, loopback, http.Header{}, confirm, 403)
+	request("POST", commandPath, host, "0.0.0.0", sameOrigin, confirm, 403)
+	request("POST", commandPath, host, loopback, sameOrigin, Object{"request_id": "invalid-command", "id": "command-a", "action": "status"}, 400)
+	for action, want := range decisions {
+		body := Object{"request_id": "confirm-" + action, "id": "command-a", "action": action}
+		if got := request("POST", commandPath, host, loopback, sameOrigin, body, 200); got["state"] != want {
+			t.Fatalf("decision %q returned %v", action, got)
+		}
+	}
+	if confirmations != len(decisions) {
+		t.Fatalf("forwarded %d decisions, want %d", confirmations, len(decisions))
+	}
 	for _, tc := range []struct {
 		name   string
 		header http.Header
@@ -2595,4 +2658,53 @@ func TestWorkbenchDirectWorkerMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.write(path, "user-a", "after-finish", Object{"text": "denied"}, 409)
+}
+
+func TestWorkerCommandApprovalNoticeUsesPrivateRouterInbox(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	task, work := l.task()
+	claim := l.write("/claims", "daemon-a", "claim-worker-command-task", Object{
+		"daemon_id": "daemon-a", "work_id": work["work_id"], "session_id": "terminal",
+		"input_busy": false, "exclusive_turn": true,
+	}, 200)
+	path := l.space + "/worker-command-approvals"
+	body := Object{"approval_id": "approval-a", "task_id": task["task_id"], "claim_id": claim["claim_id"],
+		"worker_id": l.workerID, "session_id": "terminal"}
+	l.write(path, l.router, "approval-a", body, 403)
+	body["session_id"] = "other-session"
+	l.write(path, "daemon-a", "approval-a", body, 403)
+	body["session_id"] = "terminal"
+	check := maps.Clone(body)
+	check["approval_id"], check["membership_epoch"] = "check-worker-approval", 2
+	l.write(path, "daemon-a", "check-worker-approval", check, 409)
+	check["membership_epoch"] = 1
+	validated := l.write(path, "daemon-a", "check-worker-approval", check, 202)
+	if len(validated) != 1 || validated["approval_id"] != "check-worker-approval" {
+		t.Fatal(validated)
+	}
+	routerInbox := l.call("GET", l.space+"/inbox", l.router, nil, 200)
+	if strings.Contains(string(wirejson.JSONBytes(routerInbox)), "check-worker-approval") {
+		t.Fatal("session approval validation sent a Router notification")
+	}
+	notice := l.write(path, "daemon-a", "approval-a", body, 202)
+	if notice["router_only"] != true || notice["notification_only"] != true || notice["approval_id"] != "approval-a" {
+		t.Fatal(notice)
+	}
+	replay := l.write(path, "daemon-a", "approval-a", body, 202)
+	if replay["work_id"] != notice["work_id"] {
+		t.Fatal("replayed notice was duplicated")
+	}
+	id := wirejson.Str(notice, "work_id")
+	inbox := l.space + "/inbox/" + id
+	item := wirejson.Obj(l.call("GET", inbox, l.router, nil, 200), "data")
+	if item["task_id"] != task["task_id"] || item["approval_id"] != "approval-a" {
+		t.Fatal(item)
+	}
+	l.call("GET", inbox, "user-a", nil, 403)
+	l.call("GET", l.space+"/workers/"+l.workerID+"/inbox/"+id, l.worker, nil, 403)
+	userLog := l.call("GET", l.space+"/log", "user-a", nil, 200)
+	if strings.Contains(string(wirejson.JSONBytes(userLog)), id) {
+		t.Fatal("private Worker review appeared in user log")
+	}
 }

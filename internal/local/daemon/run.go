@@ -71,6 +71,7 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 		_, err := d.startControlled(ctx, sessionCommand{Session: session, Goal: goal, Request: session + ":create"})
 		return err
 	})
+	runtime.ConfigureWorkerApproval(d.requestWorkerApproval)
 	runtime.EnableWorker(filepath.Join(home, "worker-home"), d.Workspace)
 	logger := slogx.NewJSONLogger(&slogx.ManagedLog{Path: filepath.Join(home, "logs", "daemon.log")})
 	endpoint, listener, err := ipc.Listen(socket, managedIdentity.User, func(ctx context.Context, raw json.RawMessage) (any, int) {
@@ -79,6 +80,36 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 			return object{"code": "invalid_request"}, 400
 		}
 		switch command.Op {
+		case "router_command_approval":
+			var payload struct {
+				Approval struct {
+					Action string `json:"action"`
+					ID     string `json:"id"`
+				}
+			}
+			if json.Unmarshal(raw, &payload) != nil {
+				return object{"code": "invalid_request"}, 400
+			}
+			var value any
+			var err error
+			switch payload.Approval.Action {
+			case "status":
+				return runtime.RouterApprovalStatus(command.Space), 200
+			case "approve", "approve_session", "reject", "revoke_session":
+				var state string
+				state, err = runtime.ResolveRouterApproval(command.Space, payload.Approval.ID, payload.Approval.Action)
+				value = object{"state": state}
+			default:
+				return object{"code": "invalid_request"}, 400
+			}
+			switch {
+			case errors.Is(err, host.ErrBinding):
+				return object{"code": "expired"}, 410
+			case err != nil:
+				return object{"code": "unavailable"}, 503
+			default:
+				return value, 200
+			}
 		case "status":
 			return object{"state": "running", "ready": d.Ready(), "runtime": "go", "host_mode": mode,
 				"host": runtime.Probe(), "instance": instance, "pid": os.Getpid()}, 200

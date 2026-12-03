@@ -178,7 +178,7 @@ flowchart TD
 | **`spawn`** | 校验 `BackgroundSpawn`、目录归属 `Workspace` 且复算 `binding_hash` 一致 -> 认领并调 `/spawns/{id}/consume` -> 落盘 `CollabLaunch(starting)` -> `Host.Launch` 无窗拉起（若 `visible` 或 `intervenable` 为 `true` 则置 `unknown`）-> 入队 `started`、凭 `attach_proof` 挂载空间并入队 `bound`。 |
 | **`task`** | `Host.Reserve` 独占预留 Worker 会话 -> 落盘 `CollabQueue(claiming)` -> `POST /claims` 并签发任务凭据 -> **先落盘 `CollabQueue(starting)` 再调 `Host.Start`** -> 拿到 `turn_id` 后入队 `started`（失败入队 `unknown`）。 |
 | **`cancel`** | 锁存 `CollabQueue.cancel_requested=true`；若正处于 `running` 且有 `turn_id`，调 `Host.Interrupt` 发送 `turn/interrupt` 并入队一次 `cancel_ack`。 |
-| **投递类（`steer` / `message` / `reply` / `result_available` / `question` / 通知型 `wake`）** | 调用 `Host.Steer` 或 `Host.Input` 前**先将 `CollabInbox.delivery_state` 落盘为 `"dispatching"`**（崩溃重启后见到 `"dispatching"` 直接回执 `unknown` + `host_unconfirmed`，不重复注入；宿主返回 `ErrBusy` 则退回 `"queued"` 下轮重试）。 |
+| **投递类（`steer` / `message` / `reply` / `result_available` / `question` / `worker_ready` / 通知型 `wake`）** | 调用 `Host.Steer` 或 `Host.Input` 前**先将 `CollabInbox.delivery_state` 落盘为 `"dispatching"`**（崩溃重启后见到 `"dispatching"` 直接回执 `unknown` + `host_unconfirmed`，不重复注入；宿主返回 `ErrBusy` 则退回 `"queued"` 下轮重试）。 |
 
 <a id="工作台接入本机会话"></a>
 
@@ -251,18 +251,32 @@ Daemon 在后台启动 Codex，管理 Router 和受控 Worker 的会话。两者
 ### 启动前检查
 
 1. Daemon 使用 `CONNIE_CODEX_BIN` 指定的二进制，默认查找 `codex`。每次启动 Codex 子进程前，都会核对二进制的文件身份、大小和修改时间。
-2. Router 和 Worker 分别使用 `router-home` 和 `worker-home`，独立于用户的 `~/.codex`。目录权限为 `0700`。子进程的 `HOME`、`CODEX_HOME` 和相关 `XDG_*` 路径都指向各自的私有目录。
+2. Router 和 Worker 分别使用 `router-home` 和 `worker-home`，独立于用户的 `~/.codex`。目录权限为 `0700`。Codex 进程的 `HOME`、`CODEX_HOME` 和相关 `XDG_*` 路径指向各自的私有目录。app-server Router 和经批准启动的后台 Worker 的 Shell 命令使用本机用户的 `HOME`，因此 Git 可以读取该用户主目录下的配置。Daemon 在启动时核对这一设置。
 3. Daemon 检查 Codex 版本是否达到 `0.165.0`，并通过 `codex login status` 检查对应私有目录的登录状态。宿主未通过版本、登录或策略校验时，Daemon 仍可启动，状态会标为 `degraded` 并记录原因。
 
 ### Router 和 Worker 的执行权限
 
 | 会话 | 可以执行的操作 |
 | --- | --- |
-| Router（`app-server`） | 可使用本机 Shell。文件写入仅限自己的 `router-work/<session_id>` 目录。允许访问本机回环地址、内网和公网，可以通过 Connie CLI 访问 Server。创建线程时通过 `developerInstructions` 传入协作规则，会话也可以读取已安装的 Skill。 |
+| Router（`app-server`） | 可使用本机 Shell。默认可写目录为自己的 `router-work/<session_id>`。允许访问本机回环地址、内网和公网，可以通过 Connie CLI 访问 Server。创建或恢复线程时通过 `developerInstructions` 传入协作规则，会话也可以读取已安装的 Skill。 |
 | Router 经审批启动的 Worker（`app-server`） | 可使用本机 Shell 和出站网络，写入限于审批绑定的工作目录。会话恢复后沿用该目录，Daemon 仍按原授权认领并运行任务。 |
 | 通过 `connie session open` 打开的受控会话和 Router（`exec`） | 在只读沙箱中运行，关闭 Shell 工具、Skill 和沙箱网络。 |
 
-受管会话关闭 Codex 自身的审批提示、网页搜索、MCP、统一执行工具、Hooks、Apps、远程插件和工具推荐。Codex 通过标准输入输出调用原生协作工具，由 Daemon 访问 Server。app-server Router 另通过 shell 中的 Connie CLI 直接访问配置的 Server，收发与确认消息。宿主在启动和恢复线程时校验各会话的沙箱模式、出站网络和可写目录。Worker 的 Connie 工具继续使用成员或任务凭据，通过 Daemon 访问收件箱和报告接口。详见 [主要技术决策](decisions.md#主要技术决策)。
+受管会话关闭网页搜索、MCP、统一执行工具、Hooks、Apps、远程插件和工具推荐。Codex 通过标准输入输出调用原生协作工具，由 Daemon 访问 Server。app-server Router 另通过 shell 中的 Connie CLI 直接访问配置的 Server，收发与确认消息。宿主在启动和恢复线程时校验各会话的沙箱模式、出站网络和可写目录。Worker 的 Connie 工具继续使用成员或任务凭据，通过 Daemon 访问收件箱和报告接口。详见 [主要技术决策](decisions.md#主要技术决策)。
+
+app-server Router 和本机受管工作台的后台 Worker 使用 `on-request`。只读会话和 exec Router 使用 `never`。本地宿主在 Router 的活跃绑定上保存待审批的 Shell 命令、工作目录和一次性审批 ID。本机工作台可在会话流中拒绝、批准本次，或批准本次并开启本会话始终批准。宿主校验项目与待审批 ID 后消费请求。两分钟未确认会超时，回合结束或中断会取消当前请求。
+
+本机 Router 的提示词要求在任务明确、命令需要沙箱外权限时主动发起审批。项目目录范围用于协作和 Worker 派发，Router 自身可为具体 Shell 命令申请范围外的操作。
+
+本会话始终批准只保存在当前活跃 Router 绑定的内存中，跨回合生效。用户可在项目的「设置」页恢复逐次审批。Router 绑定关闭、替换或 Daemon 重启后，权限回到逐次审批。宿主仍在每次申请时核对当前线程、回合和审批类型，并逐次向 Codex 返回批准结果。回环工作台的身份验证限制见 [Router 命令审批暂不验证用户身份](decisions.md#router-命令审批暂不验证用户身份)。
+
+#### Worker 命令审批
+
+Router 经审批启动的后台 Worker 在执行受管任务时，可以通过原生 Shell 工具申请在沙箱外执行。Daemon 核对会话、任务、线程和回合，在内存中保留这条命令，并将审批引用作为私有消息写入 Router 收件箱。该消息只包含审批引用和任务身份，命令正文通过本机宿主提供给 Router 审查回合。任务回合的提示会说明默认可写目录和命令审批的关系。
+
+Router 可拒绝明显偏离任务的命令，或转交用户。审查回合的决定绑定原审批 ID。审查超过 20 秒，或暂时无法提交给 Router，Daemon 将同一请求显示在工作台会话里，由用户拒绝、批准本次，或批准本次并启用该 Worker 会话的始终批准。任务中断、回合结束、连接关闭或两分钟超时会使待处理申请失效。
+
+Worker 的始终批准仅保存在当前受管会话的内存中，对同一成员绑定的后续任务生效。Daemon 每次都核验原生回合，并向 Server 确认任务认领和成员绑定有效，然后将当次结果返回宿主。核验通过的命令直接放行。用户可在项目「设置」中撤销，成员绑定变更、关闭会话或重启 Daemon 也会使授权失效。
 
 单个 Daemon 最多维护 48 个受控 Worker 绑定。这些会话由 `Runtime.Launch` 在后台创建，供 Router 派发任务（`visible=false`、`intervenable=false`、`delegate=true`）。CLI 请求 `--intervene` 会收到 `409 not_intervenable`。终端发现与接管逻辑目前只用于测试路径，入口见 [CLI 内部诊断](cli.md#隐藏内部诊断仅测试覆盖与兼容入口)。
 

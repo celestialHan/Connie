@@ -189,6 +189,21 @@ func TestSyntheticRouterCLIProcess(t *testing.T) {
 	}
 	home := os.Getenv("CODEX_HOME")
 	shell := slices.Contains(os.Args, "features.shell_tool=true")
+	var shellHome string
+	for _, arg := range os.Args {
+		if value, found := strings.CutPrefix(arg, "shell_environment_policy.set.HOME="); found {
+			if json.Unmarshal([]byte(value), &shellHome) != nil {
+				os.Exit(8)
+			}
+		}
+	}
+	if shell != filepath.IsAbs(shellHome) {
+		os.Exit(8)
+	}
+	approval := "never"
+	if shell && !slices.Contains(os.Args, "features.skills=false") {
+		approval = "on-request"
+	}
 	sandboxMode := "read-only"
 	sandbox := map[string]any{"type": "readOnly", "networkAccess": false}
 	if shell {
@@ -222,12 +237,13 @@ func TestSyntheticRouterCLIProcess(t *testing.T) {
 			continue
 		case "config/read":
 			result = map[string]any{"config": map[string]any{
-				"approval_policy": "never", "sandbox_mode": sandboxMode, "web_search": "disabled",
-				"features": map[string]bool{"shell_tool": shell, "unified_exec": false, "hooks": false, "apps": false},
+				"approval_policy": approval, "approvals_reviewer": "user", "sandbox_mode": sandboxMode, "web_search": "disabled",
+				"features":                 map[string]bool{"shell_tool": shell, "unified_exec": false, "hooks": false, "apps": false},
+				"shell_environment_policy": map[string]any{"set": map[string]string{"HOME": shellHome}},
 			}}
 		case "thread/start":
 			result = map[string]any{"thread": map[string]string{"id": "fixture-thread"}, "cwd": frame.Params.CWD,
-				"approvalPolicy": "never", "sandbox": sandbox, "runtimeWorkspaceRoots": []string{frame.Params.CWD}}
+				"approvalPolicy": approval, "sandbox": sandbox, "runtimeWorkspaceRoots": []string{frame.Params.CWD}}
 		case "turn/start":
 			turns++
 			turnID := "fixture-turn-" + strconv.Itoa(turns)

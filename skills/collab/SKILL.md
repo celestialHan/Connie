@@ -10,10 +10,10 @@ Use `--json` when consuming CLI output programmatically. An accepted write (`202
 ## Capabilities and Current Boundaries
 
 - **Supported agents**. Controlled Workers use `codex` (`>= 0.165.0` release build). Existing Codex, Claude Code (`claude_code`) and TRAE CLI (`trae`) sessions can join in cooperative mode.
-- **Background Router**: runs inside an isolated `$CONNIE_HOME/router-home`. Its app-server shell uses `workspace-write` in its own `$CONNIE_HOME/router-work/<session_id>` directory and can use the Connie CLI to reach the configured Server. Shell approval prompts, hooks, unified exec, web search, MCP, and apps are disabled. Router uses the native coordination tools to manage projects and tasks. It uses `connie inbox`, `connie send` and `connie reply` for session messages, and Connie writes back final replies to PMO user messages automatically.
+- **Background Router**: runs inside an isolated `$CONNIE_HOME/router-home`. Its app-server shell uses the local user's `HOME` and `workspace-write` in its own `$CONNIE_HOME/router-work/<session_id>` directory. It can use the Connie CLI to reach the configured Server. A local app-server Router can request approval to run a Shell command outside its sandbox through the Workbench conversation. Hooks, unified exec, web search, MCP, and apps are disabled. Router uses the native coordination tools to manage projects and tasks. It uses `connie inbox`, `connie send` and `connie reply` for session messages, and Connie writes back final replies to PMO user messages automatically.
 - **Worker attach modes**:
   - `cooperative` (default for `connie attach` and `connie collab start`): an existing external local session joins via Daemon Unix Socket IPC with a `cs_*` logical session ID, pulls work and replies from its dedicated inbox (`connie inbox`), claims tasks (`connie claim`), asks the Router questions (`connie ask-router`), and self-reports progress/blocked/result (`completion_basis=self_report`). Remote `steer` is unsupported (`409 capability_unavailable`), and native turn input or forced host interruption is outside cooperative controls.
-  - `controlled`: Codex `app-server` sessions verified by the local Daemon (`connie session open` or user-approved background `spawn` inside `$CONNIE_HOME/worker-home`). Supports automatic delegation, exclusive turns (`Reserve`/`Start`/`Release`), host-verified stopping evidence, running-turn `steer`, and native `cancel` interruption (`turn/interrupt`). A Worker created through an approved Router spawn can use the shell and outbound network and write within its approved working directory. Background spawned Workers have no visible terminal window and disallow manual takeover (`visible=false`, `intervenable=false`; `--intervene` returns `409 not_intervenable`).
+  - `controlled`: Codex `app-server` sessions verified by the local Daemon (`connie session open` or user-approved background `spawn` inside `$CONNIE_HOME/worker-home`). Supports automatic delegation, exclusive turns (`Reserve`/`Start`/`Release`), host-verified stopping evidence, running-turn `steer`, and native `cancel` interruption (`turn/interrupt`). A Worker created through an approved Router spawn can use the shell and outbound network and write within its approved working directory. Its shell uses the local user's `HOME`. Background spawned Workers have no visible terminal window and disallow manual takeover (`visible=false`, `intervenable=false`; `--intervene` returns `409 not_intervenable`).
 - **Workbench (`/workbench/`)**: the project list/fallback at `/workbench/` when no project exists yet; after entering a project, the project detail page shows a left-rail member list plus two right-side tabs: 「会话」 (the PMO conversation with inline Worker launch approval cards) and 「任务」 (task details and artifact metadata).
 - **Not currently connected (never claim as available)**:
   - Production Feishu HTTP ingress and card action routes are not mounted (`Server.VerifyFeishu` is library-only).
@@ -37,6 +37,14 @@ When running as the background Connie Router (`app-server` backend), the followi
 
 There is **no `reply` dynamic tool**, and no dedicated dynamic tool is provided for session-to-session messaging.
 
+### Router Shell Command Approvals
+
+On a local app-server Router, proactively request approval when the user has asked you to perform an action and a concrete Shell command requires access outside the sandbox. Call the native Shell tool with `sandbox_permissions: "require_escalated"` and a brief question in the user's language as `justification`. Connie displays the request in the conversation. Use the actual tool result to report whether the command ran.
+
+Connie provides dedicated Worker command reviews to the Router as a private inbox item and includes the command details in the review turn. Return only the requested reject or forward decision in that turn.
+
+The Connie project scope governs project collaboration and Worker assignments. Shell approval can authorize a Router command for a destination outside that scope. If the user simply asks to create a new file and leaves its name and contents unspecified, choose a unique filename and create an empty file. Ask for details when they materially affect the action or when existing data could be changed.
+
 ### PMO Replies vs. Spawn Approvals vs. Worker Questions
 
 Follow these rules strictly on every Router turn:
@@ -49,6 +57,7 @@ Follow these rules strictly on every Router turn:
 3. **Worker spawn approvals (card-first, no chat duplication)**:
    - Calling `spawn` places a structured approval card in the PMO conversation (also visible via `connie approvals list`).
    - In your final PMO response, state briefly what Worker launch was requested and that it awaits user approval in the approval card—do **not** copy the full approval binding fields (`binding_hash`, raw payload, etc.) into the conversation message.
+   - After approval and attachment, a `worker_ready` inbox reminder starts a follow-up turn. Read the ready item and its `source_item_id` when present. Check the current Worker and existing tasks, then dispatch remaining work to that Worker if it is still needed.
 4. **Answering Worker questions via CLI (Agent Session handoff)**:
    - PMO automatic writeback applies **only** to PMO user messages. Turns triggered by `question`, `result_available`, `reply` (to a `decision`), or initial `wake` are **not** automatically written back to PMO or to Worker inboxes.
    - When a Worker asks a question, use `connie inbox` to read and acknowledge the `question` item identified by the reminder. Write the answer to that Worker's inbox:

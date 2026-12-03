@@ -20,29 +20,31 @@ import (
 )
 
 type Options struct {
-	Logger              *slog.Logger
-	Router              mockservice.Router
-	Sender              mockservice.Sender
-	Now                 func() time.Time
-	FeishuApps          map[string]FeishuApp
-	FeishuConfirmations FeishuConfirmationResolver
-	Observer            *ObserverConfig
-	IMProviders         []model.IMProvider
-	WorkbenchSessions   func(ctx context.Context, space, session string) (Object, string)
+	Logger                  *slog.Logger
+	Router                  mockservice.Router
+	Sender                  mockservice.Sender
+	Now                     func() time.Time
+	FeishuApps              map[string]FeishuApp
+	FeishuConfirmations     FeishuConfirmationResolver
+	Observer                *ObserverConfig
+	IMProviders             []model.IMProvider
+	WorkbenchSessions       func(ctx context.Context, space, session string) (Object, string)
+	WorkbenchRouterApproval func(ctx context.Context, space string, body Object) (Object, int)
 }
 type Server struct {
-	serverEpoch       string
-	observer          observerState
-	collabHub         collabHub
-	logger            *slog.Logger
-	db                *sql.DB
-	dir               string
-	config            Config
-	mockRoutes        *mockhttp.Handler
-	now               func() time.Time
-	feishu            imhttp.Handler
-	imProjects        imservice.Projects
-	workbenchSessions func(ctx context.Context, space, session string) (Object, string)
+	serverEpoch             string
+	observer                observerState
+	collabHub               collabHub
+	logger                  *slog.Logger
+	db                      *sql.DB
+	dir                     string
+	config                  Config
+	mockRoutes              *mockhttp.Handler
+	now                     func() time.Time
+	feishu                  imhttp.Handler
+	imProjects              imservice.Projects
+	workbenchSessions       func(ctx context.Context, space, session string) (Object, string)
+	workbenchRouterApproval func(ctx context.Context, space string, body Object) (Object, int)
 }
 
 func Open(cfg Config, dbPath, artifacts string, opts Options) (_ *Server, openErr error) {
@@ -70,7 +72,8 @@ func Open(cfg Config, dbPath, artifacts string, opts Options) (_ *Server, openEr
 		return nil, err
 	}
 	s := &Server{serverEpoch: service.RandomID(), logger: logger, db: db, dir: dir, config: cfg, now: opts.Now,
-		workbenchSessions: opts.WorkbenchSessions, imProjects: append(imservice.Projects(nil), opts.IMProviders...)}
+		workbenchSessions: opts.WorkbenchSessions, workbenchRouterApproval: opts.WorkbenchRouterApproval,
+		imProjects: append(imservice.Projects(nil), opts.IMProviders...)}
 	if err := s.SetObserverConfig(opts.Observer); err != nil {
 		db.Close()
 		return nil, err

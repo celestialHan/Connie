@@ -3,6 +3,69 @@
   "$id": "urn:connie:collab:v1:workbench",
   "title": "Connie collaboration v1 workbench",
   "$defs": {
+    "router_approval_status": {
+      "type": "object",
+      "required": ["pending"],
+      "properties": {
+        "session_approval_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "worker_session_approvals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "worker_id"],
+            "properties": {
+              "id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+              "worker_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "pending": {
+          "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/command_approval" }]
+        },
+        "worker_pending": {
+          "type": "array",
+          "items": {
+            "allOf": [
+              { "$ref": "#/$defs/command_approval" },
+              { "required": ["worker_id", "task_id"] }
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "command_approval": {
+      "type": "object",
+      "required": ["id", "command", "cwd", "expires_at"],
+      "properties": {
+        "id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "command": { "type": "string" },
+        "cwd": { "type": "string" },
+        "expires_at": { "$ref": "urn:connie:collab:v1:common#/$defs/millis" },
+        "worker_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "task_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" }
+      },
+      "additionalProperties": false
+    },
+    "router_approval_action": {
+      "type": "object",
+      "required": ["request_id", "id", "action"],
+      "properties": {
+        "request_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "action": { "enum": ["approve", "approve_session", "reject", "revoke_session"] }
+      },
+      "additionalProperties": false
+    },
+    "router_approval_response": {
+      "type": "object",
+      "required": ["state"],
+      "properties": {
+        "state": { "enum": ["approved", "session_approved", "rejected", "session_revoked"] }
+      },
+      "additionalProperties": false
+    },
     "user_space": {
       "type": "object",
       "properties": {

@@ -56,7 +56,9 @@ type Spec struct {
 	ReportReplyOutcome bool   `json:"-"`
 	InboxItem          string `json:"-"`
 	InboxOffset        int    `json:"-"`
+	ApprovalReview     string `json:"-"`
 	Worker             string `json:"-"`
+	MemberEpoch        int64  `json:"-"`
 	ApprovedSpawn      bool   `json:"-"`
 }
 
@@ -93,6 +95,7 @@ type Runtime struct {
 	role, serverOrigin, exeDir string
 	routerReplies              RouterReplyRecorder
 	pendingRouterReplies       []pendingRouterReply
+	workerApprovalRequest      WorkerApprovalRequest
 
 	bootstrap         func(ctx context.Context, session, goal string) error
 	workspace         string
@@ -117,6 +120,12 @@ type binding struct {
 	workerFinal, workerFinalTurn string
 	inboxItem                    string
 	inboxOffset                  int
+
+	commandApproval   *pendingCommandApproval
+	sessionApprovalID string
+	approvalReview    string
+	reviewDecision    string
+	reviewTurn        string
 
 	closed        bool
 	retired       bool
@@ -334,7 +343,7 @@ var readOnlyPolicy = []string{
 }
 
 var workspaceWritePolicy = []string{
-	"-c", `approval_policy="never"`, "-c", `sandbox_mode="workspace-write"`,
+	"-c", `sandbox_mode="workspace-write"`,
 	"-c", "sandbox_workspace_write.writable_roots=[]", "-c", "sandbox_workspace_write.network_access=true",
 	"-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true", "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
 	"-c", "features.shell_tool=true", "-c", "features.unified_exec=false", "-c", "features.hooks=false",
@@ -351,10 +360,26 @@ func sandboxMode(workspaceWrite bool) string {
 
 func (r *Runtime) ConfigureServerOrigin(origin string) { r.serverOrigin = origin }
 
+func (r *Runtime) approvalPolicy(workspaceWrite bool) string {
+	if workspaceWrite && r.caps.Backend == "app-server" && (r.role == "router" || r.workerApprovalAvailable()) {
+		return "on-request"
+	}
+	return "never"
+}
+
 func (r *Runtime) open(ctx context.Context, cwd string, workspaceWrite bool, extraEnv []string, request agentadapter.Handler, notify agentadapter.Notification) (agentadapter.Session, error) {
 	args := []string{"app-server", "--listen", "stdio://"}
+	var shellHome string
 	if workspaceWrite {
+		var err error
+		shellHome, err = os.UserHomeDir()
+		if err != nil || !filepath.IsAbs(shellHome) {
+			return nil, ErrUnavailable
+		}
+		quotedHome, _ := json.Marshal(shellHome)
+		args = append(args, "-c", "approval_policy="+strconv.Quote(r.approvalPolicy(workspaceWrite)), "-c", `approvals_reviewer="user"`)
 		args = append(args, workspaceWritePolicy...)
+		args = append(args, "-c", "shell_environment_policy.set.HOME="+string(quotedHome))
 		if r.role == "worker" {
 			args = append(args, "-c", "features.skills=false")
 		}
@@ -391,7 +416,10 @@ func (r *Runtime) open(ctx context.Context, cwd string, workspaceWrite bool, ext
 	if err != nil {
 		return nil, err
 	}
-	if applied.Approval != "never" || applied.Sandbox != sandboxMode(workspaceWrite) || applied.Search != "disabled" || len(applied.MCP) != 0 {
+	if applied.Approval != r.approvalPolicy(workspaceWrite) || applied.Sandbox != sandboxMode(workspaceWrite) || applied.Search != "disabled" || len(applied.MCP) != 0 {
+		return nil, ErrBinding
+	}
+	if applied.Approval == "on-request" && applied.Reviewer != "user" {
 		return nil, ErrBinding
 	}
 	for _, name := range []string{"unified_exec", "hooks", "apps"} {
@@ -400,6 +428,9 @@ func (r *Runtime) open(ctx context.Context, cwd string, workspaceWrite bool, ext
 		}
 	}
 	if flag := applied.Features["shell_tool"]; flag == nil || *flag != workspaceWrite {
+		return nil, ErrBinding
+	}
+	if workspaceWrite && applied.ShellEnvironment.Set["HOME"] != shellHome {
 		return nil, ErrBinding
 	}
 	verified = true
@@ -597,6 +628,9 @@ func (r *Runtime) Interrupt(ctx context.Context, s Spec, expectedTurn string) er
 	}
 	if b := owner.binding[key]; b != nil && b.proof.Turn == proof.Turn {
 		b.interrupting = true
+		if b.commandApproval != nil {
+			b.commandApproval.cancel()
+		}
 	}
 	owner.mu.Unlock()
 	return rpc.InterruptTurn(ctx, proof.Thread, proof.Turn)
@@ -633,6 +667,10 @@ func (r *Runtime) Refresh(ctx context.Context, s Spec, token string) error {
 		return ErrBinding
 	}
 	b.token = token
+	if r.role == "worker" && s.MemberEpoch > 0 {
+		b.preserveWorkerSessionApproval(s)
+		b.proof.MemberEpoch = s.MemberEpoch
+	}
 	if s.Worker != "" {
 		b.proof.Worker = s.Worker
 	}
@@ -664,6 +702,10 @@ func (r *Runtime) RetireRouter(s Spec) {
 		return
 	}
 	b.retired = true
+	b.sessionApprovalID = ""
+	if b.commandApproval != nil {
+		b.commandApproval.cancel()
+	}
 	if !b.active && !b.startingTurn {
 		r.closeBindingLocked(b)
 	}
@@ -679,6 +721,9 @@ func (r *Runtime) InvalidateCredentials() {
 	defer r.mu.Unlock()
 	for _, b := range r.binding {
 		b.token = ""
+		if r.role == "worker" {
+			b.sessionApprovalID = ""
+		}
 	}
 }
 

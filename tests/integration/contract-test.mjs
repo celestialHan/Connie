@@ -283,7 +283,7 @@ test('collab-v1 modules are valid JSON and every $ref resolves', () => {
       seen.add(name);
     }
   }
-  assert.equal(seen.size, 111);
+  assert.equal(seen.size, 116);
 });
 
 test('collab-v1 rejects a relative file $ref under a URN $id', () => {
@@ -306,7 +306,7 @@ test('collab-v1 fixture, role routes and HTTP fallback', () => {
   assert.equal(fixture.spawn.state, 'pending');
   assert.equal(fixture.spawn.launch_state, 'not_started');
   const paths = contract['x-http'].map(operation => operation.method + ' ' + operation.path);
-  assert.equal(paths.length, 77);
+  assert.equal(paths.length, 80);
   assert.equal(new Set(paths).size, paths.length);
   for (const operation of contract['x-http']) {
     assert.ok(operation.path.startsWith('/v1/collab/'));
@@ -320,6 +320,8 @@ test('collab-v1 fixture, role routes and HTTP fallback', () => {
     }
   }
   assert.deepEqual(contract['x-http'].find(x => x.path === '/v1/collab/approvals').roles, ['user']);
+  const workerApproval = contract['x-http'].find(x => x.path.endsWith('/worker-command-approvals'));
+  assert.deepEqual(workerApproval.roles, ['daemon']);
   const worker = '/v1/collab/spaces/{space_id}/workers/{worker_id}';
   assert.deepEqual(contract['x-http'].find(x => x.path === worker + '/messages').roles, ['router']);
   assert.deepEqual(contract['x-http'].find(x => x.path === worker + '/inbox/{item_id}').roles, ['worker']);
@@ -364,6 +366,7 @@ test('collab-v1 declares all workbench routes with user-only roles', () => {
     'GET ' + space + '/spawns/{spawn_id}', 'POST ' + space + '/messages', 'POST ' + space + '/delete',
     'POST ' + space + '/local-sessions', 'POST ' + space + '/local-sessions/attach',
     'POST ' + space + '/spawn-auto-approval/disable',
+    'GET ' + space + '/router/command-approval', 'POST ' + space + '/router/command-approval',
     'POST ' + space + '/inbox/{item_id}/replies', 'POST ' + space + '/workers/{worker_id}/messages', 'GET /approvals', 'POST /approvals/{spawn_id}',
     'GET ' + space + '/im', 'POST ' + space + '/im',
   ];
@@ -372,7 +375,7 @@ test('collab-v1 declares all workbench routes with user-only roles', () => {
     assert.deepEqual(route.roles, ['user']);
     const legacy = contract['x-http'].find(item => item.method === route.method &&
       item.path === '/v1/collab' + route.path.slice(prefix.length));
-    if (route.path === prefix + space + '/local-sessions' || route.path === prefix + space + '/local-sessions/attach') {
+    if ([space + '/local-sessions', space + '/local-sessions/attach', space + '/router/command-approval'].includes(route.path.slice(prefix.length))) {
       assert.equal(legacy, undefined);
       assert.equal(route.status, 200);
       continue;
@@ -476,6 +479,26 @@ test('Router rename returns a public space with optional member name fields', ()
   assert.ok(matches({ space: { ...space, ...name }, tasks: [], router_activity_state: 'offline' }, overview.response, contract));
   assert.ok(matches({ ...space, ...name }, rename.response, contract));
   assert.equal(matches({ ...space, ...name, owner_id: 'private' }, rename.response, contract), false);
+});
+
+test('Worker session approvals expose isolated grants and support checking without a notification', () => {
+  const space = '/v1/collab/spaces/{space_id}';
+  const check = contract['x-http'].find(route => route.path === space + '/worker-command-approvals');
+  const status = contract['x-http'].find(route => route.method === 'GET' &&
+    route.path === '/v1/collab/workbench/spaces/{space_id}/router/command-approval');
+  const request = {
+    request_id: 'approval-a', approval_id: 'approval-a', worker_id: 'worker-a', task_id: 'task-a',
+    claim_id: 'claim-a', session_id: 'session-a',
+  };
+  assert.ok(matches(request, check.request, contract));
+  assert.ok(matches({ ...request, membership_epoch: 1 }, check.request, contract));
+  assert.equal(matches({ ...request, membership_epoch: 0 }, check.request, contract), false);
+  assert.ok(matches({ approval_id: 'approval-a' }, check.response, contract));
+
+  const grant = { id: 'approval-a', worker_id: 'worker-a' };
+  const pending = { id: 'approval-b', command: 'echo b', cwd: '/work', expires_at: 1000 };
+  assert.ok(matches({ pending, worker_session_approvals: [grant] }, status.response, contract));
+  assert.equal(matches({ pending, worker_session_approvals: [{ id: grant.id }] }, status.response, contract), false);
 });
 
 test('workbench worker presence exposes only online, offline, and confirmed unreachability', () => {

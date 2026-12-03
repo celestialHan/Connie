@@ -48,9 +48,9 @@ func Run(args []string) int {
 		if len(rest) > 0 && rest[0] == "run" {
 			rest = rest[1:]
 		}
-		return server.Run(rest, workbenchSessions)
+		return server.Run(rest, workbenchSessions, workbenchRouterApproval)
 	case "--check-pidfd", "--signal-managed", "--check-config", "--hold-lock", "--check-sqlite", "--probe-sqlite-write":
-		return server.Run(args, nil)
+		return server.Run(args, nil, nil)
 	case "logs":
 		return logs(rest)
 	case "version":

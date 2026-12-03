@@ -24,11 +24,15 @@ type Session interface {
 type Identity struct{ UserAgent, CodexHome string }
 
 type Config struct {
-	Approval string `json:"approval_policy"`
-	Sandbox  string `json:"sandbox_mode"`
-	Search   string `json:"web_search"`
-	Features map[string]*bool
-	MCP      map[string]json.RawMessage `json:"mcp_servers"`
+	Approval         string `json:"approval_policy"`
+	Reviewer         string `json:"approvals_reviewer"`
+	Sandbox          string `json:"sandbox_mode"`
+	Search           string `json:"web_search"`
+	Features         map[string]*bool
+	MCP              map[string]json.RawMessage `json:"mcp_servers"`
+	ShellEnvironment struct {
+		Set map[string]string
+	} `json:"shell_environment_policy"`
 }
 
 type ThreadPage struct {

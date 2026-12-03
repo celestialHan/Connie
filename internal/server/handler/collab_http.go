@@ -28,7 +28,7 @@ var collabRoutes = registerCollabRoutes()
 
 func registerCollabRoutes() []model.Route {
 	// Preserve route order for the command list issued with role tokens.
-	routes := make([]model.Route, 79)
+	routes := make([]model.Route, 80)
 	space.Register(routes)
 	member.Register(routes)
 	task.Register(routes)
@@ -113,6 +113,10 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 	workbench := strings.HasPrefix(c.Route.Path, model.WorkbenchRoutePrefix)
 	_, hasAuthorization := r.Header["Authorization"]
 	localUser := workbench && !hasAuthorization && space.IsLoopbackWorkbench(r)
+	commandApproval := c.Route.Path == model.WorkbenchRouterApprovalRoute
+	if commandApproval && (!localUser || s.workbenchRouterApproval == nil) {
+		return model.Forbidden
+	}
 	localSessions := c.Route.Path == model.WorkbenchRoutePrefix+model.LocalSessionsRoute || c.Route.Path == model.WorkbenchRoutePrefix+model.LocalSessionAttachRoute
 	if localSessions && (!localUser || s.workbenchSessions == nil) {
 		return model.Forbidden
@@ -154,6 +158,26 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 		}
 		stage = "transaction"
 		status = c.Route.Status
+		if commandApproval {
+			if r.Method == http.MethodPost {
+				required := map[string]wirejson.Rule{
+					"request_id": wirejson.ID,
+					"id":         wirejson.ID,
+					"action": func(v any) bool {
+						switch v {
+						case "approve", "approve_session", "reject", "revoke_session":
+							return true
+						default:
+							return false
+						}
+					},
+				}
+				if !wirejson.Shape(c.Body, required, nil) {
+					return model.Invalid
+				}
+			}
+			return nil
+		}
 		if localSessions {
 			required := map[string]wirejson.Rule{"request_id": wirejson.ID}
 			if c.Route.Path == model.LocalSessionAttachRoute {
@@ -183,6 +207,17 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 	}
 	if rejection != nil {
 		return rejection
+	}
+	if commandApproval {
+		body := c.Body
+		if r.Method == http.MethodGet {
+			body = Object{"action": "status"}
+		}
+		result, responseStatus := s.workbenchRouterApproval(r.Context(), c.Params["space"], body)
+		status = responseStatus
+		w.Header().Set("Cache-Control", "no-store")
+		httpx.WriteJSON(w, status, result)
+		return nil
 	}
 	if localSessions {
 		// The Daemon calls the coordination API to register the member.
@@ -327,6 +362,8 @@ func (c *collabCall) logOperation() string {
 		return "worker_inbox"
 	case model.RouterInboxRoute, model.RouterInboxItemRoute, model.RouterInboxAckRoute:
 		return "router_inbox"
+	case model.WorkerCommandApprovalRoute:
+		return "worker_command_approval_notice"
 	case "claims":
 		return "claim"
 	case "spawns/:spawn/consume":

@@ -822,6 +822,22 @@ func (c *Request) RequestSpawn() (model.Object, error) {
 	sp := model.Object{"spawn_id": key, "space_id": c.Space["space_id"], "daemon_id": c.Space["daemon_id"], "role": b["role"],
 		"cwd": cwd, "tool": b["tool"], "reason": b["reason"], "state": "pending", "expires_at": json.Number(strconv.FormatInt(deadline, 10)), "launch_state": "not_started"}
 	sp["binding_hash"] = wirejson.CollabSpawnBinding(key, wirejson.Str(sp, "space_id"), wirejson.Str(sp, "daemon_id"), wirejson.Str(b, "role"), cwd, wirejson.Str(b, "tool"), wirejson.Str(b, "reason"), deadline)
+	if wirejson.Has(b, "source_item_id") {
+		if !wirejson.ID(b["source_item_id"]) {
+			return nil, model.Invalid
+		}
+		item := wirejson.Str(b, "source_item_id")
+		inbox := dal.Inbox{Space: wirejson.Str(c.Space, "space_id"), Router: true}
+		var stream string
+		var routerOnly bool
+		if err := dal.FindInboxStream(c.Tx, inbox, item).Scan(&stream, &routerOnly); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, model.Forbidden
+			}
+			return nil, err
+		}
+		sp["source_item_id"] = item
+	}
 	event := model.Object{"spawn_id": key, "space_id": c.Space["space_id"], "created_at": c.Now, "reason": b["reason"]}
 	automatic := c.Space["auto_approve_spawn"] == true
 	if automatic {
@@ -1013,6 +1029,11 @@ func (c *Request) SpawnClaimEvent(cl model.Object, kind string, e model.Object) 
 				return model.Forbidden
 			}
 			sp["worker_id"], cl["state"] = w["worker_id"], "completed"
+			ready := collab.PublicFields(sp, "spawn_id", "worker_id", "source_item_id", "reason")
+			ready["target_role"], ready["delivery_state"], ready["router_only"] = "router", "queued", true
+			if _, err := c.Dependencies.Notice("worker_ready", ready); err != nil {
+				return err
+			}
 		}
 	case "unknown", "failed":
 		if !wirejson.Enum("claimed", "unknown", "started")(sp["launch_state"]) {
