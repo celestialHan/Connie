@@ -895,10 +895,10 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
       const approval = () => [...get('main').walk()].find(element => classIs(element, 'approval'));
       const control = action => [...approval().walk()].find(element => element.attributes['data-focus'] === 'approval:spawn-a:' + action);
       const spawn = paths['/approvals'].items[0];
-      for (const value of ['待审批', name, spawn.reason]) {
+      for (const value of ['Router 请求创建新的 Worker', '待审批', name, spawn.reason]) {
         assert.ok(approval().textContent.includes(value), value);
       }
-      assert.deepEqual([...approval().walk()].filter(element => element.tag === 'dt').map(element => element.textContent), ['会话名', '原因']);
+      assert.deepEqual([...approval().walk()].filter(element => element.tag === 'dt').map(element => element.textContent), ['Worker 名', '原因']);
       assert.doesNotMatch(approval().textContent, /回查状态|绑定摘要|期限/);
       assert.ok(!approval().textContent.includes(spawn.binding_hash));
       assert.equal(control('reject').textContent, '拒绝');
@@ -2449,7 +2449,7 @@ test('poll rereads historical approvals and displays ticket expiry before launch
   assert.match(wb.ids.main.textContent, /已批准/);
   ticket_state = 'expired';
   await wb.tick();
-  assert.match(wb.ids.main.textContent, /Worker 启动申请已过期/);
+  assert.match(wb.ids.main.textContent, /Router 请求创建新的 Worker已过期/);
 });
 
 test('removing a drafted reply refreshes the timeline and unacted approval expiry', async t => {
@@ -2476,7 +2476,7 @@ test('removing a drafted reply refreshes the timeline and unacted approval expir
   assert.equal(main.querySelectorAll('textarea')[0].dataset.focus, message.dataset.focus);
   assert.equal(main.contains(reply), false);
   assert.match(main.textContent, /下一轮的新记录/);
-  assert.match(main.textContent, /Worker 启动申请已过期/);
+  assert.match(main.textContent, /Router 请求创建新的 Worker已过期/);
   assert.ok(!buttons().includes('批准') && !buttons().includes('拒绝'));
   assert.equal(wb.calls.filter(call => call.path.endsWith('/spawns/spawn-a')).length, 1);
   assert.ok(wb.calls.every(call => call.options.method !== 'POST'));
