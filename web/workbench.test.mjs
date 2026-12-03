@@ -4306,3 +4306,151 @@ test('PMO optimistic reconciliation never merges two independent sends with iden
   assert.equal(userBubbles('竞态相同文本').length, 2);
   assert.equal(retries().length, 1);
 });
+
+test('PMO reconciliation and waiting dots ignore Worker messages (#41) and preserve Worker delivery badges beside router-intro replies', async t => {
+  const events = [
+    {
+      cursor: 1,
+      kind: 'reply',
+      data: {
+        work_id: 'intro-1',
+        space_id: 'space-a',
+        text: '我是这个项目的 Router。',
+        created_at: 1700000001000,
+      },
+    },
+    {
+      cursor: 2,
+      kind: 'message',
+      data: {
+        work_id: 'wmsg-coop-1',
+        space_id: 'space-a',
+        worker_id: 'worker-a',
+        text: '请检查日志',
+        created_at: 1700000002000,
+        delivery_state: 'queued',
+      },
+    },
+  ];
+  let pendingPost;
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: (path, options) => {
+      if (path.startsWith('/spaces/space-a/log')) return response({ items: events });
+      if (path === '/spaces/space-a/messages' && options.method === 'POST') return pendingPost.promise;
+    },
+  });
+
+  const stream = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'chat-stream'));
+  const userBubbles = text => [...stream().walk()].filter(node =>
+    node.localName === 'article' && hasClass(node, 'chat-user') && (!text || node.textContent.includes(text)));
+  const agentBubbles = text => [...stream().walk()].filter(node =>
+    node.localName === 'article' && hasClass(node, 'chat-agent') && (!text || node.textContent.includes(text)));
+  const retries = () => [...wb.ids.main.walk()].filter(node => hasClass(node, 'chat-retry'));
+  const waiting = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'reply-wait'));
+  const submitMessage = text => {
+    const form = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
+    const [area] = form.querySelectorAll('textarea');
+    area.value = text;
+    area.dispatchEvent(new Event('input'));
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+  };
+
+  // Unsolicited router-intro reply (no item_id) must not mark a Worker message as answered or wipe its delivery badge.
+  const initialWorkerCards = agentBubbles('Router 给 Worker 的消息');
+  assert.equal(initialWorkerCards.length, 1);
+  assert.match(initialWorkerCards[0].textContent, /请检查日志/);
+  assert.match(initialWorkerCards[0].textContent, /等待成员确认/);
+  assert.equal(userBubbles('请检查日志').length, 0);
+  assert.equal(waiting(), undefined);
+
+  // An unknown user PMO send must NEVER be claimed by a Worker message with identical text,
+  // whether the Worker message uses the real work_id-only projection or defensively carries a message_id.
+  pendingPost = deferred();
+  submitMessage('请检查日志');
+  pendingPost.reject(new Error('network timeout'));
+  await flush();
+  assert.equal(userBubbles('请检查日志').length, 1);
+  assert.equal(retries().length, 1);
+  assert.equal(waiting(), undefined);
+
+  events.push(
+    {
+      cursor: 3,
+      kind: 'message',
+      data: {
+        work_id: 'wmsg-ctrl-2',
+        space_id: 'space-a',
+        worker_id: 'worker-a',
+        text: '请检查日志',
+        created_at: 1700000003000,
+        delivery_id: 'wdel-ctrl-2',
+        delivery_state: 'queued',
+      },
+    },
+    {
+      cursor: 4,
+      kind: 'delivery_receipt',
+      data: {
+        delivery_id: 'wdel-ctrl-2',
+        delivery_state: 'delivered',
+      },
+    },
+    {
+      cursor: 5,
+      kind: 'message',
+      data: {
+        work_id: 'wmsg-synth-3',
+        message_id: 'msg-worker-synth-3',
+        space_id: 'space-a',
+        worker_id: 'worker-a',
+        text: '请检查日志',
+        created_at: 1700000004000,
+        delivery_id: 'wdel-synth-3',
+        delivery_state: 'delivered',
+      },
+    },
+  );
+  await wb.tick();
+
+  // All 3 Worker messages remain left-side agent cards with intact badges; waiting dots stay hidden;
+  // the user's unknown PMO send keeps its retry button and is not falsely reconciled.
+  const workerCards = agentBubbles('Router 给 Worker 的消息');
+  assert.equal(workerCards.length, 3);
+  assert.match(workerCards[0].textContent, /等待成员确认/);
+  assert.match(workerCards[1].textContent, /已提醒成员/);
+  assert.match(workerCards[2].textContent, /已提醒成员/);
+  assert.equal(userBubbles('请检查日志').length, 1);
+  assert.equal(retries().length, 1);
+  assert.equal(waiting(), undefined);
+  assert.match(wb.ids.announcement.textContent, /待核实/);
+
+  // Once the Worker ACKs (read), delivery_state stays 'read' despite the earlier delivered receipt.
+  events[2] = {
+    ...events[2],
+    data: { ...events[2].data, delivery_state: 'read' },
+  };
+  await wb.tick();
+  assert.match(agentBubbles('Router 给 Worker 的消息')[1].textContent, /成员已确认接收/);
+  assert.equal(retries().length, 1);
+
+  // Only a genuine user PMO message (no worker_id) reconciles the unknown send cleanly.
+  events.push({
+    cursor: 6,
+    kind: 'message',
+    data: {
+      message_id: 'msg-user-real-1',
+      space_id: 'space-a',
+      text: '请检查日志',
+      created_at: 1700000005000,
+      delivery_id: 'del-user-real-1',
+      delivery_state: 'delivered',
+    },
+  });
+  await wb.tick();
+  assert.equal(agentBubbles('Router 给 Worker 的消息').length, 3);
+  assert.equal(userBubbles('请检查日志').length, 1);
+  assert.equal(retries().length, 0);
+  assert.equal(wb.ids.announcement.textContent, '消息已保存。');
+  assert.ok(waiting());
+});

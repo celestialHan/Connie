@@ -922,6 +922,8 @@ export function startWorkbench({
   const pmoDeliveryKey = (scope, requestId) => JSON.stringify([scope, 'message', requestId]);
   const messageOwnerKey = (spaceId, messageId) => JSON.stringify([spaceId, messageId]);
   const terminalDeliveryStates = new Set(['answered', 'failed', 'unsupported', 'unknown']);
+  const isWorkerMessage = entry => entry.kind === 'message' && validID(entry.data.worker_id);
+  const isUserMessage = entry => entry.kind === 'message' && !validID(entry.data.worker_id);
   const pmoDeliveriesForSpace = spaceId => [...deliveries.entries()]
     .filter(([, record]) => record.kind === 'pmo-message' && record.spaceId === spaceId);
   function recordSpaceLogBaseline(spaceId, events) {
@@ -929,7 +931,7 @@ export function startWorkbench({
     const messageIds = new Set();
     for (const entry of events) {
       if (Number.isFinite(entry.cursor) && entry.cursor > maxCursor) maxCursor = entry.cursor;
-      if (entry.kind === 'message' && validID(entry.data.message_id)) messageIds.add(entry.data.message_id);
+      if (isUserMessage(entry) && validID(entry.data.message_id)) messageIds.add(entry.data.message_id);
     }
     spaceLogBaselines.set(spaceId, { maxCursor, messageIds });
   }
@@ -945,7 +947,7 @@ export function startWorkbench({
     };
   }
   function matchPmoDeliveries(spaceId, events, pmoDeliveries) {
-    const messages = events.filter(entry => entry.kind === 'message');
+    const messages = events.filter(isUserMessage);
     const matches = new Map();
     const claimedEntries = new Set();
 
@@ -1822,8 +1824,10 @@ export function startWorkbench({
   }
 
   function prunePmoDeliveries(spaceId, events) {
-    const repliedIds = new Set(events.filter(e => e.kind === 'reply').map(e => e.data.item_id));
-    const receiptStates = new Map(events.filter(e => e.kind === 'delivery_receipt').map(e => [e.data.delivery_id, e.data.delivery_state]));
+    const repliedIds = new Set(events.filter(e => e.kind === 'reply').map(e => e.data.item_id).filter(validID));
+    const receiptStates = new Map(events
+      .filter(e => e.kind === 'delivery_receipt' && validID(e.data.delivery_id))
+      .map(e => [e.data.delivery_id, e.data.delivery_state]));
     const pmoDeliveries = pmoDeliveriesForSpace(spaceId);
     const matches = matchPmoDeliveries(spaceId, events, pmoDeliveries);
     let reconciledUnknown = false;
@@ -1834,9 +1838,9 @@ export function startWorkbench({
       if (validID(matched.data.message_id)) {
         messageOwners.set(messageOwnerKey(spaceId, matched.data.message_id), key);
       }
-      const effectiveState = repliedIds.has(matched.data.message_id)
+      const effectiveState = validID(matched.data.message_id) && repliedIds.has(matched.data.message_id)
         ? 'answered'
-        : (receiptStates.get(matched.data.delivery_id) ?? matched.data.delivery_state);
+        : ((validID(matched.data.delivery_id) ? receiptStates.get(matched.data.delivery_id) : undefined) ?? matched.data.delivery_state);
       if (record.state !== 'ready' || effectiveState === 'delivered' || terminalDeliveryStates.has(effectiveState)) {
         if (record.state === 'unknown') reconciledUnknown = true;
         deliveries.delete(key);
@@ -2209,7 +2213,7 @@ export function startWorkbench({
     const body = data.text ?? data.question ?? data.summary ?? data.instruction ?? data.reason ?? data.task?.instruction;
     const routerReply = chatRole === 'agent' && event.kind === 'reply';
     const message = chatRole === 'user' || routerReply;
-    const workerMessage = event.kind === 'message' && validID(data.worker_id);
+    const workerMessage = isWorkerMessage(event);
     const label = routerReply ? 'Router 回复' : workerMessage ? 'Router 给 Worker 的消息' : eventNames[event.kind];
     const timestamp = Number.isFinite(data.created_at) ? date(data.created_at) : undefined;
     const references = data.artifact_ids?.filter(validID).map(id => make('span', { class: 'badge mono' }, '产物 ' + id));
@@ -2305,11 +2309,11 @@ export function startWorkbench({
     const events = list('log');
     const project = activeProject();
     const pmoDeliveries = pmoDeliveriesForSpace(route.projectId);
-    const messageIDs = new Set(events.filter(e => e.kind === 'message').map(e => e.data.message_id).filter(validID));
+    const messageIDs = new Set(events.filter(isUserMessage).map(e => e.data.message_id).filter(validID));
     for (const [, record] of pmoDeliveries) {
       if (record.state === 'ready' && validID(record.response?.message_id)) messageIDs.add(record.response.message_id);
     }
-    const replied = new Set(events.filter(e => e.kind === 'reply').map(e => e.data.item_id));
+    const replied = new Set(events.filter(e => e.kind === 'reply').map(e => e.data.item_id).filter(validID));
     // Also hold a confirmed reply while a refresh is unavailable.
     for (const delivery of deliveries.values()) {
       if (delivery.kind !== 'pmo-message' && delivery.state === 'ready' && delivery.response?.space_id === route.projectId && delivery.response.item_id) {
@@ -2318,11 +2322,13 @@ export function startWorkbench({
     }
     const spawns = new Map(approvals.forSpace(route.projectId).map(r => [r.spawn.spawn_id, r.spawn]));
     for (const spawn of list('approvals')) spawns.set(spawn.spawn_id, spawn);
-    const receipts = new Map(events.filter(e => e.kind === 'delivery_receipt').map(e => [e.data.delivery_id, e.data]));
+    const receipts = new Map(events
+      .filter(e => e.kind === 'delivery_receipt' && validID(e.data.delivery_id))
+      .map(e => [e.data.delivery_id, e.data]));
     const requests = new Set(events.filter(entry => entry.kind === 'spawn_requested').map(entry => entry.data.spawn_id));
     const timeline = events.filter(entry => entry.kind !== 'spawn' || !requests.has(entry.data.spawn_id)).map(entry => {
-      const receipt = entry.kind !== 'delivery_receipt' && receipts.get(entry.data.delivery_id);
-      const answered = entry.kind === 'message' && replied.has(entry.data.message_id);
+      const receipt = entry.kind !== 'delivery_receipt' && validID(entry.data.delivery_id) && receipts.get(entry.data.delivery_id);
+      const answered = isUserMessage(entry) && validID(entry.data.message_id) && replied.has(entry.data.message_id);
       if ((!receipt && !answered) || entry.data.delivery_state === 'read') return entry;
       return { ...entry, data: { ...entry.data, delivery_state: answered ? 'answered' : receipt.delivery_state,
         delivery_reason: answered ? undefined : receipt.delivery_reason } };
@@ -2354,7 +2360,7 @@ export function startWorkbench({
       optimisticEntries.push(optimisticUserEntry(deliveryKey, record, { writable, replied, receipts }));
     }
     const awaitingReply = optimisticAwaitingReply ||
-      timeline.some(e => e.kind === 'message' && e.data.delivery_state === 'delivered' && validID(e.data.message_id));
+      timeline.some(e => isUserMessage(e) && e.data.delivery_state === 'delivered' && validID(e.data.message_id));
     const entries = timeline.flatMap(e => {
       if (approvalEntry(e)) {
         const { spawn_id, reason } = e.data;
@@ -2368,8 +2374,8 @@ export function startWorkbench({
       }
       // Router replies reference a user message or use a work item without a user reply ID.
       const routerReply = e.kind === 'reply' && (messageIDs.has(e.data.item_id) || (e.data.work_id && !e.data.reply_id));
-      const workerMessage = e.kind === 'message' && validID(e.data.worker_id);
-      const userEvent = (e.kind === 'message' && !workerMessage) || (e.kind === 'reply' && !routerReply);
+      const workerMessage = isWorkerMessage(e);
+      const userEvent = isUserMessage(e) || (e.kind === 'reply' && !routerReply);
       const agentEvent = workerMessage || routerReply || ['question', 'decision', 'result', 'blocked', 'failed'].includes(e.kind) ||
         (e.kind === 'wake' && e.data.delivery_state === 'failed');
       return userEvent || agentEvent ? eventCard(e, writable, replied, userEvent ? 'user' : 'agent') : [];
