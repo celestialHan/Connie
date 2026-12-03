@@ -2423,6 +2423,18 @@ test('long project titles ellipsize in top bar and switcher while keeping an acc
   assert.doesNotMatch(css, /\.list-label\s*\{[^}]*white-space:\s*nowrap;/);
 });
 
+test('member actions overlay full-width names on hover, focus, and touch', () => {
+  const css = readFileSync(new URL('./workbench.css', import.meta.url), 'utf8');
+  assert.match(css, /\.member-row,\s*\.router-agent\s*\{[^}]*position:\s*relative;[^}]*--member-row-bg:\s*var\(--bg-sidebar\);/);
+  assert.match(css, /\.member-row\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/);
+  assert.match(css, /\.member-actions\s*\{[^}]*position:\s*absolute;[^}]*inset-inline-end:[^;}]+;[^}]*opacity:\s*0;\s*pointer-events:\s*none;/);
+  assert.match(css, /\.member-actions\s*\{[^}]*background:\s*linear-gradient\(90deg,\s*transparent,\s*var\(--member-row-bg\)\s+16px\);/);
+  assert.match(css, /\.member-row:hover,\s*\.member-row:focus-within\s*\{[^}]*--member-row-bg:\s*var\(--bg-surface\);[^}]*background-color:\s*var\(--member-row-bg\);/);
+  assert.match(css, /\.member-row:hover \.member-actions,\s*\.member-row:focus-within \.member-actions,\s*\.router-agent:hover \.member-actions,\s*\.router-agent:focus-within \.member-actions\s*\{\s*opacity:\s*1;\s*pointer-events:\s*auto;\s*\}/);
+  assert.match(css, /@media\s*\(hover:\s*none\)\s*\{\s*\.member-actions\s*\{\s*opacity:\s*1;\s*pointer-events:\s*auto;\s*\}\s*\}/);
+  assert.match(css, /\.member-activity-reason\s*\{[^}]*grid-column:\s*1\s*\/\s*-1;/);
+});
+
 test('member list groups by user with unknown last, applies default expansion, and syncs wide and narrow views', async t => {
   const initialWorkers = [
     { worker_id: 'w-unk-1', session_name: '未归属会话 1', tool: 'custom-tool', state: 'attached', activity_state: 'offline' },
