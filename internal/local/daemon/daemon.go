@@ -41,6 +41,7 @@ type Daemon struct {
 	credentials     map[string]credential
 	routerRetryAt   map[string]time.Time
 	workerRetryAt   map[string]time.Time
+	taskRecoveryAt  map[string]time.Time
 	codexHome       string
 }
 

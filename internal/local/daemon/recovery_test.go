@@ -811,3 +811,84 @@ func TestApprovedBackgroundSpawnRegistersAndAcceptsWork(t *testing.T) {
 		t.Fatalf("background dispatch: %d starts, %v", h.starts, err)
 	}
 }
+
+type interruptedRecoveryWorker struct {
+	*recoveryWorker
+	facts hostFacts
+	check func(spec host.Spec, thread, turn string)
+}
+
+func (h *interruptedRecoveryWorker) RecoverInterruptedWorker(ctx context.Context, spec host.Spec, thread, turn string) (host.Evidence, error) {
+	h.check(spec, thread, turn)
+	proof := host.Evidence{Spec: spec, Thread: thread, Turn: turn, State: "cancelled", Verified: true, Owned: true}
+	if err := h.facts.Save(proof); err != nil {
+		return host.Evidence{}, err
+	}
+	h.proof = proof
+	return proof, nil
+}
+
+func TestInterruptedWorkerReconcilesWithoutRerunning(t *testing.T) {
+	f, h, dispatch, space := newWorkerFixture(t)
+	d := f.d
+	task := dispatch("interrupted-task")
+	if err := d.Cycle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r, found, err := d.get(localstore.Queue, task)
+	if err != nil || !found || r.State != "running" {
+		t.Fatalf("task start: %+v %v", r, err)
+	}
+	member, found, err := d.worker(r.Worker)
+	if err != nil || !found {
+		t.Fatalf("missing Worker: %v", err)
+	}
+	member.Daemon = d.ID
+	if err = d.Store.Transaction(func(tx *localstore.Tx) error { return tx.Save(localstore.Worker, member.ID, member) }); err != nil {
+		t.Fatal(err)
+	}
+
+	h.proof = host.Evidence{}
+	if err = d.Cycle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r, _, err = d.get(localstore.Queue, task)
+	if err != nil || r.State != "unknown" || r.Turn == "" {
+		t.Fatalf("unknown task with retained turn: %+v %v", r, err)
+	}
+	launch := row{ID: "spawn", Space: space, Worker: r.Worker, State: "completed",
+		Spec: host.Spec{Session: r.Session, CWD: r.CWD, Launch: "launch"}, NativeThread: "original-codex-thread"}
+	checks := 0
+	d.Host = &interruptedRecoveryWorker{recoveryWorker: h, facts: hostFacts{d.Store}, check: func(spec host.Spec, thread, turn string) {
+		checks++
+		if spec.Claim != r.Claim || spec.Task != task || spec.Session != r.Session || spec.Space != space ||
+			spec.CWD != r.CWD || spec.Launch != launch.Launch || thread != launch.NativeThread || turn != r.Turn {
+			t.Fatalf("wrong recovery binding: %+v, %q, %q", spec, thread, turn)
+		}
+	}}
+	if err = d.Cycle(t.Context()); err != nil || checks != 0 {
+		t.Fatalf("recovery without launch evidence: checks=%d err=%v", checks, err)
+	}
+	if err = d.persist(localstore.Launch, launch); err != nil {
+		t.Fatal(err)
+	}
+	delete(d.taskRecoveryAt, r.Claim)
+	for range 2 {
+		if err = d.Cycle(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settled, _, err := d.get(localstore.Queue, task)
+	if err != nil || settled.State != "completed" || checks != 1 || h.reserved != "" || h.starts != 1 {
+		t.Fatalf("task was not settled once: row=%+v checks=%d reserved=%q starts=%d err=%v", settled, checks, h.reserved, h.starts, err)
+	}
+	var serverTask, overview object
+	if err = d.asRole(t.Context(), "user-test", http.MethodGet, collabclient.Route("spaces", space, "tasks", task), "", nil, &serverTask); err != nil ||
+		serverTask["task"].(map[string]any)["state"] != "cancelled" {
+		t.Fatalf("server task: %+v %v", serverTask, err)
+	}
+	if err = d.asRole(t.Context(), "user-test", http.MethodGet, collabclient.Route("workbench", "spaces", space), "", nil, &overview); err != nil ||
+		overview["space"].(map[string]any)["state"] != "ready" {
+		t.Fatalf("space after recovery: %+v %v", overview, err)
+	}
+}

@@ -149,6 +149,7 @@ flowchart TD
 - **Router** 仅在控制端授权、认领和会话均匹配，服务端状态为 `unknown` 且没有要求重新唤醒时尝试接回。优先使用保存的原生线程 ID，旧记录可按私有工作目录查找唯一匹配的线程。接回时校验线程、目录、空闲状态和沙箱策略，且不启动新轮次。恢复凭据在服务端确认同一认领前不可使用。已投递或结果未知的消息维持原状态。
 - **Router 结案**后，如果本轮完整扫描已无对应认领且本地 `controller_grant` 匹配，Daemon 标记 `completed` 并调用 `RetireRouter` 释放容量。单 Daemon 最多维持 3 个活跃 Router。
 - **后台 Worker** 在处理排队任务时发现原宿主绑定失效，会凭已完成挂载的启动记录尝试接回同一 Codex 线程。旧记录需要与 Worker、启动、任务、轮次匹配的持久执行证据。接回依赖 Codex 已保存原线程，尚未运行首轮的线程可能无法恢复。Codex 拒绝接回时，该任务继续排队，其他工作可继续处理。用 `connie status --worker <id>` 可查到 `worker_resume_rejected`。上一任务启动结果不明时继续对账，该 Worker 暂停接收新任务。
+- **中断任务** 如果 Daemon 没收到终态，先查已落盘的执行回执。对于仍显示 `unknown`、且已保存轮次 ID 的后台任务，再查 Connie 专用 Worker 目录中的原 Codex 记录。只有启动记录、Worker 会话和目录都吻合，且 Codex 明确记载同一轮已中断时，才以「已取消」补报原任务。服务端确认后释放任务占用。如果记录缺失或证据不足，任务继续显示 `unknown`。这条恢复路径不会重跑原任务。
 
 ### 出站队列如何确认与重试
 
@@ -285,6 +286,7 @@ Worker 的始终批准仅保存在当前受管会话的内存中，对同一成�
 **`app-server`** 通过标准输入输出持续与 Daemon 通信，使用逐行 JSON-RPC 2.0。Daemon 先完成握手（`initialize`、`initialized`），再通过 `config/read` 检查实际生效的权限，然后创建或接回 Codex 线程。新建线程时，Daemon 注册该角色可用的工具。
 
 - Router 可以查询空间、成员和事件（`space`、`workers`、`log`），也可以申请启动 Worker、派发、调整、取消任务及结束项目（`spawn`、`dispatch`、`steer`、`cancel`、`finish`）。
+- Router 的 `log` 每次返回一页，`has_more` 为真时可将 `next_after` 作为下一页的 `after` 参数。单条事件正文过大时返回游标和类型，可用 CLI 按游标读取详情。旧线程仍可用零参数读取第一页，再用 CLI 翻页。
 - Worker 可以读取任务上下文、提问、汇报结果和列出工作区文件（`context`、`ask`、`report`、`workspace_list`）。
 
 一个会话同一时间只运行一轮。运行超过 10 分钟时，宿主尝试中断该轮。Worker 收到线程和轮次 ID 均匹配的 `turn/completed` 后，将终态与结果摘要写入 `CollabHost`，供 Daemon 上报。成功任务没有显式摘要时，使用该轮最终回答。回答超过 64 KiB 时保留可读的 UTF-8 文本并附上截断提示。Router 成功处理用户消息后，Daemon 会异步把最终回复写回工作台会话。详见[最终回复写回流程](architecture.md#pmo-最终回复写回流程)。

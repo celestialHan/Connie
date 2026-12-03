@@ -14,6 +14,8 @@ import (
 	"time"
 )
 
+var ErrResponseTooLarge = errors.New("server response exceeds size limit")
+
 type HTTP struct {
 	origin string
 	client *http.Client
@@ -108,7 +110,10 @@ func (c *HTTP) Request(ctx context.Context, method, path, token string, payload 
 	if res.StatusCode == http.StatusNoContent && len(raw) == 0 {
 		return json.RawMessage("null"), nil
 	}
-	if len(raw) > limit || !json.Valid(raw) {
+	if len(raw) > limit {
+		return nil, ErrResponseTooLarge
+	}
+	if !json.Valid(raw) {
 		return nil, errors.New("invalid server response")
 	}
 	return raw, nil

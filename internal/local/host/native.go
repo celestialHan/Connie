@@ -14,6 +14,9 @@ import (
 )
 
 var ErrBusy = errors.New("host input is busy")
+
+const MaxToolResultBytes = 24000
+
 var nativeID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}$`)
 
 type ToolHandler func(ctx context.Context, proof Evidence, token, callID, name string, args map[string]string) (any, error)
@@ -36,6 +39,9 @@ func specs(tools map[string][]string) []map[string]any {
 	out := make([]map[string]any, 0, len(tools))
 	for name, fields := range tools {
 		properties := make(map[string]any, len(fields))
+		if name == "log" {
+			properties["after"] = map[string]string{"type": "string", "description": "The next_after cursor from the previous page, as a decimal string."}
+		}
 		for _, field := range fields {
 			properties[field] = map[string]string{"type": "string"}
 		}
@@ -43,6 +49,27 @@ func specs(tools map[string][]string) []map[string]any {
 			"inputSchema": map[string]any{"type": "object", "required": fields, "properties": properties, "additionalProperties": false}})
 	}
 	return out
+}
+
+func validToolArgs(keys map[string][]string, name string, args map[string]string) bool {
+	fields, ok := keys[name]
+	if !ok {
+		return false
+	}
+	if name == "log" {
+		if after, present := args["after"]; present {
+			return len(args) == 1 && len(after) >= 1 && len(after) <= 20
+		}
+	}
+	if len(fields) != len(args) {
+		return false
+	}
+	for _, field := range fields {
+		if len(args[field]) == 0 || len(args[field]) > 16000 {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *Runtime) Configure(tools ToolHandler, facts Facts) { r.tools, r.store = tools, facts }
@@ -57,7 +84,7 @@ const routerSkillInstruction = "Use the collaboration instructions below from th
 	"Follow these Router rules strictly:\n" +
 	"- Use the 8 registered Connie coordination tools (`space`, `workers`, `log`, `spawn`, `dispatch`, `steer`, `cancel`, `finish`) to inspect live space state and manage Workers and tasks. There is no `reply` dynamic tool.\n" +
 	"- For inbox reminders, use `connie inbox` to read and acknowledge the specified item before responding. Worker-ready updates and dedicated command reviews already include their available context in the turn.\n" +
-	"- Check live state with `space`, `workers`, and `log` before acting or reporting status. Never invent tool or CLI outcomes, task progress, or approval decisions.\n" +
+	"- Check live state with `space`, `workers`, and `log` before acting or reporting status. If you need more log history and has_more is true, call log with after set to next_after as a string. For sessions whose log tool takes no arguments, use connie collab log --after CURSOR --limit 12 --json. Read an omitted event with the same CLI and --limit 1, setting --after to the event cursor minus one. Never invent tool or CLI outcomes, task progress, or approval decisions.\n" +
 	"- When a turn is triggered by a user message in PMO, Connie automatically writes your final assistant response at the end of the turn back to the PMO conversation bound to that message. Do not call `connie reply` for PMO user messages; finish such turns with a clear, concise final response directly addressing the user.\n" +
 	"- Do not emit pre-tool narration or status filler (such as \"Let me check the space first\" or \"I will call the tool now\") before invoking tools or CLI commands. Execute needed calls silently first, then output only the final user-facing response after all calls complete.\n" +
 	"- When dispatching to a Connie-managed background Worker, preserve the user's requested task and destination. The Worker's directory is writable by default. Tell the Worker to use Connie's Shell approval flow for any required command outside that sandbox.\n" +
@@ -304,14 +331,8 @@ func (r *Runtime) tool(ctx context.Context, b *binding, keys map[string][]string
 	if method != "item/tool/call" || json.Unmarshal(raw, &call) != nil || !nativeID.MatchString(call.TurnID) || !nativeID.MatchString(call.CallID) {
 		return nil, ErrBinding
 	}
-	fields, ok := keys[call.Tool]
-	if !ok || len(fields) != len(call.Arguments) {
+	if !validToolArgs(keys, call.Tool, call.Arguments) {
 		return nil, ErrBinding
-	}
-	for _, field := range fields {
-		if len(call.Arguments[field]) == 0 || len(call.Arguments[field]) > 16000 {
-			return nil, ErrBinding
-		}
 	}
 	r.mu.Lock()
 	if b.interrupting || b.approvalReview != "" || (!b.active && !b.startingTurn) || call.ThreadID != b.proof.Thread || b.proof.Turn != "" && call.TurnID != b.proof.Turn {
@@ -349,7 +370,7 @@ func (r *Runtime) tool(ctx context.Context, b *binding, keys map[string][]string
 		return nil, err
 	}
 	data, err := json.Marshal(result)
-	if err != nil || len(data) > 24000 && call.Tool != "inbox" && !(call.Tool == "context" && proof.InboxItem != "") {
+	if err != nil || len(data) > MaxToolResultBytes && call.Tool != "inbox" && !(call.Tool == "context" && proof.InboxItem != "") {
 		return nil, ErrUnavailable
 	}
 	if call.Tool == "context" && proof.InboxItem != "" {

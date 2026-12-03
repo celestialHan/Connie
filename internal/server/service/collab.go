@@ -74,7 +74,7 @@ func (c *Request) AuthorizePath() error {
 		return model.Forbidden
 	}
 	if role == "router" && c.Space["state"] == "unknown" && c.Route.Method != "GET" &&
-		c.Route.Path != model.RouterInboxAckRoute && c.Route.Path != model.RouterReplyRoute {
+		c.Route.Path != model.RouterInboxAckRoute && c.Route.Path != model.RouterReplyRoute && c.Route.Path != model.WorkerMessageRoute {
 		return model.NotReady
 	}
 	return nil

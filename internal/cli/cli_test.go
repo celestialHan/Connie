@@ -4,6 +4,10 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
+	"flag"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -100,5 +104,41 @@ func TestServerLogsIncludeIMProvider(t *testing.T) {
 	cmd.Env = append(cmd.Env, "CONNIE_HOME="+home)
 	if output, err := cmd.CombinedOutput(); err != nil || string(output) != "logs logs\n{\"component\":\"server\",\"event\":\"im.connected\",\"provider\":\"feishu\"}\n" {
 		t.Fatalf("Server logs = %q (%v)", output, err)
+	}
+}
+
+func TestCollabLogPagination(t *testing.T) {
+	requested := make(chan string, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requested <- r.URL.RequestURI()
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("CONNIE_SERVER", server.URL)
+	t.Setenv("CONNIE_ROUTER_TOKEN", "router-token")
+	t.Setenv("CONNIE_SPACE_ID", "test-space")
+	t.Setenv("CONNIE_SESSION", "")
+
+	home := t.TempDir()
+	for _, tc := range []struct {
+		args  []string
+		query string
+	}{
+		{nil, ""},
+		{[]string{"--after", "42"}, "?after=42&limit=12"},
+		{[]string{"--after", "42", "--limit", "1"}, "?after=42&limit=1"},
+		{[]string{"--limit", "7"}, "?limit=7"},
+	} {
+		if _, err := collaboration(t.Context(), home, "collab log", tc.args); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := <-requested, "/v1/collab/spaces/test-space/log"+tc.query; got != want {
+			t.Fatalf("request was %q, expected %q", got, want)
+		}
+	}
+	for _, args := range [][]string{{"--after", "-1"}, {"--limit", "0"}, {"--limit", "101"}} {
+		if _, err := collaboration(t.Context(), home, "collab log", args); !errors.Is(err, flag.ErrHelp) {
+			t.Fatalf("invalid options accepted: %v, %v", args, err)
+		}
 	}
 }

@@ -126,7 +126,7 @@ Router 命令全部直连 Server，需要目标地址、`CONNIE_ROUTER_TOKEN` �
 | --- | --- |
 | `space view` | 查看空间详情。 |
 | `workers list` | 查看成员及能力。 |
-| `collab log` | 读取空间协作日志。顶层帮助只列出 `collab`。 |
+| `collab log [--after CURSOR] [--limit N]` | 按游标顺序读取空间协作日志。翻页时使用上一页最后一条事件的 `cursor`。指定 `--after` 时默认返回最多 12 条，`--limit` 支持 1–100。省略两个参数时保留完整日志查询。 |
 | `artifacts list` | 查看空间制品清单。 |
 | `dispatch --worker <id> --instruction <text> [--request-id <id>]` | 派发任务。`CONNIE_SESSION` 必须提供 `scope`，缺少时返回 `invalid_options`。 |
 | `steer [--task <id>] --instruction <text> [--request-id <id>]` | 给正在执行的受控任务发指导。 |
