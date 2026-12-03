@@ -12,15 +12,12 @@
    - Server 与 Daemon 在进程职责、鉴权身份与数据存储上完全逻辑隔离：两端各自维护独立的 SQLite 数据库（`server.db` 与 `daemon.db`）和目录边界，不共享文件系统或跨库事务，跨端统一通过 `/v1/collab/*` HTTP 轮询、认领与事件回执推进协作状态（`ws_wakeup=false`、`http_fallback=true`）。Daemon 另维持一条 WebSocket 长连接用于连接保活。
    - 部署形态上既支持通过 `connie up` 在同一台机器上受管拉起回环 Server 与本地 Daemon，也支持将 `connie server` 独立部署运行，再由另一台机器或独立环境的 `connie daemon run --server <origin>`（及 CLI `connie login` / `CONNIE_SERVER`）通过显式 HTTP/HTTPS 地址远程接入。
 
-3. **Router 后台运行，Worker 同时支持 Router 受控派生与用户已有会话加入**
-   - **Router 如何启动**：项目需要启动 Router 时，Server 生成一条 `wake` 工作项。Daemon 认领后，向 Server 申请短时 Router 凭据。凭据绑定本次认领和 Router 的运行代次（`router_epoch`）。Daemon 随后在独立的 `router-home` 中启动后台 Codex 会话。
-   - **Router 的运行模式**：默认使用 `app-server` 维持 Codex 会话。Router 可以执行 Shell 命令、写入自己的工作目录 `router-work/<session_id>`，也可以联网，例如通过 Connie CLI 访问 Server。选用 `exec` 时，Daemon 每轮运行一次 `codex exec`，使用只读沙箱并关闭 Shell 工具和沙箱网络。
-   - **Codex 权限与 Worker 启动审批**：两种模式都把 Codex 的审批策略设为 `never`，超出沙箱权限的操作无法通过 Codex 弹窗申请放行。Router 申请新建受控 Worker 时，Connie 会在工作台显示启动审批，用户批准后才会启动。
-   - **Router 如何调度任务**：Router 调用协作工具，由 Daemon 转发请求，以查询或更新项目状态、派发任务。每个 Daemon 最多同时托管 3 个活跃 Router。
-   - **Worker 支持由 Router 派生（审批门禁 + 隔离无窗后台进程）**：Router 请求派生 Worker 时先在 Server 生成绑定角色、工作目录、工具、理由与有效期的 `binding_hash`；须经用户明确批准并由 Daemon 提交一次性 `approval_ticket` 与 `binding_hash` 消费启动票据后，才在隔离家目录 `worker-home` 与获批工作目录下通过 `codex app-server --listen stdio://` 后台拉起受控 Codex 子进程（不注入终端启动器，强制核验原生证据 `visible=false`、`intervenable=false` 且默认开启任务委派），随后凭 `attach_proof` 自动挂载至空间并由 Daemon 独占轮次（`Reserve`/`Start`/`Release`、支持运行中 `steer` 与 `turn/interrupt`）托管执行；若启动或策略校验失败则记录 `unknown`/`failed` 证据，禁止自动重试或回退弹出可见终端。
-   - **支持用户将已有会话加入空间成为 Worker**：用户在外部已打开的本地会话可通过 `connie attach`（默认 `cooperative` 自主协作模式）经本机 Unix Socket 向 Daemon 提交本地登记密钥摘要加入空间；Server 将其与 Daemon 受控工作队列隔离，由该会话通过 CLI 自主拉取专属收件箱（`connie inbox`）、经 Daemon 两阶段工作目录与授权范围核验后认领任务（`connie claim`），并以 `self_report` 证据自报进度与终态（`connie report`）（若是由 Daemon `session open` 预拉起的本机受控会话，也可经 `connie attach --mode controlled` 凭宿主 `attach_proof` 挂载为受控 Worker）。
-   - **Router 和 Worker 共用收件箱实现**。Server 先持久化条目，再由 Daemon 通过会话宿主发出提醒。已读确认与任务执行分别推进。详见 [收件箱与会话提醒](architecture.md#收件箱与会话提醒)。
+3. **Router 运行机制**
+   - **怎么运行**。Router 是项目的协调会话。项目需要 Router 时，Server 排入启动请求，Daemon 领取后在独立的 `router-home` 中启动后台 Codex。默认模式 `app-server` 会维持同一个会话，处理工作台消息并把最终回复写回会话流。可选模式 `exec` 每轮启动一次 Codex，由 Daemon 执行该轮返回的协作操作。Router 通过协作工具查询项目、派发任务和跟进结果。
+   - **能做什么**。Router 使用短时凭据，操作范围限于当前项目和本次启动授权。默认模式可以执行 Shell 命令和写入自己的工作目录。关闭网络时，Connie CLI 连本机 Server 也无法访问，因此默认模式开启出站网络，让 Router 能读取收件箱、发信和回复。网络权限覆盖本机回环地址、内网和公网。选用 `exec` 时，沙箱为只读，Shell 工具和沙箱网络均关闭。Codex 按预设权限运行，超出沙箱权限的操作无法通过弹窗申请放行。
+   - **怎么恢复和结束**。重启后，Daemon 会核对项目授权和原 Codex 线程。核验通过后，`app-server` 可接回原会话，继续处理仍在排队的消息。无法确认原会话状态时，项目保留待确认状态。项目任务结清后，Router 可以结束项目，Daemon 随后释放会话占用的名额。每个 Daemon 最多同时托管 3 个活跃 Router。详见 [重启后恢复策略](daemon.md#重启后恢复策略)。
 
-4. **app-server Router 的 CLI 直接访问 Server**
-   - **决策**。在 Router 独立的工作区沙箱中启用 `sandbox_workspace_write.network_access`。Router 使用绑定当前项目和认领的短时凭据，通过 `connie inbox`、`connie send` 和 `connie reply` 访问 Server。新建与恢复线程都校验生效的沙箱策略。
-   - **原因与边界**。Codex 0.165.0 在禁用网络时也拦截本机回环 HTTP。内置网络设置无法把现有 CLI 的直连限定在 Connie 端口。启用后 Router shell 具有一般出站权限，包括回环、内网与公网。工作区写入范围和审批策略继续受宿主校验。受管 Worker 及 `exec` 后端保持只读、关闭网络的沙箱。
+4. **Worker 运行机制**
+   - **怎么加入和接任务**。受控 Worker 由 Connie 托管。Router 申请新建后，用户在工作台审批，授权绑定本次申请的用途、Agent 和工作目录。批准后，Daemon 才会启动并接入一个无终端窗口的后台 Codex 会话，再自动认领和启动派给它的任务。用户也可以把现有的 Codex、Claude Code 或 TRAE CLI 会话接入为自主 Worker，由会话自己看收件箱、领任务和汇报。自主 Worker 加入后，Daemon 会在后台通知 Router。已由 Connie 打开的受控 Codex 会话也可以接入项目。
+   - **能做什么**。受控 Worker 在只读沙箱里工作，Shell 工具和沙箱网络均关闭。Daemon 每次只给它运行一个任务，可以转达调整或请求中断。自主 Worker 沿用原会话的运行权限。Connie 会在它领任务前核对工作目录和项目授权，目录超出范围的会话仍可收发消息。两种 Worker 都通过各自的收件箱接收消息，标记已读和领取任务是两个操作。详见 [收件箱与会话提醒](architecture.md#收件箱与会话提醒)。
+   - **怎么完成、恢复和退出**。受控任务结束时，Daemon 根据 Codex 提供的运行记录确认任务已经停止，并上报结果。重启后，Daemon 会尝试接回原来的受控会话。上一项任务状态无法确认时，该会话暂缓执行新任务。自主 Worker 自己报告任务结果。收到取消通知时，由原会话停止任务并报告结果。成员申请退出时，已认领的任务结清后才完成退出。
