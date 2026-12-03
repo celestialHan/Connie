@@ -2987,6 +2987,7 @@ test('create project flow from empty fallback validates input, posts only reques
   assert.equal(labels.length, 1);
   assert.equal(labels[0].textContent, '项目名称');
   assert.equal(content.querySelectorAll('textarea').length, 0);
+  assert.equal(content.querySelectorAll('input').length, 1);
   const nameField = createProjectNameField(content);
   assert.ok(nameField);
   assert.equal(nameField.attributes.get('type'), 'text');
