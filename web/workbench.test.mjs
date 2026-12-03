@@ -3799,7 +3799,7 @@ test('PMO send failure hides waiting dots, shows an accessible left-side red ret
   assert.match(css, /\.chat-retry\s*\{[^}]*color:\s*var\(--status-danger\);/);
 });
 
-test('PMO send unknown outcome never poses as delivered, deduplicates by request_id or message_id, and leaves inline reply composers untouched', async t => {
+test('PMO send unknown outcome never poses as delivered, reconciles realistic /log messages without request_id, and leaves inline reply composers untouched', async t => {
   const events = [{ cursor: 1, kind: 'question', data: { work_id: 'item-q1', question: '需要确认吗？' } }];
   let pendingPost;
   let pendingReply;
@@ -3863,22 +3863,36 @@ test('PMO send unknown outcome never poses as delivered, deduplicates by request
   assert.equal(userBubbles('网络超时消息').length, 1);
   assert.match(userBubbles('网络超时消息')[0].textContent, /投递结果待核实/);
 
-  // A second message whose log event carries request_id deduplicates without duplicating bubbles.
+  // A second message whose realistic /log event omits request_id still reconciles without duplicating bubbles.
   pendingPost = deferred();
-  pmoArea.value = '按请求号去重';
+  pmoArea.value = '按真实投影去重';
   pmoArea.dispatchEvent(new Event('input'));
   pmoForm.dispatchEvent(new Event('submit', { cancelable: true }));
-  const secondRequestId = JSON.parse(postCalls()[2].options.body).request_id;
+  assert.ok(JSON.parse(postCalls()[2].options.body).request_id);
   pendingPost.reject(new Error('dropped after persist'));
   await flush();
   assert.equal(retries().length, 1);
-  assert.equal(userBubbles('按请求号去重').length, 1);
+  assert.equal(userBubbles('按真实投影去重').length, 1);
+  assert.match(wb.ids.announcement.textContent, /待核实/);
 
-  events.push({ cursor: 4, kind: 'message', data: { message_id: 'msg-req-dedup', request_id: secondRequestId, text: '按请求号去重' } });
+  events.push({
+    cursor: 4,
+    kind: 'message',
+    data: {
+      message_id: 'msg-real-dedup',
+      space_id: 'space-a',
+      kind: 'message',
+      text: '按真实投影去重',
+      created_at: 1700000004000,
+      delivery_id: 'del-real-dedup',
+      delivery_state: 'queued',
+    },
+  });
   await wb.tick();
   assert.equal(retries().length, 0);
-  assert.equal(userBubbles('按请求号去重').length, 1);
+  assert.equal(userBubbles('按真实投影去重').length, 1);
   assert.equal(waiting(), undefined);
+  assert.doesNotMatch(wb.ids.announcement.textContent, /待核实/);
 
   // Inline reply composer inside a question card keeps its own failure flow without optimistic bubbles or retry icons.
   const replyForm = [...stream().walk()].find(node => node.localName === 'form' && hasClass(node, 'composer'));
@@ -3898,4 +3912,338 @@ test('PMO send unknown outcome never poses as delivered, deduplicates by request
   const updatedReplyForm = [...stream().walk()].find(node => node.localName === 'form' && hasClass(node, 'composer'));
   assert.match(updatedReplyForm.textContent, /读取失败/);
   assert.equal(updatedReplyForm.querySelectorAll('textarea')[0].value, '确认继续');
+});
+
+test('PMO unknown POST reconciles against realistic /log without request_id, clears retry and announcement, and survives tab/space switches', async t => {
+  const api = createAPI(async () => response({
+    items: [{
+      cursor: 1,
+      kind: 'message',
+      seq: 1,
+      data: {
+        message_id: 'msg-strip-check',
+        request_id: 'fake-non-contract-field',
+        space_id: 'space-a',
+        text: '过滤非契约字段',
+        created_at: 1700000000000,
+        delivery_id: 'del-strip-check',
+        delivery_state: 'queued',
+      },
+    }],
+  }));
+  const logResult = await api.log('space-a');
+  assert.equal(logResult.state, 'ready');
+  assert.equal(logResult.value[0].data.request_id, undefined);
+
+  const events = [];
+  let pendingPost;
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: (path, options) => {
+      if (path.startsWith('/spaces/space-a/log')) return response({ items: events });
+      if (path.startsWith('/spaces/space-b/log')) return response({ items: [] });
+      if (path === '/spaces/space-a/messages' && options.method === 'POST') return pendingPost.promise;
+    },
+  });
+
+  const stream = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'chat-stream'));
+  const userBubbles = text => [...stream().walk()].filter(node =>
+    node.localName === 'article' && hasClass(node, 'chat-user') && (!text || node.textContent.includes(text)));
+  const retries = () => [...wb.ids.main.walk()].filter(node => hasClass(node, 'chat-retry'));
+  const submitMessage = text => {
+    const form = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
+    const [area] = form.querySelectorAll('textarea');
+    area.value = text;
+    area.dispatchEvent(new Event('input'));
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+  };
+
+  // Unknown POST followed by realistic /log projection (no request_id) leaves 1 bubble, 0 retries, and clears the stale announcement.
+  pendingPost = deferred();
+  submitMessage('网络超时但服务端已受理');
+  pendingPost.reject(new Error('network dropped after persist'));
+  await flush();
+  assert.equal(userBubbles('网络超时但服务端已受理').length, 1);
+  assert.equal(retries().length, 1);
+  assert.match(wb.ids.announcement.textContent, /待核实/);
+
+  events.push({
+    cursor: 1,
+    kind: 'message',
+    data: {
+      message_id: 'msg-real-1',
+      space_id: 'space-a',
+      kind: 'message',
+      text: '网络超时但服务端已受理',
+      created_at: 1700000001000,
+      delivery_id: 'del-real-1',
+      delivery_state: 'queued',
+    },
+  });
+  await wb.tick();
+  assert.equal(userBubbles('网络超时但服务端已受理').length, 1);
+  assert.equal(retries().length, 0);
+  assert.equal(wb.ids.announcement.textContent, '消息已保存。');
+
+  // Switching away to another space after an unknown POST does not leak the bubble, and returning reconciles when /log has the persisted message.
+  pendingPost = deferred();
+  submitMessage('切空间后收敛');
+  pendingPost.reject(new Error('network dropped before switch'));
+  await flush();
+  assert.equal(userBubbles('切空间后收敛').length, 1);
+  assert.equal(retries().length, 1);
+
+  await wb.goto(routeHash({ serverId, projectId: 'space-b', tab: 'pmo' }));
+  assert.equal(userBubbles('切空间后收敛').length, 0);
+  assert.equal(retries().length, 0);
+
+  events.push({
+    cursor: 2,
+    kind: 'message',
+    data: {
+      message_id: 'msg-real-2',
+      space_id: 'space-a',
+      kind: 'message',
+      text: '切空间后收敛',
+      created_at: 1700000002000,
+      delivery_id: 'del-real-2',
+      delivery_state: 'delivered',
+    },
+  });
+  await wb.goto(routeHash({ ...base, tab: 'pmo' }));
+  assert.equal(userBubbles('切空间后收敛').length, 1);
+  assert.equal(retries().length, 0);
+  assert.equal(wb.ids.announcement.textContent, '消息已保存。');
+});
+
+test('PMO optimistic reconciliation never merges two independent sends with identical text', async t => {
+  const events = [{
+    cursor: 1,
+    kind: 'message',
+    data: {
+      message_id: 'msg-existing',
+      space_id: 'space-a',
+      kind: 'message',
+      text: '继续',
+      created_at: 1700000001000,
+      delivery_id: 'del-existing',
+      delivery_state: 'delivered',
+    },
+  }];
+  const pendingPosts = [];
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: (path, options) => {
+      if (path.startsWith('/spaces/space-a/log')) return response({ items: events });
+      if (path === '/spaces/space-a/messages' && options.method === 'POST') {
+        const next = deferred();
+        pendingPosts.push({ deferred: next, body: JSON.parse(options.body) });
+        return next.promise;
+      }
+    },
+  });
+
+  const stream = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'chat-stream'));
+  const userBubbles = text => [...stream().walk()].filter(node =>
+    node.localName === 'article' && hasClass(node, 'chat-user') && node.textContent.includes(text));
+  const retries = () => [...wb.ids.main.walk()].filter(node => hasClass(node, 'chat-retry'));
+  const submitMessage = text => {
+    const form = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
+    const [area] = form.querySelectorAll('textarea');
+    area.value = text;
+    area.dispatchEvent(new Event('input'));
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+  };
+
+  // 1. A new unknown send with the same text as an already-logged message must NOT merge into the older message.
+  submitMessage('继续');
+  assert.equal(userBubbles('继续').length, 2);
+  pendingPosts.shift().deferred.reject(new Error('not persisted'));
+  await flush();
+  await wb.tick();
+  assert.equal(userBubbles('继续').length, 2);
+  assert.equal(retries().length, 1);
+
+  // Once the second send actually appears at a newer cursor, only the second send reconciles (still 2 bubbles).
+  events.push({
+    cursor: 2,
+    kind: 'message',
+    data: {
+      message_id: 'msg-second',
+      space_id: 'space-a',
+      kind: 'message',
+      text: '继续',
+      created_at: 1700000002000,
+      delivery_id: 'del-second',
+      delivery_state: 'queued',
+    },
+  });
+  await wb.tick();
+  assert.equal(userBubbles('继续').length, 2);
+  assert.equal(retries().length, 0);
+
+  // 2. Two rapid sends with identical text: #1 succeeds and is pruned, #2 fails with unknown (not persisted).
+  // Even on subsequent polls after #1 is pruned, #2 must NOT merge into #1's logged message.
+  submitMessage('再次确认');
+  submitMessage('再次确认');
+  assert.equal(userBubbles('再次确认').length, 2);
+  const rapid1 = pendingPosts.shift();
+  const rapid2 = pendingPosts.shift();
+  const savedRapid1 = {
+    message_id: 'msg-rapid-1',
+    space_id: 'space-a',
+    kind: 'message',
+    text: '再次确认',
+    created_at: 1700000003000,
+    delivery_id: 'del-rapid-1',
+    delivery_state: 'delivered',
+  };
+  events.push({ cursor: 3, kind: 'message', data: savedRapid1 });
+  rapid1.deferred.resolve(response(savedRapid1, 202));
+  rapid2.deferred.reject(new Error('dropped before server'));
+  await flush();
+  await wb.tick();
+  assert.equal(userBubbles('再次确认').length, 2);
+  assert.equal(retries().length, 1);
+  // Second poll after #1 has already been pruned from deliveries: #2 must still stay separate.
+  await wb.tick();
+  assert.equal(userBubbles('再次确认').length, 2);
+  assert.equal(retries().length, 1);
+
+  // Retrying #2 reuses rapid2.body.request_id and converges cleanly once persisted as msg-rapid-2.
+  retries()[0].dispatchEvent(new Event('click'));
+  const rapid2Retry = pendingPosts.shift();
+  assert.deepEqual(rapid2Retry.body, rapid2.body);
+  const savedRapid2 = {
+    message_id: 'msg-rapid-2',
+    space_id: 'space-a',
+    kind: 'message',
+    text: '再次确认',
+    created_at: 1700000004000,
+    delivery_id: 'del-rapid-2',
+    delivery_state: 'queued',
+  };
+  events.push({ cursor: 4, kind: 'message', data: savedRapid2 });
+  rapid2Retry.deferred.resolve(response(savedRapid2, 202));
+  await flush();
+  assert.equal(userBubbles('再次确认').length, 2);
+  assert.equal(retries().length, 0);
+
+  // 3. Two concurrent unknown sends with identical text when ONLY ONE message appears in /log:
+  // avoid guessing which request_id succeeded; clicking retry resolves via idempotent message_id without dropping the other.
+  submitMessage('双超时');
+  submitMessage('双超时');
+  const ambig1 = pendingPosts.shift();
+  const ambig2 = pendingPosts.shift();
+  ambig1.deferred.reject(new Error('timeout 1'));
+  ambig2.deferred.reject(new Error('timeout 2'));
+  await flush();
+  const savedAmbig1 = {
+    message_id: 'msg-ambig-1',
+    space_id: 'space-a',
+    kind: 'message',
+    text: '双超时',
+    created_at: 1700000005000,
+    delivery_id: 'del-ambig-1',
+    delivery_state: 'queued',
+  };
+  events.push({ cursor: 5, kind: 'message', data: savedAmbig1 });
+  await wb.tick();
+  assert.equal(retries().length, 2);
+
+  // Retrying the first hits idempotency and claims msg-ambig-1; the second stays as an independent retryable message.
+  retries()[0].dispatchEvent(new Event('click'));
+  const ambig1Retry = pendingPosts.shift();
+  assert.deepEqual(ambig1Retry.body, ambig1.body);
+  ambig1Retry.deferred.resolve(response(savedAmbig1, 202));
+  await flush();
+  assert.equal(userBubbles('双超时').length, 2);
+  assert.equal(retries().length, 1);
+
+  retries()[0].dispatchEvent(new Event('click'));
+  const ambig2Retry = pendingPosts.shift();
+  assert.deepEqual(ambig2Retry.body, ambig2.body);
+  const savedAmbig2 = {
+    message_id: 'msg-ambig-2',
+    space_id: 'space-a',
+    kind: 'message',
+    text: '双超时',
+    created_at: 1700000006000,
+    delivery_id: 'del-ambig-2',
+    delivery_state: 'queued',
+  };
+  events.push({ cursor: 6, kind: 'message', data: savedAmbig2 });
+  ambig2Retry.deferred.resolve(response(savedAmbig2, 202));
+  await flush();
+  assert.equal(userBubbles('双超时').length, 2);
+  assert.equal(retries().length, 0);
+
+  // 4. Two concurrent unknown sends with identical text when BOTH appear in /log reconcile 1-to-1 cleanly.
+  submitMessage('双双落库');
+  submitMessage('双双落库');
+  pendingPosts.shift().deferred.reject(new Error('drop 1'));
+  pendingPosts.shift().deferred.reject(new Error('drop 2'));
+  await flush();
+  assert.equal(retries().length, 2);
+  events.push(
+    {
+      cursor: 7,
+      kind: 'message',
+      data: {
+        message_id: 'msg-both-1',
+        space_id: 'space-a',
+        kind: 'message',
+        text: '双双落库',
+        created_at: 1700000007000,
+        delivery_id: 'del-both-1',
+        delivery_state: 'queued',
+      },
+    },
+    {
+      cursor: 8,
+      kind: 'message',
+      data: {
+        message_id: 'msg-both-2',
+        space_id: 'space-a',
+        kind: 'message',
+        text: '双双落库',
+        created_at: 1700000008000,
+        delivery_id: 'del-both-2',
+        delivery_state: 'queued',
+      },
+    },
+  );
+  await wb.tick();
+  assert.equal(userBubbles('双双落库').length, 2);
+  assert.equal(retries().length, 0);
+
+  // 5. An earlier unknown send must not steal a /log entry produced by a newer still-submitting send with the same text.
+  submitMessage('竞态相同文本');
+  const race1 = pendingPosts.shift();
+  race1.deferred.reject(new Error('dropped before server'));
+  await flush();
+  assert.equal(retries().length, 1);
+
+  submitMessage('竞态相同文本');
+  const race2 = pendingPosts.shift();
+  const savedRace2 = {
+    message_id: 'msg-race-2',
+    space_id: 'space-a',
+    kind: 'message',
+    text: '竞态相同文本',
+    created_at: 1700000009000,
+    delivery_id: 'del-race-2',
+    delivery_state: 'queued',
+  };
+  events.push({ cursor: 9, kind: 'message', data: savedRace2 });
+  // Trigger a non-poll view reload while race2 is still submitting (e.g. tab switch round-trip).
+  await wb.goto(routeHash({ ...base, tab: 'tasks' }));
+  await wb.goto(routeHash({ ...base, tab: 'pmo' }));
+  // race1 must still retain its retry button rather than stealing race2's message.
+  assert.equal(retries().length, 1);
+  race2.deferred.resolve(response(savedRace2, 202));
+  await flush();
+  await wb.tick();
+  assert.equal(userBubbles('竞态相同文本').length, 2);
+  assert.equal(retries().length, 1);
 });

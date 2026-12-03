@@ -266,7 +266,7 @@ export const completionNote = task => {
 
 const artifactFields = ['artifact_id', 'task_id', 'hash', 'size', 'type', 'published'];
 const spawnFields = ['spawn_id', 'space_id', 'daemon_id', 'role', 'cwd', 'tool', 'reason', 'state', 'expires_at', 'binding_hash', 'launch_state', 'worker_id', 'ticket_state'];
-const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'request_id', 'space_id', 'created_at', 'text', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id', 'session_name', 'delivery_id', 'delivery_state', 'delivery_reason'];
+const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'space_id', 'created_at', 'text', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id', 'session_name', 'delivery_id', 'delivery_state', 'delivery_reason'];
 const writes = ['message_id', 'reply_id', 'item_id', 'space_id', 'kind', 'text', 'created_at', 'delivery_id', 'delivery_state'];
 
 export function readState(status) {
@@ -904,6 +904,7 @@ export function startWorkbench({
   let renderedView, renderedRail, renderedLayer, renderedProjectMenu, renderedPmoView, projectScroller, staleView;
   let renderedTaskDrawer, drawerItem, drawerReturnFocus, handledHash = location.hash;
   const drafts = new Map(), positions = new Map(), expanded = new Map(), deliveries = new Map();
+  const messageOwners = new Map(), spaceLogBaselines = new Map();
   const mentionControllers = new WeakMap();
   const memberGroupRefs = { rail: new Map(), drawer: new Map() };
   const createForm = { draft: '', state: 'idle', message: '', body: undefined };
@@ -914,17 +915,135 @@ export function startWorkbench({
   const scrollKey = current => current.tab === 'tasks' ? routeHash({ ...current, item: undefined }) : viewKey(current);
   const composerKey = (scope, item) => JSON.stringify([scope, item ?? 'message']);
   const pmoDeliveryKey = (scope, requestId) => JSON.stringify([scope, 'message', requestId]);
+  const messageOwnerKey = (spaceId, messageId) => JSON.stringify([spaceId, messageId]);
   const terminalDeliveryStates = new Set(['answered', 'failed', 'unsupported', 'unknown']);
   const pmoDeliveriesForSpace = spaceId => [...deliveries.entries()]
     .filter(([, record]) => record.kind === 'pmo-message' && record.spaceId === spaceId);
-  const matchTimelineMessage = (messages, record) => {
-    const responseMsgId = record.response?.message_id;
-    const requestId = record.body?.request_id;
-    return messages.find(entry => entry.kind === 'message' && (
-      (validID(responseMsgId) && entry.data.message_id === responseMsgId) ||
-      (validID(requestId) && entry.data.request_id === requestId)
-    ));
-  };
+  function recordSpaceLogBaseline(spaceId, events) {
+    let maxCursor = 0;
+    const messageIds = new Set();
+    for (const entry of events) {
+      if (Number.isFinite(entry.cursor) && entry.cursor > maxCursor) maxCursor = entry.cursor;
+      if (entry.kind === 'message' && validID(entry.data.message_id)) messageIds.add(entry.data.message_id);
+    }
+    spaceLogBaselines.set(spaceId, { maxCursor, messageIds });
+  }
+  function capturePmoBaseline(spaceId) {
+    const seen = spaceLogBaselines.get(spaceId);
+    const knownMessageIds = new Set(seen?.messageIds ?? []);
+    for (const [, existing] of pmoDeliveriesForSpace(spaceId)) {
+      if (validID(existing.response?.message_id)) knownMessageIds.add(existing.response.message_id);
+    }
+    return {
+      baselineCursor: seen?.maxCursor ?? 0,
+      knownMessageIds: [...knownMessageIds],
+    };
+  }
+  function matchPmoDeliveries(spaceId, events, pmoDeliveries) {
+    const messages = events.filter(entry => entry.kind === 'message');
+    const matches = new Map();
+    const claimedEntries = new Set();
+
+    // Pass 1: exact identity matches (message_id / delivery_id) take strict priority.
+    for (const [deliveryKey, record] of pmoDeliveries) {
+      const responseMsgId = record.response?.message_id;
+      const responseDeliveryId = record.response?.delivery_id;
+      if (!validID(responseMsgId) && !validID(responseDeliveryId)) continue;
+      const matched = messages.find(entry => !claimedEntries.has(entry) && (
+        (validID(responseMsgId) && entry.data.message_id === responseMsgId) ||
+        (validID(responseDeliveryId) && entry.data.delivery_id === responseDeliveryId)
+      ));
+      if (matched) {
+        matches.set(deliveryKey, matched);
+        claimedEntries.add(matched);
+      }
+    }
+
+    // Pass 2: reconcile `unknown` sends against realistic /log projections (no request_id)
+    // using message_id ownership, space_id, cursor/known-message baseline, and text.
+    const submittingTexts = new Set(
+      pmoDeliveries
+        .filter(([, record]) => record.state === 'submitting')
+        .map(([, record]) => record.body?.text)
+        .filter(value => typeof value === 'string'),
+    );
+    const unknownsByText = new Map();
+    for (const [deliveryKey, record] of pmoDeliveries) {
+      if (matches.has(deliveryKey) || record.state !== 'unknown') continue;
+      const text = record.body?.text;
+      if (typeof text !== 'string' || submittingTexts.has(text)) continue;
+      const bucket = unknownsByText.get(text);
+      if (bucket) bucket.push([deliveryKey, record]);
+      else unknownsByText.set(text, [[deliveryKey, record]]);
+    }
+
+    const isEligibleCandidate = (entry, deliveryKey, record) => {
+      if (claimedEntries.has(entry)) return false;
+      const msgId = entry.data.message_id;
+      if (!validID(msgId)) return false;
+      if (entry.data.space_id !== undefined && entry.data.space_id !== record.spaceId) return false;
+      if (entry.data.text !== record.body?.text) return false;
+      const owner = messageOwners.get(messageOwnerKey(spaceId, msgId));
+      if (owner && owner !== deliveryKey) return false;
+      if (record.knownMessageIds?.includes(msgId)) return false;
+      if (Number.isFinite(entry.cursor) && Number.isFinite(record.baselineCursor) &&
+          entry.cursor <= record.baselineCursor) return false;
+      return true;
+    };
+
+    for (const [text, unknownRecords] of unknownsByText) {
+      const remainingRecords = [...unknownRecords];
+      const remainingCandidates = messages
+        .filter(entry =>
+          !claimedEntries.has(entry) &&
+          validID(entry.data.message_id) &&
+          (entry.data.space_id === undefined || entry.data.space_id === spaceId) &&
+          entry.data.text === text &&
+          remainingRecords.some(([deliveryKey, record]) => isEligibleCandidate(entry, deliveryKey, record)),
+        )
+        .sort((a, b) => (Number.isFinite(a.cursor) ? a.cursor : Infinity) - (Number.isFinite(b.cursor) ? b.cursor : Infinity));
+      if (!remainingCandidates.length) continue;
+
+      let progress = true;
+      while (progress) {
+        progress = false;
+        for (let i = 0; i < remainingCandidates.length; i++) {
+          const entry = remainingCandidates[i];
+          const eligible = remainingRecords.filter(([deliveryKey, record]) => isEligibleCandidate(entry, deliveryKey, record));
+          if (eligible.length !== 1) continue;
+          const [deliveryKey] = eligible[0];
+          matches.set(deliveryKey, entry);
+          claimedEntries.add(entry);
+          remainingCandidates.splice(i, 1);
+          remainingRecords.splice(remainingRecords.indexOf(eligible[0]), 1);
+          progress = true;
+          break;
+        }
+      }
+
+      const activeRecords = remainingRecords
+        .filter(([deliveryKey, record]) => remainingCandidates.some(entry => isEligibleCandidate(entry, deliveryKey, record)))
+        .sort(([, a], [, b]) => (a.baselineCursor ?? 0) - (b.baselineCursor ?? 0));
+      if (!activeRecords.length || remainingCandidates.length < activeRecords.length) continue;
+
+      const tentative = [];
+      const used = new Set();
+      for (const [deliveryKey, record] of activeRecords) {
+        const entry = remainingCandidates.find(candidate => !used.has(candidate) && isEligibleCandidate(candidate, deliveryKey, record));
+        if (!entry) break;
+        used.add(entry);
+        tentative.push([deliveryKey, entry]);
+      }
+      if (tentative.length === activeRecords.length) {
+        for (const [deliveryKey, entry] of tentative) {
+          matches.set(deliveryKey, entry);
+          claimedEntries.add(entry);
+        }
+      }
+    }
+
+    return matches;
+  }
   const pmoFailureAnnouncement = state => state === 'unknown'
     ? '消息提交结果待核实，可点击消息左侧感叹号重新发送。'
     : '消息投递失败，可点击消息左侧感叹号重新发送。';
@@ -1661,7 +1780,13 @@ export function startWorkbench({
       previousView[key]?.state === 'ready') : [];
     for (const key of failed) view[key] = previousView[key];
     if (view.workers?.state === 'ready') retainedWorkers = view.workers;
-    if (scope.tab === 'pmo' && view.log?.state === 'ready') prunePmoDeliveries(scope.projectId, view.log.value);
+    if (scope.tab === 'pmo' && view.log?.state === 'ready') {
+      const { reconciledUnknown } = prunePmoDeliveries(scope.projectId, view.log.value);
+      recordSpaceLogBaseline(scope.projectId, view.log.value);
+      if (reconciledUnknown && !pmoDeliveriesForSpace(scope.projectId).some(([, record]) => record.state === 'unknown')) {
+        announce('消息已保存。');
+      }
+    }
     staleView = projectFailed || failed.length > 0;
     render();
     if (layer.open && layer.dataset.mode === 'nav') fillLayer('nav');
@@ -1694,18 +1819,25 @@ export function startWorkbench({
   function prunePmoDeliveries(spaceId, events) {
     const repliedIds = new Set(events.filter(e => e.kind === 'reply').map(e => e.data.item_id));
     const receiptStates = new Map(events.filter(e => e.kind === 'delivery_receipt').map(e => [e.data.delivery_id, e.data.delivery_state]));
-    const messages = events.filter(e => e.kind === 'message');
-    for (const [key, record] of pmoDeliveriesForSpace(spaceId)) {
+    const pmoDeliveries = pmoDeliveriesForSpace(spaceId);
+    const matches = matchPmoDeliveries(spaceId, events, pmoDeliveries);
+    let reconciledUnknown = false;
+    for (const [key, record] of pmoDeliveries) {
       if (record.state === 'submitting') continue;
-      const matched = matchTimelineMessage(messages, record);
+      const matched = matches.get(key);
       if (!matched) continue;
+      if (validID(matched.data.message_id)) {
+        messageOwners.set(messageOwnerKey(spaceId, matched.data.message_id), key);
+      }
       const effectiveState = repliedIds.has(matched.data.message_id)
         ? 'answered'
         : (receiptStates.get(matched.data.delivery_id) ?? matched.data.delivery_state);
       if (record.state !== 'ready' || effectiveState === 'delivered' || terminalDeliveryStates.has(effectiveState)) {
+        if (record.state === 'unknown') reconciledUnknown = true;
         deliveries.delete(key);
       }
     }
+    return { reconciledUnknown };
   }
 
   async function submitPmoMessage({ scope, spaceId, deliveryKey, body }) {
@@ -1714,18 +1846,25 @@ export function startWorkbench({
     if (prior?.state === 'submitting') return;
     const payload = prior?.body ?? body;
     if (!payload) return;
+    const baseline = prior?.state === 'unknown'
+      ? { baselineCursor: prior.baselineCursor ?? 0, knownMessageIds: prior.knownMessageIds ?? [] }
+      : capturePmoBaseline(spaceId);
     const record = {
       kind: 'pmo-message',
       scope,
       spaceId,
       state: 'submitting',
       body: payload,
+      ...baseline,
     };
     deliveries.set(recordKey, record);
     if (route?.state === 'ready' && scope === viewKey(route)) render();
     const result = await whileWriting(() => api.message(spaceId, payload));
     if (deliveries.get(recordKey) !== record) return;
     if (result.state === 'ready') {
+      if (validID(result.value?.message_id)) {
+        messageOwners.set(messageOwnerKey(spaceId, result.value.message_id), recordKey);
+      }
       deliveries.set(recordKey, { ...record, state: 'ready', response: result.value });
       if (route?.state === 'ready' && scope === viewKey(route)) {
         announce('消息已保存。');
@@ -1734,7 +1873,18 @@ export function startWorkbench({
       }
     } else {
       deliveries.set(recordKey, { ...record, state: result.state });
-      if (route?.state === 'ready' && scope === viewKey(route)) {
+      const activeView = route?.state === 'ready' && scope === viewKey(route);
+      if (result.state === 'unknown' && activeView && view?.log?.state === 'ready') {
+        const { reconciledUnknown } = prunePmoDeliveries(spaceId, view.log.value);
+        if (reconciledUnknown && !deliveries.has(recordKey)) {
+          if (!pmoDeliveriesForSpace(spaceId).some(([, item]) => item.state === 'unknown')) {
+            announce('消息已保存。');
+          }
+          render();
+          return;
+        }
+      }
+      if (activeView) {
         announce(pmoFailureAnnouncement(result.state));
         render();
       }
@@ -2176,8 +2326,9 @@ export function startWorkbench({
     const writable = view.overview.state === 'ready' && view.log.state === 'ready' && spaceState !== 'finished';
     let optimisticAwaitingReply = false;
     const optimisticEntries = [];
+    const matchedDeliveries = matchPmoDeliveries(route.projectId, timeline, pmoDeliveries);
     for (const [deliveryKey, record] of pmoDeliveries) {
-      const matched = matchTimelineMessage(timeline, record);
+      const matched = matchedDeliveries.get(deliveryKey);
       if (matched) {
         if ((record.state === 'submitting' || record.state === 'ready') &&
             !terminalDeliveryStates.has(matched.data.delivery_state) && spaceState !== 'finished') {
