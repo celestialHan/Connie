@@ -3,11 +3,12 @@ WORKDIR /src
 COPY go.mod go.sum ./
 # The repository-root context must provide a prepared vendor tree for the offline build.
 COPY vendor/ ./vendor/
-COPY server/ ./server/
+COPY cmd/ ./cmd/
+COPY internal/ ./internal/
 COPY web/ ./web/
 COPY skills/ ./skills/
 RUN --network=none CGO_ENABLED=0 GOPROXY=off GOTOOLCHAIN=local \
-    go build -mod=vendor -trimpath -o /out/connie ./server/cmd/connie
+    go build -mod=vendor -trimpath -o /out/connie ./cmd/connie
 RUN mkdir -p /out/state/sqlite /out/state/artifacts
 
 FROM gcr.io/distroless/static-debian12:nonroot

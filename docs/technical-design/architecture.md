@@ -19,14 +19,17 @@ flowchart TB
   end
 
   subgraph ServerProc["协调服务端进程 (connie server)"]
-    MH["受管控制包装层 (managedHandler)"]
+    MH["受管控制包装层 (handler.Managed)"]
     WH["静态资源包装层 (web.Handler)"]
-    API["Server 核心处理器 (/v1/collab, /v1/*, /fixture/*, /observe/v1, /healthz)"]
+    API["HTTP 路由 (handler: /v1/collab, /observe/v1, /healthz)"]
     SDB[("Server SQLite (server.db)")]
     SART[("F1 制品目录 (artifacts/blob-*)")]
-    MH --> WH --> API
-    API --> SDB
-    API --> SART
+    DOMAIN["业务层 (service)"]
+    DATA["数据访问层 (dal)"]
+    MOCK["Mock 路由 (handler/mock，仅 config.mock=true)"]
+    MH --> WH --> API --> DOMAIN --> DATA --> SDB
+    API --> MOCK --> DOMAIN
+    DATA --> SART
     FSH -. "幂等消费 feishu_nonce" .-> SDB
   end
 
@@ -53,13 +56,13 @@ flowchart TB
 
   WB -- "HTTP (/v1/collab/workbench/*, /workbench/host.json)" --> MH
   OBS -. "HTTPS + 独立 Cookie (/observe/v1/*，需宿主注入策略)" .-> MH
-  FIX -. "HTTP (/fixture/*, /v1/poll, /v1/events, /v1/artifacts/*)" .-> API
+  FIX -. "HTTP (/fixture/*, /v1/poll, /v1/events, /v1/artifacts/*)" .-> MOCK
   DMN -- "HTTP 轮询工作、认领、事件回执与凭据签发 (/v1/collab/*)" --> API
   DMN -- "WebSocket 保活 (/v1/collab/daemons/{daemon_id}/connect)" --> API
   CLI -- "HTTP 角色与用户请求 (/v1/collab/*)" --> API
 ```
 
-- **服务端职责与协议边界**：见 [server.md](server.md) 与 [观察说明](../../server/OBSERVER.md)。
+- **服务端职责与协议边界**：见 [server.md](server.md) 与 [观察说明](../../internal/server/handler/OBSERVER.md)。
 - **CLI 命令入口、参数与角色分流**：见 [cli.md](cli.md)。
 - **本机生命周期、Daemon 守护进程与宿主适配**：见 [daemon.md](daemon.md)。
 - **两端数据库与文件归属**：见 [storage.md](storage.md)。
@@ -115,7 +118,7 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-  participant U as 用户 / CLI (lifecycle)
+  participant U as 用户 / CLI (cli/home)
   participant FS as $CONNIE_HOME (锁与清单)
   participant S as Server 子进程
   participant D as Daemon 子进程

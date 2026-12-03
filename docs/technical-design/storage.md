@@ -10,7 +10,7 @@ Server 与本机端各自维护独立的 SQLite 数据库与受限目录，两�
 
 服务端在单个 SQLite 库中同时维护两组互不交叉的表集合：
 
-1. **协作域实体（Collab v1，`server/collab_store.go`）**：
+1. **协作域实体（Collab v1，`internal/server/dal/collab_store.go`）**：
    - `collab_space`：协同空间记录，承载目标 `goal`、所属 `owner_id`、绑定 `daemon_id`、目录与动作授权 `scope`、发起者 `initiator`、当前空间 `state` 及结案 `summary`。
    - `collab_worker`：空间成员记录，区分受控模式（`controlled`，`identity_source="host_verified"`）与自主模式（`cooperative`，`identity_source="local_registration"`），维护 `session_id`、`cwd`、`state`（`attached` | `detaching` | `detached`）、`membership_epoch`、`capabilities`、展示名及自主登记摘要。
    - `collab_task`：协同任务记录，关联 `space_id` 与 `worker_id`，记录指令、`scope`、任务 `state`、当前 `claim_id`、排队与取消锁存标记、原生 `session_id`/`turn_id`、结果与停止证据到达标记（`result_received`、`execution_stopped`、`result_conflict`）及自主完成依据（`completion_basis`、`self_reported_finished`）。
@@ -23,7 +23,7 @@ Server 与本机端各自维护独立的 SQLite 数据库与受限目录，两�
    - `collab_daemon`：Daemon 通过 `/capabilities` 申报的宿主模式、工具列表与执行能力快照。
    - `collab_retained_registration`：自主协作会话已使用过的 `(daemon_id, session_id, registration_hash)` 集合，防止旧登记密钥被同一逻辑会话重用。
 
-2. **任务信封与外围校验实体（F1 / Observer / Feishu，`server/store.go`、`observer_read.go`、`feishu.go`）**：
+2. **任务信封与外围校验实体（F1 / Observer / Feishu，`internal/server/dal/mock/schema.go`、`internal/server/dal/observer.go`、`internal/server/dal/feishu.go`）**：
    - `agent`：服务端启动配置中登记的 `(executor_id, agent_id)` 白名单表。
    - `task`：F1 任务主表，保存任务主键、全局唯一来源引用 `source_ref`、所属 `(executor_id, agent_id)`、来源分区 `source_kind`（`unknown` | `fixture` | `production`）及完整序列化的任务状态 JSON（`state`）。
    - `artifact`：F1 任务制品清单表，记录制品哈希、字节长度、媒体类型、执行端本地引用 `local_ref` 与服务端已验证磁盘文件名 `storage_key`。
@@ -31,7 +31,7 @@ Server 与本机端各自维护独立的 SQLite 数据库与受限目录，两�
 
 ### Daemon SQLite 实体（`daemon.db`）
 
-本机守护进程在 `$CONNIE_HOME/data/daemon.db` 中维护 11 张统一键值结构的 `STRICT` 表（`server/internal/localstore/store.go`）：
+本机守护进程在 `$CONNIE_HOME/data/daemon.db` 中维护 11 张统一键值结构的 `STRICT` 表（`internal/local/localstore/store.go`）：
 
 - `CollabInbox`：从 `/daemons/{id}/work` 分页拉取并去重的工作项，以及投递类条目的本机状态（如 `queued`、`dispatching`、`delivered`、`unknown`）。
 - `CollabOutbox`：待向 Server 发送的认领事件与投递回执队列（含重试次数、下次尝试时间与 `quarantined` 隔离标记）；同时以固定键 `"cursor"` 保存工作扫描的完整水位 `checkpoint`、`server_epoch`、续页游标及实例归属身份。
@@ -47,7 +47,7 @@ Server 与本机端各自维护独立的 SQLite 数据库与受限目录，两�
 
 ### 磁盘文件与内存态实体
 
-- **Server F1 制品文件（`--artifacts` 目录）**：由 `server/artifacts.go` 管理的 `blob-*` 只读（`0400`）普通文件，对应 `artifact.storage_key`。
+- **Server F1 制品文件（`--artifacts` 目录）**：由 `internal/server/dal/mock/artifacts.go` 管理的 `blob-*` 只读（`0400`）普通文件，对应 `artifact.storage_key`。
 - **Server 内存态 Daemon 连接表（`collabHub`）**：按 `daemon_id` 保存当前 WebSocket 句柄。进程重启后从空表开始。
 - **Server 内存态观察快照（`observerState`）**：观察页登录会话、`t_<sha256>` 任务快照与 HMAC 续页句柄仅保存在 Server 进程内存中，不落盘。
 - **本机 `$CONNIE_HOME` 私有文件**：
@@ -245,10 +245,10 @@ erDiagram
 ## 存储选型
 
 1. **纯 Go 嵌入式 SQLite（`modernc.org/sqlite` v1.63.0）**：
-   - 采用零 CGO 纯 Go SQLite 驱动（`server/sqlite.go`），保证单二进制跨 Linux / macOS 的 `amd64` 与 `arm64` 离线静态交叉编译，无需宿主安装系统 SQLite 动态库。
+   - 采用零 CGO 纯 Go SQLite 驱动（`internal/server/dal/sqlite.go`），保证单二进制跨 Linux / macOS 的 `amd64` 与 `arm64` 离线静态交叉编译，无需宿主安装系统 SQLite 动态库。
    - Server 与 Daemon 各自独占单连接池（`db.SetMaxOpenConns(1)`），均配置 `_txlock=immediate`、`busy_timeout(5000)` 与 `synchronous(FULL)`，在进程内串行化写事务，避免多连接锁升级死锁：
-     - **Server SQLite**（`server/store.go`）：显式开启 `foreign_keys(1)`，未显式设置 `journal_mode=WAL`；观察页查询使用 `sql.TxOptions{ReadOnly: true}` 只读事务。
-     - **Daemon SQLite**（`server/internal/localstore/store.go`）：初始化强制校验 `PRAGMA journal_mode=WAL` 与 `PRAGMA user_version=1`（版本超出 `0..1` 直接拒绝打开），所有表启用 SQLite `STRICT` 类型检查。
+     - **Server SQLite**（`internal/server/dal/sqlite.go`）：显式开启 `foreign_keys(1)`，未显式设置 `journal_mode=WAL`；观察页查询使用 `sql.TxOptions{ReadOnly: true}` 只读事务。
+     - **Daemon SQLite**（`internal/local/localstore/store.go`）：初始化强制校验 `PRAGMA journal_mode=WAL` 与 `PRAGMA user_version=1`（版本超出 `0..1` 直接拒绝打开），所有表启用 SQLite `STRICT` 类型检查。
 2. **关系主键 + JSON 文档 + `json_extract` 表达式索引**：
    - 频繁演进的状态机属性、权限范围与执行证据以规范化 JSON 存入 `data`/`state`/`record` 列，同时对核心不变式（如同一活跃会话唯一挂载、同一 `work_id` 唯一认领、待消费 `spawn` 扫描、自主成员收件箱游标检索、Outbox 队头分组）建立 SQLite `json_extract` 部分索引或复合索引，兼顾无破坏性 Schema 演进与事务内强约束。
 3. **双轨制品存储（SQLite `BLOB` vs 受限目录 `os.OpenRoot`）**：
@@ -266,7 +266,7 @@ erDiagram
 
 连接参数：`file:<abs_db_path>?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)&_txlock=immediate`。启动恢复更新规则见 [server.md](server.md#重启降级与状态对账)。
 
-#### 1. 协作域实体（Collab v1，`server/collab_store.go`）
+#### 1. 协作域实体（Collab v1，`internal/server/dal/collab_store.go`）
 
 ##### `collab_space`（协同空间）
 
@@ -477,7 +477,7 @@ erDiagram
 | `collab_daemon` | `id TEXT PRIMARY KEY NOT NULL`<br>`data TEXT NOT NULL` | `PRIMARY KEY(id)` | `data`：`{"tools": ["codex"], "host_mode": "real\|mock", "ws_wakeup": false, "http_fallback": true, "resume": bool, "orphan_reconcile": bool, "visible_spawn": bool, "background_spawn": bool, "bind_existing": bool, "input_busy": bool, "exclusive_turn": bool, "steer_supported": bool}` |
 | `collab_retained_registration` | `daemon_id TEXT NOT NULL`<br>`session_id TEXT NOT NULL`<br>`registration_hash TEXT NOT NULL` | `PRIMARY KEY(daemon_id, session_id, registration_hash)` | 无 JSON 字段（纯标量防重用表） |
 
-#### 2. F1 任务信封、观察页分区与飞书防重放实体（`server/store.go`、`observer_read.go`）
+#### 2. F1 任务信封、观察页分区与飞书防重放实体（`internal/server/dal/mock/schema.go`、`internal/server/dal/observer.go`）
 
 | 实体表 | 字段与存储类型 | 索引与约束 |
 | --- | --- | --- |
@@ -522,7 +522,7 @@ erDiagram
 
 ### Daemon SQLite 实体（`daemon.db`）
 
-连接参数：`file:<abs_db_path>?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)`，初始化校验 `PRAGMA journal_mode = WAL` 与 `PRAGMA user_version = 1`（`server/internal/localstore/store.go`）。
+连接参数：`file:<abs_db_path>?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)`，初始化校验 `PRAGMA journal_mode = WAL` 与 `PRAGMA user_version = 1`（`internal/local/localstore/store.go`）。
 
 全部 11 张表采用统一的 `STRICT` 表列结构：
 

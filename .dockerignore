@@ -1,8 +1,10 @@
 **
 !go.mod
 !go.sum
-!server/
-!server/**
+!cmd/
+!cmd/**
+!internal/
+!internal/**
 !vendor/
 !vendor/**
 !web/

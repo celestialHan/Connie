@@ -43,7 +43,7 @@ func testLifecycle(t *testing.T, mock bool) {
 		t.Fatal(err)
 	}
 	binary := filepath.Join(dir, "connie")
-	build := exec.CommandContext(t.Context(), "go", "build", "-mod=readonly", "-trimpath", "-o", binary, "./server/cmd/connie")
+	build := exec.CommandContext(t.Context(), "go", "build", "-mod=readonly", "-trimpath", "-o", binary, "./cmd/connie")
 	build.Dir = "../.."
 	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOPROXY=off")
 	if output, err := build.CombinedOutput(); err != nil {

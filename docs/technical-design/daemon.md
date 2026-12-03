@@ -1,6 +1,6 @@
 # Daemon 与宿主模块设计
 
-本文说明本机执行与控制域（`server/internal/daemon/`、`host/`、`codexrpc/`、`control/`、`lifecycle/`、`cli/`、`privatefs/`、`process/`、`server/pkg/log/` 及 `scripts/`）在当前代码中的内部模块划分与关键链路。跨组件总图见 [architecture.md](architecture.md)，CLI 命令入口、参数与角色分流见 [cli.md](cli.md)，服务端协议见 [server.md](server.md)，本机表与文件字段见 [storage.md](storage.md)。
+本文说明本机执行与控制域（`internal/local/daemon/`、`internal/local/host/`、`internal/local/agentadapter/`、`internal/local/ipc/`、`internal/cli/home/`、`internal/cli/`、`internal/pkg/privatefs/`、`internal/pkg/process/`、`internal/pkg/slogx/` 及 `scripts/`）在当前代码中的内部模块划分与关键链路。跨组件总图见 [architecture.md](architecture.md)，CLI 命令入口、参数与角色分流见 [cli.md](cli.md)，服务端协议见 [server.md](server.md)，本机表与文件字段见 [storage.md](storage.md)。
 
 ## 模块职责与私有目录边界
 
@@ -10,13 +10,13 @@
 flowchart TB
   subgraph Entry["命令行与受管生命周期"]
     CLI["cli (命令入口与角色分流，见 cli.md)"]
-    LIFE["lifecycle (up / stop / status / doctor)"]
+    LIFE["cli/home (up / stop / status / doctor)"]
     PROC["process (进程身份采集 / Linux pidfd 信号)"]
   end
 
   subgraph ControlPlane["本机控制与日志封装"]
-    CTRL["control (Unix Socket POST /control, Bearer user)"]
-    LOG["server/pkg/log (结构化事件 / 受管读写与轮转)"]
+    CTRL["ipc (Unix Socket POST /control, Bearer user)"]
+    LOG["internal/pkg/slogx (结构化事件 / 受管读写与轮转)"]
     PFS["privatefs (0700 无软链目录 / 0600 单硬链原子读写 / flock)"]
   end
 
@@ -27,11 +27,11 @@ flowchart TB
     HTTP["daemon.HTTP (直连无代理 / 15s 超时)"]
   end
 
-  subgraph HostLayer["Codex 宿主适配 (host / codexrpc)"]
+  subgraph HostLayer["Codex 宿主适配 (host / agentadapter)"]
     RT["host.Runtime (版本 / 登录态 / 只读无审批策略校验)"]
     RMOD["Router 运行时 (router-home: app-server stdio 或 exec)"]
     WMOD["Worker 子运行时 (worker-home: app-server stdio, <=48 绑定)"]
-    RPC["codexrpc.Client (行分隔 JSON-RPC 2.0 / 动态工具拦截)"]
+    RPC["agentadapter.Session (行分隔 JSON-RPC 2.0 / 动态工具拦截)"]
   end
 
   CLI --> LIFE
@@ -58,7 +58,7 @@ flowchart TB
 
 ### `$CONNIE_HOME` 目录与私有文件约束
 
-`CONNIE_HOME` 未设置时默认为 `~/.connie`。`lifecycle` 初始化创建 `0700` 子目录：`run/`、`config/`、`data/`、`data/artifacts/`、`data/workspace/`、`logs/`、`router-home/`、`router-work/`、`worker-home/`，按需创建 `skills/collab/`、`router-home/skills/collab/` 与 `sessions/<daemon_id>/<session_id>/`。
+`CONNIE_HOME` 未设置时默认为 `~/.connie`。`cli/home` 初始化创建 `0700` 子目录：`run/`、`config/`、`data/`、`data/artifacts/`、`data/workspace/`、`logs/`、`router-home/`、`router-work/`、`worker-home/`，按需创建 `skills/collab/`、`router-home/skills/collab/` 与 `sessions/<daemon_id>/<session_id>/`。
 
 `privatefs` 对所有本机私有路径强制执行三项校验：
 - **目录（`CheckDirectory`）**：归属当前 UID、权限精确 `0700`、无特殊权限位，且 `EvalSymlinks` 与原路径一致（禁止符号链接）。
@@ -74,7 +74,7 @@ flowchart TB
 
 ### 实例启停与门禁协议（`connie up` / `connie stop`）
 
-`lifecycle.Instance.Up` 与 `Stop` 全程持有 `run/lifecycle.lock`：
+`home.Instance.Up` 与 `Stop` 全程持有 `run/lifecycle.lock`：
 
 | 阶段 | 核心动作与约束 |
 | --- | --- |
@@ -87,11 +87,11 @@ flowchart TB
 
 - **`connie status` / `daemon status`**：汇总 Server HMAC 健康检查与 Daemon IPC `status`，返回 `running`、`degraded`（宿主未就绪）、`unhealthy` 或 `stopped`（`connie status` 返回退出码 `6`）。支持 `--watch`、`--worker <id>` 及 `--worker <id> --intervene`（完整标志、输出与退出码见 [cli.md](cli.md)）。
 - **`connie doctor`**：校验 `$CONNIE_HOME` 与 `data/` 目录权限，对已存在的 `server.db` 与 `daemon.db` 执行只读 `PRAGMA quick_check(1)` 及附属 WAL/SHM 权限检查，并用临时库探测写能力（`localstore.ProbeWrite`）。
-- **受管日志与 `connie logs`**：受管子进程经 `log.ManagedLog` 写入 `logs/server.log` 与 `daemon.log`（`0600`，`1 MiB` 轮转保留 `.1`）。`connie logs` 读取 `.1` 与当前文件（单文件上限 `4 MiB`），经 `log.ReadLogs` 白名单仅透传合规的 `time`、`level`、允许枚举内的 `event`/`operation`/`stage`/`result`/`reason`、安全整数 `elapsed_ms`/`event_seq`，以及 `sha256:` 格式的 `task_id_hash` 与 `message_id_hash`。见 [日志说明](../../server/pkg/log/LOGGING.md)。
+- **受管日志与 `connie logs`**：受管子进程经 `slogx.ManagedLog` 写入 `logs/server.log` 与 `daemon.log`（`0600`，`1 MiB` 轮转保留 `.1`）。`connie logs` 读取 `.1` 与当前文件（单文件上限 `4 MiB`），经 `slogx.ReadLogs` 白名单仅透传合规的 `time`、`level`、允许枚举内的 `event`/`operation`/`stage`/`result`/`reason`、安全整数 `elapsed_ms`/`event_seq`，以及 `sha256:` 格式的 `task_id_hash` 与 `message_id_hash`。见 [日志说明](../../internal/pkg/slogx/LOGGING.md)。
 
 ## 本机控制通道（Unix Socket）
 
-- **Unix Socket 控制协议（`control`）**：监听 `run/d-<gen[:12]>.sock`（非受管默认 `run/control.sock`，权限 `0600`），仅接受 `POST /control`、JSON 请求/响应 `<= 16 KiB` 且 `Bearer <identity.User>` 常量时间比对通过的调用；未建连错误封装为 `DialError`。支持三组 `op`：
+- **Unix Socket 控制协议（`ipc`）**：监听 `run/d-<gen[:12]>.sock`（非受管默认 `run/control.sock`，权限 `0600`），仅接受 `POST /control`、JSON 请求/响应 `<= 16 KiB` 且 `Bearer <identity.User>` 常量时间比对通过的调用；未建连错误封装为 `DialError`。支持三组 `op`：
   - **管理与用户**：`status`、`shutdown`、`approvals`、`open_session`、`worker_status`、`intervene`。
   - **受控会话**：`start_controlled`、`attach`、`controlled_context`、`controlled_question`、`detach_controlled`。
   - **自主会话**：`start_cooperative`、`attach_cooperative`、`member_credential`、`claim_cooperative`、`task_credential`。
@@ -228,7 +228,7 @@ sequenceDiagram
 
 受管 Worker 通过宿主提醒和 `inbox` 工具读取条目。受管 Router 通过会话提醒和 `connie inbox` 读取项目收件箱。无法在会话内执行 CLI 的 Router 后端保留条目，投递回执记为 `unsupported`。详见 [收件箱与会话提醒](architecture.md#收件箱与会话提醒)。
 
-Daemon 在 `server/internal/daemon/session.go` 中处理本地存量会话的登记、任务认领和凭据申请。CLI 的会话绑定和重试规则见 [CLI 如何操作本地存量会话](cli.md#cli-如何操作本地存量会话)。
+Daemon 在 `internal/local/daemon/session.go` 中处理本地存量会话的登记、任务认领和凭据申请。CLI 的会话绑定和重试规则见 [CLI 如何操作本地存量会话](cli.md#cli-如何操作本地存量会话)。
 
 1. **登记摘要校验与保存**。处理 `start_cooperative` / `attach_cooperative` 时校验 `cs_*` 会话 ID、64hex `registration` 和工作目录授权，只向 Server 提交 `SHA256(registration)` 并在 `LocalSession` 保存登记。CLI 更换项目时先通过 `cooperative_status` 查询旧绑定。确认 `detached` 后，CLI 才会生成新的登记摘要并请求加入。Daemon 收到新摘要时再次核对旧绑定。
 2. **两阶段认领准备与三态结果分类**：处理 `claim_cooperative` 时先经两次 `/cooperative-prepare` 校验本地 `cwd` 真实存在且位于任务 `scope` 与控制端 `grant` 内，再代调 `/claims`（遇认证失效时支持单次刷新重试）；失败时按 `claim_outcome` 返回 `not_sent`、结构化业务拒绝 `rejected` 或网络未决 `unknown`（`claim_outcome_unknown`），供 CLI 决定清空或保留本地 `pending_claim`。
