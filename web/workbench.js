@@ -223,6 +223,38 @@ export const resolveTheme = (preference, prefersDark = false) => {
   const mode = normalizeTheme(preference);
   return mode === 'system' ? (prefersDark ? 'dark' : 'light') : mode;
 };
+export const railWidthStorageKey = 'connie-workbench-rail-width';
+export const railDefaultWidth = 272;
+export const railCompactDefaultWidth = 240;
+export const railCollapsedWidth = 52;
+export const railMinWidth = 180;
+export const railMaxWidthCap = 560;
+export const railMinMainWidth = 400;
+export const railWidthStep = 4;
+export const railKeyStep = 16;
+export const railDefaultForViewport = viewportWidth =>
+  Number.isFinite(viewportWidth) && viewportWidth > 0 && viewportWidth <= 950
+    ? railCompactDefaultWidth
+    : railDefaultWidth;
+export const railMaxWidth = viewportWidth => {
+  if (!Number.isFinite(viewportWidth) || viewportWidth <= 0) return railMaxWidthCap;
+  const available = Math.min(railMaxWidthCap, viewportWidth - railMinMainWidth, Math.floor(viewportWidth * 0.5));
+  return Math.max(railMinWidth, Math.floor(available / railWidthStep) * railWidthStep);
+};
+export const clampRailWidth = (value, viewportWidth) => {
+  const max = railMaxWidth(viewportWidth);
+  const raw = Number.isFinite(value) ? value : railDefaultForViewport(viewportWidth);
+  const snapped = Math.round(raw / railWidthStep) * railWidthStep;
+  return Math.max(railMinWidth, Math.min(max, snapped));
+};
+export const parseRailWidth = raw => {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!/^\d+(?:\.\d+)?$/.test(trimmed)) return null;
+  const value = Number(trimmed);
+  if (!Number.isFinite(value) || value < railMinWidth || value > railMaxWidthCap) return null;
+  return clampRailWidth(value);
+};
 export const pinBottomThreshold = 48;
 export const isPinnedToBottom = (scrollY, bottomY, threshold = pinBottomThreshold) =>
   Number.isFinite(scrollY) && Number.isFinite(bottomY) && bottomY - scrollY <= threshold;
@@ -488,6 +520,7 @@ const iconPaths = {
   person: 'M12 11.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM5 19.5a7 7 0 0 1 14 0',
   terminal: 'M6 5h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm2 5 3 2.5L8 15m5 0h3',
   unknown: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM10 8.5a2 2 0 1 1 3 2c-.7.5-1 1-1 2M12 16h.01',
+  alert: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM12 8v4.5M12 16h.01',
   offline: 'M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z',
 };
 const themeOptions = [
@@ -625,10 +658,239 @@ export function startWorkbench({
   setHidden(projectMenu, true);
   for (const name of ['menu', 'appearance', 'help', 'close']) $(name)?.append(icon(name, 20));
   taskDrawerClose.append(icon('close', 20));
+  const setStyleProp = (node, name, value) => {
+    if (!node?.style) return;
+    if (typeof node.style.setProperty === 'function') node.style.setProperty(name, value);
+    else node.style[name] = value;
+  };
+  const removeStyleProp = (node, name) => {
+    if (!node?.style) return;
+    if (typeof node.style.removeProperty === 'function') node.style.removeProperty(name);
+    else delete node.style[name];
+  };
+  const readRailWidth = () => {
+    try { return parseRailWidth(globalThis.localStorage?.getItem?.(railWidthStorageKey)); }
+    catch { return null; }
+  };
+  const writeRailWidth = value => {
+    const parsed = parseRailWidth(String(value));
+    if (parsed === null) return;
+    try { globalThis.localStorage?.setItem?.(railWidthStorageKey, String(parsed)); }
+    catch { /* ignore unavailable storage */ }
+  };
+  const clearRailWidth = () => {
+    try { globalThis.localStorage?.removeItem?.(railWidthStorageKey); }
+    catch { /* ignore unavailable storage */ }
+  };
+  const narrowMediaQuery = globalThis.matchMedia?.('(max-width: 767px)');
+  const currentViewportWidth = () => {
+    const workspaceWidth = $('workspace')?.getBoundingClientRect?.()?.width;
+    if (Number.isFinite(workspaceWidth) && workspaceWidth > 0) return workspaceWidth;
+    const docWidth = document.documentElement?.clientWidth;
+    if (Number.isFinite(docWidth) && docWidth > 0) return docWidth;
+    const winWidth = globalThis.innerWidth;
+    if (Number.isFinite(winWidth) && winWidth > 0) return winWidth;
+    return undefined;
+  };
+  const isNarrowViewport = () => {
+    if (narrowMediaQuery?.matches) return true;
+    const width = currentViewportWidth();
+    return Number.isFinite(width) && width > 0 && width <= 767;
+  };
+
   const railToggle = $('rail-toggle');
+  const railResize = $('rail-resize');
   let railCollapsed = false;
+  let railExpandedWidth = readRailWidth();
+  let railDrag = null;
+  let lastRailPointerEvent;
+
+  function effectiveRailWidth(viewportWidth = currentViewportWidth()) {
+    if (railExpandedWidth !== null) return clampRailWidth(railExpandedWidth, viewportWidth);
+    return clampRailWidth(railDefaultForViewport(viewportWidth), viewportWidth);
+  }
+
+  function applyRailWidth() {
+    const workspace = $('workspace');
+    const viewportWidth = currentViewportWidth();
+    const maxWidth = railMaxWidth(viewportWidth);
+    const narrow = isNarrowViewport();
+    const effective = effectiveRailWidth(viewportWidth);
+    if (workspace) {
+      if (!railCollapsed && !narrow && railExpandedWidth !== null) {
+        setStyleProp(workspace, '--rail-user-width', effective + 'px');
+      } else {
+        removeStyleProp(workspace, '--rail-user-width');
+      }
+    }
+    if (railResize) {
+      setHidden(railResize, railCollapsed || narrow);
+      railResize.setAttribute('aria-valuemin', String(railMinWidth));
+      railResize.setAttribute('aria-valuemax', String(maxWidth));
+      railResize.setAttribute('aria-valuenow', String(effective));
+    }
+    return effective;
+  }
+
+  function setRailResizing(active) {
+    const root = document.documentElement;
+    if (root) {
+      if (active) {
+        if (root.dataset) root.dataset.railResizing = 'true';
+        root.setAttribute?.('data-rail-resizing', 'true');
+      } else {
+        if (root.dataset) delete root.dataset.railResizing;
+        root.removeAttribute?.('data-rail-resizing');
+      }
+    }
+    if (railResize) {
+      if (active) railResize.setAttribute('data-resizing', 'true');
+      else railResize.removeAttribute?.('data-resizing');
+    }
+  }
+
+  function onRailPointerMove(event) {
+    if (!railDrag || event === lastRailPointerEvent) return;
+    if (railDrag.pointerId !== undefined && event.pointerId !== undefined && event.pointerId !== railDrag.pointerId) return;
+    lastRailPointerEvent = event;
+    const delta = event.clientX - railDrag.startX;
+    if (!Number.isFinite(delta)) return;
+    if (!railDrag.moved) {
+      if (delta === 0) return;
+      railDrag.moved = true;
+    }
+    const nextWidth = clampRailWidth(railDrag.startWidth + delta, currentViewportWidth());
+    if (nextWidth !== railDrag.width) {
+      railDrag.width = nextWidth;
+      railDrag.changed = true;
+      railExpandedWidth = nextWidth;
+      applyRailWidth();
+    }
+  }
+
+  function finishRailDrag({ commit = true } = {}) {
+    const active = railDrag;
+    if (!active) return;
+    railDrag = null;
+    lastRailPointerEvent = undefined;
+    setRailResizing(false);
+    globalThis.removeEventListener?.('pointermove', onRailPointerMove);
+    globalThis.removeEventListener?.('pointerup', onRailPointerUp);
+    globalThis.removeEventListener?.('pointercancel', onRailPointerCancel);
+    globalThis.removeEventListener?.('blur', onRailWindowBlur);
+    if (active.pointerId !== undefined) {
+      try {
+        if (railResize?.hasPointerCapture?.(active.pointerId)) {
+          railResize.releasePointerCapture?.(active.pointerId);
+        }
+      } catch { /* ignore */ }
+    }
+    if (!commit) {
+      railExpandedWidth = active.previousExpandedWidth;
+      applyRailWidth();
+    } else if (active.changed && railExpandedWidth !== null) {
+      writeRailWidth(railExpandedWidth);
+    }
+  }
+
+  function onRailPointerUp(event) {
+    if (!railDrag) return;
+    if (railDrag.pointerId !== undefined && event.pointerId !== undefined && event.pointerId !== railDrag.pointerId) return;
+    if (Number.isFinite(event.clientX)) onRailPointerMove(event);
+    finishRailDrag({ commit: true });
+  }
+
+  function onRailPointerCancel(event) {
+    if (!railDrag) return;
+    if (railDrag.pointerId !== undefined && event.pointerId !== undefined && event.pointerId !== railDrag.pointerId) return;
+    finishRailDrag({ commit: false });
+  }
+
+  function onRailWindowBlur() {
+    finishRailDrag({ commit: true });
+  }
+
+  function onRailPointerDown(event) {
+    if (railCollapsed || isNarrowViewport() || $('workspace')?.dataset?.page !== 'project') return;
+    if (event.button !== undefined && event.button !== 0) return;
+    if (!Number.isFinite(event.clientX)) return;
+    event.preventDefault?.();
+    if (railDrag) finishRailDrag({ commit: true });
+    const viewportWidth = currentViewportWidth();
+    const measured = $('rail')?.getBoundingClientRect?.()?.width;
+    const startWidth = Number.isFinite(measured) && measured > 0
+      ? clampRailWidth(measured, viewportWidth)
+      : effectiveRailWidth(viewportWidth);
+    railDrag = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth,
+      width: startWidth,
+      previousExpandedWidth: railExpandedWidth,
+      moved: false,
+      changed: false,
+    };
+    setRailResizing(true);
+    if (event.pointerId !== undefined) {
+      try { railResize?.setPointerCapture?.(event.pointerId); }
+      catch { /* ignore synthetic or unsupported pointer capture */ }
+    }
+    globalThis.addEventListener?.('pointermove', onRailPointerMove);
+    globalThis.addEventListener?.('pointerup', onRailPointerUp);
+    globalThis.addEventListener?.('pointercancel', onRailPointerCancel);
+    globalThis.addEventListener?.('blur', onRailWindowBlur);
+  }
+
+  function resetRailWidth() {
+    if (railCollapsed || isNarrowViewport() || $('workspace')?.dataset?.page !== 'project') return;
+    finishRailDrag({ commit: false });
+    railExpandedWidth = null;
+    clearRailWidth();
+    const width = applyRailWidth();
+    announce(`成员列表宽度已恢复默认（${width}px）。`);
+  }
+
+  function onRailKeyDown(event) {
+    if (railCollapsed || isNarrowViewport() || $('workspace')?.dataset?.page !== 'project') return;
+    const viewportWidth = currentViewportWidth();
+    const current = effectiveRailWidth(viewportWidth);
+    const step = event.shiftKey ? railKeyStep * 2 : railKeyStep;
+    let next;
+    if (event.key === 'ArrowLeft') next = clampRailWidth(current - step, viewportWidth);
+    else if (event.key === 'ArrowRight') next = clampRailWidth(current + step, viewportWidth);
+    else if (event.key === 'Home') next = railMinWidth;
+    else if (event.key === 'End') next = railMaxWidth(viewportWidth);
+    else if (event.key === 'Enter') {
+      event.preventDefault?.();
+      resetRailWidth();
+      return;
+    } else return;
+    event.preventDefault?.();
+    if (next === current) return;
+    railExpandedWidth = next;
+    const applied = applyRailWidth();
+    writeRailWidth(applied);
+  }
+
+  const syncRailViewport = () => {
+    if (isNarrowViewport()) finishRailDrag({ commit: true });
+    applyRailWidth();
+  };
+
+  if (railResize) {
+    railResize.addEventListener('pointerdown', onRailPointerDown);
+    railResize.addEventListener('pointermove', onRailPointerMove);
+    railResize.addEventListener('pointerup', onRailPointerUp);
+    railResize.addEventListener('pointercancel', onRailPointerCancel);
+    railResize.addEventListener('lostpointercapture', () => finishRailDrag({ commit: true }));
+    railResize.addEventListener('keydown', onRailKeyDown);
+    railResize.addEventListener('dblclick', resetRailWidth);
+  }
+  applyRailWidth();
+
   railToggle?.append(icon('railCollapse', 20));
   railToggle?.addEventListener('click', () => {
+    finishRailDrag({ commit: true });
     railCollapsed = !railCollapsed;
     $('workspace').dataset.rail = railCollapsed ? 'collapsed' : 'expanded';
     setHidden($('members'), railCollapsed);
@@ -637,6 +899,7 @@ export function startWorkbench({
     railToggle.setAttribute('aria-label', label);
     railToggle.setAttribute('title', label);
     railToggle.replaceChildren(icon(railCollapsed ? 'railExpand' : 'railCollapse', 20));
+    applyRailWidth();
   });
   const reads = requestGate(), approvalReads = requestGate();
   const api = createAPI(fetcher), approvals = approvalMachine(api);
@@ -646,6 +909,7 @@ export function startWorkbench({
   let renderedView, renderedRail, renderedLayer, renderedProjectMenu, renderedPmoView, projectScroller, staleView;
   let renderedTaskDrawer, drawerItem, drawerReturnFocus, handledHash = location.hash;
   const drafts = new Map(), positions = new Map(), expanded = new Map(), deliveries = new Map();
+  const messageOwners = new Map(), spaceLogBaselines = new Map();
   const mentionControllers = new WeakMap();
   const memberGroupRefs = { rail: new Map(), drawer: new Map() };
   const createForm = { draft: '', state: 'idle', message: '', body: undefined };
@@ -655,6 +919,141 @@ export function startWorkbench({
   const viewKey = current => routeHash(current);
   const scrollKey = current => current.tab === 'tasks' ? routeHash({ ...current, item: undefined }) : viewKey(current);
   const composerKey = (scope, item) => JSON.stringify([scope, item ?? 'message']);
+  const pmoDeliveryKey = (scope, requestId) => JSON.stringify([scope, 'message', requestId]);
+  const messageOwnerKey = (spaceId, messageId) => JSON.stringify([spaceId, messageId]);
+  const terminalDeliveryStates = new Set(['answered', 'failed', 'unsupported', 'unknown']);
+  const isWorkerMessage = entry => entry.kind === 'message' && validID(entry.data.worker_id);
+  const isUserMessage = entry => entry.kind === 'message' && !validID(entry.data.worker_id);
+  const pmoDeliveriesForSpace = spaceId => [...deliveries.entries()]
+    .filter(([, record]) => record.kind === 'pmo-message' && record.spaceId === spaceId);
+  function recordSpaceLogBaseline(spaceId, events) {
+    let maxCursor = 0;
+    const messageIds = new Set();
+    for (const entry of events) {
+      if (Number.isFinite(entry.cursor) && entry.cursor > maxCursor) maxCursor = entry.cursor;
+      if (isUserMessage(entry) && validID(entry.data.message_id)) messageIds.add(entry.data.message_id);
+    }
+    spaceLogBaselines.set(spaceId, { maxCursor, messageIds });
+  }
+  function capturePmoBaseline(spaceId) {
+    const seen = spaceLogBaselines.get(spaceId);
+    const knownMessageIds = new Set(seen?.messageIds ?? []);
+    for (const [, existing] of pmoDeliveriesForSpace(spaceId)) {
+      if (validID(existing.response?.message_id)) knownMessageIds.add(existing.response.message_id);
+    }
+    return {
+      baselineCursor: seen?.maxCursor ?? 0,
+      knownMessageIds: [...knownMessageIds],
+    };
+  }
+  function matchPmoDeliveries(spaceId, events, pmoDeliveries) {
+    const messages = events.filter(isUserMessage);
+    const matches = new Map();
+    const claimedEntries = new Set();
+
+    // Pass 1: exact identity matches (message_id / delivery_id) take strict priority.
+    for (const [deliveryKey, record] of pmoDeliveries) {
+      const responseMsgId = record.response?.message_id;
+      const responseDeliveryId = record.response?.delivery_id;
+      if (!validID(responseMsgId) && !validID(responseDeliveryId)) continue;
+      const matched = messages.find(entry => !claimedEntries.has(entry) && (
+        (validID(responseMsgId) && entry.data.message_id === responseMsgId) ||
+        (validID(responseDeliveryId) && entry.data.delivery_id === responseDeliveryId)
+      ));
+      if (matched) {
+        matches.set(deliveryKey, matched);
+        claimedEntries.add(matched);
+      }
+    }
+
+    // Pass 2: reconcile `unknown` sends against realistic /log projections (no request_id)
+    // using message_id ownership, space_id, cursor/known-message baseline, and text.
+    const submittingTexts = new Set(
+      pmoDeliveries
+        .filter(([, record]) => record.state === 'submitting')
+        .map(([, record]) => record.body?.text)
+        .filter(value => typeof value === 'string'),
+    );
+    const unknownsByText = new Map();
+    for (const [deliveryKey, record] of pmoDeliveries) {
+      if (matches.has(deliveryKey) || record.state !== 'unknown') continue;
+      const text = record.body?.text;
+      if (typeof text !== 'string' || submittingTexts.has(text)) continue;
+      const bucket = unknownsByText.get(text);
+      if (bucket) bucket.push([deliveryKey, record]);
+      else unknownsByText.set(text, [[deliveryKey, record]]);
+    }
+
+    const isEligibleCandidate = (entry, deliveryKey, record) => {
+      if (claimedEntries.has(entry)) return false;
+      const msgId = entry.data.message_id;
+      if (!validID(msgId)) return false;
+      if (entry.data.space_id !== undefined && entry.data.space_id !== record.spaceId) return false;
+      if (entry.data.text !== record.body?.text) return false;
+      const owner = messageOwners.get(messageOwnerKey(spaceId, msgId));
+      if (owner && owner !== deliveryKey) return false;
+      if (record.knownMessageIds?.includes(msgId)) return false;
+      if (Number.isFinite(entry.cursor) && Number.isFinite(record.baselineCursor) &&
+          entry.cursor <= record.baselineCursor) return false;
+      return true;
+    };
+
+    for (const [text, unknownRecords] of unknownsByText) {
+      const remainingRecords = [...unknownRecords];
+      const remainingCandidates = messages
+        .filter(entry =>
+          !claimedEntries.has(entry) &&
+          validID(entry.data.message_id) &&
+          (entry.data.space_id === undefined || entry.data.space_id === spaceId) &&
+          entry.data.text === text &&
+          remainingRecords.some(([deliveryKey, record]) => isEligibleCandidate(entry, deliveryKey, record)),
+        )
+        .sort((a, b) => (Number.isFinite(a.cursor) ? a.cursor : Infinity) - (Number.isFinite(b.cursor) ? b.cursor : Infinity));
+      if (!remainingCandidates.length) continue;
+
+      let progress = true;
+      while (progress) {
+        progress = false;
+        for (let i = 0; i < remainingCandidates.length; i++) {
+          const entry = remainingCandidates[i];
+          const eligible = remainingRecords.filter(([deliveryKey, record]) => isEligibleCandidate(entry, deliveryKey, record));
+          if (eligible.length !== 1) continue;
+          const [deliveryKey] = eligible[0];
+          matches.set(deliveryKey, entry);
+          claimedEntries.add(entry);
+          remainingCandidates.splice(i, 1);
+          remainingRecords.splice(remainingRecords.indexOf(eligible[0]), 1);
+          progress = true;
+          break;
+        }
+      }
+
+      const activeRecords = remainingRecords
+        .filter(([deliveryKey, record]) => remainingCandidates.some(entry => isEligibleCandidate(entry, deliveryKey, record)))
+        .sort(([, a], [, b]) => (a.baselineCursor ?? 0) - (b.baselineCursor ?? 0));
+      if (!activeRecords.length || remainingCandidates.length < activeRecords.length) continue;
+
+      const tentative = [];
+      const used = new Set();
+      for (const [deliveryKey, record] of activeRecords) {
+        const entry = remainingCandidates.find(candidate => !used.has(candidate) && isEligibleCandidate(candidate, deliveryKey, record));
+        if (!entry) break;
+        used.add(entry);
+        tentative.push([deliveryKey, entry]);
+      }
+      if (tentative.length === activeRecords.length) {
+        for (const [deliveryKey, entry] of tentative) {
+          matches.set(deliveryKey, entry);
+          claimedEntries.add(entry);
+        }
+      }
+    }
+
+    return matches;
+  }
+  const pmoFailureAnnouncement = state => state === 'unknown'
+    ? '消息提交结果待核实，可点击消息左侧感叹号重新发送。'
+    : '消息投递失败，可点击消息左侧感叹号重新发送。';
   const base = () => ({ serverId, projectId: route.projectId });
   const projectList = () => projects?.state === 'ready' ? projects.value : [];
   const activeProject = () => projectList().find(item => item.project_id === route?.projectId);
@@ -669,7 +1068,8 @@ export function startWorkbench({
   const visibleView = () => route?.state === 'ready' && view;
   const bottomScrollY = () => Math.max(0, (projectScroller?.scrollHeight ?? 0) - (projectScroller?.clientHeight ?? 0));
   const hasPmoBottomContent = () => Boolean(visibleView() && (
-    list('log').length > 0 || list('approvals').length > 0 || approvals.forSpace(route.projectId).length > 0
+    list('log').length > 0 || list('approvals').length > 0 || approvals.forSpace(route.projectId).length > 0 ||
+    pmoDeliveriesForSpace(route.projectId).length > 0
   ));
   const defaultScrollY = tab => tab === 'pmo' && view?.overview?.state !== 'forbidden' && hasPmoBottomContent()
     ? bottomScrollY() : 0;
@@ -1251,7 +1651,10 @@ export function startWorkbench({
   });
   globalThis.matchMedia?.('(min-width: 768px)')?.addEventListener?.('change', event => {
     if (event.matches && layer.open && layer.dataset.mode === 'nav') layer.close();
+    syncRailViewport();
   });
+  narrowMediaQuery?.addEventListener?.('change', syncRailViewport);
+  globalThis.addEventListener?.('resize', syncRailViewport);
   colorSchemeQuery?.addEventListener?.('change', () => {
     if (themePreference !== 'system') return;
     applyTheme();
@@ -1384,6 +1787,13 @@ export function startWorkbench({
       previousView[key]?.state === 'ready') : [];
     for (const key of failed) view[key] = previousView[key];
     if (view.workers?.state === 'ready') retainedWorkers = view.workers;
+    if (scope.tab === 'pmo' && view.log?.state === 'ready') {
+      const { reconciledUnknown } = prunePmoDeliveries(scope.projectId, view.log.value);
+      recordSpaceLogBaseline(scope.projectId, view.log.value);
+      if (reconciledUnknown && !pmoDeliveriesForSpace(scope.projectId).some(([, record]) => record.state === 'unknown')) {
+        announce('消息已保存。');
+      }
+    }
     staleView = projectFailed || failed.length > 0;
     render();
     if (layer.open && layer.dataset.mode === 'nav') fillLayer('nav');
@@ -1413,10 +1823,87 @@ export function startWorkbench({
     return projectFailed || readFailed;
   }
 
+  function prunePmoDeliveries(spaceId, events) {
+    const repliedIds = new Set(events.filter(e => e.kind === 'reply').map(e => e.data.item_id).filter(validID));
+    const receiptStates = new Map(events
+      .filter(e => e.kind === 'delivery_receipt' && validID(e.data.delivery_id))
+      .map(e => [e.data.delivery_id, e.data.delivery_state]));
+    const pmoDeliveries = pmoDeliveriesForSpace(spaceId);
+    const matches = matchPmoDeliveries(spaceId, events, pmoDeliveries);
+    let reconciledUnknown = false;
+    for (const [key, record] of pmoDeliveries) {
+      if (record.state === 'submitting') continue;
+      const matched = matches.get(key);
+      if (!matched) continue;
+      if (validID(matched.data.message_id)) {
+        messageOwners.set(messageOwnerKey(spaceId, matched.data.message_id), key);
+      }
+      const effectiveState = validID(matched.data.message_id) && repliedIds.has(matched.data.message_id)
+        ? 'answered'
+        : ((validID(matched.data.delivery_id) ? receiptStates.get(matched.data.delivery_id) : undefined) ?? matched.data.delivery_state);
+      if (record.state !== 'ready' || effectiveState === 'delivered' || terminalDeliveryStates.has(effectiveState)) {
+        if (record.state === 'unknown') reconciledUnknown = true;
+        deliveries.delete(key);
+      }
+    }
+    return { reconciledUnknown };
+  }
+
+  async function submitPmoMessage({ scope, spaceId, deliveryKey, body }) {
+    const recordKey = deliveryKey ?? pmoDeliveryKey(scope, body.request_id);
+    const prior = deliveries.get(recordKey);
+    if (prior?.state === 'submitting') return;
+    const payload = prior?.body ?? body;
+    if (!payload) return;
+    const baseline = prior?.state === 'unknown'
+      ? { baselineCursor: prior.baselineCursor ?? 0, knownMessageIds: prior.knownMessageIds ?? [] }
+      : capturePmoBaseline(spaceId);
+    const record = {
+      kind: 'pmo-message',
+      scope,
+      spaceId,
+      state: 'submitting',
+      body: payload,
+      ...baseline,
+    };
+    deliveries.set(recordKey, record);
+    if (route?.state === 'ready' && scope === viewKey(route)) render();
+    const result = await whileWriting(() => api.message(spaceId, payload));
+    if (deliveries.get(recordKey) !== record) return;
+    if (result.state === 'ready') {
+      if (validID(result.value?.message_id)) {
+        messageOwners.set(messageOwnerKey(spaceId, result.value.message_id), recordKey);
+      }
+      deliveries.set(recordKey, { ...record, state: 'ready', response: result.value });
+      if (route?.state === 'ready' && scope === viewKey(route)) {
+        announce('消息已保存。');
+        render();
+        void navigate();
+      }
+    } else {
+      deliveries.set(recordKey, { ...record, state: result.state });
+      const activeView = route?.state === 'ready' && scope === viewKey(route);
+      if (result.state === 'unknown' && activeView && view?.log?.state === 'ready') {
+        const { reconciledUnknown } = prunePmoDeliveries(spaceId, view.log.value);
+        if (reconciledUnknown && !deliveries.has(recordKey)) {
+          if (!pmoDeliveriesForSpace(spaceId).some(([, item]) => item.state === 'unknown')) {
+            announce('消息已保存。');
+          }
+          render();
+          return;
+        }
+      }
+      if (activeView) {
+        announce(pmoFailureAnnouncement(result.state));
+        render();
+      }
+    }
+  }
+
   function composer(item) {
     const scope = viewKey(route), id = route.projectId;
     const key = composerKey(scope, item);
-    const delivery = deliveries.get(key);
+    const delivery = item ? deliveries.get(key) : undefined;
     const mentionId = 'pmo-mention-listbox';
     const mentionMenu = !item && make('div', {
       id: mentionId,
@@ -1571,6 +2058,14 @@ export function startWorkbench({
       event.preventDefault();
       closeMention();
       const content = area.value.trim();
+      if (!item) {
+        if (!content || composing?.area === area) return;
+        drafts.delete(key);
+        area.value = '';
+        send.disabled = true;
+        void submitPmoMessage({ scope, spaceId: id, body: { request_id: crypto.randomUUID(), text: content } });
+        return;
+      }
       const prior = deliveries.get(key);
       if (!content || composing?.area === area || prior?.state === 'submitting') return;
       if (prior?.state === 'unknown' && prior.body.text !== content) {
@@ -1581,12 +2076,12 @@ export function startWorkbench({
         ? prior.body : { request_id: crypto.randomUUID(), text: content };
       deliveries.set(key, { state: 'submitting', body });
       render();
-      const result = await whileWriting(() => item ? api.reply(id, item, body) : api.message(id, body));
+      const result = await whileWriting(() => api.reply(id, item, body));
       if (result.state === 'ready') {
         if (drafts.get(key)?.trim() === content) drafts.delete(key);
         deliveries.set(key, { state: 'ready', body, response: result.value });
         if (route?.state === 'ready' && scope === viewKey(route)) {
-          announce(item ? '回复已保存。' : '消息已保存。');
+          announce('回复已保存。');
           void navigate();
         }
       } else {
@@ -1597,7 +2092,7 @@ export function startWorkbench({
       ? [make('label', { class: 'stack' }, '回复待确认项', area),
         !area.readOnly && text(shortcuts, 'meta'), status,
         make('div', { class: 'row form-actions' }, send)]
-      : [status, mentionMenu, make('div', { class: 'composer-bar' }, area, send),
+      : [mentionMenu, make('div', { class: 'composer-bar' }, area, send),
         make('span', { class: 'sr-only', id: 'pmo-composer-shortcuts' }, shortcuts)]);
     area.addEventListener('input', () => {
       drafts.set(key, area.value);
@@ -1718,7 +2213,7 @@ export function startWorkbench({
     const body = data.text ?? data.question ?? data.summary ?? data.instruction ?? data.reason ?? data.task?.instruction;
     const routerReply = chatRole === 'agent' && event.kind === 'reply';
     const message = chatRole === 'user' || routerReply;
-    const workerMessage = event.kind === 'message' && validID(data.worker_id);
+    const workerMessage = isWorkerMessage(event);
     const label = routerReply ? 'Router 回复' : workerMessage ? 'Router 给 Worker 的消息' : eventNames[event.kind];
     const timestamp = Number.isFinite(data.created_at) ? date(data.created_at) : undefined;
     const references = data.artifact_ids?.filter(validID).map(id => make('span', { class: 'badge mono' }, '产物 ' + id));
@@ -1751,27 +2246,121 @@ export function startWorkbench({
       (replied.has(data.work_id) ? badge('ready', '已回复') : composer(data.work_id)));
   }
 
+  function optimisticUserEntry(deliveryKey, record, { writable, replied, receipts }) {
+    if (record.state === 'submitting') {
+      return make('article', {
+        class: 'stack entry chat-bubble chat-user',
+        'aria-label': '用户消息',
+        'data-request-id': record.body.request_id,
+        'data-delivery-state': 'submitting',
+      }, text(record.body.text));
+    }
+    if (record.state === 'ready') {
+      const receipt = record.response?.delivery_id && receipts.get(record.response.delivery_id);
+      const answered = validID(record.response?.message_id) && replied.has(record.response.message_id);
+      const effectiveState = answered ? 'answered' : (receipt?.delivery_state ?? record.response?.delivery_state);
+      const cardNode = eventCard({
+        cursor: 'optimistic:' + record.body.request_id,
+        kind: 'message',
+        data: {
+          ...record.response,
+          text: record.response?.text ?? record.body.text,
+          delivery_state: effectiveState,
+          delivery_reason: answered ? undefined : receipt?.delivery_reason,
+        },
+      }, writable, replied, 'user');
+      cardNode.setAttribute('data-request-id', record.body.request_id);
+      return cardNode;
+    }
+    const unknown = record.state === 'unknown';
+    const retryLabel = unknown ? '投递失败，结果待核实，点击重新发送' : '投递失败，点击重新发送';
+    const retryButton = make('button', {
+      type: 'button',
+      class: 'chat-retry',
+      'aria-label': retryLabel,
+      title: retryLabel,
+      'data-focus': 'pmo-retry:' + record.body.request_id,
+      'data-request-id': record.body.request_id,
+      disabled: !writable,
+      on: {
+        click: () => {
+          if (!writable) return;
+          void submitPmoMessage({ scope: record.scope, spaceId: record.spaceId, deliveryKey });
+        },
+      },
+    }, icon('alert', 20));
+    retryButton.disabled = !writable;
+    const bubble = make('article', {
+      class: 'stack entry chat-bubble chat-user',
+      'aria-label': unknown ? '用户消息，投递结果待核实' : '用户消息，投递失败',
+      'data-request-id': record.body.request_id,
+      'data-delivery-state': record.state,
+    },
+      text(record.body.text),
+      unknown && badge('unknown', '投递结果待核实'));
+    return make('div', {
+      class: 'chat-user-row',
+      'data-request-id': record.body.request_id,
+      'data-delivery-state': record.state,
+    }, retryButton, bubble);
+  }
+
   function conversation() {
     const events = list('log');
     const project = activeProject();
-    const messageIDs = new Set(events.filter(e => e.kind === 'message').map(e => e.data.message_id).filter(validID));
-    const replied = new Set(events.filter(e => e.kind === 'reply').map(e => e.data.item_id));
+    const pmoDeliveries = pmoDeliveriesForSpace(route.projectId);
+    const messageIDs = new Set(events.filter(isUserMessage).map(e => e.data.message_id).filter(validID));
+    for (const [, record] of pmoDeliveries) {
+      if (record.state === 'ready' && validID(record.response?.message_id)) messageIDs.add(record.response.message_id);
+    }
+    const replied = new Set(events.filter(e => e.kind === 'reply').map(e => e.data.item_id).filter(validID));
     // Also hold a confirmed reply while a refresh is unavailable.
-    for (const delivery of deliveries.values()) if (delivery.state === 'ready' && delivery.response?.space_id === route.projectId && delivery.response.item_id) replied.add(delivery.response.item_id);
+    for (const delivery of deliveries.values()) {
+      if (delivery.kind !== 'pmo-message' && delivery.state === 'ready' && delivery.response?.space_id === route.projectId && delivery.response.item_id) {
+        replied.add(delivery.response.item_id);
+      }
+    }
     const spawns = new Map(approvals.forSpace(route.projectId).map(r => [r.spawn.spawn_id, r.spawn]));
     for (const spawn of list('approvals')) spawns.set(spawn.spawn_id, spawn);
-    const receipts = new Map(events.filter(e => e.kind === 'delivery_receipt').map(e => [e.data.delivery_id, e.data]));
+    const receipts = new Map(events
+      .filter(e => e.kind === 'delivery_receipt' && validID(e.data.delivery_id))
+      .map(e => [e.data.delivery_id, e.data]));
     const requests = new Set(events.filter(entry => entry.kind === 'spawn_requested').map(entry => entry.data.spawn_id));
     const timeline = events.filter(entry => entry.kind !== 'spawn' || !requests.has(entry.data.spawn_id)).map(entry => {
-      const receipt = entry.kind !== 'delivery_receipt' && receipts.get(entry.data.delivery_id);
-      const answered = entry.kind === 'message' && replied.has(entry.data.message_id);
+      const receipt = entry.kind !== 'delivery_receipt' && validID(entry.data.delivery_id) && receipts.get(entry.data.delivery_id);
+      const answered = isUserMessage(entry) && validID(entry.data.message_id) && replied.has(entry.data.message_id);
       if ((!receipt && !answered) || entry.data.delivery_state === 'read') return entry;
       return { ...entry, data: { ...entry.data, delivery_state: answered ? 'answered' : receipt.delivery_state,
         delivery_reason: answered ? undefined : receipt.delivery_reason } };
     });
     const spaceState = view.overview.value?.space.state ?? project?.state;
     const writable = view.overview.state === 'ready' && view.log.state === 'ready' && spaceState !== 'finished';
-    const awaitingReply = timeline.some(e => e.kind === 'message' && e.data.delivery_state === 'delivered' && validID(e.data.message_id));
+    let optimisticAwaitingReply = false;
+    const optimisticEntries = [];
+    const matchedDeliveries = matchPmoDeliveries(route.projectId, timeline, pmoDeliveries);
+    for (const [deliveryKey, record] of pmoDeliveries) {
+      const matched = matchedDeliveries.get(deliveryKey);
+      if (matched) {
+        if ((record.state === 'submitting' || record.state === 'ready') &&
+            !terminalDeliveryStates.has(matched.data.delivery_state) && spaceState !== 'finished') {
+          optimisticAwaitingReply = true;
+        }
+        continue;
+      }
+      if (record.state === 'submitting') {
+        optimisticAwaitingReply = true;
+      } else if (record.state === 'ready') {
+        const receipt = record.response?.delivery_id && receipts.get(record.response.delivery_id);
+        const answered = validID(record.response?.message_id) && replied.has(record.response.message_id);
+        const effectiveState = answered ? 'answered' : (receipt?.delivery_state ?? record.response?.delivery_state);
+        if (!terminalDeliveryStates.has(effectiveState) && spaceState !== 'finished') {
+          optimisticAwaitingReply = true;
+        }
+      }
+      optimisticEntries.push(optimisticUserEntry(deliveryKey, record, { writable, replied, receipts }));
+    }
+    const awaitingReply = optimisticAwaitingReply ||
+      timeline.some(e => isUserMessage(e) && e.data.delivery_state === 'delivered' && validID(e.data.message_id));
     const entries = timeline.flatMap(e => {
       if (approvalEntry(e)) {
         const { spawn_id, reason } = e.data;
@@ -1785,14 +2374,14 @@ export function startWorkbench({
       }
       // Router replies reference a user message or use a work item without a user reply ID.
       const routerReply = e.kind === 'reply' && (messageIDs.has(e.data.item_id) || (e.data.work_id && !e.data.reply_id));
-      const workerMessage = e.kind === 'message' && validID(e.data.worker_id);
-      const userEvent = (e.kind === 'message' && !workerMessage) || (e.kind === 'reply' && !routerReply);
+      const workerMessage = isWorkerMessage(e);
+      const userEvent = isUserMessage(e) || (e.kind === 'reply' && !routerReply);
       const agentEvent = workerMessage || routerReply || ['question', 'decision', 'result', 'blocked', 'failed'].includes(e.kind) ||
         (e.kind === 'wake' && e.data.delivery_state === 'failed');
       return userEvent || agentEvent ? eventCard(e, writable, replied, userEvent ? 'user' : 'agent') : [];
     });
     // Older pending applications may predate the request event.
-    entries.push(...[...spawns.values()].map(spawn => approvalCard(spawn)));
+    entries.push(...[...spawns.values()].map(spawn => approvalCard(spawn)), ...optimisticEntries);
     return { writable, stream: make('section', { class: 'stack chat-stream', 'aria-label': '会话记录' },
       entries.length ? entries : failure(view.log, '暂无会话记录。'),
       awaitingReply && make('div', { class: 'chat-bubble chat-agent reply-wait', role: 'status' },
@@ -1922,6 +2511,7 @@ export function startWorkbench({
     renderProjectMenu();
     const workspace = $('workspace');
     if (workspace) workspace.dataset.page = isProject ? 'project' : 'workbench';
+    if (!isProject) finishRailDrag({ commit: true });
     setHidden($('rail'), !isProject);
     setHidden($('menu'), !isProject);
 
@@ -2003,22 +2593,20 @@ export function startWorkbench({
     if (showingPmo) {
       if (!wasSamePmo) {
         const header = make('div', { class: 'stack' });
-        const events = make('div', { class: 'project-scroll', tabindex: '0', on: { scroll: hideMessageTime } });
+        const events = make('div', { class: 'project-scroll', on: { scroll: hideMessageTime } });
         const editor = make('div');
         renderedPmoView = { key: currentViewKey, header, events, editor };
         projectScroller = events;
         main.replaceChildren(make('div', pageAttrs, header, make('div', { class: 'pmo-layout' }, events, editor)));
       }
       const { stream, writable } = conversation();
-      const delivery = deliveries.get(composerKey(currentViewKey));
       renderedPmoView.header.replaceChildren(...heading);
       renderedPmoView.events.replaceChildren(...[summary, stream].filter(Boolean));
-      if (renderedPmoView.writable !== writable || renderedPmoView.delivery !== delivery) {
+      if (renderedPmoView.writable !== writable) {
         const nextComposer = writable ? composer() : undefined;
         renderedPmoView.editor.replaceChildren(...(nextComposer ? [nextComposer] : []));
         renderedPmoView.mention = nextComposer ? mentionControllers.get(nextComposer) : undefined;
         renderedPmoView.writable = writable;
-        renderedPmoView.delivery = delivery;
       } else {
         renderedPmoView.mention?.refresh();
       }
@@ -2027,7 +2615,7 @@ export function startWorkbench({
       const content = route.tab === 'settings'
         ? overview?.state === 'ready' && settingsView(projectTitle)
         : !visibleView() ? notice('loading') : overview.state !== 'forbidden' && tasksView();
-      projectScroller = make('div', { class: 'project-scroll', tabindex: '0' },
+      projectScroller = make('div', { class: 'project-scroll' },
         route.tab !== 'settings' && summary, content);
       main.replaceChildren(make('div', pageAttrs, make('div', { class: 'stack' }, heading), projectScroller));
     }
@@ -2058,6 +2646,7 @@ export function startWorkbench({
     else resumePolling();
   });
   globalThis.addEventListener('pagehide', () => {
+    finishRailDrag({ commit: true });
     paused = true;
     stopPolling();
   });
