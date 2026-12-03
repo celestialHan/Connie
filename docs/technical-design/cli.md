@@ -108,7 +108,7 @@ Server 或 Daemon 返回下列错误时，CLI 会显示具体原因，退出码�
 | `claim [--session <id>] [--request-id <id>] <task_id>` | 自主会话加入空间后可以认领任务，同一时间只能认领一个。认领结果不明时须用同一任务重试。 |
 | `detach [--session <id>]` | 退出协作。受控会话由 Daemon 解绑并更新本地记录，请求 ID 为 `<attach_req>:detach`。自主会话须先处理待确认的认领，已退出时直接返回当前绑定，否则向 Server 申请退出并记录 `detached` 或 `detaching`。直连时按 Worker ID 退出。 |
 | `context [--session <id>] [--watch]` | 查看空间上下文，可每秒刷新。受控会话问 Daemon，自主会话和直连调用向 Server 查询。 |
-| `ask-router [--session <id>] <question>` | 向 Router 提问，CLI 生成请求 ID。受控会话由 Daemon 转交，自主会话和直连调用向 Server 提交。 |
+| `send --text <text> [--reply-to <work_id>] [--session <id>] [--request-id <id>] --json` | 给 Router 发信。受控会话由 Daemon 转交，自主会话和直连调用向 Server 提交。`ask-router` 是不带引用的兼容别名。 |
 | `report [--session <id>] [--task <id>] [--seq <n>] [--summary <text>] [--evidence <json>] [--request-id <id>] [--state <值>] [--outcome <值>] <progress\|blocked\|result>` | 反馈进展、阻塞或结果。自主会话与直连的参数规则见下文。受控会话由宿主提供执行证据，不能用这条命令自报。 |
 | `artifact add [--session <id>] [--request-id <id>] <file_path>` | 发布任务文件。自主会话需要先认领任务，直连时用 `CONNIE_SESSION.task_id` 或 `CONNIE_TASK_ID` 选择任务。受控会话不能用此命令上传。 |
 
@@ -133,10 +133,12 @@ Server 或 Daemon 返回下列错误时，CLI 会显示具体原因，退出码�
 | `cancel [--task <id>] --reason <text> [--request-id <id>]` | 请求取消任务。 |
 | `decision request --question <text> [--request-id <id>]` | 请用户做决定。 |
 | `inbox [--space <id>] [--item <item_id>] [--ack <item_id>] [--after <cursor>]` | 用 Router 凭据分页读取项目收件箱、查看详情或确认已读。 |
-| `send --worker <id> --text <text> [--request-id <id>]` | 写入指定 Worker 的收件箱。 |
-| `reply --message <id> --text <text> [--request-id <id>]` | 回复用户消息或 Worker 提问。 |
+| `send --worker <id> --text <text> [--reply-to <work_id>] [--from <id>] [--space <id>] [--request-id <id>] --json` | 写入指定 Worker 的收件箱。`--from` 默认使用当前 Router 的认证主体（空间 ID），显式提供时须完全相等。 |
+| `reply --message <id> --text <text> [--request-id <id>]` | 兼容 PMO 用户消息写回和存量 Worker 提问的一次绑定。后台 Router 的 PMO 回复由 Daemon 自动写回。 |
 | `collab finish --summary <text> [--request-id <id>]` | 提交结案摘要并结束空间。顶层帮助只列出 `collab`。 |
 | `worker spawn --role <role> --cwd <绝对路径> --tool codex --reason <text> [--request-id <id>]` | 申请创建受控 Worker，等待用户审批。 |
+
+新信均返回独立的 `work_id`。使用 `inbox --item WORK_ID` 阅读并以 `inbox --ack WORK_ID` 确认已读。消息或旧答复中的 `item_id` 指向上文条目的 `work_id`，可以在多封新信中使用相同的 `--reply-to`。
 
 ### 元命令与进程入口
 
@@ -163,7 +165,7 @@ CLI 优先使用 `--session` 指定的会话 ID，其次读取 `CONNIE_SESSION_I
 
 | 要做什么 | CLI 如何处理 |
 | --- | --- |
-| 查消息、看项目上下文、提问或退出 | 从 Daemon 取得短时成员凭据，再向 Server 发请求。 |
+| 查消息、看项目上下文、发信或退出 | 从 Daemon 取得短时成员凭据，再向 Server 发请求。 |
 | 认领任务 | Daemon 核对工作目录存在且与登记一致，再向 Server 提交认领。实际命令权限由原 Agent 会话的沙箱和审批策略决定。 |
 | 汇报进度和结果、上传文件 | 从 Daemon 取得当前任务的短时凭据，再向 Server 发请求。 |
 
@@ -177,7 +179,7 @@ CLI 优先使用 `--session` 指定的会话 ID，其次读取 `CONNIE_SESSION_I
 
 ## CLI 如何访问 Connie 服务端
 
-登录、审批与独立运行的 Router CLI 会直接请求 Server 的 `/v1/collab/*`，并使用相应角色的凭据。受管 Router 在自己的会话里运行 `connie inbox --space <id> --json` 时由本机 Daemon 代理。Worker 设置 `CONNIE_WORKER_TOKEN` 后，也可直接执行 `context`、`ask-router`、`detach`、`report` 和 `artifact add`。
+登录、审批与独立运行的 Router CLI 会直接请求 Server 的 `/v1/collab/*`，并使用相应角色的凭据。受管 Router 在自己的会话里运行 `connie inbox --space <id> --json` 时由本机 Daemon 代理。Worker 设置 `CONNIE_WORKER_TOKEN` 后，也可直接执行 `context`、`send`、`detach`、`report` 和 `artifact add`。
 
 直连的 HTTP 请求超时为 15 秒，客户端禁用代理、压缩和重定向。支持 `--request-id` 的命令可指定写请求的 ID，省略时由 CLI 生成。详见[服务端协作协议](server.md#协作协议面v1collab-与-v1collabworkbench)。
 

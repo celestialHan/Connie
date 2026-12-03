@@ -205,6 +205,10 @@ flowchart TD
 
 单条读取和确认路径均接在各自的收件箱路径之后。提醒与投递回执见 [收件箱与会话提醒](architecture.md#收件箱与会话提醒)。
 
+Worker 发信使用 `POST /v1/collab/spaces/:space/router/messages`，Router 发信使用 `POST /v1/collab/spaces/:space/workers/:worker/messages`，二者均返回 `202`。请求含 `request_id`、`text` 和可选 `item_id`。引用必须属于相同空间、双方对话和当前 Worker 成员代次。跨成员、缺失和不可见引用统一返回 `403`。Router 可提供 `from`，必须与认证主体（空间 ID）完全相等。服务端将认证主体写入 Router 信件，收件人可读取。两条路由沿用写请求幂等机制。
+
+Go 协作路由表长 87。槽位 80、81 由已合入 main 的 #55 项目改名占用，82、83 由已合入 main 的 #47 配图 GET 路由占用，84、85 为 #56 预留。Worker 发给 Router 的路由（`POST /v1/collab/spaces/:space/router/messages`）占槽 86，仅接受 Worker 凭据。协作契约的 `$defs` 有 121 个定义，`x-http` 有 85 个 HTTP 操作。
+
 ### 已有会话自主协作协议
 
 自主模式（`attach_mode="cooperative"`）固定声明 `self_pull=true`、`self_report=true`，其余宿主受控能力均为 `false`（调用 `steer` 返回 `409 capability_unavailable`）：

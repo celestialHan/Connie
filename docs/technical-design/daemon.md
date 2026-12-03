@@ -93,7 +93,7 @@ flowchart TB
 
 - **Unix Socket 控制协议（`ipc`）**：监听 `run/d-<gen[:12]>.sock`（非受管默认 `run/control.sock`，权限 `0600`）。`POST /control` 要求 JSON 请求和响应不超过 16 KiB，使用 `identity.User` 鉴权。未建连错误封装为 `DialError`。支持三组 `op`：
   - **管理与用户**：`status`、`shutdown`、`approvals`、`open_session`、`worker_status`、`intervene`。
-  - **受控会话**：`start_controlled`、`attach`、`controlled_context`、`controlled_question`、`detach_controlled`。
+  - **受控会话**：`start_controlled`、`attach`、`controlled_context`、`controlled_send`（兼容旧 `controlled_question` IPC）、`detach_controlled`。
   - **自主会话**：`start_cooperative`、`attach_cooperative`、`member_credential`、`claim_cooperative`、`task_credential`。
 - **受管 Router CLI** 使用同一 Socket 的 `POST /router`，由启动或恢复时生成的本机会话凭据授权，单条消息上限为 4 MiB。Daemon 核验 Router 仍在处理活跃回合，并从宿主绑定取项目与认领，再以对应角色向 Server 转发。凭据临近到期时会更新。Server 拒绝凭据时，Daemon 重签并保留原请求 ID 重试一次。本机会话凭据仅接受 Router 协作请求，绑定关闭或替换后失效。
 - **CLI 协作调用入口**：命令分发、角色分流（本地 `binding.json` vs 直连 `/v1/collab/*`）、输出脱敏、`artifact add` 安全拦截与退出码规则见 [cli.md](cli.md)。
@@ -249,6 +249,8 @@ sequenceDiagram
 共用的英文协同空间头标明 Connie 协同空间及其空间 ID，并说明协同空间是用户、Connie Router 和 Worker 协调消息、任务指派与结果的共享工作区。授权与直接执行说明仅紧跟指派条目（`message`、`reply` 和已接受的 `task`），告知 Agent 工作由 Router 派发且已获用户授权，应直接执行明确指派的工作。混合页中的 `cancel` 条目和共用页尾均不包含该说明。
 
 受管 Worker 和 Router 的协作提醒可以包含正文。受管 Worker 通过 `inbox` 工具读取条目并 ack，受管 Router 通过 `connie inbox` 读取项目收件箱条目并 ack。无法在会话内执行 CLI 的 Router 后端保留条目，投递回执记为 `unsupported`。ack 表示已读。`worker_message_notice`、`question`、`result_available` 和命令审批提醒均不含授权与直接执行说明。详见 [收件箱与会话提醒](architecture.md#收件箱与会话提醒)。
+
+受控 Worker 的 CLI 发信由 Daemon 校验本机会话后转交到 `POST /v1/collab/spaces/:space/router/messages`，宿主的原生 `ask` 也走同一路径。Router 接到 Worker 来信时，提醒提示用 `connie send --worker WORKER_ID --reply-to WORK_ID` 跟进。PMO 自动写回只绑定携带匹配 `message_id` 的非通知用户消息。
 
 Daemon 在 `internal/local/daemon/session.go` 中处理本地存量会话的登记、任务认领和凭据申请。CLI 的会话绑定和重试规则见 [CLI 如何操作本地存量会话](cli.md#cli-如何操作本地存量会话)。
 

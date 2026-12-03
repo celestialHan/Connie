@@ -102,13 +102,13 @@ sequenceDiagram
 
 #### 存储与权限
 
-- `collab_event` 保存正文和收件人。Router 收件箱按 `space_id` 绑定当前 Router 角色，包含 Worker 提问、用户消息、用户对决策的回复、受控 Worker 就绪通知及任务结果通知。Router 换绑后可凭当前项目授权读取已有条目。
+- `collab_event` 保存正文和收件人。Router 收件箱按 `space_id` 绑定当前 Router 角色，包含 Worker 来信、存量提问、用户消息、用户对决策的回复、受控 Worker 就绪通知及任务结果通知。Router 换绑后可凭当前项目授权读取已有条目。
 - Worker 收件箱按 `space_id`、`inbox_worker_id` 和 `membership_epoch` 绑定，包含定向消息、问题回复、任务、引导和取消。缺少收件人或成员代次的历史记录保留在事件表中。受管任务凭据限于当前任务绑定的条目。
 - 受管 Router 运行 `connie inbox --space SPACE --json` 时，Daemon 确认活跃会话归属，并以可续签的 Router 凭据读取项目收件箱。`connie inbox --session SESSION --json` 以成员凭据读取 Worker 收件箱。两者均支持 `--after` 分页、`--item WORK_ID` 查看详情和 `--ack WORK_ID` 确认已读。超出列表预算的条目可单独读取。每次确认都校验权限，并按条目去重。
-- Router 通过 `connie send` 给 Worker 发送普通消息，通过 `connie reply` 将答复写到提问成员的收件箱。项目所有者可在工作台的 Worker 会话中查看定向消息正文，并通过 `POST /v1/collab/workbench/spaces/:space/workers/:worker/messages` 向仍挂载的成员发送普通消息。工作台沿用同源及项目所有者校验。任务状态待核验、项目显示 `unknown` 时，Router 和项目所有者仍可给该项目中已挂载的 Worker 写入普通消息，任务派发仍需等待对账。请求按调用者、项目、目标 Worker 和 `request_id` 去重，发送者由服务端填写。
+- Router 和 Worker 通过 `connie send` 互相发信。`--reply-to WORK_ID` 将上文标识保存为 `item_id`，同一条目可多次跟进。Router 可用 `--from` 指定自己的认证主体，默认值为空间 ID。Worker 来信进入 Router 收件箱和项目日志。存量提问可通过旧 `connie reply` 作答，仍保留一次绑定。项目所有者可在工作台的 Worker 会话中查看定向消息正文，并通过 `POST /v1/collab/workbench/spaces/:space/workers/:worker/messages` 向仍挂载的成员发送普通消息。工作台沿用同源及项目所有者校验。任务状态待核验、项目显示 `unknown` 时，Router 和项目所有者仍可给该项目中已挂载的 Worker 写入普通消息，任务派发仍需等待对账。请求按调用者、项目、目标 Worker 和 `request_id` 去重，发送者由服务端填写。
 
 - 用户直发与 `worker_message_notice` 在同一事务写入。后者进入 Router 收件箱，带目标 Worker、发送者标识、原消息 `work_id` 和正文，以 `router_only` 排除于用户日志。Daemon 提醒 Router 阅读知会，且不会为该条目设置 PMO 自动回复绑定。
-- 工作台从项目 `/log` 和任务投影按 Worker、提问、任务和投递标识关联事件。Router 会话保留项目提问与结果，并为定向消息提供跳转摘要。Worker 会话仅显示 Connie 协作内容。
+- 工作台从项目 `/log` 和任务投影按 Worker、消息引用、存量提问、任务和投递标识关联事件。Router 会话保留项目提问与结果，并为定向消息提供跳转摘要。Worker 会话仅显示 Connie 协作内容。
 - 工作台引用回复沿用当前会话的发送接口。客户端提交原事件游标 `reply_to_cursor`，Server 从同项目、当前会话可引用的公开事件提取至多 240 个字符的摘录。引用以 `reply_to` 与正文一起写入收件箱和日志，供接收方读取上下文。Worker 消息的分段读取在首段包含引用。
 
 #### 提醒与执行
@@ -221,7 +221,7 @@ sequenceDiagram
   S->>S: 同事务写入消息事件、配图元数据和文件引用、投递及幂等记录
   D->>S: GET /v1/collab/daemons/{id}/work
   S-->>D: 返回工作项
-  alt deliver 收到 kind=message、target_role=router 且非通知
+  alt deliver 收到非通知的 Router 用户消息，message_id 与 work_id 一致
     D->>D: deliver 设置 Spec.ReplyMessageID 为 message_id
     opt 工作项带图片元数据
       D->>S: GET /v1/collab/spaces/{space}/messages/{message}/images/{image}
@@ -260,7 +260,7 @@ sequenceDiagram
   W->>S: 轮询 GET /v1/collab/workbench/spaces/{space}/log?after={cursor}
   S-->>W: 返回日志增量，PMO 对话呈现已写入的 reply
 
-  Note over S,H: 技能 / CLI 主动回复使用同一回复 POST<br/>Worker 通过 connie ask-router 提问，Router 通过 connie inbox 读取并确认<br/>Router 通过 connie reply 回复到成员收件箱，Worker 可确认已读
+  Note over S,H: Worker 会话来信由 Router 阅读并确认<br/>需要跟进时使用 connie send --worker WORKER_ID --reply-to WORK_ID
 ```
 
 ### IM 流程
