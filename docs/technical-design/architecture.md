@@ -4,7 +4,7 @@
 
 ## 分组件架构图
 
-Connie 编译为单个零 CGO 的 Go 可执行文件 `connie`，按启动子命令承担协调服务端（Server）、本机守护进程（Daemon）与短生命周期命令行（CLI）三种角色，并内嵌工作台与观察页静态资源。Server 与本机端不共享 SQLite 数据库或磁盘目录，Server 与 Daemon 通过 HTTP 接口和 WebSocket 长连接通信。CLI 使用本机私有 Unix Socket 控制通道访问 Daemon。
+Connie 编译为单个零 CGO 的 Go 可执行文件 `connie`，包含协调服务端（Server）、本机守护进程（Daemon）和命令行（CLI），内嵌工作台和观察页静态资源。Server 管理项目配置和可选的 IM 适配器。Server 与 Daemon 通过 HTTP 接口和 WebSocket 长连接通信，分别维护 SQLite 数据库。CLI 使用本机私有 Unix Socket 控制通道访问 Daemon。
 
 ```mermaid
 flowchart TB
@@ -27,6 +27,10 @@ flowchart TB
     DOMAIN["业务层 (service)"]
     DATA["数据访问层 (dal)"]
     MOCK["Mock 路由 (handler/mock，仅 config.mock=true)"]
+    IM["项目 IM 渠道适配器"]
+    IMDB[("适配器收发状态")]
+    IM --> DOMAIN
+    IM --> IMDB
     MH --> WH --> API --> DOMAIN --> DATA --> SDB
     API --> MOCK --> DOMAIN
     DATA --> SART
@@ -60,6 +64,8 @@ flowchart TB
   DMN -- "HTTP 轮询工作、认领、事件回执与凭据签发 (/v1/collab/*)" --> API
   DMN -- "WebSocket 保活 (/v1/collab/daemons/{daemon_id}/connect)" --> API
   CLI -- "HTTP 角色与用户请求 (/v1/collab/*)" --> API
+  IM -- "项目绑定、用户消息与回复日志" --> API
+  IM -- "渠道事件与消息 API" --> IMPLATFORM["IM 平台"]
 ```
 
 - **服务端职责与协议边界**：见 [server.md](server.md) 与 [观察说明](../../internal/server/handler/OBSERVER.md)。
@@ -201,7 +207,7 @@ sequenceDiagram
     D->>H: Input 启动回合，提醒读取用户消息
     H->>S: 读取收件箱条目并确认已读
     H->>H: 采集最终助手回复
-    opt turn/completed 后为 succeeded、非 task、非 retired 且文本非空
+    opt 有可发送的最终回复文本，或 IM 消息回合结束且无答复
       H->>L: complete 交接至 localstore.Host["router-reply:"+message_id]，状态 pending
       Note over H,L: complete 持有宿主锁，仅做本机交接
       opt 本机交接失败
@@ -219,7 +225,7 @@ sequenceDiagram
             S-->>D: 409 event_conflict
             D->>L: 标记 skipped
           else 写入成功
-            S-->>D: 返回 reply
+            S-->>D: 返回 reply 或 IM 回合终态
             D->>L: 标记 sent
           end
         end
@@ -233,6 +239,34 @@ sequenceDiagram
 
   Note over S,H: 技能 / CLI 主动回复使用同一回复 POST<br/>Worker 通过 connie ask-router 提问，Router 通过 connie inbox 读取并确认<br/>Router 通过 connie reply 回复到成员收件箱，Worker 可确认已读
 ```
+
+### IM 流程
+
+项目所有者在「设置 → 关联 IM」选择渠道、机器人和会话，并授权可触发 Router 的成员。每个项目保存一个绑定，Server 按 `provider` 注册适配器，统一管理绑定、访问范围、日志和启停。工作台从 Server 读取可选渠道、当前用户可见的机器人和渠道能力，再展示对应设置。适配器负责凭据、渠道专有标识校验、事件解析和发信，接入新渠道时在 Server 注册其适配器即可共用项目配置与 Router 链路。
+
+适配器确认消息来自已绑定会话和授权成员后，保留渠道标识、消息及发送人 ID，以及可取得的会话、话题、提及和引用上下文。Server 核对当前绑定版本，以项目所有者身份复用用户消息操作提交正文 `text` 和通用来源 `origin`。Daemon 提醒 Router 读取收件箱，条目详情包含正文、来源和引用。真实 `app-server` Router 的最终答复写回 Space，工作台显示答复，适配器按原消息或话题回帖。回合失败、取消或无正文结束时，`router_reply_closed` 结束工作台等待，并让支持表情的适配器清理回执。
+
+**飞书部署**
+
+1. 在飞书开放平台准备企业自建应用并启用机器人，申请接收群聊 `@`、回复消息和读取引用的权限。需要表情回执或自动补齐名称时，再开通相应权限。
+2. 将机器人注册到权限为 `0600` 的 `$CONNIE_HOME/config/feishu-bots.json`。`bot_open_id` 可通过机器人信息接口取得，`tenant_key` 可从企业信息接口或事件头取得。`owner_id` 默认为 `local-user`，也可指定 Connie 用户。独立 Server 使用 `--im-config-dir PATH` 指定私有配置目录。 [机器人接口](https://open.feishu.cn/document/client-docs/bot-v3/bot-overview) · [租户标识](https://open.feishu.cn/document/server-docs/api-call-guide/calling-process/get-access-token?lang=zh-CN)
+
+   ```json
+   [
+     {
+       "app_id": "cli_example",
+       "tenant_key": "tenant_example",
+       "bot_open_id": "ou_bot",
+       "name": "Connie 测试机器人",
+       "app_secret": "<App Secret>"
+     }
+   ]
+   ```
+
+3. 启动 Server 载入注册表，在目标项目的 IM 设置选择飞书并保存。填写飞书群 ID，授权成员每行填一个应用视角下的 `open_id`，可用 `ou_sender=林乔` 填写别名。同一机器人可以服务多个绑定群，共用一条长连接。选择「未关联」并保存即可关闭当前项目的接入。
+4. 用 `connie logs --component server --follow` 查看 `provider=feishu` 的 `im.connected` 事件。首次连通后，在开放平台配置长连接订阅 `im.message.receive_v1` 并发布，将机器人加进目标群，再由授权成员 `@机器人` 验证收发。 [飞书长连接](https://open.feishu.cn/document/ukTMukTMukTM/uYDNxYjL2QTM24iN0EjN/event-subscription-configure-)
+
+飞书适配器持久化入站、去重键、回复游标与发送进度，重启后继续处理。入站保存后贴 `GoGoGo`，飞书确认回帖后换成 `DONE`，表情调用失败时仍可投递正式答复。发送 50 分钟后仍无法确认的回复保留待核对状态，记录 `im.reply_unconfirmed`。结合消息和回复摘要可在 Server 日志里关联收发记录。 [日志说明](../../internal/pkg/slogx/LOGGING.md#im)
 
 ### 受控 Worker 审批启动（Spawn）流程
 

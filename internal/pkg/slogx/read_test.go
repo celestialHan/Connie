@@ -23,21 +23,28 @@ func TestReadLogsUsesPrivateFilesAndRedacts(t *testing.T) {
 	}
 	files := map[string]string{
 		"server.log.1": "{\"event\":\"http.listening\",\"time\":\"2026-11-01T09:00:00Z\",\"token\":\"SYNTHETIC-SECRET\"}\n",
-		"server.log":   "SYNTHETIC-SECRET\n",
 		"daemon.log":   "{\"event\":\"daemon.ready\",\"time\":\"2026-11-01T10:00:00Z\",\"reason\":\"SYNTHETIC-SECRET\"}\n",
+		"server.log": "SYNTHETIC-SECRET\n" + `{"event":"im.reply_failed","provider":"feishu","time":"2026-11-01T11:00:00Z","reason":"rate_limited","http_status":400,` +
+			`"reply_id_hash":"sha256:` + strings.Repeat("c", 64) + `","message_id":"om_private","error":"SYNTHETIC-SECRET"}` + "\n",
 	}
 	for name, contents := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	entries, err := ReadLogs(context.Background(), home, "all", 2, false, nil)
-	if err != nil || len(entries) != 2 || entries[0]["event"] != "http.listening" || entries[1]["event"] != "daemon.ready" {
+	entries, err := ReadLogs(context.Background(), home, "all", 3, false, nil)
+	if err != nil || len(entries) != 3 || entries[0]["event"] != "http.listening" || entries[1]["event"] != "daemon.ready" ||
+		entries[2]["event"] != "im.reply_failed" {
 		t.Fatalf("unexpected entries: %v (%v)", entries, err)
 	}
 	serialized, err := json.Marshal(entries)
-	if err != nil || strings.Contains(string(serialized), "SYNTHETIC-SECRET") {
+	if err != nil || strings.Contains(string(serialized), "SYNTHETIC-SECRET") || strings.Contains(string(serialized), "om_private") {
 		t.Fatalf("unsafe serialized entries: %s (%v)", serialized, err)
+	}
+	server, err := ReadLogs(context.Background(), home, "server", 1, false, nil)
+	if err != nil || len(server) != 1 || server[0]["provider"] != "feishu" || server[0]["reason"] != "rate_limited" || server[0]["http_status"] != 400 ||
+		server[0]["reply_id_hash"] != "sha256:"+strings.Repeat("c", 64) {
+		t.Fatalf("unexpected filtered Server entries: %v (%v)", server, err)
 	}
 	path := filepath.Join(dir, "daemon.log")
 	if err := os.Remove(path); err != nil {

@@ -131,7 +131,7 @@ func (c *Request) SpaceOperation() (model.Object, error) {
 		}
 		return model.Object{"workers": items}, err
 	case "spaces/:space/log":
-		items, err := dal.SpaceEvents(c.Tx, key, c.After)
+		items, err := dal.SpaceEvents(c.Tx, key, c.After, c.LogPageLimit())
 		return model.Object{"items": items}, err
 	case "spaces/:space/artifacts":
 		items, err := c.Dependencies.SpaceArtifacts("")

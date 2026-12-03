@@ -574,6 +574,7 @@ func TestRouterReplyCapture(t *testing.T) {
 		filter                  string
 		retired, unbound, empty bool
 		want                    string
+		wantOutcome             string
 	}{
 		{name: "stream only", status: "completed", want: "final answer"},
 		{name: "item change", status: "completed", filter: "item", want: "final answer"},
@@ -582,6 +583,9 @@ func TestRouterReplyCapture(t *testing.T) {
 		{name: "failure", status: "failed"},
 		{name: "interrupt", status: "interrupted"},
 		{name: "empty", status: "completed", empty: true},
+		{name: "Feishu failure", status: "failed", wantOutcome: "failed"},
+		{name: "Feishu interrupt", status: "interrupted", wantOutcome: "cancelled"},
+		{name: "Feishu empty", status: "completed", empty: true, wantOutcome: "no_answer"},
 		{name: "commentary only", status: "completed", filter: "commentary"},
 		{name: "finish", status: "completed", retired: true},
 		{name: "wake or question", status: "completed", unbound: true},
@@ -593,6 +597,7 @@ func TestRouterReplyCapture(t *testing.T) {
 			}}
 			r.ConfigureRouterReplies(rec)
 			b := &binding{active: true, retired: tc.retired, replyMessageID: "message", token: "test", proof: Evidence{Thread: "thread", Turn: "turn"}}
+			b.reportReplyOutcome = tc.wantOutcome != ""
 			if tc.unbound {
 				b.replyMessageID = ""
 			}
@@ -625,11 +630,11 @@ func TestRouterReplyCapture(t *testing.T) {
 			terminal := fmt.Sprintf(`"turn":{"id":"turn","status":%q,"items":[{"type":"agentMessage","text":"final answer"}]}`, tc.status)
 			notify("turn/completed", terminal)
 			notify("turn/completed", terminal)
-			if tc.want == "" {
+			if tc.want == "" && tc.wantOutcome == "" {
 				if len(rec.replies) != 0 {
 					t.Fatal("unexpected writeback")
 				}
-			} else if len(rec.replies) != 1 || rec.replies[0].MessageID != "message" || rec.replies[0].Text != tc.want {
+			} else if len(rec.replies) != 1 || rec.replies[0].MessageID != "message" || rec.replies[0].Text != tc.want || rec.replies[0].Outcome != tc.wantOutcome {
 				t.Fatalf("captured replies: %+v", rec.replies)
 			}
 		})

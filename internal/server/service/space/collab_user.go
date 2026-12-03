@@ -141,6 +141,9 @@ func (c *Request) DeleteSpace() (model.Object, error) {
 	if err := c.SaveSpace("finished"); err != nil {
 		return nil, err
 	}
+	if err := dal.DeleteIMBinding(c.Tx, space); err != nil {
+		return nil, err
+	}
 	if _, err := dal.CompleteSpaceClaims(c.Tx, space); err != nil {
 		return nil, err
 	}
@@ -154,12 +157,16 @@ func (c *Request) DeleteSpace() (model.Object, error) {
 func (c *Request) UserLog() (model.Object, error) {
 	// Project the first verified host launch for each spawn claim. Binding and
 	// retries can follow it without adding a second announcement.
-	items, err := dal.UserSpaceLog(c.Tx, c.Params["space"], c.After)
+	items, err := dal.UserSpaceLog(c.Tx, c.Params["space"], c.After, c.LogPageLimit())
 	for _, item := range items {
 		data := wirejson.Obj(item, "data")
 		// Claim and report evidence can contain arbitrary host fields.
 		out := collab.PublicFields(data, "work_id", "item_id", "reply_id", "message_id", "space_id", "created_at",
-			"text", "question", "worker_id", "summary", "instruction", "reason", "task_id", "artifact_ids", "spawn_id", "delivery_id", "delivery_state", "delivery_reason", "router_intro", "auto_approved", "sender_role")
+			"text", "question", "worker_id", "summary", "instruction", "reason", "task_id", "artifact_ids", "spawn_id", "delivery_id", "delivery_state", "delivery_reason",
+			"outcome", "router_intro", "auto_approved", "sender_role")
+		if channel := wirejson.Str(wirejson.Obj(data, "origin"), "channel"); model.ValidIMProvider(channel) {
+			out["origin_channel"] = channel
+		}
 		if task := wirejson.Obj(data, "task"); task != nil {
 			out["task"] = collab.PublicTask(task)
 		}
@@ -183,12 +190,19 @@ func (c *Request) UserLog() (model.Object, error) {
 }
 
 func (c *Request) UserMessage() (model.Object, error) {
-	if !wirejson.Shape(c.Body, map[string]wirejson.Rule{"request_id": wirejson.ID, "text": wirejson.Text}, nil) {
+	space, item := c.Params["space"], c.Params["item"]
+	var optional map[string]wirejson.Rule
+	if item == "" {
+		optional = map[string]wirejson.Rule{"origin": model.ValidIMMessageOrigin}
+	}
+	if !wirejson.Shape(c.Body, map[string]wirejson.Rule{"request_id": wirejson.ID, "text": wirejson.Text}, optional) {
 		return nil, model.Invalid
 	}
-	space, item := c.Params["space"], c.Params["item"]
 	data := model.Object{"space_id": space, "text": c.Body["text"], "created_at": c.Now}
 	if item == "" {
+		if origin := wirejson.Obj(c.Body, "origin"); origin != nil {
+			data["origin"] = origin
+		}
 		if wirejson.Str(c.Space, "state") == "finished" {
 			return nil, model.Conflict
 		}
@@ -315,7 +329,9 @@ func (c *Request) DeliveryReceipt() (model.Object, error) {
 }
 
 func (c *Request) RouterReply() (model.Object, error) {
-	if !wirejson.Shape(c.Body, map[string]wirejson.Rule{"request_id": wirejson.ID, "text": wirejson.Text}, nil) {
+	outcome := wirejson.Str(c.Body, "outcome")
+	if !wirejson.Shape(c.Body, map[string]wirejson.Rule{"request_id": wirejson.ID, "text": wirejson.Text}, nil) &&
+		!wirejson.Shape(c.Body, map[string]wirejson.Rule{"request_id": wirejson.ID, "outcome": wirejson.Enum("failed", "cancelled", "no_answer")}, nil) {
 		return nil, model.Invalid
 	}
 	space, item := c.Params["space"], c.Params["item"]
@@ -324,6 +340,9 @@ func (c *Request) RouterReply() (model.Object, error) {
 		return nil, err
 	}
 	if question["kind"] == "question" {
+		if outcome != "" {
+			return nil, model.Invalid
+		}
 		worker, err := c.QuestionWorker(question)
 		if err != nil {
 			return nil, err
@@ -335,8 +354,8 @@ func (c *Request) RouterReply() (model.Object, error) {
 		_, err = c.Dependencies.Event("cooperative-reply:"+item, "reply_binding", space, 1, model.Object{"work_id": out["work_id"]})
 		return out, err
 	}
-	var owner string
-	err = dal.MessageSpace(c.Tx, "message:"+item).Scan(&owner)
+	var owner, channel string
+	err = dal.MessageSpace(c.Tx, "message:"+item).Scan(&owner, &channel)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, model.NotFound
 	}
@@ -346,12 +365,20 @@ func (c *Request) RouterReply() (model.Object, error) {
 	if owner != space {
 		return nil, model.Forbidden
 	}
+	if outcome != "" && !model.IMChannelID(channel) {
+		return nil, model.Invalid
+	}
 	var replied bool
 	if err := dal.HasFirstEvent(c.Tx, "router-reply:"+item).Scan(&replied); err != nil {
 		return nil, err
 	}
 	if replied {
 		return nil, model.EventConflict
+	}
+	if outcome != "" {
+		data := model.Object{"space_id": space, "item_id": item, "outcome": outcome, "created_at": c.Now}
+		_, err = c.Dependencies.Event("router-reply:"+item, "router_reply_closed", space, 1, data)
+		return data, err
 	}
 	data := model.Object{"space_id": space, "item_id": item, "reply_id": collab.RandomCollabID(), "kind": "reply", "text": c.Body["text"], "created_at": c.Now}
 	_, err = c.Dependencies.Event("router-reply:"+item, "reply", space, 1, data)

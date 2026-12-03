@@ -1370,6 +1370,8 @@ async function workbench(t, {
         '/spaces/space-a': { space: { space_id: 'space-a', goal: '项目 A', state: 'running' }, tasks: [{ task_id: 'task-a', instruction: '任务 A', state: 'running' }] },
         '/spaces/space-b': { space: { space_id: 'space-b', goal: '项目 B', state: 'ready' }, tasks: [] },
         '/spaces/space-a/log?after=0': { items: log },
+        '/spaces/space-a/im': { binding: null, channels: [], bots: [] },
+        '/spaces/space-b/im': { binding: null, channels: [], bots: [] },
         '/spaces/space-b/log?after=0': { items: [{ cursor: 2, kind: 'message', data: { text: '空间 B' } }] },
         '/spaces/space-a/tasks': { items: [{ task_id: 'task-a', instruction: '任务 A', state: 'running' }] },
         '/spaces/space-a/tasks/task-a': { task: { task_id: 'task-a', instruction: '任务 A', state: 'running' }, artifacts: [], result: { summary: '任务 A 摘要' } },
@@ -1763,6 +1765,41 @@ test('a delivered PMO message waits below the conversation until its Router repl
   await wb.tick();
   assert.equal(waiting(), undefined);
   assert.match(wb.ids.main.textContent, /我在/);
+});
+
+test('terminal Feishu Router outcomes stop waiting only for their original messages', async t => {
+  const events = ['第一条', '第二条', '第三条'].flatMap((text, index) => {
+    const id = 'feishu-' + index;
+    return [
+      { cursor: index * 2 + 1, kind: 'message', data: { message_id: id, delivery_id: id, text } },
+      { cursor: index * 2 + 2, kind: 'delivery_receipt', data: { delivery_id: id, delivery_state: 'delivered' } },
+    ];
+  });
+  const wb = await workbench(t, { fetch: path => path.startsWith('/spaces/space-a/log') ? response({ items: events }) : undefined });
+  const messages = () => wb.ids.main.querySelectorAll('article').filter(node => hasClass(node, 'chat-user'));
+  const waiting = () => [...wb.ids.main.walk()].some(node => hasClass(node, 'reply-wait'));
+  assert.equal(waiting(), true);
+
+  events.push(
+    { cursor: 7, kind: 'router_reply_closed', data: { item_id: 'other-message', outcome: 'cancelled' } },
+    { cursor: 8, kind: 'router_reply_closed', data: { item_id: 'feishu-0', outcome: 'failed' } },
+    { cursor: 9, kind: 'router_reply_closed', data: { item_id: 'feishu-1', outcome: 'cancelled' } },
+  );
+  await wb.tick();
+  assert.equal(waiting(), true);
+  assert.match(messages()[0].textContent, /Router 回合失败/);
+  assert.match(messages()[1].textContent, /Router 回合已取消/);
+  assert.equal(messages()[2].textContent, '第三条');
+
+  events.push({ cursor: 10, kind: 'router_reply_closed', data: { item_id: 'feishu-2', outcome: 'no_answer' } });
+  await wb.tick();
+  assert.equal(waiting(), false);
+  assert.match(messages()[2].textContent, /Router 已结束，未生成回复/);
+
+  await wb.goto('#/p/space-b');
+  await wb.goto('#/p/space-a');
+  assert.equal(waiting(), false);
+  assert.match(messages()[2].textContent, /Router 已结束，未生成回复/);
 });
 
 test('deep links, history back/forward, reload and legacy links restore state honestly', async t => {
@@ -2902,6 +2939,71 @@ test('project settings confirms deletion, retries the same request, and returns 
   click(wb.ids.projects);
   assert.doesNotMatch(wb.ids['project-menu'].textContent, /项目 A/);
   assert.match(wb.ids['project-menu'].textContent, /项目 B/);
+});
+
+test('project settings binds registered IM channels and scopes each draft', async t => {
+  const channels = [{ id: 'feishu', display_name: '飞书', reactions: true }, { id: 'test_chat', display_name: '测试渠道', reactions: false }];
+  const bots = [{ provider: 'feishu', id: 'cli_robot', display_name: '机器人 A' },
+    { provider: 'test_chat', id: 'app:2', display_name: '测试机器人 B' }];
+  let binding = null;
+  const writes = [];
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'settings' }),
+    fetch: (path, options) => {
+      if (path !== '/spaces/space-a/im') return;
+      if (options.method === 'POST') {
+        const { request_id, ...body } = JSON.parse(options.body);
+        writes.push({ request_id, ...body });
+        binding = body.provider === 'none' ? null : body;
+      }
+      return response({ binding, channels, bots });
+    },
+  });
+  const field = key => [...wb.ids.main.walk()].find(node => node.dataset.focus === 'im:' + key);
+  const change = (key, value, event = 'input') => {
+    const node = field(key);
+    node.value = value;
+    node.dispatchEvent(new Event(event));
+  };
+  const submit = async () => {
+    wb.ids.main.querySelectorAll('form')[0].dispatchEvent(new Event('submit', { cancelable: true }));
+    await flush();
+  };
+  assert.equal(field('provider').value, 'none');
+  change('provider', 'feishu', 'change');
+  assert.match(field('bot_id').textContent, /机器人 A/);
+  change('bot_id', 'cli_robot', 'change');
+  change('chat_id', 'oc_team');
+  change('chat_name', '项目讨论群');
+  change('senders', 'ou_owner=项目主理人\nou_member');
+  await wb.tick();
+  assert.equal(field('senders').value, 'ou_owner=项目主理人\nou_member');
+  await submit();
+  assert.equal(typeof writes[0].request_id, 'string');
+  assert.deepEqual(binding, { provider: 'feishu', bot_id: 'cli_robot', chat_id: 'oc_team', chat_name: '项目讨论群',
+    allowed_senders: { ou_owner: '项目主理人', ou_member: '' } });
+  assert.match(wb.ids.main.textContent, /已关联 飞书 · 项目讨论群/);
+
+  await wb.goto('#/p/space-b/settings');
+  assert.equal(field('provider').value, 'none');
+  await wb.goto('#/p/space-a/settings');
+  assert.equal(field('provider').value, 'feishu');
+  assert.equal(field('chat_id').value, 'oc_team');
+  change('provider', 'none', 'change');
+  await submit();
+  assert.deepEqual(Object.keys(writes[1]).sort(), ['provider', 'request_id']);
+  assert.equal(writes[1].provider, 'none');
+  assert.equal(binding, null);
+  assert.doesNotMatch(wb.ids.main.textContent, /已关联 飞书/);
+  change('provider', 'test_chat', 'change');
+  assert.match(field('bot_id').textContent, /测试机器人 B/);
+  assert.doesNotMatch(field('bot_id').textContent, /机器人 A/);
+  assert.equal(field('reactions'), undefined);
+  change('bot_id', 'app:2', 'change');
+  change('chat_id', 'department:thread');
+  change('senders', 'user:42');
+  await submit();
+  assert.deepEqual(binding, { provider: 'test_chat', bot_id: 'app:2', chat_id: 'department:thread', allowed_senders: { 'user:42': '' } });
 });
 
 test('project dropdown supports keyboard navigation and opens the create project form', async t => {
@@ -4227,6 +4329,26 @@ test('PMO unknown POST reconciles against realistic /log without request_id, cle
     cursor: 1,
     kind: 'message',
     data: {
+      message_id: 'msg-im-1',
+      space_id: 'space-a',
+      text: '网络超时但服务端已受理',
+      delivery_state: 'delivered',
+      origin_channel: 'test_chat',
+    },
+  }, {
+    cursor: 2,
+    kind: 'router_reply_closed',
+    data: { item_id: 'msg-im-1', outcome: 'cancelled' },
+  });
+  await wb.tick();
+  assert.equal(userBubbles('网络超时但服务端已受理').length, 2);
+  assert.equal(retries().length, 1);
+  assert.match(wb.ids.main.textContent, /Router 回合已取消/);
+  assert.equal([...wb.ids.main.walk()].find(node => hasClass(node, 'reply-wait')), undefined);
+  events.push({
+    cursor: 3,
+    kind: 'message',
+    data: {
       message_id: 'msg-real-1',
       space_id: 'space-a',
       kind: 'message',
@@ -4237,7 +4359,7 @@ test('PMO unknown POST reconciles against realistic /log without request_id, cle
     },
   });
   await wb.tick();
-  assert.equal(userBubbles('网络超时但服务端已受理').length, 1);
+  assert.equal(userBubbles('网络超时但服务端已受理').length, 2);
   assert.equal(retries().length, 0);
   assert.equal(wb.ids.announcement.textContent, '消息已保存。');
 
@@ -4254,7 +4376,7 @@ test('PMO unknown POST reconciles against realistic /log without request_id, cle
   assert.equal(retries().length, 0);
 
   events.push({
-    cursor: 2,
+    cursor: 4,
     kind: 'message',
     data: {
       message_id: 'msg-real-2',

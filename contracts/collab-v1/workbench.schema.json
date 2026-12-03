@@ -463,6 +463,7 @@
         "data": {
           "type": "object",
           "properties": {
+            "origin_channel": {"$ref": "#/$defs/im_provider_id"},
             "auto_approved": {
               "const": true,
               "description": "A spawn request or work notice approved by the space preference."
@@ -514,6 +515,170 @@
         "request_id",
         "text"
       ],
+      "additionalProperties": false
+    },
+    "user_message_request": {
+      "type": "object",
+      "properties": {
+        "request_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+        "text": {"$ref": "urn:connie:collab:v1:common#/$defs/text"},
+        "origin": {"$ref": "#/$defs/im_origin"}
+      },
+      "required": ["request_id", "text"],
+      "additionalProperties": false
+    },
+    "router_reply_request": {
+      "oneOf": [
+        {"$ref": "#/$defs/user_text"},
+        {
+          "type": "object",
+          "description": "Terminal Router outcome without a reply, for an IM-origin message.",
+          "properties": {
+            "request_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+            "outcome": {"$ref": "#/$defs/im_reply_outcome"}
+          },
+          "required": ["request_id", "outcome"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "im_provider_id": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,31}$", "not": {"const": "none"}},
+    "im_project_senders": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 100,
+      "propertyNames": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+      "additionalProperties": {"type": "string", "maxLength": 160}
+    },
+    "im_binding": {
+      "type": "object",
+      "properties": {
+        "provider": {"$ref": "#/$defs/im_provider_id"},
+        "bot_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+        "chat_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+        "chat_name": {"$ref": "#/$defs/im_display_name"},
+        "allowed_senders": {"$ref": "#/$defs/im_project_senders"},
+        "disable_reactions": {"type": "boolean"}
+      },
+      "required": ["provider", "bot_id", "chat_id", "allowed_senders"],
+      "additionalProperties": false
+    },
+    "im_settings_write": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "request_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+            "provider": {"const": "none"}
+          },
+          "required": ["request_id", "provider"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "request_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+            "provider": {"$ref": "#/$defs/im_provider_id"},
+            "bot_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+            "chat_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+            "chat_name": {"$ref": "#/$defs/im_display_name"},
+            "allowed_senders": {"$ref": "#/$defs/im_project_senders"},
+            "disable_reactions": {"type": "boolean"}
+          },
+          "required": ["request_id", "provider", "bot_id", "chat_id", "allowed_senders"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "im_settings_view": {
+      "type": "object",
+      "properties": {
+        "binding": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/im_binding"}]},
+        "channels": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {"$ref": "#/$defs/im_provider_id"},
+              "display_name": {"$ref": "#/$defs/im_display_name"},
+              "chat_hint": {"type": "string"},
+              "sender_hint": {"type": "string"},
+              "reactions": {"type": "boolean"}
+            },
+            "required": ["id", "display_name", "reactions"],
+            "additionalProperties": false
+          }
+        },
+        "bots": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "provider": {"$ref": "#/$defs/im_provider_id"},
+              "id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+              "display_name": {"$ref": "#/$defs/im_display_name"}
+            },
+            "required": ["provider", "id", "display_name"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["binding", "channels", "bots"],
+      "additionalProperties": false
+    },
+    "im_reply_outcome": {"enum": ["failed", "cancelled", "no_answer"]},
+    "im_display_name": {"type": "string", "minLength": 1, "maxLength": 160},
+    "im_origin": {
+      "type": "object",
+      "properties": {
+        "channel": {"$ref": "#/$defs/im_provider_id"},
+        "chat_type": {"enum": ["group", "direct"]},
+        "chat_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+        "chat_name": {"$ref": "#/$defs/im_display_name"},
+        "message_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+        "thread_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+        "root_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+        "parent_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+        "topic_title": {"$ref": "#/$defs/im_display_name"},
+        "create_time": {"type": "string", "pattern": "^[0-9]{1,16}$"},
+        "sender_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+        "sender_open_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+        "sender_display_name": {"$ref": "#/$defs/im_display_name"},
+        "mentions": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+              "id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+              "open_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+              "display_name": {"$ref": "#/$defs/im_display_name"}
+            },
+            "required": ["key"],
+            "oneOf": [{"required": ["id"]}, {"required": ["open_id"]}],
+            "additionalProperties": false
+          }
+        },
+        "quote": {
+          "type": "object",
+          "description": "The quoted message ID must match origin.parent_id.",
+          "properties": {
+            "message_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+            "status": {"enum": ["available", "unavailable"]},
+            "sender_display_name": {"$ref": "#/$defs/im_display_name"},
+            "text_excerpt": {"type": "string", "minLength": 1, "maxLength": 500}
+          },
+          "required": ["message_id", "status"],
+          "additionalProperties": false,
+          "if": {"properties": {"status": {"const": "available"}}},
+          "then": {"required": ["text_excerpt"]},
+          "else": {"not": {"required": ["text_excerpt"]}}
+        }
+      },
+      "required": ["channel", "chat_type", "chat_id", "message_id"],
+      "oneOf": [{"required": ["sender_id"]}, {"required": ["sender_open_id"]}],
+      "dependentRequired": {"quote": ["parent_id"]},
       "additionalProperties": false
     },
     "user_message": {

@@ -106,6 +106,7 @@ type work struct {
 	Rewake       bool            `json:"requires_rewake"`
 	LastSeq      int64           `json:"last_seq"`
 	Text         string          `json:"text"`
+	Origin       json.RawMessage `json:"origin"`
 	Instruction  string          `json:"instruction"`
 
 	InboxWorker string `json:"inbox_worker_id"`
@@ -856,6 +857,9 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 	if (w.TargetRole == "worker" || w.Kind == "steer") && !d.Host.Probe().Exclusive {
 		return d.receipt(w, "unsupported", object{"delivery_reason": "host_unavailable"})
 	}
+	if w.Kind == "message" && w.TargetRole == "router" && len(w.Origin) != 0 && d.Host.Probe().Backend != "app-server" {
+		return d.receipt(w, "unsupported", object{"delivery_reason": "host_unavailable"})
+	}
 	target, exists, err := d.get(localstore.Router, w.Space)
 	var token string
 	if w.Kind == "steer" {
@@ -913,6 +917,7 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 		text = routerInboxReminder(w)
 		if w.Kind == "message" && !w.Notification {
 			spec.ReplyMessageID = w.ID
+			spec.ReportReplyOutcome = len(w.Origin) > 0
 		}
 	}
 	if text == "" {
