@@ -315,6 +315,8 @@ sequenceDiagram
 
 外部已有会话通过 CLI 经 Daemon Unix Socket 提交本地登记摘要加入空间；Router 派发的任务进入成员收件箱，CLI 在认领前由 Daemon 执行两阶段目录与授权核验，凭短时成员/任务凭据拉取收件箱、认领任务并自报进度与终态（`self_report`）。服务端自主协作接口见 [server.md](server.md#已有会话自主协作协议)，CLI 命令见 [CLI 如何操作本地存量会话](cli.md#cli-如何操作本地存量会话)，Daemon 侧流程见 [本地存量会话的接入与协作](daemon.md#本地存量会话的接入与协作)。
 
+新增自主成员时，Server 在登记事务内追加 `worker_joined` 后台通知。Daemon 将会话名、Agent、成员标识和任务领取资格投递给当前项目的 Router。通知和投递回执从用户会话流过滤，原成员重试接入或更新名称时沿用原登记。
+
 ```mermaid
 sequenceDiagram
   participant A as 已有外部会话 (CLI)

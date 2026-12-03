@@ -1,4 +1,5 @@
 const tabs = ['pmo', 'tasks', 'settings'];
+const routerWelcomeDelay = 1000;
 const labels = { pmo: '会话', tasks: '任务', settings: '设置' };
 const workbenchHash = '#/workbench';
 const validID = value => typeof value === 'string' && value !== '.' && value !== '..' &&
@@ -183,7 +184,7 @@ const taskGroups = new Map([
 ]);
 const primaryTaskStates = new Set(['accepted', 'running', 'succeeded']);
 const workerFields = ['session_name', 'display_name', 'worker_id', 'space_id', 'tool', 'state', 'activity_state', 'activity_reason', 'attach_mode', 'last_seen_at'];
-const agentLogos = new Map([['codex', 'codex.svg'], ['claude_code', 'claude.svg']]);
+const agentLogos = new Map([['codex', 'codex.svg'], ['claude_code', 'claude.svg'], ['trae', 'trae.svg']]);
 const safeLabel = value => typeof value === 'string' && value.trim() && !/[a-f0-9]{64}/i.test(value) ? value.trim() : '';
 
 export const memberStatus = worker => worker?.activity_state === 'online' ? 'online' : 'offline';
@@ -266,7 +267,8 @@ export const completionNote = task => {
 
 const artifactFields = ['artifact_id', 'task_id', 'hash', 'size', 'type', 'published'];
 const spawnFields = ['spawn_id', 'space_id', 'daemon_id', 'role', 'cwd', 'tool', 'reason', 'state', 'expires_at', 'binding_hash', 'launch_state', 'worker_id', 'ticket_state'];
-const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'space_id', 'created_at', 'text', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id', 'session_name', 'delivery_id', 'delivery_state', 'delivery_reason'];
+const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'space_id', 'created_at', 'text', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id', 'session_name', 'delivery_id', 'delivery_state', 'delivery_reason', 'router_intro'];
+const isRouterWelcome = event => event.kind === 'reply' && event.data.router_intro === true;
 const writes = ['message_id', 'reply_id', 'item_id', 'space_id', 'kind', 'text', 'created_at', 'delivery_id', 'delivery_state'];
 
 export function readState(status) {
@@ -915,6 +917,8 @@ export function startWorkbench({
   const createForm = { draft: '', state: 'idle', message: '', body: undefined };
   let deletion;
   let sessionPicker;
+  let pendingWelcomeProject, welcomeTimer;
+  const welcomePending = () => pendingWelcomeProject !== undefined && route?.projectId === pendingWelcomeProject;
 
   const viewKey = current => routeHash(current);
   const scrollKey = current => current.tab === 'tasks' ? routeHash({ ...current, item: undefined }) : viewKey(current);
@@ -1276,7 +1280,8 @@ export function startWorkbench({
   async function showSessionPicker(trigger) {
     if (sessionPicker?.state === 'submitting') return;
     sessionPicker?.controller.abort();
-    const current = { id: route.projectId, state: 'loading', controller: new AbortController() };
+    const current = { id: route.projectId, state: 'loading', controller: new AbortController(),
+      selected: new Set(), requests: new Map(), failures: [] };
     sessionPicker = current;
     showLayer('attach', trigger);
     const result = await api.localSessions(current.id, crypto.randomUUID(), current.controller.signal);
@@ -1286,113 +1291,121 @@ export function startWorkbench({
     fillLayer('attach');
   }
 
-  async function attachSession(event) {
+  async function attachSessions(event) {
     event.preventDefault();
     const current = sessionPicker;
-    if (!current?.selected || current.state !== 'ready' || route?.projectId !== current.id) return;
+    if (current?.state !== 'ready' || route?.projectId !== current.id || !current.selected.size) return;
+    const selected = current.items.filter(item => item.tool === current.tool && current.selected.has(item.id));
     current.state = 'submitting';
-    current.message = '';
-    current.requestId ??= crypto.randomUUID();
+    current.failures = [];
     fillLayer('attach');
-    const result = await whileWriting(() => api.attachLocalSession(current.id, {
-      request_id: current.requestId, session_id: current.selected,
-    }));
+    const attached = new Set();
+    let ineligible = 0;
+    await whileWriting(async () => {
+      for (const item of selected) {
+        if (sessionPicker !== current || route?.projectId !== current.id) return;
+        const requestId = current.requests.get(item.id) ?? crypto.randomUUID();
+        current.requests.set(item.id, requestId);
+        const result = await api.attachLocalSession(current.id, { request_id: requestId, session_id: item.id });
+        if (result.state === 'ready') {
+          attached.add(item.id);
+          if (result.value.execution_eligible === false) ineligible++;
+          current.selected.delete(item.id);
+          current.requests.delete(item.id);
+        } else {
+          const reason = result.code === 'binding_conflict' ? '会话已绑定到其他项目。'
+            : result.code === 'not_found' ? '未找到会话，请重新打开列表。'
+              : result.state === 'unknown' ? '暂未确认接入结果，可重试。'
+                : '接入失败，请确认本机 Daemon 与原会话可用。';
+          current.failures.push({ item, reason });
+        }
+      }
+    });
     if (sessionPicker !== current) return;
-    if (result.state === 'ready') {
-      current.state = 'attached';
-      current.member = result.value;
-      announce('会话已接入。');
+    current.items = current.items.filter(item => !attached.has(item.id));
+    current.state = 'ready';
+    if (current.failures.length) fillLayer('attach');
+    else layer.close();
+    if (attached.size) {
+      const permissionNote = ineligible ? `其中 ${ineligible} 个会话的目录超出项目授权范围。` : '';
+      announce(`已接入 ${attached.size} 个会话。${permissionNote}`);
       void navigate();
-    } else {
-      current.state = 'ready';
-      current.message = result.code === 'binding_conflict' ? '该会话已有项目绑定，请先退出原项目。'
-        : result.code === 'not_found' ? '未找到该会话，请重新打开会话列表。'
-        : result.state === 'unknown' ? '暂未确认接入结果，可重试。'
-          : '无法接入该会话。请确认本机 Daemon 正在运行且原会话仍可用。';
     }
-    fillLayer('attach');
+  }
+
+  const pickerSessionTitle = item => item.title || '未命名会话';
+
+  function sessionAgentPicker(current, pending) {
+    const label = [
+      current.tool ? [agentAvatar(current.tool), memberAgent({ tool: current.tool })] : '请选择 Agent',
+      icon('chevron', 16),
+    ];
+    if (pending) return make('button', { class: 'session-select', type: 'button', disabled: true }, label);
+    const summary = make('summary', { class: 'session-select', 'data-focus': 'session-agent' }, label);
+    const dropdown = make('details', { class: 'session-dropdown' }, summary,
+      make('div', { class: 'session-options agent-options', role: 'group', 'aria-label': '选择 Agent' },
+        ['codex', 'claude_code', 'trae'].map(tool => {
+          const selected = current.tool === tool;
+          return button([agentAvatar(tool), make('span', {}, memberAgent({ tool })), selected && icon('check', 16)], () => {
+            dropdown.open = false;
+            summary.focus();
+            if (selected) return;
+            current.tool = tool;
+            current.selected.clear();
+            current.failures = [];
+            fillLayer('attach');
+          }, { class: 'list-link', 'aria-pressed': String(selected),
+            disabled: !current.items.some(item => item.tool === tool) });
+        })));
+    dropdown.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || !dropdown.open) return;
+      event.preventDefault();
+      dropdown.open = false;
+      summary.focus();
+    });
+    dropdown.addEventListener('focusout', event => {
+      if (event.relatedTarget && !dropdown.contains(event.relatedTarget)) dropdown.open = false;
+    });
+    return dropdown;
   }
 
   function sessionPickerContent(current) {
     if (current.state === 'loading') return text('正在查找本机会话…', 'muted');
-    if (current.state === 'attached') {
-      const session = current.member.session_id;
-      const instructions = [
-        '查看 Connie 项目待办，领取成功后按任务范围执行，并汇报结果。',
-        `connie inbox --session ${session} --json`,
-        `connie claim TASK_ID --session ${session} --json`,
-        `connie report result --task TASK_ID --session ${session} --summary "实际结果" --json`,
-      ].join('\n');
-      return make('div', { class: 'stack' },
-        text(current.tool === 'codex'
-          ? '会话已接入。Connie 会尝试提醒原 Codex 会话查看收件箱。也可以用以下指令手动查看。'
-          : '会话已接入。请把以下指令发到原 Agent 会话中。'),
-        current.member.execution_eligible === false && text('此会话目录在项目授权范围外，暂时无法领取任务。', 'muted'),
-        make('pre', { class: 'session-handoff' }, instructions),
-        make('div', { class: 'row form-actions' },
-          button('完成', () => layer.close()),
-          button('复制指令', async () => {
-            try {
-              await navigator.clipboard.writeText(instructions);
-              announce('已复制协作指令。');
-            } catch {
-              announce('复制失败，可手动选中指令复制。');
-            }
-          }, { class: 'primary' })));
-    }
     if (!current.items.length) {
       return text(current.state === 'ready'
         ? '未找到本机已保存的 Codex、Claude Code 或 TRAE CLI 会话。'
         : '无法读取本机会话。请在启动 Connie 的电脑上打开工作台。', 'muted');
     }
-    if (!current.tool) {
-      return make('div', { class: 'stack' },
-        make('h3', {}, '选择 Agent'),
-        make('div', { class: 'stack session-options' },
-          ['codex', 'claude_code', 'trae'].map(tool => {
-            const count = current.items.filter(item => item.tool === tool).length;
-            const agent = memberAgent({ tool });
-            return button([agentAvatar(tool), make('span', { class: 'list-label' }, agent),
-              make('span', { class: 'muted' }, count ? String(count) : '暂无会话')],
-            () => selectSessionTool(current, tool), {
-              class: 'action list-link session-provider',
-              'data-focus': 'session-agent:' + tool,
-              disabled: count === 0,
-            });
-          })));
-    }
     const pending = current.state === 'submitting';
+    const selectionLabel = () => current.selected.size ? `已选 ${current.selected.size} 个会话` : '请选择会话';
+    const selection = make('span', {}, selectionLabel());
     const submit = make('button', { type: 'submit', class: 'primary', 'data-focus': 'attach-confirm',
-      disabled: pending || !current.selected }, pending ? '正在接入…' : '接入项目');
-    return make('form', { class: 'stack', on: { submit: event => void attachSession(event) } },
-      make('div', { class: 'row spread session-step' },
-        make('h3', {}, memberAgent({ tool: current.tool }) + ' 会话'),
-        button('切换 Agent', () => selectSessionTool(current, undefined),
-          { class: 'session-back', 'data-focus': 'session-back', disabled: pending })),
+      disabled: pending || !current.selected.size }, pending ? '正在接入…' : '接入项目');
+    const sessions = current.tool && make('details', { class: 'session-dropdown' },
+      make('summary', { class: 'session-select', 'data-focus': 'session-list' },
+        make('span', { class: 'sr-only' }, '会话：'), selection, icon('chevron', 16)),
       make('fieldset', { class: 'session-options stack' },
-        make('legend', { class: 'sr-only' }, '本机会话'),
+        make('legend', { class: 'sr-only' }, '选择会话'),
         current.items.filter(item => item.tool === current.tool).map(item => make('label', { class: 'session-option' },
-          make('input', { type: 'radio', name: 'local-session', value: item.id,
-            'data-focus': 'session:' + item.id, checked: item.id === current.selected, disabled: pending,
-            on: { change: () => { current.selected = item.id; current.requestId = undefined; submit.disabled = false; } } }),
+          make('input', { type: 'checkbox', name: 'local-session', value: item.id,
+            'data-focus': 'session:' + item.id, checked: current.selected.has(item.id), disabled: pending,
+            on: { change: event => {
+              if (event.target.checked) current.selected.add(item.id);
+              else current.selected.delete(item.id);
+              selection.textContent = selectionLabel();
+              submit.disabled = !current.selected.size;
+            } } }),
           agentAvatar(item.tool),
           make('span', { class: 'stack session-option-label' },
-            make('strong', { class: 'session-title' }, item.title || '未命名会话'),
-            make('small', { class: 'muted session-meta' }, [item.directory, date(item.updated_at)].filter(Boolean).join(' · ')))))),
-      current.message && make('p', { class: 'callout', role: 'alert' }, current.message),
+            make('strong', { class: 'session-title' }, pickerSessionTitle(item)),
+            make('small', { class: 'muted session-meta' }, [item.directory, date(item.updated_at)].filter(Boolean).join(' · ')))))));
+    return make('form', { class: 'stack', on: { submit: event => void attachSessions(event) } },
+      make('div', { class: 'session-field' }, make('span', {}, 'Agent'), sessionAgentPicker(current, pending)),
+      sessions && make('div', { class: 'session-field' }, make('span', {}, '会话'), sessions),
+      current.failures.length > 0 && make('ul', { class: 'callout session-failures', role: 'alert' },
+        current.failures.map(({ item, reason }) => make('li', {}, pickerSessionTitle(item) + ' · ' + reason))),
       make('div', { class: 'row form-actions' },
         button('取消', () => layer.close(), { disabled: pending }), submit));
-  }
-
-  function selectSessionTool(current, tool) {
-    const focus = tool ? 'session-back' : 'session-agent:' + current.tool;
-    current.tool = tool;
-    current.selected = undefined;
-    current.requestId = undefined;
-    current.message = '';
-    fillLayer('attach');
-    [...$('layer-content').querySelectorAll('[data-focus]')]
-      .find(node => node.dataset.focus === focus)?.focus();
   }
 
   async function submitCreateProject(event, field) {
@@ -1446,6 +1459,9 @@ export function startWorkbench({
     createForm.body = undefined;
 
     const targetHash = routeHash({ serverId, projectId: createdSpace.project_id, tab: 'pmo' });
+    clearTimer(welcomeTimer);
+    welcomeTimer = undefined;
+    pendingWelcomeProject = createdSpace.project_id;
     positions.delete(targetHash);
     announce('项目已创建。');
     if (layer.open) layer.close();
@@ -1500,7 +1516,7 @@ export function startWorkbench({
       mode === 'create'
         ? [mode, createForm.state, createForm.message]
         : mode === 'delete' ? [mode, deletion?.id, deletion?.state, deletion?.message]
-        : mode === 'attach' ? [mode, sessionPicker?.id, sessionPicker?.state, sessionPicker?.tool, sessionPicker?.message]
+        : mode === 'attach' ? [mode, sessionPicker?.id, sessionPicker?.state, sessionPicker?.tool]
         : [
           mode,
           route,
@@ -1599,10 +1615,11 @@ export function startWorkbench({
     }
     opener?.setAttribute('aria-expanded', 'false');
     let returnTarget = opener;
-    if (returnTarget?.dataset?.focus && !main.contains(returnTarget)) {
-      returnTarget = [...main.querySelectorAll('[data-focus]')].find(
-        node => node.dataset.focus === returnTarget.dataset.focus && !node.disabled,
-      ) ?? null;
+    const key = returnTarget?.dataset?.focus;
+    const root = key === 'attach-session:rail' ? $('members') : main;
+    if (key === 'attach-session:drawer') returnTarget = $('menu');
+    else if (key && !root.contains(returnTarget)) {
+      returnTarget = [...root.querySelectorAll('[data-focus]')].find(node => node.dataset.focus === key && !node.disabled) ?? null;
     }
     if (returnTarget && returnTarget !== opener) returnTarget.setAttribute('aria-expanded', 'false');
     if (returnTarget && !returnTarget.hidden) returnTarget.focus();
@@ -1795,6 +1812,18 @@ export function startWorkbench({
       }
     }
     staleView = projectFailed || failed.length > 0;
+    if (welcomePending() && welcomeTimer === undefined && loaded.log?.state === 'ready') {
+      if (loaded.log.value.some(isRouterWelcome)) {
+        welcomeTimer = setTimer(() => {
+          const showWelcome = welcomePending() && route.tab === 'pmo' && !paused && !hidden();
+          pendingWelcomeProject = undefined;
+          welcomeTimer = undefined;
+          if (showWelcome) render();
+        }, routerWelcomeDelay);
+      } else {
+        pendingWelcomeProject = undefined;
+      }
+    }
     render();
     if (layer.open && layer.dataset.mode === 'nav') fillLayer('nav');
     if (!sameView && projectScroller) {
@@ -2303,7 +2332,8 @@ export function startWorkbench({
   }
 
   function conversation() {
-    const events = list('log');
+    const waitingForWelcome = welcomePending() && welcomeTimer !== undefined;
+    const events = waitingForWelcome ? list('log').filter(event => !isRouterWelcome(event)) : list('log');
     const project = activeProject();
     const pmoDeliveries = pmoDeliveriesForSpace(route.projectId);
     const messageIDs = new Set(events.filter(isUserMessage).map(e => e.data.message_id).filter(validID));
@@ -2380,7 +2410,7 @@ export function startWorkbench({
     // Older pending applications may predate the request event.
     entries.push(...[...spawns.values()].map(spawn => approvalCard(spawn)), ...optimisticEntries);
     return { writable, stream: make('section', { class: 'stack chat-stream', 'aria-label': '会话记录' },
-      entries.length ? entries : failure(view.log, '暂无会话记录。'),
+      entries.length ? entries : !waitingForWelcome && failure(view.log, '暂无会话记录。'),
       awaitingReply && make('div', { class: 'chat-bubble chat-agent reply-wait', role: 'status' },
         make('span', { class: 'sr-only' }, '正在等待 Router 回复'),
         make('span', { 'aria-hidden': 'true' }), make('span', { 'aria-hidden': 'true' }), make('span', { 'aria-hidden': 'true' })),
@@ -2537,7 +2567,7 @@ export function startWorkbench({
     composing = undefined;
     const mainActive = main.contains(active) ? active : null;
     const snapshot = JSON.stringify([route, isProject ? activeProject()?.goal : projectList(), view, staleView,
-      approvals.forSpace(route?.projectId), [...deliveries]]);
+      approvals.forSpace(route?.projectId), [...deliveries], welcomePending()]);
     if (renderedView === snapshot) return;
     renderedView = snapshot;
     hideMessageTime();
@@ -2645,6 +2675,9 @@ export function startWorkbench({
   globalThis.addEventListener('pagehide', () => {
     finishRailDrag({ commit: true });
     paused = true;
+    clearTimer(welcomeTimer);
+    pendingWelcomeProject = undefined;
+    welcomeTimer = undefined;
     stopPolling();
   });
   globalThis.addEventListener('pageshow', event => {

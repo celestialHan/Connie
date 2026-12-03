@@ -400,7 +400,13 @@
           "$ref": "urn:connie:collab:v1:common#/$defs/seq"
         },
         "data": {
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "router_intro": {
+              "const": true,
+              "description": "A persistent Router welcome that the workbench may reveal shortly after project creation."
+            }
+          }
         }
       },
       "required": [

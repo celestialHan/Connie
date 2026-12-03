@@ -88,8 +88,8 @@ func Discover(ctx context.Context, home, codexHome, claudeHome, traeHome string)
 		if seen[id] {
 			continue
 		}
-		cwd := file.workingDirectory()
-		if cwd == "" {
+		cwd, guardian := file.metadata()
+		if cwd == "" || guardian {
 			continue
 		}
 		seen[id] = true
@@ -173,7 +173,8 @@ func CodexThreads(ctx context.Context, codexHome string, sessions map[string]str
 		logical := logicalID("codex", native)
 		if expected, found := sessions[logical]; found {
 			file := transcript{path: path, tool: "codex", native: native}
-			if canonical, err := filepath.EvalSymlinks(expected); err == nil && canonical == file.workingDirectory() {
+			directory, _ := file.metadata()
+			if canonical, err := filepath.EvalSymlinks(expected); err == nil && canonical == directory {
 				match[logical] = native
 			}
 		}
@@ -209,10 +210,10 @@ func firstHome(configured, home, fallback string) string {
 	return filepath.Join(home, fallback)
 }
 
-func (t transcript) workingDirectory() string {
+func (t transcript) metadata() (directory string, guardian bool) {
 	file := openRegular(t.path)
 	if file == nil {
-		return ""
+		return "", false
 	}
 	defer file.Close()
 	scanner := bufio.NewScanner(io.LimitReader(file, 256*1024))
@@ -220,7 +221,11 @@ func (t transcript) workingDirectory() string {
 	for scanner.Scan() {
 		var row struct {
 			Type, CWD, SessionID string
-			Payload              struct{ ID, CWD string }
+			Payload              struct {
+				ID, CWD      string
+				ThreadSource string          `json:"thread_source"`
+				Source       json.RawMessage `json:"source"`
+			}
 		}
 		if json.Unmarshal(scanner.Bytes(), &row) != nil {
 			continue
@@ -229,20 +234,30 @@ func (t transcript) workingDirectory() string {
 		if t.tool == "claude_code" {
 			recordID, cwd = row.SessionID, row.CWD
 		} else if row.Type != "session_meta" {
-			return ""
+			return "", false
 		}
 		if strings.EqualFold(recordID, t.native) && filepath.IsAbs(cwd) {
 			canonical, err := filepath.EvalSymlinks(cwd)
 			if err != nil {
-				return ""
+				return "", false
 			}
 			if info, err := os.Stat(canonical); err == nil && info.IsDir() {
-				return canonical
+				return canonical, t.tool == "codex" && isGuardianReview(row.Payload.ThreadSource, row.Payload.Source)
 			}
-			return ""
+			return "", false
 		}
 	}
-	return ""
+	return "", false
+}
+
+func isGuardianReview(threadSource string, source json.RawMessage) bool {
+	if threadSource == "guardian_review" {
+		return true
+	}
+	var origin struct {
+		Subagent struct{ Other string }
+	}
+	return json.Unmarshal(source, &origin) == nil && origin.Subagent.Other == "guardian"
 }
 
 func sessionName(cwd, native string) string {
