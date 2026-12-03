@@ -186,7 +186,9 @@ flowchart TD
 
 ## 本地存量会话的接入与协作
 
-Daemon 依据本机 `binding.json` 为候选会话返回 `availability`。无绑定、已退出绑定（`detached`）或无法读取绑定时返回 `available`。其余有会话标识的绑定按所属项目返回 `attached_to_current` 或 `bound_to_other`。工作台将缺省值视为 `available`，并在勾选前禁用两种已绑定会话。接入时仍会重新校验绑定。
+Daemon 只读获取本机 `binding.json` 的快照。绑定文件通过原子替换写入，列表读取无需加锁，也不会创建绑定目录、创建 `lock` 或改写 `binding.json`。无绑定、无法读取绑定、本机状态为 `detached`，或同项目状态为 `pending_attach` 时返回 `available`。其他项目的 `pending_attach` 仍返回 `bound_to_other`。
+
+本机状态为 `attached` 或 `detaching` 时，Daemon 沿用接入流程的 `cooperative_status` 核对服务端成员状态。服务端确认 `detached` 后，该会话在所有项目中均返回 `available`。核对失败时按本机绑定的所属项目分类，当前项目返回 `attached_to_current`，其他项目返回 `bound_to_other`。工作台将缺省值视为 `available`，并在勾选前禁用两种已绑定会话。接入时仍会重新校验绑定。
 
 ```mermaid
 sequenceDiagram
@@ -199,7 +201,12 @@ sequenceDiagram
   S->>S: 校验项目所有权
   S->>D: 通过私有 Unix Socket 查询本机会话
   D->>D: 解析 Agent 数据根目录并校验会话文件
-  D->>D: 加锁读取 binding.json，按当前项目判断可用性
+  D->>D: 只读获取 binding.json 快照
+  opt 本机状态为 attached 或 detaching
+    D->>S: 核对服务端成员状态
+    S-->>D: 返回成员状态
+  end
+  D->>D: 按成员状态与项目判断可用性
   D-->>S: 返回各 Agent 的候选会话及 availability
   S-->>U: 显示会话及绑定状态，禁用已绑定项
   U->>S: 选中会话并确认接入
