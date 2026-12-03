@@ -164,3 +164,52 @@ func TestDiscoverReservesSpaceForOtherProviders(t *testing.T) {
 		t.Fatalf("session picker excluded less recent providers: %v", counts)
 	}
 }
+
+func TestDiscoverFiltersGuardianReviewsBeforeApplyingLimit(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(home, ".codex", "sessions", "2026", "12", "01")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for n := range MaxCandidates + 1 {
+		native := fmt.Sprintf("01900000-0000-4000-a000-%012d", n)
+		payload := map[string]any{"id": native, "cwd": home}
+		updated := now
+		switch n {
+		case MaxCandidates:
+			updated = now.Add(-time.Hour)
+			index, err := json.Marshal(map[string]string{"id": native, "thread_name": "Guardian review"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(home, ".codex", "session_index.jsonl"), append(index, '\n'), 0600); err != nil {
+				t.Fatal(err)
+			}
+			payload["thread_source"] = "user"
+		case 0:
+			payload["source"] = map[string]any{"subagent": map[string]string{"other": "guardian"}}
+		default:
+			payload["thread_source"] = "guardian_review"
+		}
+		raw, err := json.Marshal(map[string]any{"type": "session_meta", "payload": payload})
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(root, "rollout-"+native+".jsonl")
+		if err := os.WriteFile(path, append(raw, '\n'), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, updated, updated); err != nil {
+			t.Fatal(err)
+		}
+	}
+	results := Discover(t.Context(), home, "", "", "")
+	native := fmt.Sprintf("01900000-0000-4000-a000-%012d", MaxCandidates)
+	if len(results) != 1 || results[0].ID != logicalID("codex", native) || results[0].Title != "Guardian review" {
+		t.Fatalf("expected only the user-created session with the same title, got %+v", results)
+	}
+}

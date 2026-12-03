@@ -33,6 +33,7 @@ type sessionCommand struct {
 	Refresh      bool   `json:"refresh"`
 	Tool         string `json:"tool"`
 	discovered   bool
+	sessionName  string
 }
 
 type membership struct {
@@ -139,6 +140,9 @@ func (d *Daemon) coop(ctx context.Context, c sessionCommand) (value any, resultE
 		var member membership
 		registration := object{
 			"session_id": c.Session, "cwd": c.CWD, "registration_hash": hash, "display_name": c.Name,
+		}
+		if c.discovered && c.sessionName != "" {
+			registration["session_name"] = c.sessionName
 		}
 		if tool != "codex" {
 			registration["tool"] = tool

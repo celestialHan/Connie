@@ -251,7 +251,7 @@ Daemon 在后台启动 Codex，管理 Router 和受控 Worker 的会话。两者
 | Router（`app-server`） | 使用本机 shell。写入限于自己的 `router-work/<session_id>` 目录，禁止访问网络和写入系统临时目录。创建线程时通过 `developerInstructions` 传入协作规则，会话也可以读取已安装的 Skill。 |
 | 受控 Worker（`app-server`）和 Router（`exec`） | 在只读沙箱中运行，关闭 shell 和 Skill。 |
 
-受管会话关闭 Codex 自身的审批提示、网页搜索、MCP、统一执行工具、Hooks、Apps、远程插件和工具推荐。Codex 通过标准输入输出调用 Connie 提供的协作工具，由 Daemon 代为访问 Server。在 macOS 的 Codex 0.165.0 上，Router shell 的网络隔离也会拦截本机回环 HTTP，shell 内的 CLI 因此无法直连本机 Server。
+受管会话关闭 Codex 自身的审批提示、网页搜索、MCP、统一执行工具、Hooks、Apps、远程插件和工具推荐。Codex 通过标准输入输出调用原生协作工具，由 Daemon 访问 Server。app-server Router 另通过 shell 中的 Connie CLI 直接访问配置的 Server，收发与确认消息。宿主在启动和恢复线程时校验 Router 的工作区写入策略与出站网络权限，并校验受管 Worker 使用关闭网络的只读策略。详见 [主要技术决策](decisions.md#主要技术决策)。
 
 单个 Daemon 最多维护 48 个受控 Worker 绑定。这些会话由 `Runtime.Launch` 在后台创建，供 Router 派发任务（`visible=false`、`intervenable=false`、`delegate=true`）。CLI 请求 `--intervene` 会收到 `409 not_intervenable`。终端发现与接管逻辑目前只用于测试路径，入口见 [CLI 内部诊断](cli.md#隐藏内部诊断仅测试覆盖与兼容入口)。
 

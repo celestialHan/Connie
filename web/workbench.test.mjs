@@ -1370,6 +1370,15 @@ async function workbench(t, {
   });
   t.after(() => window.dispatchEvent(new Event('pagehide')));
   await flush();
+  const runTimer = async delay => {
+    const entry = [...timers].find(([, timer]) => timer.delay === delay);
+    assert.ok(entry, `expected a ${delay}ms timer`);
+    const [id, timer] = entry;
+    timers.delete(id);
+    clock += timer.delay;
+    void timer.callback();
+    await flush();
+  };
   return {
     doc, window, ids, calls, log, location, history, storage,
     get scroll() { return [...ids.main.walk()].find(node => hasClass(node, 'project-scroll')) ?? doc.scrollingElement; },
@@ -1398,12 +1407,9 @@ async function workbench(t, {
     },
     tick: async (delay = 2000) => {
       assert.deepEqual([...timers.values()].map(timer => timer.delay), [delay]);
-      const [id, timer] = timers.entries().next().value;
-      timers.delete(id);
-      clock += timer.delay;
-      void timer.callback();
-      await flush();
+      await runTimer(delay);
     },
+    runTimer,
     visibility: async hidden => {
       doc.hidden = hidden;
       doc.visibilityState = hidden ? 'hidden' : 'visible';
@@ -1412,6 +1418,76 @@ async function workbench(t, {
     },
   };
 }
+
+test('session picker selects an Agent, attaches multiple sessions and retries only failed ones', async t => {
+  const items = [
+    { id: 'cs_' + 'a'.repeat(64), tool: 'codex', title: '整理会话：接入' },
+    { id: 'cs_' + 'b'.repeat(64), tool: 'codex', title: '更新 README' },
+    { id: 'cs_' + 'c'.repeat(64), tool: 'claude_code', title: '设计评审' },
+  ];
+  const requests = [];
+  const wb = await workbench(t, {
+    fetch: (path, options) => {
+      if (path.endsWith('/local-sessions')) return response({ items });
+      if (path.endsWith('/local-sessions/attach')) {
+        const request = JSON.parse(options.body);
+        requests.push(request);
+        if (requests.length === 2) return response({ code: 'not_ready' }, 409);
+        return response({ session_id: request.session_id, worker_id: 'worker-' + requests.length,
+          state: 'attached', execution_eligible: requests.length > 1 });
+      }
+    },
+  });
+  const modal = wb.ids['layer-content'];
+  const plus = wb.ids.members.querySelectorAll('button').find(node => node.attributes.get('aria-label') === '接入已有会话');
+  plus.dispatchEvent(new Event('click'));
+  await flush();
+  const agentOptions = () => modal.querySelectorAll('button').filter(node => node.attributes.has('aria-pressed'));
+  const changeAgent = name => agentOptions().find(node => node.textContent === name).dispatchEvent(new Event('click'));
+  const sessionDropdown = () => modal.querySelectorAll('summary').find(node => node.dataset.focus === 'session-list');
+  const inputs = () => modal.querySelectorAll('input');
+  const select = input => {
+    input.checked = true;
+    input.dispatchEvent(new Event('change'));
+  };
+  const submit = () => modal.querySelectorAll('button').find(node => node.attributes.get('type') === 'submit');
+  const submitForm = () => modal.querySelectorAll('form')[0].requestSubmit(submit());
+  assert.deepEqual(agentOptions().map(option => option.textContent), ['Codex', 'Claude Code', 'TRAE CLI']);
+  const trae = agentOptions().find(option => option.textContent === 'TRAE CLI');
+  assert.equal(trae.querySelectorAll('img')[0].attributes.get('src'), '/workbench/agent-icons/trae.svg');
+  assert.equal(modal.querySelectorAll('summary')[0].textContent, '请选择 Agent');
+  assert.equal(sessionDropdown(), undefined);
+  changeAgent('Codex');
+  assert.equal(agentOptions()[0].attributes.get('aria-pressed'), 'true');
+  assert.equal(wb.doc.activeElement.dataset.focus, 'session-agent');
+  assert.match(sessionDropdown().textContent, /请选择会话/);
+  assert.deepEqual(inputs().map(input => input.value), items.slice(0, 2).map(item => item.id));
+  assert.ok(inputs().every(input => input.attributes.get('type') === 'checkbox'));
+  select(inputs()[0]);
+  changeAgent('Claude Code');
+  assert.deepEqual(inputs().map(input => input.value), [items[2].id]);
+  assert.ok(submit().attributes.has('disabled'));
+  changeAgent('Codex');
+  inputs().forEach(select);
+  assert.match(sessionDropdown().textContent, /已选 2 个会话/);
+  submitForm();
+  await flush();
+  assert.deepEqual(requests.map(request => request.session_id), items.slice(0, 2).map(item => item.id));
+  assert.notEqual(requests[0].request_id, requests[1].request_id);
+  assert.deepEqual(inputs().map(input => input.value), [items[1].id]);
+  assert.ok(inputs()[0].attributes.has('checked'));
+  assert.ok(wb.ids.layer.open);
+  assert.match(wb.ids.announcement.textContent, /已接入 1 个会话。.*超出项目授权范围/);
+  assert.match(modal.textContent, /更新 README · 接入失败/);
+  assert.equal(modal.querySelectorAll('pre').length, 0);
+  submitForm();
+  await flush();
+  assert.deepEqual(requests[2], requests[1]);
+  assert.equal(wb.ids.layer.open, false);
+  assert.equal(modal.textContent, '');
+  assert.match(wb.ids.announcement.textContent, /已接入 1 个会话/);
+  assert.equal(wb.doc.activeElement.attributes.get('aria-label'), '接入已有会话');
+});
 
 test('PMO keeps the message editor across live updates and sends Enter only after IME commits', async t => {
   const wb = await workbench(t, {
@@ -2593,7 +2669,9 @@ test('create project flow from empty fallback validates input, posts only reques
       }
       if (path === '/spaces/space-new') return response({ space: spaceDetails['space-new'], tasks: [] });
       if (path === '/spaces/space-new/workers') return response({ workers: [] });
-      if (path === '/spaces/space-new/log?after=0') return response({ items: [] });
+      if (path === '/spaces/space-new/log?after=0') return response({ items: [
+        { cursor: 1, kind: 'reply', data: { work_id: 'welcome', router_intro: true, text: '嗨，我是这个项目的协调员。' } },
+      ] });
     },
   });
 
@@ -2661,7 +2739,18 @@ test('create project flow from empty fallback validates input, posts only reques
   assert.equal(wb.ids['project-name'].textContent, '构建多 Agent 协同工作台');
   assert.equal(wb.ids.main.querySelectorAll('h1')[0].textContent, '构建多 Agent 协同工作台');
   assert.doesNotMatch(wb.ids.main.textContent, /就绪/);
-  assert.ok(wb.ids.main.querySelectorAll('textarea').some(field => field.attributes.get('aria-label') === '消息内容'));
+  assert.doesNotMatch(wb.ids.main.textContent, /协调员|暂无会话记录/);
+  const composer = wb.ids.main.querySelectorAll('textarea').find(field => field.attributes.get('aria-label') === '消息内容');
+  assert.ok(composer);
+  composer.focus();
+  composer.value = '先帮我梳理一下要做的事';
+  composer.dispatchEvent(new Event('input'));
+  const beforeReveal = wb.calls.length;
+  await wb.runTimer(1000);
+  assert.match(wb.ids.main.textContent, /嗨，我是这个项目的协调员/);
+  assert.equal(wb.calls.length, beforeReveal);
+  assert.equal(wb.doc.activeElement, composer);
+  assert.equal(composer.value, '先帮我梳理一下要做的事');
 });
 
 test('project settings confirms deletion, retries the same request, and returns to the workbench', async t => {

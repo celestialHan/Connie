@@ -314,6 +314,10 @@
           "description": "A wake sent while the previous Router claim is active cannot be claimed for launch.",
           "$ref": "#/$defs/bool"
         },
+        "router_only": {
+          "description": "Internal Router notice, omitted from the user log along with its delivery receipt.",
+          "const": true
+        },
         "created_at": {
           "$ref": "#/$defs/millis"
         }

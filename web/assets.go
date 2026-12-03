@@ -5,7 +5,7 @@ import (
 	"net/http"
 )
 
-//go:embed index.html app.css app.js workbench.html workbench.css workbench.js agent-icons/codex.svg agent-icons/claude.svg
+//go:embed index.html app.css app.js workbench.html workbench.css workbench.js agent-icons/codex.svg agent-icons/claude.svg agent-icons/trae.svg
 var assets embed.FS
 
 // Handler mounts the observer and workbench UIs without routing other paths into the asset FS.
@@ -29,6 +29,8 @@ func Handler(next http.Handler) http.Handler {
 			file, mediaType = "agent-icons/codex.svg", "image/svg+xml"
 		case "/workbench/agent-icons/claude.svg":
 			file, mediaType = "agent-icons/claude.svg", "image/svg+xml"
+		case "/workbench/agent-icons/trae.svg":
+			file, mediaType = "agent-icons/trae.svg", "image/svg+xml"
 		default:
 			next.ServeHTTP(w, r)
 			return

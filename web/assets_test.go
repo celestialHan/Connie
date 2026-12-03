@@ -18,6 +18,7 @@ func TestWorkbenchAndObserverAssets(t *testing.T) {
 		{"/workbench/workbench.js", "workbench.js", "text/javascript; charset=utf-8"},
 		{"/workbench/agent-icons/codex.svg", "agent-icons/codex.svg", "image/svg+xml"},
 		{"/workbench/agent-icons/claude.svg", "agent-icons/claude.svg", "image/svg+xml"},
+		{"/workbench/agent-icons/trae.svg", "agent-icons/trae.svg", "image/svg+xml"},
 		{"/observe/", "index.html", "text/html; charset=utf-8"},
 		{"/observe/app.css", "app.css", "text/css; charset=utf-8"},
 		{"/observe/app.js", "app.js", "text/javascript; charset=utf-8"},
