@@ -55,6 +55,7 @@ type Spec struct {
 	ReplyMessageID string `json:"-"`
 	InboxItem      string `json:"-"`
 	InboxOffset    int    `json:"-"`
+	ApprovalReview string `json:"-"`
 	Worker         string `json:"-"`
 	ApprovedSpawn  bool   `json:"-"`
 }
@@ -92,6 +93,7 @@ type Runtime struct {
 	role, serverOrigin, exeDir string
 	routerReplies              RouterReplyRecorder
 	pendingRouterReplies       []pendingRouterReply
+	workerApprovalNotice       WorkerApprovalNotice
 
 	bootstrap         func(ctx context.Context, session, goal string) error
 	workspace         string
@@ -115,6 +117,12 @@ type binding struct {
 	workerFinal, workerFinalTurn string
 	inboxItem                    string
 	inboxOffset                  int
+
+	commandApproval   *pendingCommandApproval
+	sessionApprovalID string
+	approvalReview    string
+	reviewDecision    string
+	reviewTurn        string
 
 	closed        bool
 	retired       bool
@@ -332,7 +340,7 @@ var readOnlyPolicy = []string{
 }
 
 var workspaceWritePolicy = []string{
-	"-c", `approval_policy="never"`, "-c", `sandbox_mode="workspace-write"`,
+	"-c", `sandbox_mode="workspace-write"`,
 	"-c", "sandbox_workspace_write.writable_roots=[]", "-c", "sandbox_workspace_write.network_access=true",
 	"-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true", "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
 	"-c", "features.shell_tool=true", "-c", "features.unified_exec=false", "-c", "features.hooks=false",
@@ -349,9 +357,17 @@ func sandboxMode(workspaceWrite bool) string {
 
 func (r *Runtime) ConfigureServerOrigin(origin string) { r.serverOrigin = origin }
 
+func (r *Runtime) approvalPolicy(workspaceWrite bool) string {
+	if workspaceWrite && r.caps.Backend == "app-server" && (r.role == "router" || r.workerApprovalAvailable()) {
+		return "on-request"
+	}
+	return "never"
+}
+
 func (r *Runtime) open(ctx context.Context, cwd string, workspaceWrite bool, extraEnv []string, request agentadapter.Handler, notify agentadapter.Notification) (agentadapter.Session, error) {
 	args := []string{"app-server", "--listen", "stdio://"}
 	if workspaceWrite {
+		args = append(args, "-c", "approval_policy="+strconv.Quote(r.approvalPolicy(workspaceWrite)), "-c", `approvals_reviewer="user"`)
 		args = append(args, workspaceWritePolicy...)
 		if r.role == "worker" {
 			args = append(args, "-c", "features.skills=false")
@@ -389,7 +405,10 @@ func (r *Runtime) open(ctx context.Context, cwd string, workspaceWrite bool, ext
 	if err != nil {
 		return nil, err
 	}
-	if applied.Approval != "never" || applied.Sandbox != sandboxMode(workspaceWrite) || applied.Search != "disabled" || len(applied.MCP) != 0 {
+	if applied.Approval != r.approvalPolicy(workspaceWrite) || applied.Sandbox != sandboxMode(workspaceWrite) || applied.Search != "disabled" || len(applied.MCP) != 0 {
+		return nil, ErrBinding
+	}
+	if applied.Approval == "on-request" && applied.Reviewer != "user" {
 		return nil, ErrBinding
 	}
 	for _, name := range []string{"unified_exec", "hooks", "apps"} {
@@ -595,6 +614,9 @@ func (r *Runtime) Interrupt(ctx context.Context, s Spec, expectedTurn string) er
 	}
 	if b := owner.binding[key]; b != nil && b.proof.Turn == proof.Turn {
 		b.interrupting = true
+		if b.commandApproval != nil {
+			b.commandApproval.cancel()
+		}
 	}
 	owner.mu.Unlock()
 	return rpc.InterruptTurn(ctx, proof.Thread, proof.Turn)
@@ -662,6 +684,10 @@ func (r *Runtime) RetireRouter(s Spec) {
 		return
 	}
 	b.retired = true
+	b.sessionApprovalID = ""
+	if b.commandApproval != nil {
+		b.commandApproval.cancel()
+	}
 	if !b.active && !b.startingTurn {
 		r.closeBindingLocked(b)
 	}

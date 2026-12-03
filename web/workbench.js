@@ -394,6 +394,14 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
     workers: (id, signal) => request(space(id) + '/workers', listOf('workers', workerFields), { signal }),
     artifacts: (id, signal) => request(space(id) + '/artifacts', listOf('artifacts', artifactFields), { signal }),
     approvals: signal => request('/approvals', listOf('items', spawnFields), { signal }),
+    routerApproval: (id, signal) => request(space(id) + '/router/command-approval', value => ({
+      pending: value.pending ? pick(value.pending, ['id', 'command', 'cwd', 'expires_at']) : null,
+      workerPending: Array.isArray(value.worker_pending)
+        ? value.worker_pending.map(request => pick(request, ['id', 'command', 'cwd', 'expires_at', 'worker_id', 'task_id'])) : [],
+      sessionApprovalID: validID(value.session_approval_id) ? value.session_approval_id : null,
+    }), { signal }),
+    respondToRouterApproval: (id, body) => request(space(id) + '/router/command-approval', value => value,
+      { body, detail: true, readError: true }),
     spawn: (id, spawn, signal) => request(space(id) + '/spawns/' + esc(spawn), project(spawnFields), { signal, detail: true }),
     decision: (spawn, body) => request('/approvals/' + esc(spawn), project(spawnFields),
       { body: pick(body, ['request_id', 'decision', 'binding_hash', 'auto_approve_spawn']), detail: true }),
@@ -413,12 +421,15 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
   });
 }
 
-export async function loadView(api, route, signal) {
+export async function loadView(api, route, signal, routerApprovals = false) {
   const id = route.projectId;
   const jobs = {
     overview: api.overview(id, signal),
     workers: api.workers(id, signal),
   };
+  if (routerApprovals && (route.tab === 'pmo' || route.tab === 'settings')) {
+    jobs.routerApproval = api.routerApproval(id, signal);
+  }
   if (route.tab === 'pmo') {
     Object.assign(jobs, { log: api.log(id, signal), approvals: api.approvals(signal) });
   } else if (route.tab === 'tasks') {
@@ -995,6 +1006,8 @@ export function startWorkbench({
   const api = createAPI(fetcher), approvals = approvalMachine(api);
   let approvalScope;
   let mockRouter = false;
+  let routerApprovals = false;
+  const commandApprovalForms = new Map();
   let projects, route, view, retainedWorkers, opener, timer, composing, paused;
   let renderedView, renderedRail, renderedLayer, renderedProjectMenu, renderedPmoView, projectScroller, staleView;
   let renderedTaskDrawer, drawerItem, drawerReturnFocus, handledHash = location.hash;
@@ -2074,7 +2087,7 @@ export function startWorkbench({
     }
     if (route.state !== 'ready') return projectFailed;
     let scope = route;
-    const loaded = await loadView(api, scope, request.signal);
+    const loaded = await loadView(api, scope, request.signal, routerApprovals);
     if (!request.current()) return;
     const readFailed = Object.entries(loaded).some(([key, result]) =>
       result.state !== 'ready' && !(key === 'task' && result.state === 'missing'));
@@ -2091,6 +2104,13 @@ export function startWorkbench({
     }
     const previousView = view;
     view = { ...loaded };
+    if (loaded.routerApproval?.state === 'ready') {
+      const { pending, workerPending, sessionApprovalID } = loaded.routerApproval.value;
+      const activeApprovals = new Set([pending?.id, sessionApprovalID, ...workerPending.map(request => request.id)]);
+      for (const id of commandApprovalForms.keys()) {
+        if (!activeApprovals.has(id)) commandApprovalForms.delete(id);
+      }
+    }
     // Keep the current view usable during a transient read failure.
     const failed = sameView && previousView ? Object.keys(loaded).filter(key => loaded[key].state === 'failed' &&
       previousView[key]?.state === 'ready') : [];
@@ -2710,6 +2730,63 @@ export function startWorkbench({
       entries.length ? entries : failure(view.log, '暂无协作消息')) };
   }
 
+  function commandApprovalControls(kind, pending) {
+    const session = kind === 'session';
+    const id = session ? view.routerApproval?.value?.sessionApprovalID : pending?.id;
+    if (!validID(id) || (!session && !(pending.expires_at > now()))) return null;
+    let form = commandApprovalForms.get(id);
+    if (form?.kind !== kind) {
+      form = { kind };
+      commandApprovalForms.set(id, form);
+    }
+    const space = route.projectId;
+    if (form.done) return null;
+    const submit = async (action, expectedState, message) => {
+      if (form.busy || form.done || (!session && pending.expires_at <= now())) return;
+      form.busy = true;
+      form.error = '';
+      render();
+      const result = await whileWriting(() => api.respondToRouterApproval(space, {
+        request_id: crypto.randomUUID(), id, action,
+      }));
+      form.busy = false;
+      form.done = result.state === 'ready' && result.value?.state === expectedState;
+      if (route?.projectId === space) {
+        if (form.done) announce(message);
+        else form.error = result.code === 'expired' ? '审批状态已失效。' : '未能确认审批结果。';
+        render();
+        void navigate();
+      }
+    };
+    const error = form.error && make('p', { role: 'status', class: 'muted' }, form.error);
+    if (session) return make('div', { class: 'row' },
+      text('Router 命令审批 · 本会话始终批准'),
+      button('恢复逐次审批', () => submit('revoke_session', 'session_revoked', '已恢复 Router 命令的逐次审批。'),
+        { disabled: form.busy, 'data-focus': 'router-approval:revoke' }), error);
+
+    const worker = kind === 'worker';
+    const member = worker && workerList().find(candidate => candidate.worker_id === pending.worker_id);
+    const details = worker ? [
+      ['Worker', memberName(member, pending.worker_id) ?? pending.worker_id],
+      ['任务', pending.task_id, true],
+    ] : [];
+    return make('article', { class: 'card stack approval' },
+      make('h3', {}, worker ? 'Worker 命令审批' : 'Router 命令审批'),
+      facts([...details, ['工作目录', pending.cwd, true]]),
+      make('pre', { class: 'prose mono' }, pending.command),
+      worker
+        ? text('批准后，仅这条命令会在沙箱外执行。', 'muted')
+        : text('始终批准会自动放行本会话后续申请在沙箱外执行的命令。', 'muted'),
+      error,
+      make('div', { class: 'row form-actions' },
+        button('拒绝', () => submit('reject', 'rejected', '已拒绝这条命令。'),
+          { disabled: form.busy, 'data-focus': 'command-approval:' + id + ':reject' }),
+        !worker && button('始终批准', () => submit('approve_session', 'session_approved', '已为本会话启用始终批准。'),
+          { disabled: form.busy, 'data-focus': 'command-approval:' + id + ':session' }),
+        button('批准本次', () => submit('approve', 'approved', '已批准本次命令。'),
+          { class: 'primary', disabled: form.busy, 'data-focus': 'command-approval:' + id + ':approve' })));
+  }
+
   function conversation() {
     const waitingForWelcome = welcomePending() && welcomeTimer !== undefined;
     const events = waitingForWelcome ? list('log').filter(event => !isRouterWelcome(event)) : list('log');
@@ -2782,7 +2859,12 @@ export function startWorkbench({
       return userEvent || agentEvent ? eventCard(e, writable, replied, userEvent ? 'user' : 'agent', { summary: workerMessage }) : [];
     });
     // Older pending applications may predate the request event.
-    entries.push(...[...spawns.values()].map(spawn => approvalCard(spawn)), ...optimisticEntries);
+    const approval = view.routerApproval?.value;
+    const commandApprovals = [
+      commandApprovalControls('router', approval?.pending),
+      ...(approval?.workerPending ?? []).map(request => commandApprovalControls('worker', request)),
+    ].filter(Boolean);
+    entries.push(...[...spawns.values()].map(spawn => approvalCard(spawn)), ...optimisticEntries, ...commandApprovals);
     return { writable, stream: make('section', { class: 'stack chat-stream', 'aria-label': '会话记录' },
       entries.length ? entries : !waitingForWelcome && failure(view.log, '暂无会话记录。'),
       awaitingReply && make('div', { class: 'chat-bubble chat-agent reply-wait', role: 'status' },
@@ -2916,6 +2998,7 @@ export function startWorkbench({
         enabled && button('恢复每次确认', disable, {
           disabled: disablingSpawnAutoApproval.has(id), 'data-focus': 'disable-spawn-auto-approval',
         })),
+      commandApprovalControls('session'),
       make('div', {}, remove));
   }
 
@@ -2961,7 +3044,7 @@ export function startWorkbench({
     composing = undefined;
     const mainActive = main.contains(active) ? active : null;
     const snapshot = JSON.stringify([route, isProject ? activeProject()?.goal : projectList(), view, staleView, workerReadFailed, invalidWorkerHash, previousConversationWorker,
-      approvals.forSpace(route?.projectId), [...deliveries], welcomePending(), disablingSpawnAutoApproval.has(route?.projectId)]);
+      approvals.forSpace(route?.projectId), [...commandApprovalForms], [...deliveries], welcomePending(), disablingSpawnAutoApproval.has(route?.projectId)]);
     if (renderedView === snapshot) return;
     renderedView = snapshot;
     hideMessageTime();
@@ -3089,6 +3172,11 @@ export function startWorkbench({
   void fetcher('/workbench/host.json', { credentials: 'omit', signal: AbortSignal.timeout(4000) })
     .then(response => response.ok ? response.json() : null)
     .then(host => {
+      if (host?.host_mode === 'real') {
+        routerApprovals = true;
+        if (!paused) void navigate();
+        return;
+      }
       if (host?.host_mode !== 'mock') return;
       mockRouter = true;
       if (paused) return;

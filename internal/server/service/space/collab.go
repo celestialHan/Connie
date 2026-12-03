@@ -92,6 +92,8 @@ func (c *Request) SpaceOperation() (model.Object, error) {
 		return c.Inbox()
 	case model.WorkerMessageRoute:
 		return c.SendWorkerMessage()
+	case model.WorkerCommandApprovalRoute:
+		return c.NoticeWorkerCommandApproval()
 	case "spaces/:space/workers/:worker/claims":
 		if c.Auth["attach_mode"] != collab.Cooperative {
 			return nil, model.Forbidden

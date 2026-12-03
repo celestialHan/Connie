@@ -1052,6 +1052,39 @@
       "response": {
         "$ref": "urn:connie:collab:v1:task#/$defs/cooperative_claimed"
       }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/worker-command-approvals",
+      "roles": ["daemon"],
+      "status": 202,
+      "request": {
+        "$ref": "urn:connie:collab:v1:approval#/$defs/worker_command_approval_notice"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:common#/$defs/notice"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/workbench/spaces/{space_id}/router/command-approval",
+      "roles": ["user"],
+      "status": 200,
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/router_approval_status"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/workbench/spaces/{space_id}/router/command-approval",
+      "roles": ["user"],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/router_approval_action"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/router_approval_response"
+      }
     }
   ]
 }

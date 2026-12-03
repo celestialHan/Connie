@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,6 +29,17 @@ func TestSyntheticCodexProcess(t *testing.T) {
 	}
 	shell := slices.Contains(os.Args, "features.shell_tool=true")
 	router := !slices.Contains(os.Args, "features.skills=false")
+	approval := "never"
+	if router || shell && slices.Contains(os.Args, `approval_policy="on-request"`) {
+		approval = "on-request"
+	}
+	routerInstruction := routerBaseInstruction + "\n\n" + routerSkillInstruction
+	if os.Getenv("CONNIE_SERVER") == "http://127.0.0.1:8080" {
+		routerInstruction += "\n\n" + routerCommandApprovalInstruction
+	}
+	if !slices.Contains(os.Args, "approval_policy="+strconv.Quote(approval)) {
+		os.Exit(21)
+	}
 	sandboxMode := "read-only"
 	sandbox := map[string]any{"type": "readOnly", "networkAccess": false}
 	if shell {
@@ -58,11 +70,11 @@ func TestSyntheticCodexProcess(t *testing.T) {
 		case "initialized":
 			continue
 		case "config/read":
-			result = map[string]any{"config": map[string]any{"approval_policy": "never", "sandbox_mode": sandboxMode,
+			result = map[string]any{"config": map[string]any{"approval_policy": approval, "approvals_reviewer": "user", "sandbox_mode": sandboxMode,
 				"web_search": "disabled", "features": map[string]bool{"shell_tool": shell, "unified_exec": false, "hooks": false, "apps": false}}}
 		case "thread/start":
 			environments, hasEnvironments := frame.Params["environments"]
-			if frame.Params["sandbox"] != sandboxMode || frame.Params["approvalPolicy"] != "never" ||
+			if frame.Params["sandbox"] != sandboxMode || frame.Params["approvalPolicy"] != approval ||
 				shell && (hasEnvironments || !reflect.DeepEqual(frame.Params["runtimeWorkspaceRoots"], []any{frame.Params["cwd"]})) ||
 				!shell && !reflect.DeepEqual(environments, []any{}) {
 				os.Exit(15)
@@ -71,7 +83,7 @@ func TestSyntheticCodexProcess(t *testing.T) {
 			wantTools := []string{"ask", "context", "inbox", "report", "workspace_list"}
 			origin, space, token := os.Getenv("CONNIE_SERVER"), os.Getenv("CONNIE_SPACE_ID"), os.Getenv("CONNIE_ROUTER_TOKEN")
 			if router {
-				instruction = "You are the Connie Router. Use Connie coordination tools to read the space and coordinate work.\n\n" + routerSkillInstruction
+				instruction = routerInstruction
 				wantTools = []string{"cancel", "dispatch", "finish", "log", "space", "spawn", "steer", "workers"}
 				exe, err := os.Executable()
 				first, _, _ := strings.Cut(os.Getenv("PATH"), string(os.PathListSeparator))
@@ -83,6 +95,8 @@ func TestSyntheticCodexProcess(t *testing.T) {
 				}
 			} else if origin != "" || space != "" || token != "" {
 				os.Exit(12)
+			} else if approval == "on-request" {
+				instruction += "\n\n" + workerCommandApprovalInstruction
 			}
 			var names []string
 			for _, tool := range frame.Params["dynamicTools"].([]any) {
@@ -107,7 +121,7 @@ func TestSyntheticCodexProcess(t *testing.T) {
 				sandbox["networkAccess"] = !shell
 			}
 			result = map[string]any{"thread": map[string]string{"id": "native-thread"}, "cwd": cwd,
-				"approvalPolicy": "never", "sandbox": sandbox, "runtimeWorkspaceRoots": []string{cwd}}
+				"approvalPolicy": approval, "sandbox": sandbox, "runtimeWorkspaceRoots": []string{cwd}}
 		case "thread/list":
 			cwd, _ := os.Getwd()
 			if !router || frame.Params["cwd"] != cwd {
@@ -122,14 +136,14 @@ func TestSyntheticCodexProcess(t *testing.T) {
 			cwd, _ := os.Getwd()
 			if frame.Params["threadId"] != "native-thread" || frame.Params["cwd"] != cwd ||
 				frame.Params["excludeTurns"] != true || frame.Params["sandbox"] != sandboxMode ||
-				frame.Params["approvalPolicy"] != "never" ||
-				router && os.Getenv("CONNIE_ROUTER_TOKEN") != "test-router-grant" ||
+				frame.Params["approvalPolicy"] != approval ||
+				router && (os.Getenv("CONNIE_ROUTER_TOKEN") != "test-router-grant" || frame.Params["developerInstructions"] != routerInstruction) ||
 				shell && !reflect.DeepEqual(frame.Params["runtimeWorkspaceRoots"], []any{cwd}) {
 				os.Exit(17)
 			}
 			result = map[string]any{
 				"thread": map[string]any{"id": "native-thread", "cwd": cwd, "status": map[string]string{"type": "idle"}},
-				"cwd":    cwd, "approvalPolicy": "never", "sandbox": sandbox, "runtimeWorkspaceRoots": []string{cwd},
+				"cwd":    cwd, "approvalPolicy": approval, "sandbox": sandbox, "runtimeWorkspaceRoots": []string{cwd},
 			}
 		case "turn/start":
 			if shell && !router {
@@ -137,6 +151,22 @@ func TestSyntheticCodexProcess(t *testing.T) {
 				expected := []any{map[string]any{"environmentId": "local", "cwd": cwd, "runtimeWorkspaceRoots": []any{cwd}}}
 				if !reflect.DeepEqual(frame.Params["environments"], expected) {
 					os.Exit(20)
+				}
+			}
+			if inputs, _ := frame.Params["input"].([]any); approval == "on-request" && len(inputs) == 1 {
+				if input, _ := inputs[0].(map[string]any); input["text"] == "synthetic approved command" {
+					ask := map[string]any{"id": "approval", "method": "item/commandExecution/requestApproval", "params": map[string]string{
+						"threadId": "native-thread", "turnId": "native-turn", "itemId": "command-item",
+						"command": "touch /approved/demo", "cwd": "/approved",
+					}}
+					var response struct {
+						ID     string
+						Result struct{ Decision string }
+					}
+					if json.NewEncoder(os.Stdout).Encode(ask) != nil || !scanner.Scan() ||
+						json.Unmarshal(scanner.Bytes(), &response) != nil || response.ID != "approval" || response.Result.Decision != "accept" {
+						os.Exit(22)
+					}
 				}
 			}
 			result = map[string]any{"turn": map[string]string{"id": "native-turn"}}
@@ -252,9 +282,37 @@ func TestRealHostVerifiesPolicyAndNativeIdentity(t *testing.T) {
 		t.Fatalf("Router accepted a different network policy: %v", err)
 	}
 	spec.Work, spec.ReplyMessageID = "message", "message"
-	receipt, err := runtime.Input(ctx, spec, "synthetic input")
-	if err != nil || receipt.Turn != "native-turn" || receipt.Work != "message" {
-		t.Fatalf("input: %+v, %v", receipt, err)
+	type turnStart struct {
+		receipt Evidence
+		err     error
+	}
+	started := make(chan turnStart, 1)
+	go func(input Spec) {
+		receipt, err := runtime.Input(ctx, input, "synthetic approved command")
+		started <- turnStart{receipt, err}
+	}(spec)
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	pending := runtime.RouterApprovalStatus(spec.Space).Pending
+	for pending == nil {
+		select {
+		case <-poll.C:
+			pending = runtime.RouterApprovalStatus(spec.Space).Pending
+		case got := <-started:
+			t.Fatalf("turn returned before the command was approved: %+v, %v", got.receipt, got.err)
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for native command approval")
+		}
+	}
+	if pending.Command != "touch /approved/demo" || pending.CWD != "/approved" {
+		t.Fatalf("unexpected native command: %q in %q", pending.Command, pending.CWD)
+	}
+	if state, err := runtime.ResolveRouterApproval(spec.Space, pending.ID, "approve"); err != nil || state != "approved" {
+		t.Fatalf("approval returned %q, %v", state, err)
+	}
+	got := <-started
+	if got.err != nil || got.receipt.Turn != "native-turn" || got.receipt.Work != "message" {
+		t.Fatalf("input: %+v, %v", got.receipt, got.err)
 	}
 	spec.ReplyMessageID = "other-message"
 	if _, err = runtime.Input(ctx, spec, "while busy"); err != ErrBusy {
@@ -266,6 +324,7 @@ func TestRealHostVerifiesPolicyAndNativeIdentity(t *testing.T) {
 	}
 	reopened := New(ctx, isolated, cwd, "app-server", false)
 	defer reopened.Close()
+	reopened.ConfigureServerOrigin("http://127.0.0.1:8080")
 	spec.Claim = "restored"
 	recovered, err := reopened.ResumeRouter(ctx, spec, "")
 	if err != nil || !recovered.Owned || !recovered.Verified || recovered.Thread != proof.Thread || recovered.Session != proof.Session {
@@ -715,5 +774,73 @@ func TestRouterReplyUTF8Limit(t *testing.T) {
 	b.appendReplyDelta("next", "final")
 	if b.replyCapped || b.replyBuf.String() != "final" {
 		t.Fatal("next item did not reset reply cap")
+	}
+}
+
+func TestBackgroundWorkerNativeCommandApproval(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, cwd := filepath.Join(base, "worker-home"), filepath.Join(base, "approved")
+	for _, path := range []string{home, cwd} {
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installSyntheticCodex(t, base)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	r := New(ctx, home, base, "app-server", false)
+	defer r.Close()
+	r.ConfigureServerOrigin("http://127.0.0.1:8080")
+	notices := make(chan string, 1)
+	r.ConfigureWorkerApprovalNotice(func(ctx context.Context, proof Evidence, id string) error {
+		if proof.Task != "task" || proof.Worker != "worker" || proof.Thread != "native-thread" || proof.Turn != "native-turn" {
+			t.Errorf("unexpected Worker approval: %+v", proof)
+		}
+		notices <- id
+		return ErrUnavailable // Force immediate Workbench handoff for this test.
+	})
+	r.EnableWorker(home, base)
+	launch := Spec{Space: "space", Session: "session", Launch: "launch", CWD: cwd, ApprovedSpawn: true}
+	if _, err := r.Launch(ctx, launch); err != nil {
+		t.Fatal(err)
+	}
+	task := Spec{Space: "space", Session: "session", Claim: "claim", Task: "task", Worker: "worker", CWD: cwd,
+		Credential: "test-worker-grant", Text: "synthetic approved command"}
+	if err := r.Reserve(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan error, 1)
+	go func() {
+		receipt, err := r.Start(ctx, task)
+		if err == nil && receipt.Turn != "native-turn" {
+			err = fmt.Errorf("unexpected turn: %q", receipt.Turn)
+		}
+		started <- err
+	}()
+	var id string
+	select {
+	case id = <-notices:
+	case err := <-started:
+		t.Fatalf("Worker returned before approval: %v", err)
+	case <-ctx.Done():
+		t.Fatal("Worker did not request native approval")
+	}
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for len(r.RouterApprovalStatus("space").WorkerPending) == 0 {
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatal("Worker request did not reach Workbench")
+		}
+	}
+	if _, err := r.ResolveRouterApproval("space", id, "approve"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-started; err != nil {
+		t.Fatal(err)
 	}
 }

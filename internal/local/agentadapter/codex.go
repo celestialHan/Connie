@@ -15,6 +15,7 @@ import (
 
 const FrameLimit = 1024 * 1024
 const concurrency = 16
+const CommandApprovalMethod = "item/commandExecution/requestApproval"
 
 type Handler func(ctx context.Context, method string, raw json.RawMessage) (any, error)
 type Notification func(method string, raw json.RawMessage)
@@ -255,7 +256,11 @@ func (c *Client) handleReverse() {
 		case <-c.ctx.Done():
 			return
 		case f := <-c.reverse:
-			ctx, cancel := context.WithTimeout(c.ctx, 15*time.Second)
+			timeout := 15 * time.Second
+			if f.Method == CommandApprovalMethod {
+				timeout = 2*time.Minute + 15*time.Second
+			}
+			ctx, cancel := context.WithTimeout(c.ctx, timeout)
 			reply := frame{ID: f.ID}
 			if c.onRequest == nil {
 				reply.Error = &rpcError{-32601, "method unavailable"}

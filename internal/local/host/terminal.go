@@ -266,6 +266,10 @@ func (r *Runtime) closeBindingLocked(b *binding) {
 		return
 	}
 	b.closed = true
+	b.sessionApprovalID = ""
+	if b.commandApproval != nil {
+		b.commandApproval.cancel()
+	}
 	b.replyMessageID = ""
 	b.clearReplyText()
 	for key, candidate := range r.binding {
@@ -291,6 +295,7 @@ func (r *Runtime) EnableWorker(home, workspace string) {
 	}
 	worker := newRuntime(r.ctx, home, r.cwd, "app-server", "worker", false)
 	worker.tools, worker.store, worker.bootstrap = r.tools, r.store, r.bootstrap
+	worker.serverOrigin, worker.workerApprovalNotice = r.serverOrigin, r.workerApprovalNotice
 	r.worker = worker
 	r.workspace = workspace
 	if worker.caps.Resume {

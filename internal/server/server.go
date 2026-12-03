@@ -22,8 +22,9 @@ import (
 )
 
 type WorkbenchSessions func(ctx context.Context, space, session string) (wirejson.Object, string)
+type WorkbenchRouterApproval func(ctx context.Context, space string, body wirejson.Object) (wirejson.Object, int)
 
-func Run(args []string, sessions func(generation string) WorkbenchSessions) int {
+func Run(args []string, sessions func(generation string) WorkbenchSessions, approvals func(generation string) WorkbenchRouterApproval) int {
 	if handled, code := managementUtility(args); handled {
 		return code
 	}
@@ -31,14 +32,14 @@ func Run(args []string, sessions func(generation string) WorkbenchSessions) int 
 	if path := os.Getenv("CONNIE_MANAGED_LOG"); path != "" && os.Getenv("CONNIE_MANAGED_INSTANCE") != "" {
 		logger = slogx.NewJSONLogger(&slogx.ManagedLog{Path: path})
 	}
-	if reason := run(args, logger, sessions); reason != "" {
+	if reason := run(args, logger, sessions, approvals); reason != "" {
 		slogx.Emit(logger, slog.LevelError, "server", "process.failed", "reason", reason)
 		return 1
 	}
 	return 0
 }
 
-func run(args []string, logger *slog.Logger, sessions func(generation string) WorkbenchSessions) string {
+func run(args []string, logger *slog.Logger, sessions func(generation string) WorkbenchSessions, approvals func(generation string) WorkbenchRouterApproval) string {
 	flags := flag.NewFlagSet("connie server", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	listen := flags.String("listen", "", "HTTP listen address")
@@ -79,6 +80,9 @@ func run(args []string, logger *slog.Logger, sessions func(generation string) Wo
 	opts := handler.Options{Logger: logger}
 	if instanceKey != "" && sessions != nil {
 		opts.WorkbenchSessions = sessions(*generation)
+	}
+	if instanceKey != "" && approvals != nil {
+		opts.WorkbenchRouterApproval = approvals(*generation)
 	}
 	app, err := handler.Open(cfg, *db, *artifacts, opts)
 	if err != nil {

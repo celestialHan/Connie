@@ -49,7 +49,7 @@ func (r *Runtime) Configure(tools ToolHandler, facts Facts) { r.tools, r.store =
 
 const routerBaseInstruction = "You are the Connie Router. Use Connie coordination tools to read the space and coordinate work."
 
-const routerSkillInstruction = "Use the collaboration instructions below from the start of each turn. The installed Connie `collab` skill (`$CODEX_HOME/skills/collab/SKILL.md`) is available for additional details. Your shell can write in your working directory.\n\n" +
+const routerSkillInstruction = "Use the collaboration instructions below from the start of each turn. The installed Connie `collab` skill (`$CODEX_HOME/skills/collab/SKILL.md`) is available for additional details. Your shell can write in your working directory by default.\n\n" +
 	"Follow these Router rules strictly:\n" +
 	"- Use the 8 registered Connie coordination tools (`space`, `workers`, `log`, `spawn`, `dispatch`, `steer`, `cancel`, `finish`) to inspect live space state and manage Workers and tasks. There is no `reply` dynamic tool.\n" +
 	"- For inbox reminders, use `connie inbox` to read and acknowledge the specified item before responding.\n" +
@@ -61,6 +61,12 @@ const routerSkillInstruction = "Use the collaboration instructions below from th
 	"- Only Codex supports controlled Worker launches. Claude Code and TRAE CLI can join as existing cooperative sessions and pull tasks through Connie CLI.\n" +
 	"- Do not claim disconnected features such as production Feishu HTTP callbacks, observer policy in the default binary, or Workbench artifact downloads are available.\n" +
 	"- Never print, echo, or expose credentials, bearer tokens (including `CONNIE_ROUTER_TOKEN`), approval tickets, or auth/binding file contents in commands, tool arguments, or responses."
+
+const routerCommandApprovalInstruction = "When the user has asked you to perform a concrete action and the Shell command needs access outside your sandbox, proactively call the native Shell tool with `sandbox_permissions: \"require_escalated\"` and a short `justification` phrased as a question in the user's language. Request only the command needed for the task. Connie presents the pending request in the Workbench conversation and the Shell tool waits for the decision. Report what the tool actually did, including rejection or expiry.\n" +
+	"The Connie project scope governs project collaboration and Worker assignments. Your own Shell command can request approval for a destination outside that scope. Use the intended absolute path when the destination is known. If the user simply asks to create a new file and leaves its name and contents unspecified, choose a unique filename and create an empty file. Ask a targeted question only if the missing detail materially changes the action or risks changing existing data.\n" +
+	"For a dedicated Worker command review, Connie supplies the inbox item and the command details in the turn. Use those details directly and return only the requested decision. Do not run tools in that review turn."
+
+const workerCommandApprovalInstruction = "When a concrete Shell command is required for the task and needs access outside your sandbox, use the native Shell tool with sandbox_permissions set to require_escalated and a short justification. Connie routes the request for review. Wait for the tool result and report a rejection or timeout. Keep the request scoped to the task."
 
 type RouterReply struct {
 	Space, Claim, Session, Thread, Turn, MessageID, Text string
@@ -145,6 +151,11 @@ func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string,
 	if role == "worker" {
 		keys = workerToolKeys
 		instruction = "You are a Connie Worker. Work within the task scope and call report with a short summary before ending a delegated turn."
+		if b.workspace != "" && r.workerApprovalAvailable() {
+			instruction += "\n\n" + workerCommandApprovalInstruction
+		}
+	} else if r.routerApprovalAvailable() {
+		instruction += "\n\n" + routerCommandApprovalInstruction
 	}
 	var extraEnv []string
 	if role == "router" {
@@ -160,6 +171,12 @@ func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string,
 	workspaceWrite := role == "router" || b.workspace != ""
 	rpc, err := r.open(ctx, cwd, workspaceWrite, extraEnv,
 		func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+			if method == agentadapter.CommandApprovalMethod {
+				return r.commandApproval(ctx, b, raw), nil
+			}
+			if method == "item/fileChange/requestApproval" {
+				return map[string]string{"decision": "decline"}, nil
+			}
 			return r.tool(ctx, b, keys, method, raw)
 		},
 		func(method string, raw json.RawMessage) { r.notification(b, method, raw) })
@@ -241,7 +258,7 @@ func (r *Runtime) resumeNativeThread(ctx context.Context, rpc agentadapter.Sessi
 }
 
 func (r *Runtime) callNativeThread(ctx context.Context, rpc agentadapter.Session, cwd string, resume, workspaceWrite bool, params map[string]any) (string, error) {
-	params["cwd"], params["sandbox"], params["approvalPolicy"] = cwd, sandboxMode(workspaceWrite), "never"
+	params["cwd"], params["sandbox"], params["approvalPolicy"] = cwd, sandboxMode(workspaceWrite), r.approvalPolicy(workspaceWrite)
 	var response agentadapter.ThreadDetails
 	var err error
 	if resume {
@@ -252,7 +269,7 @@ func (r *Runtime) callNativeThread(ctx context.Context, rpc agentadapter.Session
 	if err != nil {
 		return "", err
 	}
-	if !nativeID.MatchString(response.Thread.ID) || response.CWD != cwd || response.ApprovalPolicy != "never" ||
+	if !nativeID.MatchString(response.Thread.ID) || response.CWD != cwd || response.ApprovalPolicy != r.approvalPolicy(workspaceWrite) ||
 		response.Sandbox.NetworkAccess != workspaceWrite {
 		return "", ErrBinding
 	}
@@ -290,7 +307,7 @@ func (r *Runtime) tool(ctx context.Context, b *binding, keys map[string][]string
 		}
 	}
 	r.mu.Lock()
-	if b.interrupting || (!b.active && !b.startingTurn) || call.ThreadID != b.proof.Thread || b.proof.Turn != "" && call.TurnID != b.proof.Turn {
+	if b.interrupting || b.approvalReview != "" || (!b.active && !b.startingTurn) || call.ThreadID != b.proof.Thread || b.proof.Turn != "" && call.TurnID != b.proof.Turn {
 		r.mu.Unlock()
 		return nil, ErrBinding
 	}
@@ -370,6 +387,7 @@ func (r *Runtime) startTurn(ctx context.Context, b *binding, text string, input 
 	rpc, thread, workspace := b.rpc, b.proof.Thread, b.workspace
 	b.startingTurn = true
 	b.replyMessageID, b.inboxItem = input.ReplyMessageID, input.InboxItem
+	b.approvalReview, b.reviewDecision, b.reviewTurn = input.ApprovalReview, "", ""
 	b.inboxOffset = 0
 	if input.Worker != "" {
 		b.proof.Worker = input.Worker
@@ -387,7 +405,7 @@ func (r *Runtime) startTurn(ctx context.Context, b *binding, text string, input 
 	defer r.mu.Unlock()
 	b.startingTurn = false
 	if err != nil || !b.proof.Verified || !nativeID.MatchString(turn) || b.proof.Turn != "" && b.proof.Turn != turn {
-		b.replyMessageID = ""
+		b.replyMessageID, b.approvalReview = "", ""
 		b.clearReplyText()
 		if !errors.Is(err, agentadapter.ErrRejected) && !errors.Is(err, agentadapter.ErrBeforeSend) {
 			rpc.Close()
@@ -435,6 +453,11 @@ func (r *Runtime) notification(b *binding, method string, raw json.RawMessage) {
 	defer r.mu.Unlock()
 	if b.proof.Thread != event.ThreadID || (!b.active && !b.startingTurn) {
 		return
+	}
+	if method == "item/completed" && b.approvalReview != "" && event.Item.Type == "agentMessage" &&
+		event.Item.Phase == "final_answer" && nativeID.MatchString(event.TurnID) &&
+		(b.proof.Turn == "" || b.proof.Turn == event.TurnID) {
+		b.reviewDecision, b.reviewTurn = strings.TrimSpace(event.Item.Text), event.TurnID
 	}
 	if method == "item/completed" && b.proof.Task != "" && event.Item.Type == "agentMessage" &&
 		event.Item.Phase == "final_answer" && nativeID.MatchString(event.TurnID) &&
@@ -484,6 +507,14 @@ func (r *Runtime) notification(b *binding, method string, raw json.RawMessage) {
 // complete runs under the host mutex. A receipt is tied to the previously
 // acknowledged thread and turn, and is durable before it becomes observable.
 func (r *Runtime) complete(b *binding, state string) {
+	if b.approvalReview != "" {
+		decision := "forward"
+		if !b.retired && !b.interrupting && state == "succeeded" && b.reviewTurn == b.proof.Turn && b.reviewDecision == "reject" {
+			decision = "reject"
+		}
+		_, _ = r.resolveWorkerApproval(b.proof.Space, b.approvalReview, decision, true)
+		b.approvalReview, b.reviewDecision, b.reviewTurn = "", "", ""
+	}
 	if !b.retired && state == "succeeded" && b.proof.Task == "" && b.replyMessageID != "" && r.routerReplies != nil {
 		if text := strings.TrimSpace(b.replyBuf.String()); text != "" {
 			reply := RouterReply{
@@ -498,6 +529,9 @@ func (r *Runtime) complete(b *binding, state string) {
 	b.replyMessageID = ""
 	b.clearReplyText()
 	b.active = false
+	if b.commandApproval != nil {
+		b.commandApproval.cancel()
+	}
 	if b.retired {
 		r.closeBindingLocked(b)
 		return

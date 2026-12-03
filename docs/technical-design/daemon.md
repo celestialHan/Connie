@@ -258,11 +258,23 @@ Daemon 在后台启动 Codex，管理 Router 和受控 Worker 的会话。两者
 
 | 会话 | 可以执行的操作 |
 | --- | --- |
-| Router（`app-server`） | 可使用本机 Shell。文件写入仅限自己的 `router-work/<session_id>` 目录。允许访问本机回环地址、内网和公网，可以通过 Connie CLI 访问 Server。创建线程时通过 `developerInstructions` 传入协作规则，会话也可以读取已安装的 Skill。 |
+| Router（`app-server`） | 可使用本机 Shell。默认可写目录为自己的 `router-work/<session_id>`。允许访问本机回环地址、内网和公网，可以通过 Connie CLI 访问 Server。创建或恢复线程时通过 `developerInstructions` 传入协作规则，会话也可以读取已安装的 Skill。 |
 | Router 经审批启动的 Worker（`app-server`） | 可使用本机 Shell 和出站网络，写入限于审批绑定的工作目录。会话恢复后沿用该目录，Daemon 仍按原授权认领并运行任务。 |
 | 通过 `connie session open` 打开的受控会话和 Router（`exec`） | 在只读沙箱中运行，关闭 Shell 工具、Skill 和沙箱网络。 |
 
-受管会话关闭 Codex 自身的审批提示、网页搜索、MCP、统一执行工具、Hooks、Apps、远程插件和工具推荐。Codex 通过标准输入输出调用原生协作工具，由 Daemon 访问 Server。app-server Router 另通过 shell 中的 Connie CLI 直接访问配置的 Server，收发与确认消息。宿主在启动和恢复线程时校验各会话的沙箱模式、出站网络和可写目录。Worker 的 Connie 工具继续使用成员或任务凭据，通过 Daemon 访问收件箱和报告接口。详见 [主要技术决策](decisions.md#主要技术决策)。
+受管会话关闭网页搜索、MCP、统一执行工具、Hooks、Apps、远程插件和工具推荐。Codex 通过标准输入输出调用原生协作工具，由 Daemon 访问 Server。app-server Router 另通过 shell 中的 Connie CLI 直接访问配置的 Server，收发与确认消息。宿主在启动和恢复线程时校验各会话的沙箱模式、出站网络和可写目录。Worker 的 Connie 工具继续使用成员或任务凭据，通过 Daemon 访问收件箱和报告接口。详见 [主要技术决策](decisions.md#主要技术决策)。
+
+app-server Router 和本机受管工作台的后台 Worker 使用 `on-request`。只读会话和 exec Router 使用 `never`。本地宿主在 Router 的活跃绑定上保存待审批的 Shell 命令、工作目录和一次性审批 ID。本机工作台可在会话流中拒绝、批准本次，或批准本次并开启本会话始终批准。宿主校验项目与待审批 ID 后消费请求。两分钟未确认会超时，回合结束或中断会取消当前请求。
+
+本机 Router 的提示词要求在任务明确、命令需要沙箱外权限时主动发起审批。项目目录范围用于协作和 Worker 派发，Router 自身可为具体 Shell 命令申请范围外的操作。
+
+本会话始终批准只保存在当前活跃 Router 绑定的内存中，跨回合生效。用户可在项目的「设置」页恢复逐次审批。Router 绑定关闭、替换或 Daemon 重启后，权限回到逐次审批。宿主仍在每次申请时核对当前线程、回合和审批类型，并逐次向 Codex 返回批准结果。回环工作台的身份验证限制见 [Router 命令审批暂不验证用户身份](decisions.md#router-命令审批暂不验证用户身份)。
+
+#### Worker 命令审批
+
+Router 经审批启动的后台 Worker 在执行受管任务时，可以通过原生 Shell 工具申请在沙箱外执行。Daemon 核对会话、任务、线程和回合，在内存中保留这条命令，并将审批引用作为私有消息写入 Router 收件箱。该消息只包含审批引用和任务身份，命令正文通过本机宿主提供给 Router 审查回合。
+
+Router 可拒绝明显偏离任务的命令，或转交用户。审查回合的决定绑定原审批 ID。审查超过 20 秒，或暂时无法提交给 Router，Daemon 将同一请求显示在工作台会话里，由用户拒绝或批准本次。任务中断、回合结束、连接关闭或两分钟超时会使申请失效。会话内始终批准只适用于 Router 自身的命令。
 
 单个 Daemon 最多维护 48 个受控 Worker 绑定。这些会话由 `Runtime.Launch` 在后台创建，供 Router 派发任务（`visible=false`、`intervenable=false`、`delegate=true`）。CLI 请求 `--intervene` 会收到 `409 not_intervenable`。终端发现与接管逻辑目前只用于测试路径，入口见 [CLI 内部诊断](cli.md#隐藏内部诊断仅测试覆盖与兼容入口)。
 

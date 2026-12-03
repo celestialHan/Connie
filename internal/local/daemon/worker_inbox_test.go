@@ -185,3 +185,65 @@ func TestDirectWorkerMessageNotifiesRouterWithoutABoundReply(t *testing.T) {
 		t.Fatalf("expected a reminder for each inbox, got Worker=%d Router=%d", workerNotifications, routerNotifications)
 	}
 }
+
+type approvalReviewHost struct {
+	host.Host
+	request  host.CommandApproval
+	reviewed host.Spec
+	prompt   string
+}
+
+func (h *approvalReviewHost) Probe() host.Capabilities {
+	return host.Capabilities{Backend: "app-server"}
+}
+
+func (h *approvalReviewHost) WorkerApprovalForReview(space, id string) (host.CommandApproval, bool) {
+	return h.request, space == "space" && id == h.request.ID
+}
+
+func (h *approvalReviewHost) Input(ctx context.Context, spec host.Spec, text string) (host.Evidence, error) {
+	h.reviewed, h.prompt = spec, text
+	return host.Evidence{Spec: spec, Verified: true}, nil
+}
+
+func TestWorkerCommandNoticeDeliveredAsDedicatedRouterReview(t *testing.T) {
+	const approvalID = "approval-id"
+	h := &approvalReviewHost{request: host.CommandApproval{
+		ID: approvalID, Command: "touch /sample/output", CWD: "/workspace", Worker: "worker", Task: "task",
+	}}
+	d := &Daemon{Store: setupStore(t), Host: h, ID: "daemon"}
+	notice := work{ID: "notice", Daemon: d.ID, Space: "space", Kind: "message", TargetRole: "router",
+		Notification: true, Worker: "worker", Task: "task", Approval: approvalID}
+	body, err := json.Marshal(notice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Store.Transaction(func(tx *localstore.Tx) error {
+		if err := tx.Save(localstore.Router, "space", row{ID: "space", Space: "space", State: "running",
+			Spec: host.Spec{Space: "space", Claim: "router-claim", Session: "router-session"}}); err != nil {
+			return err
+		}
+		if err := tx.Save(localstore.Queue, "task", row{ID: "task", Space: "space", State: "running", Worker: "worker",
+			Spec: host.Spec{Task: "task", Work: "task-inbox"}}); err != nil {
+			return err
+		}
+		return tx.Save(localstore.Inbox, "task-inbox", work{TaskData: taskData{Text: "Create a sample file."}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.deliver(t.Context(), notice, localstore.Record{ID: notice.ID, JSON: body}); err != nil {
+		t.Fatal(err)
+	}
+	if h.reviewed.ApprovalReview != approvalID || h.reviewed.Work != notice.ID || h.reviewed.ReplyMessageID != "" ||
+		!strings.Contains(h.prompt, h.request.Command) || !strings.Contains(h.prompt, "Create a sample file.") {
+		t.Fatalf("unexpected Router review: %+v, %s", h.reviewed, h.prompt)
+	}
+	h.request = host.CommandApproval{}
+	h.prompt = ""
+	if err := d.deliver(t.Context(), notice, localstore.Record{ID: notice.ID, JSON: body}); err != nil {
+		t.Fatal(err)
+	}
+	if h.prompt != "" {
+		t.Fatal("delivered a review after the handoff")
+	}
+}

@@ -272,6 +272,28 @@ sequenceDiagram
   D->>S: POST /v1/collab/claims/{claim_id}/events（kind=bound）
 ```
 
+### 后台 Worker 命令审批流程
+
+受管 Worker 的宿主在命令执行前向 Daemon 发起审批。Daemon 保存单条命令的本机审批请求，并复用 Router 收件箱投递审批引用。Router 审查回合只会拒绝或转交。在审查超时后，同一申请自动显示给项目工作台的用户。工作台确认由 Daemon 交回原来的 Worker 回合。详见 [Worker 命令审批](daemon.md#worker-命令审批)。
+
+```mermaid
+sequenceDiagram
+  participant W as 受管 Worker
+  participant D as Daemon
+  participant R as Router 收件箱和会话
+  participant U as 工作台用户
+  W->>D: 请求在沙箱外执行一条命令
+  D->>R: 投递审批引用并发起审查
+  alt Router 拒绝
+    R-->>D: 拒绝
+    D-->>W: 拒绝命令
+  else 转交用户或审查超时
+    D-->>U: 显示 Worker 命令审批卡
+    U->>D: 批准本次或拒绝
+    D-->>W: 返回原命令的审批结果
+  end
+```
+
 ### 受控任务派发、执行、取消与结算流程
 
 Router 向受控 Worker 派发任务后，Daemon 先在本地独占预留会话并持久化 `claiming`，再向 Server 认领、签发任务凭据、持久化 `starting` 并启动原生轮次；运行中支持 `steer` 与 `cancel` 中断，轮次结束后分别对齐原生停止证据与任务报告摘要，确认服务端水位后释放会话预留。服务端任务状态机见 [server.md](server.md#认领事件与受控任务结算)，本机预留与结算见 [daemon.md](daemon.md#工作处理与消息投递)。

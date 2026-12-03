@@ -25,6 +25,7 @@ type Identity struct{ UserAgent, CodexHome string }
 
 type Config struct {
 	Approval string `json:"approval_policy"`
+	Reviewer string `json:"approvals_reviewer"`
 	Sandbox  string `json:"sandbox_mode"`
 	Search   string `json:"web_search"`
 	Features map[string]*bool

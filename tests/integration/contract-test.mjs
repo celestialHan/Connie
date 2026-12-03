@@ -243,7 +243,7 @@ test('collab-v1 modules are valid JSON and every $ref resolves', () => {
       seen.add(name);
     }
   }
-  assert.equal(seen.size, 101);
+  assert.equal(seen.size, 106);
 });
 
 test('collab-v1 rejects a relative file $ref under a URN $id', () => {
@@ -266,7 +266,7 @@ test('collab-v1 fixture, role routes and HTTP fallback', () => {
   assert.equal(fixture.spawn.state, 'pending');
   assert.equal(fixture.spawn.launch_state, 'not_started');
   const paths = contract['x-http'].map(operation => operation.method + ' ' + operation.path);
-  assert.equal(paths.length, 73);
+  assert.equal(paths.length, 76);
   assert.equal(new Set(paths).size, paths.length);
   for (const operation of contract['x-http']) {
     assert.ok(operation.path.startsWith('/v1/collab/'));
@@ -277,6 +277,8 @@ test('collab-v1 fixture, role routes and HTTP fallback', () => {
     }
   }
   assert.deepEqual(contract['x-http'].find(x => x.path === '/v1/collab/approvals').roles, ['user']);
+  const workerApproval = contract['x-http'].find(x => x.path.endsWith('/worker-command-approvals'));
+  assert.deepEqual(workerApproval.roles, ['daemon']);
   const worker = '/v1/collab/spaces/{space_id}/workers/{worker_id}';
   assert.deepEqual(contract['x-http'].find(x => x.path === worker + '/messages').roles, ['router']);
   assert.deepEqual(contract['x-http'].find(x => x.path === worker + '/inbox/{item_id}').roles, ['worker']);
@@ -321,6 +323,7 @@ test('collab-v1 declares all workbench routes with user-only roles', () => {
     'GET ' + space + '/spawns/{spawn_id}', 'POST ' + space + '/messages', 'POST ' + space + '/delete',
     'POST ' + space + '/local-sessions', 'POST ' + space + '/local-sessions/attach',
     'POST ' + space + '/spawn-auto-approval/disable',
+    'GET ' + space + '/router/command-approval', 'POST ' + space + '/router/command-approval',
     'POST ' + space + '/inbox/{item_id}/replies', 'POST ' + space + '/workers/{worker_id}/messages', 'GET /approvals', 'POST /approvals/{spawn_id}',
   ];
   assert.deepEqual(routes.map(route => route.method + ' ' + route.path.slice(prefix.length)).sort(), expected.sort());
@@ -328,7 +331,7 @@ test('collab-v1 declares all workbench routes with user-only roles', () => {
     assert.deepEqual(route.roles, ['user']);
     const legacy = contract['x-http'].find(item => item.method === route.method &&
       item.path === '/v1/collab' + route.path.slice(prefix.length));
-    if (route.path === prefix + space + '/local-sessions' || route.path === prefix + space + '/local-sessions/attach') {
+    if ([space + '/local-sessions', space + '/local-sessions/attach', space + '/router/command-approval'].includes(route.path.slice(prefix.length))) {
       assert.equal(legacy, undefined);
       assert.equal(route.status, 200);
       continue;
