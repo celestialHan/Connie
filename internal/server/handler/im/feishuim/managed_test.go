@@ -3,6 +3,7 @@ package feishuim
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -34,6 +35,18 @@ func (f managedFixture) SubmitIMMessage(_ context.Context, b model.IMBinding, pa
 }
 func (managedFixture) IMReplyLog(context.Context, model.IMBinding, int64, int) ([]model.IMEvent, error) {
 	return nil, nil
+}
+
+func TestManagedFeishuReceiveDistinguishesCancellationFromIgnoredEvents(t *testing.T) {
+	m := manager{}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := m.receive(ctx, testConfig.AppID, decodeEvent(t, exampleEvent)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled delivery error = %v", err)
+	}
+	if err := m.receive(t.Context(), testConfig.AppID, nil); err != nil {
+		t.Fatalf("ignored event error = %v", err)
+	}
 }
 
 func TestManagedFeishuSharesBotAndRoutesByProject(t *testing.T) {

@@ -283,7 +283,10 @@ func runBackground(ctx context.Context, run func(context.Context)) func() {
 }
 
 func (m *manager) receive(ctx context.Context, bot string, event *larkim.P2MessageReceiveV1) error {
-	if ctx.Err() != nil || event == nil || event.Event == nil || event.Event.Message == nil {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if event == nil || event.Event == nil || event.Event.Message == nil {
 		return nil
 	}
 	m.mu.RLock()
