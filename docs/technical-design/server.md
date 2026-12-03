@@ -117,7 +117,7 @@ flowchart LR
 
 ### 空间、成员与唤醒状态机
 
-- 用户创建入口为 `POST /v1/collab/workbench/spaces` 和 `POST /v1/collab/spaces`。请求只接受 `request_id`、`name`，携带 `scope` 返回 `400 invalid_request`。Server 从配置中按 `owner_id = auth.subject` 选择未过期 Daemon 凭据，以 `(daemon_id, scope)` 去重。无绑定或有多个绑定时返回 `409 not_ready`。唯一绑定提供内部 `daemon_id` 和 `scope`，`owner_id` 与 `initiator` 均取 `auth.subject`，状态为 `awaiting_attach`。
+- 用户创建入口为 `POST /v1/collab/workbench/spaces` 和 `POST /v1/collab/spaces`。请求只接受 `request_id`、`name`，携带 `scope` 返回 `400 invalid_request`。Server 从配置中按 `owner_id = auth.subject` 选择未过期 Daemon 凭据，以 `(daemon_id, scope)` 去重。无绑定或有多个绑定时返回 `409 not_ready`。唯一绑定提供内部 `daemon_id` 和 `scope`，`owner_id` 与 `initiator` 均取 `auth.subject`，状态为 `ready`。
 - 用户创建返回 `201` 和公开 `user_space`（`project_id = space_id`）。两个入口共享幂等记录，同主体、同 `request_id`、同请求体返回原结果，修改请求体返回 `409 conflict`。Worker 继续使用基础入口，必须提供授权范围内的 `scope` 并匹配凭据绑定的 `create_request`，成功返回内部 `space`。
 
 ```mermaid

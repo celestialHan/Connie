@@ -89,7 +89,10 @@ UPDATE collab_task AS t SET data=json_set(t.data,'$.result_at', result_times.at)
  AND json_extract(t.data,'$.result_received')=1;
 UPDATE collab_spawn SET data=json_set(data,'$.launch_state','unknown')
  WHERE json_extract(data,'$.launch_state')='claimed';
-UPDATE collab_space SET data=json_set(data,'$.state','unknown')
+-- As in NormalizeSpaceRecord, keep an existing name and remove the legacy goal.
+UPDATE collab_space SET data=CASE WHEN json_type(data,'$.goal') IS NOT NULL THEN
+ json_remove(json_insert(json_set(data,'$.state','unknown'),'$.name',data -> '$.goal'),'$.goal')
+ ELSE json_set(data,'$.state','unknown') END
  WHERE json_extract(data,'$.state') IN ('running','waiting_user');
 `)
 	if err != nil {
