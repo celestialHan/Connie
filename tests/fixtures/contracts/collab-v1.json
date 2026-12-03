@@ -1,4 +1,8 @@
 {
+  "enabled_spawn_auto_approval": {
+    "space_id": "space-a",
+    "auto_approve_spawn": true
+  },
   "space": {
     "space_id": "space-a",
     "name": "Review the project",

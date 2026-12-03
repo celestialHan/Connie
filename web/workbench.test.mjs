@@ -2371,7 +2371,7 @@ test('PMO anchors the approval card in the conversation through pending and appr
   assert.deepEqual(ordered(), ['发起检查', '审批卡', '审批后开始', '继续协作', 'Worker 已启动 · 验收会话']);
 });
 
-test('Worker approval remembers the space and settings restore manual confirmation', async t => {
+test('Worker approval remembers the space and settings switch confirmation both ways', async t => {
   const first = { spawn_id: 'spawn-first', space_id: 'space-a', state: 'pending', binding_hash: 'first-binding' };
   let enabled = false;
   let pending = [first];
@@ -2389,11 +2389,11 @@ test('Worker approval remembers the space and settings restore manual confirmati
       const spawn = pending.shift();
       return response({ ...spawn, state: body.decision === 'approve' ? 'approved' : 'rejected' });
     }
-    if (path === '/spaces/space-a/spawn-auto-approval/disable') {
+    if (path === '/spaces/space-a/spawn-auto-approval/enable' || path === '/spaces/space-a/spawn-auto-approval/disable') {
       assert.equal(options.method, 'POST');
       assert.deepEqual(Object.keys(JSON.parse(options.body)), ['request_id']);
-      enabled = false;
-      return response({ space_id: 'space-a', auto_approve_spawn: false });
+      enabled = path.endsWith('/enable');
+      return response({ space_id: 'space-a', auto_approve_spawn: enabled });
     }
   } });
   const cards = () => [...wb.ids.main.walk()].filter(node => hasClass(node, 'approval'));
@@ -2426,10 +2426,20 @@ test('Worker approval remembers the space and settings restore manual confirmati
   assert.equal(wb.calls.some(call => /\/spawns\/(spawn-auto|notice-only)$/.test(call.path)), false);
 
   await wb.goto(routeHash({ ...base, tab: 'settings' }));
-  assert.match(wb.ids.main.textContent, /Worker 启动审批：始终确认/);
-  click(wb.ids.main, '恢复每次确认');
-  await flush();
-  assert.match(wb.ids.main.textContent, /Worker 启动审批：每次确认/);
+  const setting = () => wb.ids.main.querySelectorAll('select')[0];
+  assert.match(wb.ids.main.textContent, /Worker 启动审批/);
+  assert.deepEqual(setting().querySelectorAll('option').map(option => option.textContent), ['每次确认', '始终确认']);
+  assert.equal(setting().value, 'true');
+  for (const [value, action] of [['false', 'disable'], ['true', 'enable'], ['false', 'disable']]) {
+    setting().value = value;
+    setting().dispatchEvent(new Event('change'));
+    assert.equal(setting().attributes.has('disabled'), true);
+    await flush();
+    assert.equal(wb.calls.filter(call => call.path.includes('/spawn-auto-approval/')).at(-1)?.path,
+      '/spaces/space-a/spawn-auto-approval/' + action);
+    assert.equal(setting().value, value);
+    assert.equal(setting().attributes.has('disabled'), false);
+  }
   pending = [{ ...first, spawn_id: 'spawn-manual' }];
   await wb.goto(routeHash(base));
   assert.equal(cards().length, 2);

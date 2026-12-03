@@ -118,6 +118,19 @@
       "required": ["space_id", "auto_approve_spawn"],
       "additionalProperties": false
     },
+    "enabled_spawn_auto_approval": {
+      "type": "object",
+      "properties": {
+        "space_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "auto_approve_spawn": {
+          "const": true
+        }
+      },
+      "required": ["space_id", "auto_approve_spawn"],
+      "additionalProperties": false
+    },
     "deleted_space": {
       "type": "object",
       "properties": {
