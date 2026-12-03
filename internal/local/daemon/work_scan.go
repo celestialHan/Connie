@@ -60,6 +60,7 @@ type work struct {
 	State        string          `json:"state"`
 	Detail       string          `json:"detail_cursor"`
 	Delivery     string          `json:"delivery_state"`
+	MessageID    string          `json:"message_id"`
 	SourceItem   string          `json:"source_item_id"`
 	TargetRole   string          `json:"target_role"`
 	Notification bool            `json:"notification_only"`

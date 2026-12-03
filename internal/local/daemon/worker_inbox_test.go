@@ -202,41 +202,66 @@ func TestDaemonServerIntegrationManagedWorkerUsesTheSameInbox(t *testing.T) {
 func TestWorkerInboxPagesLongTextOnUTF8Boundary(t *testing.T) {
 	const item = "item"
 	text := "a" + strings.Repeat("详", 33001)
-	quote := object{"cursor": 112, "text": "quoted context"}
-	raw, err := json.Marshal(object{"kind": "message", "data": object{"text": text, "sender_role": "user", "reply_to": quote}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	read := func(offset int) (string, int) {
-		t.Helper()
-		payload, err := workerInboxPart(raw, item, offset)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var part struct {
-			Text       string
-			SenderRole string          `json:"sender_role"`
-			NextOffset int             `json:"next_offset"`
-			ReplyTo    json.RawMessage `json:"reply_to"`
-		}
-		if err := json.Unmarshal(payload, &part); err != nil {
-			t.Fatal(err)
-		}
-		if part.SenderRole != "user" {
-			t.Fatalf("missing sender in inbox part at offset %d", offset)
-		}
-		if offset == 0 && string(part.ReplyTo) != `{"cursor":112,"text":"quoted context"}` || offset > 0 && len(part.ReplyTo) != 0 {
-			t.Fatalf("unexpected quote in inbox part at offset %d: %s", offset, part.ReplyTo)
-		}
-		return part.Text, part.NextOffset
-	}
-	first, offset := read(0)
-	if offset != len(first) || offset == 0 {
-		t.Fatalf("invalid next offset %d", offset)
-	}
-	last, next := read(offset)
-	if next != 0 || first+last != text {
-		t.Fatal("pagination changed the original text")
+	const quote = `{"cursor":112,"text":"quoted context"}`
+	for _, fixture := range []struct {
+		role string
+		data object
+	}{
+		{"user", object{"text": text, "sender_role": "user", "reply_to": json.RawMessage(quote)}},
+		{"router", object{"text": text, "sender_role": "router", "from": "space", "item_id": "original"}},
+	} {
+		t.Run(fixture.role, func(t *testing.T) {
+			raw, err := json.Marshal(object{"kind": "message", "data": fixture.data})
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := func(offset int) (string, int) {
+				t.Helper()
+				payload, err := workerInboxPart(raw, item, offset)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var part struct {
+					Text       string
+					SenderRole string          `json:"sender_role"`
+					NextOffset int             `json:"next_offset"`
+					ReplyTo    json.RawMessage `json:"reply_to"`
+					From       string          `json:"from"`
+					WorkID     string          `json:"work_id"`
+					ItemID     string          `json:"item_id"`
+				}
+				if err := json.Unmarshal(payload, &part); err != nil {
+					t.Fatal(err)
+				}
+				if part.SenderRole != fixture.role {
+					t.Fatalf("sender role at offset %d = %q, want %q", offset, part.SenderRole, fixture.role)
+				}
+				switch fixture.role {
+				case "user":
+					wantQuote := ""
+					if offset == 0 {
+						wantQuote = quote
+					}
+					if string(part.ReplyTo) != wantQuote {
+						t.Fatalf("quote at offset %d = %s, want %s", offset, part.ReplyTo, wantQuote)
+					}
+				case "router":
+					if part.From != "space" || part.WorkID != item || part.ItemID != "original" {
+						t.Fatalf("unexpected router fields at offset %d: from=%q work_id=%q item_id=%q",
+							offset, part.From, part.WorkID, part.ItemID)
+					}
+				}
+				return part.Text, part.NextOffset
+			}
+			first, offset := read(0)
+			if offset != len(first) || offset == 0 {
+				t.Fatalf("invalid next offset %d", offset)
+			}
+			last, next := read(offset)
+			if next != 0 || first+last != text {
+				t.Fatal("pagination changed the original text")
+			}
+		})
 	}
 }
 
@@ -345,5 +370,57 @@ func TestWorkerCommandNoticeDeliveredAsDedicatedRouterReview(t *testing.T) {
 	}
 	if h.prompt != "" {
 		t.Fatal("delivered a review after the handoff")
+	}
+}
+
+func TestRouterConversationReminder(t *testing.T) {
+	w := work{ID: "letter", Space: "space", Worker: "worker", Kind: "message", TargetRole: "router"}
+	prompt := routerInboxReminder(w)
+	if w.pmoMessage() || !strings.Contains(prompt, "--worker worker --reply-to letter") ||
+		strings.Contains(prompt, "final response to the user") {
+		t.Fatalf("unexpected Worker message reminder: %q", prompt)
+	}
+}
+
+func TestControlledSendAndNativeAskUseConversationMessages(t *testing.T) {
+	f, runtime, _, space := newWorkerFixture(t)
+	d := f.d
+	router, _, err := d.get(localstore.Router, space)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routerToken, err := d.role(t.Context(), object{"role": "router", "space_id": space, "claim_id": router.Claim})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roster struct{ Workers []worker }
+	if err := d.asRole(t.Context(), routerToken, http.MethodGet, collabclient.Route("spaces", space, "workers"), "", nil, &roster); err != nil || len(roster.Workers) != 1 {
+		t.Fatalf("expected one Worker: %v", err)
+	}
+	w := roster.Workers[0]
+	letter := f.post(routerToken, collabclient.Route("spaces", space, "workers", w.ID, "messages"), "router-letter", object{"text": "Hi Worker"})
+	item := letter["work_id"].(string)
+	reply, err := d.controlledSession(t.Context(), sessionCommand{
+		Op: "controlled_send", Worker: w.ID, Space: space, Session: w.Session, Item: item, Request: "controlled-letter", Text: "Hi Router",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof := runtime.binding
+	proof.Worker, proof.Turn = w.ID, "turn"
+	ask, err := d.hostTool(t.Context(), proof, "", "call", "ask", map[string]string{"text": "Where next?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, response := range []any{reply, ask} {
+		var sent struct {
+			ID   string `json:"work_id"`
+			Item string `json:"item_id"`
+			Kind string
+		}
+		if err := json.Unmarshal(response.(json.RawMessage), &sent); err != nil || sent.Kind != "message" || sent.ID == "" ||
+			i == 0 && sent.Item != item || i == 1 && sent.Item != "" {
+			t.Fatalf("unexpected send result: %s (%v)", response, err)
+		}
 	}
 }

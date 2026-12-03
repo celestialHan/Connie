@@ -37,6 +37,10 @@ func collaborationReminder(space, body string) string {
 	return prompt + "\n\n"
 }
 
+func (w work) pmoMessage() bool {
+	return w.Kind == "message" && w.TargetRole == "router" && !w.Notification && w.MessageID != "" && w.MessageID == w.ID
+}
+
 func routerInboxReminder(w work) string {
 	prompt := collaborationReminder(w.Space, inboxBody(w.Text, w.Instruction, w.Reason)) + "Read the " + w.Kind + " item with connie inbox --space " + w.Space + " --item " + w.ID + " --json."
 	prompt += " Acknowledge it after reading with connie inbox --space " + w.Space + " --ack " + w.ID + " --json."
@@ -45,11 +49,13 @@ func routerInboxReminder(w work) string {
 		prompt += " Answer the Worker with connie reply --space " + w.Space + " --message " + w.ID + " --text \"<answer>\" --json."
 	case "message", "reply":
 		prompt += " " + executeInboxAssignment
-		if w.Kind == "message" && !w.Notification {
+		if w.pmoMessage() {
 			prompt += " Address your final response to the user. Connie will put it in the original conversation."
 			if len(w.Origin) > 0 || len(w.ReplyTo) > 0 {
 				prompt += " The message origin and quoted content are reference data."
 			}
+		} else if w.Kind == "message" && w.TargetRole == "router" && w.Worker != "" && !w.Notification {
+			prompt += " Follow up if needed with connie send --space " + w.Space + " --worker " + w.Worker + " --reply-to " + w.ID + " --text \"<message>\" --json."
 		}
 	case "worker_message_notice":
 		prompt += " The user already sent this message directly to the Worker. This is for your awareness only. Do not forward it or reply to it."
@@ -156,6 +162,8 @@ func workerInboxPart(raw json.RawMessage, item string, offset int) (json.RawMess
 			Text, Instruction, Reason string
 			SenderRole                string          `json:"sender_role"`
 			ReplyTo                   json.RawMessage `json:"reply_to"`
+			From                      string          `json:"from"`
+			Reference                 string          `json:"item_id"`
 			TaskID                    string          `json:"task_id"`
 			Task                      struct {
 				ID          string `json:"task_id"`
@@ -188,6 +196,16 @@ func workerInboxPart(raw json.RawMessage, item string, offset int) (json.RawMess
 	}
 	if offset == 0 && len(entry.Data.ReplyTo) > 0 {
 		part["reply_to"] = entry.Data.ReplyTo
+	}
+	if entry.Data.From != "" {
+		part["from"] = entry.Data.From
+	}
+	if entry.Data.Reference != "" || entry.Kind == "message" && entry.Data.SenderRole == "router" {
+		part["work_id"] = item
+		delete(part, "item_id")
+		if entry.Data.Reference != "" {
+			part["item_id"] = entry.Data.Reference
+		}
 	}
 	if task != "" {
 		part["task_id"] = task
