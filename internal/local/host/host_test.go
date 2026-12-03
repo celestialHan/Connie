@@ -28,6 +28,17 @@ func TestSyntheticCodexProcess(t *testing.T) {
 		os.Exit(9)
 	}
 	shell := slices.Contains(os.Args, "features.shell_tool=true")
+	var shellHome string
+	for _, arg := range os.Args {
+		if value, found := strings.CutPrefix(arg, "shell_environment_policy.set.HOME="); found {
+			if json.Unmarshal([]byte(value), &shellHome) != nil {
+				os.Exit(8)
+			}
+		}
+	}
+	if shell != filepath.IsAbs(shellHome) {
+		os.Exit(8)
+	}
 	router := !slices.Contains(os.Args, "features.skills=false")
 	approval := "never"
 	if router || shell && slices.Contains(os.Args, `approval_policy="on-request"`) {
@@ -71,7 +82,8 @@ func TestSyntheticCodexProcess(t *testing.T) {
 			continue
 		case "config/read":
 			result = map[string]any{"config": map[string]any{"approval_policy": approval, "approvals_reviewer": "user", "sandbox_mode": sandboxMode,
-				"web_search": "disabled", "features": map[string]bool{"shell_tool": shell, "unified_exec": false, "hooks": false, "apps": false}}}
+				"web_search": "disabled", "features": map[string]bool{"shell_tool": shell, "unified_exec": false, "hooks": false, "apps": false},
+				"shell_environment_policy": map[string]any{"set": map[string]string{"HOME": shellHome}}}}
 		case "thread/start":
 			environments, hasEnvironments := frame.Params["environments"]
 			if frame.Params["sandbox"] != sandboxMode || frame.Params["approvalPolicy"] != approval ||

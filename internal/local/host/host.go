@@ -366,9 +366,17 @@ func (r *Runtime) approvalPolicy(workspaceWrite bool) string {
 
 func (r *Runtime) open(ctx context.Context, cwd string, workspaceWrite bool, extraEnv []string, request agentadapter.Handler, notify agentadapter.Notification) (agentadapter.Session, error) {
 	args := []string{"app-server", "--listen", "stdio://"}
+	var shellHome string
 	if workspaceWrite {
+		var err error
+		shellHome, err = os.UserHomeDir()
+		if err != nil || !filepath.IsAbs(shellHome) {
+			return nil, ErrUnavailable
+		}
+		quotedHome, _ := json.Marshal(shellHome)
 		args = append(args, "-c", "approval_policy="+strconv.Quote(r.approvalPolicy(workspaceWrite)), "-c", `approvals_reviewer="user"`)
 		args = append(args, workspaceWritePolicy...)
+		args = append(args, "-c", "shell_environment_policy.set.HOME="+string(quotedHome))
 		if r.role == "worker" {
 			args = append(args, "-c", "features.skills=false")
 		}
@@ -417,6 +425,9 @@ func (r *Runtime) open(ctx context.Context, cwd string, workspaceWrite bool, ext
 		}
 	}
 	if flag := applied.Features["shell_tool"]; flag == nil || *flag != workspaceWrite {
+		return nil, ErrBinding
+	}
+	if workspaceWrite && applied.ShellEnvironment.Set["HOME"] != shellHome {
 		return nil, ErrBinding
 	}
 	verified = true

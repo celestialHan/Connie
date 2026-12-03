@@ -251,7 +251,7 @@ Daemon 在后台启动 Codex，管理 Router 和受控 Worker 的会话。两者
 ### 启动前检查
 
 1. Daemon 使用 `CONNIE_CODEX_BIN` 指定的二进制，默认查找 `codex`。每次启动 Codex 子进程前，都会核对二进制的文件身份、大小和修改时间。
-2. Router 和 Worker 分别使用 `router-home` 和 `worker-home`，独立于用户的 `~/.codex`。目录权限为 `0700`。子进程的 `HOME`、`CODEX_HOME` 和相关 `XDG_*` 路径都指向各自的私有目录。
+2. Router 和 Worker 分别使用 `router-home` 和 `worker-home`，独立于用户的 `~/.codex`。目录权限为 `0700`。Codex 进程的 `HOME`、`CODEX_HOME` 和相关 `XDG_*` 路径指向各自的私有目录。app-server Router 和经批准启动的后台 Worker 的 Shell 命令使用本机用户的 `HOME`，因此 Git 可以读取该用户主目录下的配置。Daemon 在启动时核对这一设置。
 3. Daemon 检查 Codex 版本是否达到 `0.165.0`，并通过 `codex login status` 检查对应私有目录的登录状态。宿主未通过版本、登录或策略校验时，Daemon 仍可启动，状态会标为 `degraded` 并记录原因。
 
 ### Router 和 Worker 的执行权限
