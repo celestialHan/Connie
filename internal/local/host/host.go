@@ -116,6 +116,8 @@ type binding struct {
 	inboxItem                    string
 	inboxOffset                  int
 
+	cancelCommandApproval context.CancelFunc
+
 	closed        bool
 	retired       bool
 	interrupting  bool
@@ -332,7 +334,7 @@ var readOnlyPolicy = []string{
 }
 
 var workspaceWritePolicy = []string{
-	"-c", `approval_policy="never"`, "-c", `sandbox_mode="workspace-write"`,
+	"-c", `sandbox_mode="workspace-write"`,
 	"-c", "sandbox_workspace_write.writable_roots=[]", "-c", "sandbox_workspace_write.network_access=true",
 	"-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true", "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
 	"-c", "features.shell_tool=true", "-c", "features.unified_exec=false", "-c", "features.hooks=false",
@@ -349,9 +351,17 @@ func sandboxMode(workspaceWrite bool) string {
 
 func (r *Runtime) ConfigureServerOrigin(origin string) { r.serverOrigin = origin }
 
+func (r *Runtime) approvalPolicy() string {
+	if r.role == "router" && r.caps.Backend == "app-server" {
+		return "on-request"
+	}
+	return "never"
+}
+
 func (r *Runtime) open(ctx context.Context, cwd string, workspaceWrite bool, extraEnv []string, request agentadapter.Handler, notify agentadapter.Notification) (agentadapter.Session, error) {
 	args := []string{"app-server", "--listen", "stdio://"}
 	if workspaceWrite {
+		args = append(args, "-c", "approval_policy="+strconv.Quote(r.approvalPolicy()), "-c", `approvals_reviewer="user"`)
 		args = append(args, workspaceWritePolicy...)
 		if r.role == "worker" {
 			args = append(args, "-c", "features.skills=false")
@@ -389,7 +399,10 @@ func (r *Runtime) open(ctx context.Context, cwd string, workspaceWrite bool, ext
 	if err != nil {
 		return nil, err
 	}
-	if applied.Approval != "never" || applied.Sandbox != sandboxMode(workspaceWrite) || applied.Search != "disabled" || len(applied.MCP) != 0 {
+	if applied.Approval != r.approvalPolicy() || applied.Sandbox != sandboxMode(workspaceWrite) || applied.Search != "disabled" || len(applied.MCP) != 0 {
+		return nil, ErrBinding
+	}
+	if applied.Approval == "on-request" && applied.Reviewer != "user" {
 		return nil, ErrBinding
 	}
 	for _, name := range []string{"unified_exec", "hooks", "apps"} {
@@ -595,6 +608,9 @@ func (r *Runtime) Interrupt(ctx context.Context, s Spec, expectedTurn string) er
 	}
 	if b := owner.binding[key]; b != nil && b.proof.Turn == proof.Turn {
 		b.interrupting = true
+		if b.cancelCommandApproval != nil {
+			b.cancelCommandApproval()
+		}
 	}
 	owner.mu.Unlock()
 	return rpc.InterruptTurn(ctx, proof.Thread, proof.Turn)

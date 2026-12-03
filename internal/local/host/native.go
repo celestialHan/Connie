@@ -160,6 +160,12 @@ func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string,
 	workspaceWrite := role == "router" || b.workspace != ""
 	rpc, err := r.open(ctx, cwd, workspaceWrite, extraEnv,
 		func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+			if method == agentadapter.CommandApprovalMethod {
+				return r.commandApproval(ctx, b, raw), nil
+			}
+			if method == "item/fileChange/requestApproval" {
+				return map[string]string{"decision": "decline"}, nil
+			}
 			return r.tool(ctx, b, keys, method, raw)
 		},
 		func(method string, raw json.RawMessage) { r.notification(b, method, raw) })
@@ -241,7 +247,7 @@ func (r *Runtime) resumeNativeThread(ctx context.Context, rpc agentadapter.Sessi
 }
 
 func (r *Runtime) callNativeThread(ctx context.Context, rpc agentadapter.Session, cwd string, resume, workspaceWrite bool, params map[string]any) (string, error) {
-	params["cwd"], params["sandbox"], params["approvalPolicy"] = cwd, sandboxMode(workspaceWrite), "never"
+	params["cwd"], params["sandbox"], params["approvalPolicy"] = cwd, sandboxMode(workspaceWrite), r.approvalPolicy()
 	var response agentadapter.ThreadDetails
 	var err error
 	if resume {
@@ -252,7 +258,7 @@ func (r *Runtime) callNativeThread(ctx context.Context, rpc agentadapter.Session
 	if err != nil {
 		return "", err
 	}
-	if !nativeID.MatchString(response.Thread.ID) || response.CWD != cwd || response.ApprovalPolicy != "never" ||
+	if !nativeID.MatchString(response.Thread.ID) || response.CWD != cwd || response.ApprovalPolicy != r.approvalPolicy() ||
 		response.Sandbox.NetworkAccess != workspaceWrite {
 		return "", ErrBinding
 	}
@@ -498,6 +504,9 @@ func (r *Runtime) complete(b *binding, state string) {
 	b.replyMessageID = ""
 	b.clearReplyText()
 	b.active = false
+	if b.cancelCommandApproval != nil {
+		b.cancelCommandApproval()
+	}
 	if b.retired {
 		r.closeBindingLocked(b)
 		return

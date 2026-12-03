@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,6 +29,13 @@ func TestSyntheticCodexProcess(t *testing.T) {
 	}
 	shell := slices.Contains(os.Args, "features.shell_tool=true")
 	router := !slices.Contains(os.Args, "features.skills=false")
+	approval := "never"
+	if router {
+		approval = "on-request"
+	}
+	if !slices.Contains(os.Args, "approval_policy="+strconv.Quote(approval)) {
+		os.Exit(21)
+	}
 	sandboxMode := "read-only"
 	sandbox := map[string]any{"type": "readOnly", "networkAccess": false}
 	if shell {
@@ -58,11 +66,11 @@ func TestSyntheticCodexProcess(t *testing.T) {
 		case "initialized":
 			continue
 		case "config/read":
-			result = map[string]any{"config": map[string]any{"approval_policy": "never", "sandbox_mode": sandboxMode,
+			result = map[string]any{"config": map[string]any{"approval_policy": approval, "approvals_reviewer": "user", "sandbox_mode": sandboxMode,
 				"web_search": "disabled", "features": map[string]bool{"shell_tool": shell, "unified_exec": false, "hooks": false, "apps": false}}}
 		case "thread/start":
 			environments, hasEnvironments := frame.Params["environments"]
-			if frame.Params["sandbox"] != sandboxMode || frame.Params["approvalPolicy"] != "never" ||
+			if frame.Params["sandbox"] != sandboxMode || frame.Params["approvalPolicy"] != approval ||
 				shell && (hasEnvironments || !reflect.DeepEqual(frame.Params["runtimeWorkspaceRoots"], []any{frame.Params["cwd"]})) ||
 				!shell && !reflect.DeepEqual(environments, []any{}) {
 				os.Exit(15)
@@ -107,7 +115,7 @@ func TestSyntheticCodexProcess(t *testing.T) {
 				sandbox["networkAccess"] = !shell
 			}
 			result = map[string]any{"thread": map[string]string{"id": "native-thread"}, "cwd": cwd,
-				"approvalPolicy": "never", "sandbox": sandbox, "runtimeWorkspaceRoots": []string{cwd}}
+				"approvalPolicy": approval, "sandbox": sandbox, "runtimeWorkspaceRoots": []string{cwd}}
 		case "thread/list":
 			cwd, _ := os.Getwd()
 			if !router || frame.Params["cwd"] != cwd {
@@ -122,14 +130,14 @@ func TestSyntheticCodexProcess(t *testing.T) {
 			cwd, _ := os.Getwd()
 			if frame.Params["threadId"] != "native-thread" || frame.Params["cwd"] != cwd ||
 				frame.Params["excludeTurns"] != true || frame.Params["sandbox"] != sandboxMode ||
-				frame.Params["approvalPolicy"] != "never" ||
+				frame.Params["approvalPolicy"] != approval ||
 				router && os.Getenv("CONNIE_ROUTER_TOKEN") != "test-router-grant" ||
 				shell && !reflect.DeepEqual(frame.Params["runtimeWorkspaceRoots"], []any{cwd}) {
 				os.Exit(17)
 			}
 			result = map[string]any{
 				"thread": map[string]any{"id": "native-thread", "cwd": cwd, "status": map[string]string{"type": "idle"}},
-				"cwd":    cwd, "approvalPolicy": "never", "sandbox": sandbox, "runtimeWorkspaceRoots": []string{cwd},
+				"cwd":    cwd, "approvalPolicy": approval, "sandbox": sandbox, "runtimeWorkspaceRoots": []string{cwd},
 			}
 		case "turn/start":
 			if shell && !router {
@@ -137,6 +145,22 @@ func TestSyntheticCodexProcess(t *testing.T) {
 				expected := []any{map[string]any{"environmentId": "local", "cwd": cwd, "runtimeWorkspaceRoots": []any{cwd}}}
 				if !reflect.DeepEqual(frame.Params["environments"], expected) {
 					os.Exit(20)
+				}
+			}
+			if inputs, _ := frame.Params["input"].([]any); router && len(inputs) == 1 {
+				if input, _ := inputs[0].(map[string]any); input["text"] == "synthetic approved command" {
+					ask := map[string]any{"id": "approval", "method": "item/commandExecution/requestApproval", "params": map[string]string{
+						"threadId": "native-thread", "turnId": "native-turn", "itemId": "command-item",
+						"command": "touch /approved/demo", "cwd": "/approved",
+					}}
+					var response struct {
+						ID     string
+						Result struct{ Decision string }
+					}
+					if json.NewEncoder(os.Stdout).Encode(ask) != nil || !scanner.Scan() ||
+						json.Unmarshal(scanner.Bytes(), &response) != nil || response.ID != "approval" || response.Result.Decision != "accept" {
+						os.Exit(22)
+					}
 				}
 			}
 			result = map[string]any{"turn": map[string]string{"id": "native-turn"}}
@@ -235,6 +259,10 @@ func TestRealHostVerifiesPolicyAndNativeIdentity(t *testing.T) {
 		t.Fatalf("probe: %+v", c)
 	}
 	runtime.ConfigureServerOrigin("http://127.0.0.1:8080")
+	runtime.Configure(func(_ context.Context, proof Evidence, token, _ string, name string, args map[string]string) (any, error) {
+		return name == "command_approval" && proof.Space == "space" && token == "test-router-grant" &&
+			args["command"] == "touch /approved/demo" && args["cwd"] == "/approved", nil
+	}, nil)
 	spec := Spec{Claim: "claim", Session: "session", Space: "space", Credential: "test-router-grant"}
 	proof, err := runtime.StartRouter(ctx, spec)
 	if err != nil || !proof.Owned || !proof.Verified || proof.Source != "codex_rpc" || proof.Thread != "native-thread" ||
@@ -252,7 +280,7 @@ func TestRealHostVerifiesPolicyAndNativeIdentity(t *testing.T) {
 		t.Fatalf("Router accepted a different network policy: %v", err)
 	}
 	spec.Work, spec.ReplyMessageID = "message", "message"
-	receipt, err := runtime.Input(ctx, spec, "synthetic input")
+	receipt, err := runtime.Input(ctx, spec, "synthetic approved command")
 	if err != nil || receipt.Turn != "native-turn" || receipt.Work != "message" {
 		t.Fatalf("input: %+v, %v", receipt, err)
 	}
