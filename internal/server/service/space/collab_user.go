@@ -141,7 +141,8 @@ func (c *Request) UserLog() (model.Object, error) {
 		data := wirejson.Obj(item, "data")
 		// Claim and report evidence can contain arbitrary host fields.
 		out := collab.PublicFields(data, "work_id", "item_id", "reply_id", "message_id", "space_id", "created_at",
-			"text", "question", "worker_id", "summary", "instruction", "reason", "task_id", "artifact_ids", "spawn_id", "delivery_id", "delivery_state", "delivery_reason", "outcome")
+			"text", "question", "worker_id", "summary", "instruction", "reason", "task_id", "artifact_ids", "spawn_id", "delivery_id", "delivery_state", "delivery_reason",
+			"outcome", "router_intro")
 		if channel := wirejson.Str(wirejson.Obj(data, "origin"), "channel"); model.ValidIMProvider(channel) {
 			out["origin_channel"] = channel
 		}
@@ -290,6 +291,9 @@ func (c *Request) DeliveryReceipt() (model.Object, error) {
 		}
 	}
 	data := collab.PublicFields(b, "work_id", "delivery_state", "delivery_reason", "receipt_id", "session_id", "turn_id")
+	if work["router_only"] == true {
+		data["router_only"] = true
+	}
 	data["delivery_id"], data["space_id"], data["created_at"] = b["work_id"], work["space_id"], c.Now
 	for _, key := range []string{"message_id", "reply_id", "item_id", "task_id"} {
 		if wirejson.Has(work, key) {

@@ -765,7 +765,7 @@ func (d *Daemon) process(ctx context.Context) error {
 				}
 				return err
 			}
-		case w.Notification || slices.Contains([]string{"steer", "message", "reply", "result_available", "question"}, w.Kind):
+		case w.Notification || slices.Contains([]string{"steer", "message", "reply", "result_available", "question", "worker_joined"}, w.Kind):
 			err = d.deliver(ctx, w, record)
 		}
 		if err != nil {

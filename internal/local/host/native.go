@@ -251,7 +251,7 @@ func (r *Runtime) callNativeThread(ctx context.Context, rpc agentadapter.Session
 		return "", err
 	}
 	if !nativeID.MatchString(response.Thread.ID) || response.CWD != cwd || response.ApprovalPolicy != "never" ||
-		response.Sandbox.NetworkAccess {
+		response.Sandbox.NetworkAccess != (r.role == "router") {
 		return "", ErrBinding
 	}
 	if resume && (response.Thread.ID != params["threadId"] || response.Thread.CWD != cwd ||

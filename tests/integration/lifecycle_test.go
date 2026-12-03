@@ -193,8 +193,11 @@ func TestSyntheticRouterCLIProcess(t *testing.T) {
 	sandbox := map[string]any{"type": "readOnly", "networkAccess": false}
 	if shell {
 		sandboxMode = "workspace-write"
-		sandbox = map[string]any{"type": "workspaceWrite", "networkAccess": false,
+		sandbox = map[string]any{"type": "workspaceWrite", "networkAccess": true,
 			"writableRoots": []string{}, "excludeTmpdirEnvVar": true, "excludeSlashTmp": true}
+		if !slices.Contains(os.Args, "sandbox_workspace_write.network_access=true") {
+			os.Exit(8)
+		}
 	}
 	scanner := bufio.NewScanner(os.Stdin)
 	encoder := json.NewEncoder(os.Stdout)

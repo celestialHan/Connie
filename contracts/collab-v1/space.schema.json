@@ -525,6 +525,12 @@
         },
         "display_name": {
           "$ref": "urn:connie:collab:v1:common#/$defs/display_name"
+        },
+        "session_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96,
+          "description": "Display title found by the local workbench session picker. A matching active registration may update this title."
         }
       },
       "required": [

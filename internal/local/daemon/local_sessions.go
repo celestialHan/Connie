@@ -64,13 +64,16 @@ func (d *Daemon) attachLocalSession(ctx context.Context, home, space string, can
 			return membership{}, err
 		}
 		member := value.(membership)
-		if member.State == "attached" && member.Space == space {
-			return member, nil
-		}
-		if member.State != "detached" {
+		switch {
+		case member.State == "attached" && member.Space == space && binding.CWD == candidate.CWD:
+			if candidate.Title == "" {
+				return member, nil
+			}
+		case member.State == "detached":
+			binding.State = "detached"
+		default:
 			return membership{}, host.ErrBusy
 		}
-		binding.State = "detached"
 	}
 	if binding.Session == "" || binding.State == "detached" {
 		binding = localstore.Binding{Session: candidate.ID, Space: space, Origin: d.HTTP.Origin(), CWD: candidate.CWD,
@@ -80,11 +83,18 @@ func (d *Daemon) attachLocalSession(ctx context.Context, home, space string, can
 			return membership{}, err
 		}
 	}
-	if binding.State != "pending_attach" || binding.Space != space || binding.CWD != candidate.CWD {
+	if (binding.State != "pending_attach" && binding.State != "attached") ||
+		binding.Space != space || binding.CWD != candidate.CWD {
 		return membership{}, host.ErrBusy
 	}
+	request := binding.Request
+	if candidate.Title != "" {
+		// Titles can change repeatedly. The stable registration still deduplicates the membership.
+		request = identity.ID()
+	}
 	value, err := d.coop(ctx, sessionCommand{Op: "attach_cooperative", Session: binding.Session, Space: space,
-		CWD: binding.CWD, Name: binding.Name, Tool: binding.Tool, Registration: binding.Registration, Request: binding.Request, discovered: true})
+		CWD: binding.CWD, Name: binding.Name, Tool: binding.Tool, Registration: binding.Registration,
+		Request: request, discovered: true, sessionName: candidate.Title})
 	if err != nil {
 		return membership{}, err
 	}

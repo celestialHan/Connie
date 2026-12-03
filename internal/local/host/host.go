@@ -332,7 +332,7 @@ var workerPolicy = []string{
 
 var routerPolicy = []string{
 	"-c", `approval_policy="never"`, "-c", `sandbox_mode="workspace-write"`,
-	"-c", "sandbox_workspace_write.writable_roots=[]", "-c", "sandbox_workspace_write.network_access=false",
+	"-c", "sandbox_workspace_write.writable_roots=[]", "-c", "sandbox_workspace_write.network_access=true",
 	"-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true", "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
 	"-c", "features.shell_tool=true", "-c", "features.unified_exec=false", "-c", "features.hooks=false",
 	"-c", `web_search="disabled"`, "-c", "mcp_servers={}",

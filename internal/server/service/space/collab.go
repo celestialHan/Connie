@@ -47,18 +47,13 @@ func (c *Request) CreateSpace() (model.Object, error) {
 			return nil, err
 		}
 	}
-	// An unsolicited Router reply is a log entry, with no Daemon delivery target.
-	for _, text := range []string{
-		"我是这个项目的 Router。我可以查看项目、成员和协作日志，给已加入的 Worker 分派任务。受控 Worker 由 Daemon 自动认领并启动任务，自主 Worker 需要自己认领。",
-		"我可以申请启动受控 Worker，待你批准后在后台启动。后台 Worker 没有终端窗口，也不能接管。我可以指导正在运行的受控任务、请求取消任务，并在任务结清后结束项目。",
-		"使用 app-server 运行时，你在这里发来的消息会在本轮成功结束后自动收到我的最终回复。",
-	} {
-		id := collab.RandomCollabID()
-		if _, err := c.Dependencies.Event("router-intro:"+id, "reply", key, 1, model.Object{
-			"work_id": id, "space_id": key, "kind": "reply", "text": text, "created_at": c.Now,
-		}); err != nil {
-			return nil, err
-		}
+	// The welcome belongs to the conversation history and has no Daemon delivery target.
+	intro := collab.RandomCollabID()
+	if _, err := c.Dependencies.Event("router-intro:"+intro, "reply", key, 1, model.Object{
+		"work_id": intro, "space_id": key, "kind": "reply", "router_intro": true, "created_at": c.Now,
+		"text": "嗨，我是这个项目的协调员。你告诉我想做成什么，我来帮你拆任务、安排分工，跟进进度和结果。遇到需要你拍板的事，我会来问你。\n\n咱们先从哪件事开始？",
+	}); err != nil {
+		return nil, err
 	}
 	return value, nil
 }

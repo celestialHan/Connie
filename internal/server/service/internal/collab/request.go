@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"connie/internal/pkg/textnorm"
 	"connie/internal/pkg/wirejson"
 	"connie/internal/server/model"
 )
@@ -218,7 +219,23 @@ func CleanCollabName(value string) string {
 	return value
 }
 
+var nativeSessionTitle = regexp.MustCompile(`^[^\p{C}\p{Zl}\p{Zp}]{1,96}$`)
+
+func CleanNativeSessionTitle(value string) string {
+	value = textnorm.NFC(strings.TrimSpace(value))
+	if !nativeSessionTitle.MatchString(value) || CollabOpaqueName.MatchString(value) ||
+		strings.Contains(value, "[redacted]") {
+		return ""
+	}
+	return value
+}
+
 func WorkerSessionName(worker, candidates Object) string {
+	if wirejson.Str(worker, "attach_mode") == Cooperative {
+		if title := CleanNativeSessionTitle(wirejson.Str(candidates, "session_name")); title != "" {
+			return title
+		}
+	}
 	for _, key := range []string{"session_name", "display_name", "role", "title"} {
 		if name := CleanCollabName(wirejson.Str(candidates, key)); name != "" {
 			return name

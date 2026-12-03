@@ -96,7 +96,8 @@ func UserSpaceLog(tx *sql.Tx, space any, after int64, limit int) ([]wirejson.Obj
 			AND cl.id=substr(e.stream,7) AND json_extract(cl.data,'$.kind')='spawn'
 			AND json_extract(s.data,'$.space_id')=e.space_id
 			AND e.seq=(SELECT min(launch.seq) FROM collab_event launch WHERE launch.stream=e.stream AND launch.kind IN ('started','bound')))))
-		FROM collab_event AS e WHERE e.space_id=? AND e.cursor>? ORDER BY e.cursor LIMIT ?`, space, after, limit)
+		FROM collab_event AS e WHERE e.space_id=? AND e.cursor>?
+		AND COALESCE(json_extract(e.data,'$.router_only'),0)=0 ORDER BY e.cursor LIMIT ?`, space, after, limit)
 }
 
 func NoticeSource(tx *sql.Tx, stream string) *sql.Row {
@@ -111,7 +112,7 @@ func DeliveryReceiptSource(tx *sql.Tx, workID any, daemon any, owner any) *sql.R
 	return tx.QueryRow(`SELECT e.data FROM collab_event e JOIN collab_space s ON s.id=e.space_id
   WHERE json_extract(e.data,'$.work_id')=? AND json_extract(e.data,'$.daemon_id')=?
   AND json_extract(s.data,'$.owner_id')=?
-  AND (e.kind IN ('message','reply','steer','result_available','wake','question')
+  AND (e.kind IN ('message','reply','steer','result_available','wake','question','worker_joined')
     OR (e.kind='cancel' AND json_extract(e.data,'$.target_role')='worker'))
   AND json_extract(e.data,'$.cooperative_worker_id') IS NULL
   AND (e.kind!='question' OR json_extract(e.data,'$.question_epoch') IS NOT NULL)`, workID, daemon, owner)

@@ -31,10 +31,10 @@ func TestSyntheticCodexProcess(t *testing.T) {
 	sandbox := map[string]any{"type": "readOnly", "networkAccess": false}
 	if shell {
 		sandboxMode = "workspace-write"
-		sandbox = map[string]any{"type": "workspaceWrite", "networkAccess": false,
+		sandbox = map[string]any{"type": "workspaceWrite", "networkAccess": true,
 			"writableRoots": []string{}, "excludeTmpdirEnvVar": true, "excludeSlashTmp": true}
 		for _, arg := range []string{`sandbox_mode="workspace-write"`, "sandbox_workspace_write.writable_roots=[]",
-			"sandbox_workspace_write.network_access=false", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+			"sandbox_workspace_write.network_access=true", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
 			"sandbox_workspace_write.exclude_slash_tmp=true"} {
 			if !slices.Contains(os.Args, arg) {
 				os.Exit(14)
@@ -97,6 +97,9 @@ func TestSyntheticCodexProcess(t *testing.T) {
 			}
 			if filepath.Base(cwd) == "mismatched-thread" {
 				cwd = filepath.Dir(cwd)
+			}
+			if filepath.Base(cwd) == "mismatched-network" {
+				sandbox["networkAccess"] = !shell
 			}
 			result = map[string]any{"thread": map[string]string{"id": "native-thread"}, "cwd": cwd,
 				"approvalPolicy": "never", "sandbox": sandbox, "runtimeWorkspaceRoots": []string{cwd}}
@@ -231,6 +234,10 @@ func TestRealHostVerifiesPolicyAndNativeIdentity(t *testing.T) {
 	}
 	if _, err := runtime.StartRouter(ctx, Spec{Claim: "unsafe", Session: "symlink"}); err == nil {
 		t.Fatal("Router accepted a symlink working directory")
+	}
+	mismatch := Spec{Claim: "no-network", Session: "mismatched-network", Space: spec.Space, Credential: spec.Credential}
+	if _, err := runtime.StartRouter(ctx, mismatch); err != ErrBinding {
+		t.Fatalf("Router accepted a different network policy: %v", err)
 	}
 	spec.Work, spec.ReplyMessageID = "message", "message"
 	receipt, err := runtime.Input(ctx, spec, "synthetic input")

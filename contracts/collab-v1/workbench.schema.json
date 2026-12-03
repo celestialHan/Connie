@@ -402,7 +402,11 @@
         "data": {
           "type": "object",
           "properties": {
-            "origin_channel": {"$ref": "#/$defs/im_provider_id"}
+            "origin_channel": {"$ref": "#/$defs/im_provider_id"},
+            "router_intro": {
+              "const": true,
+              "description": "A persistent Router welcome that the workbench may reveal shortly after project creation."
+            }
           }
         }
       },
