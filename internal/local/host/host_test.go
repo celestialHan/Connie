@@ -657,13 +657,10 @@ func TestRouterReplyCapture(t *testing.T) {
 		{name: "item change", status: "completed", filter: "item", want: "final answer"},
 		{name: "shell", status: "completed", filter: "shell", want: "final answer"},
 		{name: "dynamic call", status: "completed", filter: "dynamic", want: "final answer"},
-		{name: "failure", status: "failed"},
-		{name: "interrupt", status: "interrupted"},
-		{name: "empty", status: "completed", empty: true},
-		{name: "Feishu failure", status: "failed", wantOutcome: "failed"},
-		{name: "Feishu interrupt", status: "interrupted", wantOutcome: "cancelled"},
-		{name: "Feishu empty", status: "completed", empty: true, wantOutcome: "no_answer"},
-		{name: "commentary only", status: "completed", filter: "commentary"},
+		{name: "failure", status: "failed", wantOutcome: "failed"},
+		{name: "interrupt", status: "interrupted", wantOutcome: "cancelled"},
+		{name: "empty", status: "completed", empty: true, wantOutcome: "no_answer"},
+		{name: "commentary only", status: "completed", filter: "commentary", wantOutcome: "no_answer"},
 		{name: "finish", status: "completed", retired: true},
 		{name: "wake or question", status: "completed", unbound: true},
 	} {
@@ -674,7 +671,6 @@ func TestRouterReplyCapture(t *testing.T) {
 			}}
 			r.ConfigureRouterReplies(rec)
 			b := &binding{active: true, retired: tc.retired, replyMessageID: "message", token: "test", proof: Evidence{Thread: "thread", Turn: "turn"}}
-			b.reportReplyOutcome = tc.wantOutcome != ""
 			if tc.unbound {
 				b.replyMessageID = ""
 			}
