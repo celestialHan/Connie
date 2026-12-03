@@ -1,10 +1,12 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -19,7 +21,7 @@ type inboxNotificationHost struct {
 }
 
 func (h *inboxNotificationHost) Input(ctx context.Context, spec host.Spec, text string) (host.Evidence, error) {
-	if spec.Worker == "" {
+	if spec.Worker == "" && !strings.Contains(text, "Read the worker_message_notice item") {
 		return h.recoveryWorker.Input(ctx, spec, text)
 	}
 	spec.Text = text
@@ -109,7 +111,7 @@ func TestManagedWorkerUsesTheSameInbox(t *testing.T) {
 func TestWorkerInboxPagesLongTextOnUTF8Boundary(t *testing.T) {
 	const item = "item"
 	text := "a" + strings.Repeat("详", 33001)
-	raw, err := json.Marshal(object{"kind": "reply", "data": object{"text": text}})
+	raw, err := json.Marshal(object{"kind": "message", "data": object{"text": text, "sender_role": "user"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,10 +123,14 @@ func TestWorkerInboxPagesLongTextOnUTF8Boundary(t *testing.T) {
 		}
 		var part struct {
 			Text       string
-			NextOffset int `json:"next_offset"`
+			SenderRole string `json:"sender_role"`
+			NextOffset int    `json:"next_offset"`
 		}
 		if err := json.Unmarshal(payload, &part); err != nil {
 			t.Fatal(err)
+		}
+		if part.SenderRole != "user" {
+			t.Fatalf("missing sender in inbox part at offset %d", offset)
 		}
 		return part.Text, part.NextOffset
 	}
@@ -135,5 +141,47 @@ func TestWorkerInboxPagesLongTextOnUTF8Boundary(t *testing.T) {
 	last, next := read(offset)
 	if next != 0 || first+last != text {
 		t.Fatal("pagination changed the original text")
+	}
+}
+
+func TestDirectWorkerMessageNotifiesRouterWithoutABoundReply(t *testing.T) {
+	f, runtime, _, space := newWorkerFixture(t)
+	d := f.d
+	h := &inboxNotificationHost{recoveryWorker: runtime}
+	d.Host = h
+
+	members, err := d.Store.Rows(localstore.Worker)
+	if err != nil || len(members) != 1 {
+		t.Fatalf("expected one attached Worker: %v", err)
+	}
+	path := collabclient.Route("workbench", "spaces", space, "workers", members[0].ID, "messages")
+	payload := []byte(`{"request_id":"direct-from-user","text":"Direct message for the Worker"}`)
+	req := httptest.NewRequest(http.MethodPost, "http://localhost"+path, bytes.NewReader(payload))
+	req.Header.Set("Origin", "http://localhost")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer user-test")
+	response := httptest.NewRecorder()
+	f.api.ServeHTTP(response, req)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("send HTTP %d: %s", response.Code, response.Body)
+	}
+	if err := d.Cycle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	var workerNotifications, routerNotifications int
+	for _, notice := range h.notifications {
+		if notice.Worker != "" {
+			workerNotifications++
+			continue
+		}
+		if notice.ReplyMessageID != "" || !strings.Contains(notice.Text, "for your awareness only") ||
+			!strings.Contains(notice.Text, "--ack") || strings.Contains(notice.Text, "Direct message for the Worker") {
+			t.Fatalf("incorrect Router reminder: %+v", notice.Spec)
+		}
+		routerNotifications++
+	}
+	if workerNotifications != 1 || routerNotifications != 1 {
+		t.Fatalf("expected a reminder for each inbox, got Worker=%d Router=%d", workerNotifications, routerNotifications)
 	}
 }

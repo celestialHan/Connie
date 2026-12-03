@@ -109,6 +109,8 @@ func (c *Request) UserSpaceOperation() (model.Object, error) {
 		return model.Object{"artifacts": items}, err
 	case "spaces/:space/log":
 		return c.UserLog()
+	case model.WorkerMessageRoute:
+		return c.SendWorkerMessage()
 	case "spaces/:space/messages", "spaces/:space/inbox/:item/replies":
 		return c.UserMessage()
 	}
@@ -157,7 +159,7 @@ func (c *Request) UserLog() (model.Object, error) {
 		data := wirejson.Obj(item, "data")
 		// Claim and report evidence can contain arbitrary host fields.
 		out := collab.PublicFields(data, "work_id", "item_id", "reply_id", "message_id", "space_id", "created_at",
-			"text", "question", "worker_id", "summary", "instruction", "reason", "task_id", "artifact_ids", "spawn_id", "delivery_id", "delivery_state", "delivery_reason", "router_intro", "auto_approved")
+			"text", "question", "worker_id", "summary", "instruction", "reason", "task_id", "artifact_ids", "spawn_id", "delivery_id", "delivery_state", "delivery_reason", "router_intro", "auto_approved", "sender_role")
 		if task := wirejson.Obj(data, "task"); task != nil {
 			out["task"] = collab.PublicTask(task)
 		}
@@ -166,6 +168,9 @@ func (c *Request) UserLog() (model.Object, error) {
 		}
 		if launch := wirejson.Obj(item, "worker_launch"); launch != nil {
 			out["spawn_id"] = launch["spawn_id"]
+			if wirejson.ID(launch["worker_id"]) {
+				out["worker_id"] = launch["worker_id"]
+			}
 			if name := collab.CleanCollabName(wirejson.Str(launch, "session_name")); name != "" {
 				out["session_name"] = name
 			}

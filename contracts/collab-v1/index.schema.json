@@ -851,6 +851,18 @@
     },
     {
       "method": "POST",
+      "path": "/v1/collab/workbench/spaces/{space_id}/workers/{worker_id}/messages",
+      "roles": ["user"],
+      "status": 202,
+      "request": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_text"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_worker_message"
+      }
+    },
+    {
+      "method": "POST",
       "path": "/v1/collab/workbench/spaces/{space_id}/inbox/{item_id}/replies",
       "roles": [
         "user"

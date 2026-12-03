@@ -28,7 +28,7 @@ var collabRoutes = registerCollabRoutes()
 
 func registerCollabRoutes() []model.Route {
 	// Preserve route order for the command list issued with role tokens.
-	routes := make([]model.Route, 72)
+	routes := make([]model.Route, 75)
 	space.Register(routes)
 	member.Register(routes)
 	task.Register(routes)
@@ -38,6 +38,9 @@ func registerCollabRoutes() []model.Route {
 func matchCollab(method string, segments []string) (collabRoute, map[string]string, error) {
 	err := error(model.NotFound)
 	for _, route := range collabRoutes {
+		if route.Path == "" {
+			continue
+		}
 		parts := strings.Split(route.Path, "/")
 		if len(parts) != len(segments) {
 			continue

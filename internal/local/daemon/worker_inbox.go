@@ -23,6 +23,8 @@ func routerInboxReminder(w work) string {
 		if !w.Notification {
 			prompt += " Address your final response to the user. Connie will put it in the original conversation."
 		}
+	case "worker_message_notice":
+		prompt += " The user already sent this message directly to the Worker. This is for your awareness only. Do not forward it or reply to it."
 	case "result_available":
 		prompt += " Inspect the task and its result in the space log."
 	}
@@ -87,6 +89,7 @@ func workerInboxPart(raw json.RawMessage, item string, offset int) (json.RawMess
 		Kind string
 		Data struct {
 			Text, Instruction, Reason string
+			SenderRole                string `json:"sender_role"`
 			TaskID                    string `json:"task_id"`
 			Task                      struct {
 				ID          string `json:"task_id"`
@@ -114,6 +117,9 @@ func workerInboxPart(raw json.RawMessage, item string, offset int) (json.RawMess
 		end--
 	}
 	part := object{"item_id": item, "kind": entry.Kind, "text": body[offset:end], "offset": offset}
+	if entry.Data.SenderRole != "" {
+		part["sender_role"] = entry.Data.SenderRole
+	}
 	if task != "" {
 		part["task_id"] = task
 	}

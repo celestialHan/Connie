@@ -94,7 +94,10 @@ sequenceDiagram
 - `collab_event` 保存正文和收件人。Router 收件箱按 `space_id` 绑定当前 Router 角色，包含 Worker 提问、用户消息、用户对决策的回复及任务结果通知。Router 换绑后可凭当前项目授权读取已有条目。
 - Worker 收件箱按 `space_id`、`inbox_worker_id` 和 `membership_epoch` 绑定，包含定向消息、问题回复、任务、引导和取消。缺少收件人或成员代次的历史记录保留在事件表中。受管任务凭据限于当前任务绑定的条目。
 - `connie inbox --space SPACE --json` 以 Router 凭据读取项目的 Router 收件箱。`connie inbox --session SESSION --json` 以成员凭据读取 Worker 收件箱。两者均支持 `--after` 分页、`--item WORK_ID` 查看详情和 `--ack WORK_ID` 确认已读。超出列表预算的条目可单独读取。每次确认都校验权限，并按条目去重。
-- Router 通过 `connie send` 给 Worker 发送普通消息，通过 `connie reply` 将答复写到提问成员的收件箱。项目所有者可在工作台查看 Router 定向发给 Worker 的消息正文。
+- Router 通过 `connie send` 给 Worker 发送普通消息，通过 `connie reply` 将答复写到提问成员的收件箱。项目所有者可在工作台的 Worker 会话中查看定向消息正文，并通过 `POST /v1/collab/workbench/spaces/:space/workers/:worker/messages` 向仍挂载的成员发送普通消息。工作台沿用同源及项目所有者校验。请求按调用者、项目、目标 Worker 和 `request_id` 去重，发送者由服务端填写。
+
+- 用户直发与 `worker_message_notice` 在同一事务写入。后者进入 Router 收件箱，带目标 Worker、发送者标识、原消息 `work_id` 和正文，以 `router_only` 排除于用户日志。Daemon 提醒 Router 阅读知会，且不会为该条目设置 PMO 自动回复绑定。
+- 工作台从项目 `/log` 和任务投影按 Worker、提问、任务和投递标识关联事件。Router 会话保留项目提问与结果，并为定向消息提供跳转摘要。Worker 会话仅显示 Connie 协作内容。
 
 #### 提醒与执行
 
@@ -110,7 +113,7 @@ sequenceDiagram
 
 - **已入箱**由 Server 的事务提交确认。会话忙、宿主暂不可达或提醒结果未确认时，条目仍可读取。
 - **已提醒**由宿主接受输入或原生队列接受提醒确认。Daemon 按宿主投递回执或本机游标记录进度。可确认未入队的提醒可重试，结果不明确时保留收件箱并避免重复插入提醒。
-- **已读**由收件方发送 ACK 确认，与提醒回执、任务状态及回复写回各自记录。
+- **已读**由收件方发送 ACK 确认，与提醒回执、任务状态及回复写回各自记录。Worker 会话中的用户直发消息会显示简短状态，已有已读确认优先于投递回执。
 
 ### 受管实例冷启动与健康接管流程
 

@@ -44,7 +44,7 @@ func FindInboxItem(tx *sql.Tx, inbox Inbox, item string) *sql.Row {
 
 func FindInboxStream(tx *sql.Tx, inbox Inbox, item string) *sql.Row {
 	filter, args := inbox.filter()
-	return tx.QueryRow(`SELECT e.stream`+filter+` AND json_extract(e.data,'$.work_id')=?`, append(args, item)...)
+	return tx.QueryRow(`SELECT e.stream, COALESCE(json_extract(e.data,'$.router_only'),0)`+filter+` AND json_extract(e.data,'$.work_id')=?`, append(args, item)...)
 }
 
 func InboxPage(tx *sql.Tx, inbox Inbox, after int64) ([]wirejson.Object, error) {

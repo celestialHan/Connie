@@ -555,6 +555,9 @@ func TestCollabL1Permissions(t *testing.T) {
 	l := newCollabL1(t)
 	l.setup()
 	for _, route := range collabRoutes {
+		if route.Path == "" {
+			continue
+		}
 		path := "/" + route.Path
 		for _, pair := range []struct{ old, new string }{{"spaces/:space", l.space[1:]}, {":worker", l.workerID}, {":task", "task"}, {":claim", "claim"}, {":artifact", "file"}, {":spawn", "spawn"}, {":daemon", "daemon-a"}, {":item", "item"}} {
 			path = strings.ReplaceAll(path, pair.old, pair.new)
@@ -2444,4 +2447,152 @@ func TestCollabWorkbenchRouterRename(t *testing.T) {
 		}
 		l.write(prefix+l.space+"/router/delete", "user-a", "no-delete", Object{}, 404)
 	}
+}
+
+func TestWorkbenchDirectWorkerMessages(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	spaceID := strings.TrimPrefix(l.space, "/spaces/")
+	controlled := l.space + "/workers/" + l.workerID
+	register := l.write(l.space+"/cooperative-registrations", "daemon-a", "register-direct-target", Object{
+		"session_id": "cs_direct", "cwd": "/workspace/project", "display_name": "Direct target",
+		"registration_hash": service.Digest([]byte("direct-proof")),
+	}, 200)
+	cooperativeID := wirejson.Str(register, "worker_id")
+	cooperative := l.space + "/workers/" + cooperativeID
+	token := wirejson.Str(l.write("/tokens", "daemon-a", "issue-direct-target", Object{
+		"role": "worker", "attach_mode": "cooperative", "space_id": spaceID, "session_id": "cs_direct",
+		"membership_epoch": register["membership_epoch"], "registration_hash": service.Digest([]byte("direct-proof")),
+	}, 200), "token")
+	if _, err := l.app.db.Exec(`INSERT INTO collab_space(id,data)
+		SELECT 'different-space', json_set(data,'$.space_id','different-space') FROM collab_space WHERE id=?`, spaceID); err != nil {
+		t.Fatal(err)
+	}
+
+	path := "/workbench" + controlled + "/messages"
+	message := "Check this credential: Bearer " + l.worker
+	body := Object{"text": message}
+	l.write(path, "user-b", "non-owner", Object{"text": "denied"}, 403)
+	l.write(path, l.router, "wrong-role", Object{"text": "denied"}, 403)
+	l.write(controlled+"/messages", "user-a", "old-route", Object{"text": "denied"}, 403)
+	l.write("/workbench/spaces/different-space/workers/"+l.workerID+"/messages",
+		"user-a", "cross-space", Object{"text": "denied"}, 403)
+	l.write("/workbench"+l.space+"/workers/absent/messages", "user-a", "missing-worker", Object{"text": "denied"}, 403)
+	l.write(path, "user-a", "fake-sender", Object{"text": "denied", "sender_role": "router"}, 400)
+	crossOrigin := httptest.NewRequest("POST", "http://127.0.0.1"+collabURL+path,
+		bytes.NewReader(wirejson.JSONBytes(Object{"request_id": "cross-origin", "text": "denied"})))
+	crossOrigin.Header.Set("Origin", "http://localhost")
+	crossOrigin.Header.Set("Content-Type", "application/json")
+	crossOrigin.Header.Set("Authorization", "Bearer user-a")
+	recorder := httptest.NewRecorder()
+	l.app.ServeHTTP(recorder, crossOrigin)
+	l.expect(recorder, 403)
+	for _, workerPath := range []string{controlled, cooperative} {
+		l.write("/workbench"+workerPath+"/messages", "user-a", "too-large",
+			Object{"text": strings.Repeat("x", service.MaxCooperativeInboxItem)}, 413)
+	}
+	if overview := l.call("GET", "/workbench"+l.space, "user-a", nil, 200); overview["router_activity_state"] != "offline" {
+		t.Fatal(overview)
+	}
+	if _, err := l.app.db.Exec(`CREATE TRIGGER fail_direct_notice BEFORE INSERT ON collab_event
+		WHEN NEW.kind='worker_message_notice' BEGIN SELECT RAISE(ABORT, 'injected notice failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	l.write(path, "user-a", "direct", body, 503)
+	if _, err := l.app.db.Exec("DROP TRIGGER fail_direct_notice"); err != nil {
+		t.Fatal(err)
+	}
+	if items := wirejson.List(l.call("GET", controlled+"/inbox", l.worker, nil, 200), "items"); len(items) != 0 {
+		t.Fatal("Worker message was committed without the Router notice")
+	}
+
+	a := l.write(path, "user-a", "direct", body, 202)
+	if !wirejson.Same(a, l.write(path, "user-a", "direct", body, 202)) {
+		t.Fatal("retry changed the accepted message")
+	}
+	l.write(path, "user-a", "direct", Object{"text": "different"}, 409)
+	b := l.write("/workbench"+cooperative+"/messages", "user-a", "direct", body, 202)
+	if a["work_id"] == b["work_id"] || !wirejson.Has(a, "delivery_id") || wirejson.Has(b, "delivery_id") {
+		t.Fatal(a, b)
+	}
+
+	want := map[any]Object{}
+	for _, target := range []struct {
+		msg             Object
+		path, token, id string
+	}{
+		{a, controlled, l.worker, l.workerID},
+		{b, cooperative, token, cooperativeID},
+	} {
+		item := target.msg
+		if item["worker_id"] != target.id || item["space_id"] != spaceID || item["sender_role"] != "user" ||
+			item["kind"] != "message" || item["delivery_state"] != "queued" || strings.Contains(wirejson.Str(item, "text"), l.worker) {
+			t.Fatal("unexpected user response")
+		}
+		want[item["work_id"]] = item
+		itemPath := target.path + "/inbox/" + wirejson.Str(item, "work_id")
+		detail := wirejson.Obj(l.call("GET", itemPath, target.token, nil, 200), "data")
+		if detail["sender_role"] != "user" || detail["text"] != message || detail["inbox_worker_id"] != target.id ||
+			wirejson.Num(detail, "membership_epoch") < 1 {
+			t.Fatal("unexpected worker inbox detail")
+		}
+		l.write(itemPath+"/ack", target.token, "read", Object{}, 200)
+	}
+
+	notices := map[any]bool{}
+	for _, raw := range wirejson.List(l.call("GET", l.space+"/inbox", l.router, nil, 200), "items") {
+		entry := raw.(Object)
+		data := wirejson.Obj(entry, "data")
+		source := data["source_work_id"]
+		if entry["kind"] != "worker_message_notice" || notices[source] || want[source] == nil ||
+			data["text"] != message || data["worker_id"] != want[source]["worker_id"] ||
+			data["sender_role"] != "user" || data["sender_id"] != "owner" ||
+			data["notification_only"] != true || data["router_only"] != true {
+			t.Fatal("unexpected Router inbox notification")
+		}
+		notices[source] = true
+		path := l.space + "/inbox/" + wirejson.Str(data, "work_id")
+		l.call("GET", path, l.router, nil, 200)
+		l.write(path+"/ack", l.router, "read-notice", Object{}, 200)
+		l.write(l.space+"/messages/"+wirejson.Str(data, "work_id")+"/replies", l.router, "no-auto-reply", Object{"text": "denied"}, 404)
+	}
+	if len(notices) != 2 {
+		t.Fatalf("expected two Router notifications, got %d", len(notices))
+	}
+	count := 0
+	for _, raw := range wirejson.List(l.call("GET", "/workbench"+l.space+"/log", "user-a", nil, 200), "items") {
+		entry := raw.(Object)
+		data := wirejson.Obj(entry, "data")
+		if entry["kind"] == "worker_message_notice" || wirejson.Has(data, "source_work_id") || wirejson.Has(data, "sender_id") {
+			t.Fatal("Router inbox data leaked to the workbench")
+		}
+		if want[data["work_id"]] == nil {
+			continue
+		}
+		count++
+		if data["sender_role"] != "user" || data["delivery_state"] != "read" || strings.Contains(wirejson.Str(data, "text"), l.worker) {
+			t.Fatal("unexpected workbench projection")
+		}
+		for _, key := range []string{"cwd", "session_id", "thread_id", "inbox_worker_id", "target_role"} {
+			if wirejson.Has(data, key) {
+				t.Fatalf("unexpected public field %s", key)
+			}
+		}
+	}
+	if count != 2 {
+		t.Fatalf("expected two workbench messages, got %d", count)
+	}
+
+	// Verify that detaching and detached members can no longer receive new sends.
+	l.write(cooperative+"/detach", token, "leave", Object{}, 202)
+	l.write("/workbench"+cooperative+"/messages", "user-a", "after-leave", Object{"text": "denied"}, 409)
+	l.write(controlled+"/detach", l.worker, "leave", Object{}, 202)
+	l.write(path, "user-a", "during-leave", Object{"text": "denied"}, 409)
+	if _, err := l.app.db.Exec(`UPDATE collab_space SET data=json_set(data,'$.state','finished') WHERE id=?`, spaceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.app.db.Exec(`UPDATE collab_worker SET data=json_set(data,'$.state','attached') WHERE id=?`, l.workerID); err != nil {
+		t.Fatal(err)
+	}
+	l.write(path, "user-a", "after-finish", Object{"text": "denied"}, 409)
 }
