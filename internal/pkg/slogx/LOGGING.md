@@ -15,6 +15,13 @@ The default logger emits one JSON object per line to stderr using Go's `log/slog
 | Worker inbox reminders | Daemon emits `cooperative.inbox_unavailable` when it cannot complete an inbox scan or start a reminder. It emits `cooperative.delivery_unconfirmed` when the native command started and its outcome is uncertain. Both are WARN events available in `connie logs`. The inbox remains readable. Logs omit message text, credentials, paths and raw errors. |
 | Feishu verification | `feishu.accepted` and `feishu.rejected`, including `signature_invalid`, `signature_stale`, `token_mismatch`, and `nonce_replay`. |
 
+The F1 Fixture and confirmation, Executor (including `poll.accepted`), Artifacts,
+and Original reply events are emitted only when `mock=true` and the corresponding
+routes are mounted. With `mock=false`, requests to `/fixture/*`, `/v1/poll`,
+`/v1/events`, and `/v1/artifacts` (including its subpaths) fall through to
+`http.rejected` with `reason=not_found` and `http_status=404`. These requests
+produce no F1 acceptance events or domain-specific `*.rejected` events.
+
 The linkage keys are `task_id_hash`, `message_id_hash`, `executor_id_hash`,
 `agent_id_hash`, `threadId_hash`, and `turnId_hash`. Both components use
 `"sha256:" + lowercase_hex(SHA256(raw_UTF8_bytes))` for nonempty valid Unicode

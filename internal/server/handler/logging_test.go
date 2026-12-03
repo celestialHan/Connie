@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -205,6 +206,40 @@ func TestLoggingTaskAndArtifactPaths(t *testing.T) {
 		{"msg": "sqlite.ready", "existing": true},
 	} {
 		requireLog(t, &logs, want)
+	}
+}
+
+func TestLoggingMockRouteRejections(t *testing.T) {
+	var logs bytes.Buffer
+	d := fixtureEnvelope(t, "msg-dispatch-2")
+	r := newTestServer(t, d, false, Options{Logger: slog.New(slog.NewJSONHandler(&logs, nil))})
+	const pollPath = "/v1/poll?executor_id=pc-1&agent_id=codex-1"
+
+	logs.Reset()
+	r.expect(r.request(http.MethodGet, pollPath, "executor", "", nil), http.StatusOK)
+	requireLog(t, &logs, Object{"event": "poll.accepted"})
+
+	r.config.mock = false
+	r.reopen()
+	for _, request := range []struct {
+		name, method, path, token, media string
+		body                             []byte
+		forbidden                        []string
+	}{
+		{"poll", http.MethodGet, pollPath, "executor", "", nil, []string{"poll.accepted", "poll.rejected"}},
+		{"events", http.MethodPost, "/v1/events", "executor", "application/json", wirejson.JSONBytes(accepted(d)), []string{"event.rejected", "status.rejected"}},
+		{"artifact", http.MethodGet, "/v1/artifacts/task-2/seed", "executor", "", nil, []string{"artifact_download.rejected"}},
+		{"fixture", http.MethodPost, "/fixture/feishu", "fixture", "application/json", wirejson.JSONBytes(d), []string{"fixture.rejected", "dispatch.rejected"}},
+	} {
+		t.Run(request.name, func(t *testing.T) {
+			logs.Reset()
+			w := r.request(request.method, request.path, request.token, request.media, request.body)
+			if w.Code != http.StatusNotFound {
+				t.Fatalf("expected HTTP 404, got %d: %s", w.Code, w.Body.String())
+			}
+			requireLog(t, &logs, Object{"event": "http.rejected", "reason": "not_found", "http_status": float64(404)})
+			forbidLog(t, &logs, request.forbidden...)
+		})
 	}
 }
 
