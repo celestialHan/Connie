@@ -2678,11 +2678,9 @@ export function startWorkbench({
     const worker = current.worker_id && workerList().find(item => item.worker_id === current.worker_id);
     const sessionName = (worker && memberName(worker)) || safeLabel(current.role) || 'Worker';
     const focusKey = 'approval:' + spawn.spawn_id;
-    const draftKey = JSON.stringify([spawn.space_id, spawn.spawn_id]);
-    const update = async decision => {
+    const update = async (decision, remember) => {
       const machine = approvals, context = viewKey(route);
-      const pending = whileWriting(() => machine.submit(current, decision, approvalDrafts.has(draftKey)));
-      approvalDrafts.delete(draftKey);
+      const pending = whileWriting(() => machine.submit(current, decision, remember));
       render();
       const outcome = await pending;
       if (route?.state !== 'ready' || viewKey(route) !== context) return;
@@ -2691,6 +2689,8 @@ export function startWorkbench({
       render();
     };
     const retry = record?.body && ['unknown', 'failed'].includes(record.state);
+    const retryApprove = retry && record.body.decision === 'approve';
+    const retryAutoApprove = retryApprove && record.body.auto_approve_spawn === true;
     const canDecide = record?.state !== 'expired' && current.ticket_state !== 'expired' && current.state === 'pending' && current.binding_hash && (!record?.body || retry);
     return make('article', { class: 'card stack approval', tabindex: '-1', 'data-focus': focusKey },
       make('div', { class: 'row spread' },
@@ -2701,15 +2701,10 @@ export function startWorkbench({
       record && !['ready', 'submitting'].includes(record.state) && text(notices[record.state] ?? notices.failed, 'muted'),
       record?.state === 'submitting' && text('正在提交…', 'muted'),
       record?.check && record.check !== record.state && text(notices[record.check] ?? notices.failed, 'muted'),
-      canDecide && make('label', { class: 'row' },
-        make('input', { type: 'checkbox', checked: retry ? record.body.auto_approve_spawn === true : approvalDrafts.has(draftKey),
-          disabled: Boolean(retry), 'data-focus': focusKey + ':remember', on: { change: event => {
-            if (event.target.checked) approvalDrafts.add(draftKey);
-            else approvalDrafts.delete(draftKey);
-          } } }), '始终确认'),
       canDecide && make('div', { class: 'row form-actions' },
-        (!retry || record.body?.decision === 'approve') && button(retry ? '重试批准' : '批准', () => update('approve'), { class: 'primary', 'data-focus': focusKey + ':approve' }),
-        (!retry || record.body?.decision === 'reject') && button(retry ? '重试拒绝' : '拒绝', () => update('reject'), { 'data-focus': focusKey + ':reject' })));
+        (!retry || retryAutoApprove) && button(retry ? '重试始终确认' : '始终确认', () => update('approve', true), { 'data-focus': focusKey + ':auto-approve' }),
+        (!retry || (retryApprove && !retryAutoApprove)) && button(retry ? '重试批准' : '批准', () => update('approve', false), { class: 'primary', 'data-focus': focusKey + ':approve' }),
+        (!retry || record.body.decision === 'reject') && button(retry ? '重试拒绝' : '拒绝', () => update('reject', false), { 'data-focus': focusKey + ':reject' })));
   }
 
   function hideMessageTime() {

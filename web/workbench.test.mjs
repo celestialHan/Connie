@@ -904,7 +904,7 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
       assert.equal(control('reject').textContent, '拒绝');
       const approve = control('approve').listeners.click();
       assert.ok(approval().textContent.includes('正在提交'));
-      for (const action of ['approve', 'reject', 'verify']) assert.equal(control(action), undefined);
+      for (const action of ['auto-approve', 'approve', 'reject', 'verify']) assert.equal(control(action), undefined);
       const request = requests.at(-1);
       assert.equal(request.path, '/approvals/spawn-a');
       assert.equal(request.method, 'POST');
@@ -915,6 +915,7 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
       await approve;
       assert.ok(approval().textContent.includes('读取失败'));
       assert.equal(control('approve').textContent, '重试批准');
+      assert.equal(control('auto-approve'), undefined);
       assert.equal(control('reject'), undefined);
       paths['/spaces/space-a/spawns/spawn-a'] = { ...spawn, state: 'approved', launch_state: 'claimed' };
       paths['/approvals'].items = [];
@@ -2375,6 +2376,7 @@ test('Worker approval remembers the space and settings switch confirmation both 
   const first = { spawn_id: 'spawn-first', space_id: 'space-a', state: 'pending', binding_hash: 'first-binding' };
   let enabled = false;
   let pending = [first];
+  let failDecision = true;
   const decisions = [];
   const wb = await workbench(t, { fetch: (path, options) => {
     if (path === '/spaces/space-a') {
@@ -2385,6 +2387,10 @@ test('Worker approval remembers the space and settings switch confirmation both 
     if (path.startsWith('/approvals/')) {
       const body = JSON.parse(options.body);
       decisions.push(body);
+      if (failDecision) {
+        failDecision = false;
+        return response(null, 503);
+      }
       enabled = body.auto_approve_spawn ?? enabled;
       const spawn = pending.shift();
       return response({ ...spawn, state: body.decision === 'approve' ? 'approved' : 'rejected' });
@@ -2402,18 +2408,16 @@ test('Worker approval remembers the space and settings switch confirmation both 
     assert.ok(button, name);
     button.dispatchEvent(new Event('click'));
   };
-  const check = () => cards().at(-1).querySelectorAll('input')[0];
-  assert.match(cards()[0].textContent, /始终确认/);
-  assert.equal(check().attributes.get('type'), 'checkbox');
-  assert.equal(check().attributes.has('checked'), false);
-  check().checked = true;
-  check().dispatchEvent(new Event('change'));
-  wb.log.push({ cursor: 2, kind: 'message', data: { text: '轮询刷新' } });
-  await wb.tick();
-  assert.equal(check().attributes.has('checked'), true);
-  click(cards()[0], '批准');
+  const actionRow = cards()[0].querySelectorAll('div').find(node => hasClass(node, 'form-actions'));
+  assert.deepEqual(actionRow.querySelectorAll('button').map(node => node.textContent), ['始终确认', '批准', '拒绝']);
+  click(cards()[0], '始终确认');
   await flush();
+  assert.equal(decisions[0].decision, 'approve');
   assert.equal(decisions[0].auto_approve_spawn, true);
+  assert.deepEqual(cards()[0].querySelectorAll('button').map(node => node.textContent), ['重试始终确认']);
+  click(cards()[0], '重试始终确认');
+  await flush();
+  assert.deepEqual(decisions[1], decisions[0]);
 
   wb.log.push(
     { cursor: 3, kind: 'spawn_requested', data: { spawn_id: 'spawn-auto', auto_approved: true } },
@@ -2440,15 +2444,23 @@ test('Worker approval remembers the space and settings switch confirmation both 
     assert.equal(setting().value, value);
     assert.equal(setting().attributes.has('disabled'), false);
   }
-  pending = [{ ...first, spawn_id: 'spawn-manual' }];
+  pending = [{ ...first, spawn_id: 'spawn-manual' }, { ...first, spawn_id: 'spawn-reject' }];
   await wb.goto(routeHash(base));
-  assert.equal(cards().length, 2);
-  check().checked = true;
-  check().dispatchEvent(new Event('change'));
+  assert.equal(cards().length, 3);
+  click(cards().at(-2), '批准');
+  await flush();
+  assert.equal(decisions[2].decision, 'approve');
+  assert.equal(Object.hasOwn(decisions[2], 'auto_approve_spawn'), false);
+  assert.equal(enabled, false);
+  failDecision = true;
   click(cards().at(-1), '拒绝');
   await flush();
-  assert.equal(decisions[1].decision, 'reject');
-  assert.equal(Object.hasOwn(decisions[1], 'auto_approve_spawn'), false);
+  assert.equal(decisions[3].decision, 'reject');
+  assert.equal(Object.hasOwn(decisions[3], 'auto_approve_spawn'), false);
+  assert.deepEqual(cards().at(-1).querySelectorAll('button').map(node => node.textContent), ['重试拒绝']);
+  click(cards().at(-1), '重试拒绝');
+  await flush();
+  assert.deepEqual(decisions[4], decisions[3]);
 });
 
 test('poll rereads historical approvals and displays ticket expiry before launch status', async t => {
