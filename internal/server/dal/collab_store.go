@@ -61,6 +61,10 @@ UPDATE collab_claim SET data=CASE WHEN json_extract(data,'$.kind')='wake' THEN
  AND (json_extract(data,'$.kind') IN ('task','wake') OR EXISTS(
  SELECT 1 FROM collab_spawn s WHERE s.id=json_extract(collab_claim.data,'$.spawn_id')
  AND json_extract(s.data,'$.launch_state')='claimed'));
+-- Legacy Worker-driven revocation is cleared for proof-based Router recovery.
+UPDATE collab_claim SET data=json_remove(data,'$.rewake_required')
+ WHERE json_extract(data,'$.kind')='wake' AND json_extract(data,'$.state')='unknown'
+ AND json_extract(data,'$.rewake_required')=1;
 UPDATE collab_task SET data=json_set(data,'$.state','unknown')
  WHERE json_extract(data,'$.state') IN ('accepted','running') AND json_extract(data,'$.claim_id') != '';
 UPDATE collab_task SET data=json_set(data,'$.result_received',json('true'))

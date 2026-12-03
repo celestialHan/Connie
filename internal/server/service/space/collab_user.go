@@ -78,7 +78,7 @@ func (c *Request) UserSpaceOperation() (model.Object, error) {
 		}
 		if c.Route.Path == "spaces/:space" {
 			activity := "offline"
-			if collab.DispatchableSpace(c.Space["state"]) {
+			if collab.DispatchableSpace(c.Space["state"]) || c.Space["state"] == "unknown" {
 				router, err := c.LatestRouterClaim(space)
 				if err != nil {
 					return nil, err

@@ -102,6 +102,8 @@ func (c *Request) AuthorizedRouterClaim(auth model.Object, allowRecovery bool) (
 	}
 	active := wirejson.Enum("awaiting_attach", "ready", "running", "waiting_user")(space["state"]) &&
 		wirejson.Enum("claimed", "started")(claim["state"])
+	// A verified Router can still communicate while Worker execution is uncertain.
+	active = active || space["state"] == "unknown" && claim["state"] == "started" && wirejson.ID(claim["session_id"])
 	// The owner Daemon may provision a credential in the new host's
 	// environment. Requests made with it still require an active claim.
 	recovering := allowRecovery && wirejson.Str(space, "state") != "finished" &&

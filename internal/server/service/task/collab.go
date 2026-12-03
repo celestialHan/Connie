@@ -418,7 +418,17 @@ func (c *Request) SettleTaskUnknown() error {
 	if err != nil {
 		return err
 	}
-	if router["rewake_required"] == true {
+	if wirejson.Enum("claimed", "started")(router["state"]) {
+		var unknown, active int
+		if err := dal.RouterSettlementCounts(c.Tx, c.Space["space_id"]).Scan(&unknown, &active); err != nil || unknown != 0 {
+			return err
+		}
+		if active != 0 {
+			return c.Dependencies.SaveSpace("running")
+		}
+		return c.Dependencies.SettleRouter()
+	}
+	if router["state"] == "completed" || router["rewake_required"] == true {
 		return c.Dependencies.SettleRouter()
 	}
 	return nil

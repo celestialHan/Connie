@@ -21,7 +21,7 @@ func Register(routes []model.Route) {
 	routes[17] = model.Route{Method: "POST", Path: "spaces/:space/wake", Roles: "worker", Status: 202}
 	routes[19] = model.Route{Method: "GET", Path: "spaces/:space/log", Roles: "router user", Status: 200}
 	routes[23] = model.Route{Method: "POST", Path: "spaces/:space/messages", Roles: "user", Status: 202}
-	routes[24] = model.Route{Method: "POST", Path: "spaces/:space/messages/:item/replies", Roles: "router", Status: 202}
+	routes[24] = model.Route{Method: "POST", Path: model.RouterReplyRoute, Roles: "router", Status: 202}
 	routes[25] = model.Route{Method: "POST", Path: "spaces/:space/inbox/:item/replies", Roles: "user", Status: 202}
 	routes[32] = model.Route{Method: "POST", Path: "spaces/:space/questions", Roles: "worker", Status: 202}
 	routes[33] = model.Route{Method: "POST", Path: "spaces/:space/decisions", Roles: "router", Status: 202}
