@@ -156,8 +156,8 @@ Daemon 传 `after` 与可选 `limit`（默认 `50`，`1..100`）或 HMAC 签名�
 
 #### 受控 Worker 审批与票据消费
 
-- Router 调 `POST /spaces/:space/spawns` 创建 30 分钟有效期的 `pending` 记录并计算 `CollabSpawnBinding` 摘要。同一事务内记录 `spawn_requested`，由工作台定位会话卡片。
-- 用户经 `GET /approvals` 查看待批项（惰性过期超时项），经 `POST /approvals/:spawn` 校验 `binding_hash` 提交 `approve`/`reject`（超时先落盘 `expired` 再返回 `410`）；批准后写入 `notice:<work_id>`。
+- Router 调 `POST /spaces/:space/spawns` 创建 30 分钟有效的启动记录并计算 `CollabSpawnBinding` 摘要。同一事务内记录 `spawn_requested`。默认状态为 `pending`。空间开启 `auto_approve_spawn` 时，服务端直接置为 `approved` 并生成常规启动通知，两个事件带 `auto_approved: true`，工作台据此跳过审批卡。
+- 用户经 `GET /approvals` 查看待批项（惰性过期超时项），经 `POST /approvals/:spawn` 校验 `binding_hash` 提交 `approve`/`reject`（超时先落盘 `expired` 再返回 `410`）。批准后写入 `notice:<work_id>`，可同时提交 `auto_approve_spawn: true` 保存空间偏好。空间所有者可经 `POST /spaces/:space/spawn-auto-approval/disable` 或其工作台镜像关闭偏好，之后的新申请恢复待审批。已有待批项继续由用户处理，已批准票据按原有规则消费和过期。
 - Daemon（须具备 `background_spawn` 与 `orphan_reconcile`）认领 `spawn` 后调 `POST /spawns/:spawn/consume` 校验 `approval_ticket`、`binding_hash` 与 `daemon_instance_id`，首次消费置 `launch_state='claimed'` 并返回 `launch_id`（`granted`）；随后依次上报 `started`（记录 `session_id`）与 `bound`（核验已挂载 `worker_id` 后结案）。
 - 工作台日志在每个 Worker 启动认领的首条有效 `started` 或 `bound` 事件中透出 `spawn_id` 和可展示的 `session_name`。工作台据此展示一次启动通知。
 

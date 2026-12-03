@@ -233,7 +233,7 @@ sequenceDiagram
 
 ### 受控 Worker 审批启动（Spawn）流程
 
-Router 申请新建受控 Worker 后，请求保持 `pending` 直至用户校验 `binding_hash` 明确批准；Daemon 认领并消费一次性批准票据，在后台拉起无终端窗口的隔离会话并自动完成空间挂载。审批契约与票据校验见 [server.md](server.md#受控-worker-审批与票据消费)，后台拉起细节见 [daemon.md](daemon.md#工作处理与消息投递)。
+Router 申请新建受控 Worker 后，默认等待用户校验 `binding_hash` 并批准，开启空间自动批准后直接签发启动工作。Daemon 认领并消费一次性批准票据，在后台拉起无终端窗口的隔离会话并自动完成空间挂载。审批契约与票据校验见 [server.md](server.md#受控-worker-审批与票据消费)，后台拉起细节见 [daemon.md](daemon.md#工作处理与消息投递)。
 
 ```mermaid
 sequenceDiagram
@@ -245,11 +245,15 @@ sequenceDiagram
 
   R->>D: 动态工具调用 spawn(role, cwd, tool, reason)
   D->>S: POST /v1/collab/spaces/{space_id}/spawns
-  S-->>D: spawn_id (state=pending, launch_state=not_started)
-  W->>S: GET /v1/collab/approvals（或 /v1/collab/workbench/approvals）
-  S-->>W: 待审批项及 binding_hash
-  W->>S: POST /v1/collab/approvals/{spawn_id}（decision=approve, binding_hash）
-  S-->>W: state=approved，生成 spawn 工作通知
+  alt 空间已开启自动批准
+    S-->>D: spawn_id (state=approved)，生成 spawn 工作通知
+  else 每次确认
+    S-->>D: spawn_id (state=pending)
+    W->>S: GET /v1/collab/approvals（或 /v1/collab/workbench/approvals）
+    S-->>W: 待审批项及 binding_hash
+    W->>S: POST /v1/collab/approvals/{spawn_id}（decision=approve, binding_hash）
+    S-->>W: state=approved，生成 spawn 工作通知
+  end
 
   D->>S: GET /v1/collab/daemons/{id}/work
   S-->>D: 返回注入 approval_ticket 的 spawn 工作项

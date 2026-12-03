@@ -289,9 +289,12 @@ erDiagram
   "daemon_id": "string",
   "state": "awaiting_attach | ready | running | waiting_user | unknown | finished",
   "initiator": "string",
-  "summary": "string (optional)"
+  "summary": "string (optional)",
+  "auto_approve_spawn": false
 }
 ```
+
+`auto_approve_spawn` 为可选布尔字段，旧空间缺省为关闭。
 
 ##### `collab_worker`（空间成员）
 
@@ -448,6 +451,8 @@ erDiagram
   "worker_id": "string (optional)"
 }
 ```
+
+空间自动批准的申请直接存为 `approved`，与手动批准使用相同的字段和启动索引。批准来源记在申请和工作通知事件的 `data.auto_approved` 中。
 
 ##### `collab_event`（空间与流事件日志）
 

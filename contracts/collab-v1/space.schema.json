@@ -35,6 +35,10 @@
         "initiator": {
           "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },
+        "auto_approve_spawn": {
+          "type": "boolean",
+          "description": "Omitted values are treated as false."
+        },
         "summary": {
           "$ref": "urn:connie:collab:v1:common#/$defs/text"
         }

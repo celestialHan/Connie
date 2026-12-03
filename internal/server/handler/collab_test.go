@@ -79,42 +79,51 @@ func (l *collabL1) caps() {
 
 func (l *collabL1) setup() {
 	l.t.Helper()
+	l.setupSpace("")
+}
+
+func (l *collabL1) setupSpace(suffix string) {
+	l.t.Helper()
 	l.caps()
-	create := Object{"role": "worker", "session_id": "terminal", "create_request": "create", "cwd": "/workspace/project", "scope": l.scope}
-	token := wirejson.Str(l.write("/tokens", "daemon-a", "issue-create", create, 200), "token")
-	if got := wirejson.Str(l.write("/tokens", "daemon-a", "issue-create", create, 200), "token"); got != token {
+	write := func(path, bearer, request string, body Object, status int) Object {
+		l.t.Helper()
+		return l.write(path, bearer, request+suffix, body, status)
+	}
+	create := Object{"role": "worker", "session_id": "terminal" + suffix, "create_request": "create" + suffix, "cwd": "/workspace/project", "scope": l.scope}
+	token := wirejson.Str(write("/tokens", "daemon-a", "issue-create", create, 200), "token")
+	if got := wirejson.Str(write("/tokens", "daemon-a", "issue-create", create, 200), "token"); got != token {
 		l.t.Fatal("issuance replay differs")
 	}
 	body := Object{"goal": "goal", "scope": l.scope}
-	space := l.write("/spaces", token, "create", body, 201)
-	if wirejson.Str(space, "state") != "awaiting_attach" || !wirejson.Same(space, l.write("/spaces", token, "create", body, 201)) {
+	space := write("/spaces", token, "create", body, 201)
+	if wirejson.Str(space, "state") != "awaiting_attach" || !wirejson.Same(space, write("/spaces", token, "create", body, 201)) {
 		l.t.Fatal(space)
 	}
-	l.write("/spaces", token, "create", Object{"goal": "changed", "scope": l.scope}, 409)
+	write("/spaces", token, "create", Object{"goal": "changed", "scope": l.scope}, 409)
 	l.space = "/spaces/" + wirejson.Str(space, "space_id")
-	worker := Object{"role": "worker", "space_id": space["space_id"], "session_id": "terminal", "cwd": "/workspace/project", "attach_proof_hash": service.Digest([]byte("proof"))}
-	l.worker = wirejson.Str(l.write("/tokens", "daemon-a", "issue-worker", worker, 200), "token")
-	attach := Object{"tool": "codex", "session_id": "terminal", "cwd": "/workspace/project", "attach_proof": "proof", "capabilities": Object{"bind_existing": true, "input_busy": true}}
-	l.write(l.space+"/wake", l.worker, "early", Object{}, 409)
-	l.write(l.space+"/attachments", l.worker, "missing-cap", attach, 409)
+	worker := Object{"role": "worker", "space_id": space["space_id"], "session_id": "terminal" + suffix, "cwd": "/workspace/project", "attach_proof_hash": service.Digest([]byte("proof"))}
+	l.worker = wirejson.Str(write("/tokens", "daemon-a", "issue-worker", worker, 200), "token")
+	attach := Object{"tool": "codex", "session_id": "terminal" + suffix, "cwd": "/workspace/project", "attach_proof": "proof", "capabilities": Object{"bind_existing": true, "input_busy": true}}
+	write(l.space+"/wake", l.worker, "early", Object{}, 409)
+	write(l.space+"/attachments", l.worker, "missing-cap", attach, 409)
 	wirejson.Obj(attach, "capabilities")["exclusive_turn"] = true
-	attached := l.write(l.space+"/attachments", l.worker, "attach", attach, 201)
-	if !wirejson.Same(attached, l.write(l.space+"/attachments", l.worker, "attach", attach, 201)) || l.state() != "ready" {
+	attached := write(l.space+"/attachments", l.worker, "attach", attach, 201)
+	if !wirejson.Same(attached, write(l.space+"/attachments", l.worker, "attach", attach, 201)) || l.state() != "ready" {
 		l.t.Fatal(attached)
 	}
 	l.workerID = wirejson.Str(attached, "worker_id")
-	wake := l.write(l.space+"/wake", l.worker, "wake", Object{}, 202)
+	wake := write(l.space+"/wake", l.worker, "wake", Object{}, 202)
 	workID := wirejson.Str(wake, "work_id")
 	work := l.call("GET", "/daemons/daemon-a/work?after=9999", "daemon-a", nil, 200)
 	if len(wirejson.List(work, "items")) != 1 || l.state() != "ready" {
 		l.t.Fatal(work)
 	}
-	l.wakeClaim = wirejson.Str(l.write("/claims", "daemon-a", "wake-claim", Object{"daemon_id": "daemon-a", "work_id": workID}, 200), "claim_id")
+	l.wakeClaim = wirejson.Str(write("/claims", "daemon-a", "wake-claim", Object{"daemon_id": "daemon-a", "work_id": workID}, 200), "claim_id")
 	if l.state() != "running" {
 		l.t.Fatal(l.state())
 	}
-	l.write("/claims/"+l.wakeClaim+"/events", "daemon-a", "router-started", Object{"seq": 1, "kind": "started", "evidence": Object{"session_id": "router-session"}}, 200)
-	l.router = wirejson.Str(l.write("/tokens", "daemon-a", "issue-router", Object{"role": "router", "space_id": space["space_id"], "claim_id": l.wakeClaim}, 200), "token")
+	write("/claims/"+l.wakeClaim+"/events", "daemon-a", "router-started", Object{"seq": 1, "kind": "started", "evidence": Object{"session_id": "router-session" + suffix}}, 200)
+	l.router = wirejson.Str(write("/tokens", "daemon-a", "issue-router", Object{"role": "router", "space_id": space["space_id"], "claim_id": l.wakeClaim}, 200), "token")
 }
 
 func (l *collabL1) resignWorker(request string) string {
@@ -444,6 +453,102 @@ func TestCollabL1Spawn(t *testing.T) {
 	l.write("/spawns/"+key+"/consume", "daemon-a", "consume", consume, 403)
 	l.call("GET", l.space, l.worker, nil, 403)
 	l.write(l.space+"/delete", "user-a", "delete-after-spawn-bound", Object{}, 200)
+}
+
+func TestCollabL1SpaceSpawnAutoApproval(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	other := *l
+	other.setupSpace("-other")
+	request := func(project *collabL1, tag, state string) Object {
+		t.Helper()
+		response := project.write(project.space+"/spawns", project.router, tag, Object{
+			"role": "reviewer", "cwd": "/workspace/project", "tool": "codex", "reason": tag,
+		}, 202)
+		if response["state"] != state {
+			t.Fatal(response)
+		}
+		return response
+	}
+	preference := func(project *collabL1, prefix string) any {
+		t.Helper()
+		return wirejson.Obj(project.call("GET", prefix+project.space, "user-a", nil, 200), "space")["auto_approve_spawn"]
+	}
+	pending := request(l, "remember", "pending")
+	old := request(l, "already-pending", "pending")
+	key := wirejson.Str(pending, "spawn_id")
+	view := l.call("GET", l.space+"/spawns/"+key, "user-a", nil, 200)
+	decision := Object{"decision": "approve", "binding_hash": view["binding_hash"], "auto_approve_spawn": true}
+	l.write("/approvals/"+key, "user-b", "wrong-owner", decision, 403)
+	l.write("/workbench/approvals/"+key, "user-a", "reject-and-remember", Object{
+		"decision": "reject", "binding_hash": view["binding_hash"], "auto_approve_spawn": true,
+	}, 400)
+	if preference(l, "") == true {
+		t.Fatal("failed decisions changed the preference")
+	}
+	l.write("/workbench/approvals/"+key, "user-a", "enable-auto", decision, 200)
+	if preference(l, "/workbench") != true || preference(&other, "") == true {
+		t.Fatal("preference did not persist independently by space")
+	}
+	var stored bool
+	if err := l.app.db.QueryRow("SELECT json_extract(data, '$.auto_approve_spawn') FROM collab_space WHERE id=?",
+		strings.TrimPrefix(l.space, "/spaces/")).Scan(&stored); err != nil || !stored {
+		t.Fatalf("stored preference = %v, error = %v", stored, err)
+	}
+	request(&other, "other-spawn", "pending")
+	auto := request(l, "auto-spawn", "approved")
+	autoKey := wirejson.Str(auto, "spawn_id")
+	if !wirejson.Same(auto, request(l, "auto-spawn", "approved")) {
+		t.Fatal("spawn replay changed the response")
+	}
+	markers := map[string]int{}
+	for _, raw := range wirejson.List(l.call("GET", "/workbench"+l.space+"/log", "user-a", nil, 200), "items") {
+		e := raw.(Object)
+		data := wirejson.Obj(e, "data")
+		if data["spawn_id"] == autoKey && data["auto_approved"] == true {
+			markers[wirejson.Str(e, "kind")]++
+		}
+	}
+	if markers["spawn_requested"] != 1 || markers["spawn"] != 1 {
+		t.Fatal(markers)
+	}
+	for _, prefix := range []string{"", "/workbench"} {
+		items := wirejson.List(l.call("GET", prefix+"/approvals", "user-a", nil, 200), "items")
+		if len(items) != 2 || !slices.ContainsFunc(items, func(item any) bool {
+			return item.(Object)["spawn_id"] == old["spawn_id"]
+		}) {
+			t.Fatal(items)
+		}
+	}
+	disable := l.space + "/spawn-auto-approval/disable"
+	l.write(disable, l.router, "router-disable", Object{}, 403)
+	l.write("/workbench"+disable, "user-b", "other-disable", Object{}, 403)
+	l.write("/workbench"+disable, "user-a", "disable-auto", Object{}, 200)
+	l.write(disable, "user-a", "disable-auto", Object{}, 200)
+	l.write("/approvals/"+key, "user-a", "enable-auto", decision, 200)
+	l.write("/approvals/"+key, "user-a", "new-decision-on-approved", decision, 409)
+	if preference(l, "") != false {
+		t.Fatal("replaying approval after disable re-enabled the preference")
+	}
+	request(l, "manual-again", "pending")
+	request(l, "auto-spawn", "approved")
+	page := l.call("GET", "/daemons/daemon-a/work?after=9999", "daemon-a", nil, 200)
+	for _, raw := range wirejson.List(page, "items") {
+		item := raw.(Object)
+		if item["spawn_id"] != autoKey {
+			continue
+		}
+		grant := l.write("/spawns/"+autoKey+"/consume", "daemon-a", "auto-consume", l.spawnConsume(item), 200)
+		if grant["grant_outcome"] != "granted" || grant["launch_state"] != "claimed" {
+			t.Fatal(grant)
+		}
+		l.reopen()
+		if preference(l, "/workbench") != false {
+			t.Fatal("disabled preference was lost after restart")
+		}
+		return
+	}
+	t.Fatal("automatic approval did not produce consumable daemon work", page)
 }
 
 func TestCollabL1Permissions(t *testing.T) {

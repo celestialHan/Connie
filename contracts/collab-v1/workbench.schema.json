@@ -23,6 +23,10 @@
         "state": {
           "$ref": "urn:connie:collab:v1:common#/$defs/space_state"
         },
+        "auto_approve_spawn": {
+          "type": "boolean",
+          "description": "Omitted values are treated as false."
+        },
         "summary": {
           "$ref": "urn:connie:collab:v1:common#/$defs/text"
         },
@@ -36,6 +40,19 @@
         "state",
         "project_id"
       ],
+      "additionalProperties": false
+    },
+    "disabled_spawn_auto_approval": {
+      "type": "object",
+      "properties": {
+        "space_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "auto_approve_spawn": {
+          "const": false
+        }
+      },
+      "required": ["space_id", "auto_approve_spawn"],
       "additionalProperties": false
     },
     "deleted_space": {
@@ -442,6 +459,10 @@
         "data": {
           "type": "object",
           "properties": {
+            "auto_approved": {
+              "const": true,
+              "description": "A spawn request or work notice approved by the space preference."
+            },
             "router_intro": {
               "const": true,
               "description": "A persistent Router welcome that the workbench may reveal shortly after project creation."

@@ -50,6 +50,15 @@ func (c *Request) UserSpaceOperation() (model.Object, error) {
 			items[i] = collab.PublicSpace(item)
 		}
 		return model.Object{"items": items}, err
+	case model.DisableSpawnAutoApprovalRoute:
+		if !wirejson.Shape(c.Body, map[string]wirejson.Rule{"request_id": wirejson.ID}, nil) {
+			return nil, model.Invalid
+		}
+		c.Space["auto_approve_spawn"] = false
+		if err := dal.CollabSave(c.Tx, dal.Spaces, space, c.Space); err != nil {
+			return nil, err
+		}
+		return model.Object{"space_id": space, "auto_approve_spawn": false}, nil
 	case model.DeleteSpaceRoute:
 		return c.DeleteSpace()
 	case model.RenameRouterRoute:
@@ -148,7 +157,7 @@ func (c *Request) UserLog() (model.Object, error) {
 		data := wirejson.Obj(item, "data")
 		// Claim and report evidence can contain arbitrary host fields.
 		out := collab.PublicFields(data, "work_id", "item_id", "reply_id", "message_id", "space_id", "created_at",
-			"text", "question", "worker_id", "summary", "instruction", "reason", "task_id", "artifact_ids", "spawn_id", "delivery_id", "delivery_state", "delivery_reason", "router_intro")
+			"text", "question", "worker_id", "summary", "instruction", "reason", "task_id", "artifact_ids", "spawn_id", "delivery_id", "delivery_state", "delivery_reason", "router_intro", "auto_approved")
 		if task := wirejson.Obj(data, "task"); task != nil {
 			out["task"] = collab.PublicTask(task)
 		}
