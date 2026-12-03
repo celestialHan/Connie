@@ -104,7 +104,7 @@ Server 或 Daemon 返回下列错误时，CLI 会显示具体原因，退出码�
 | --- | --- |
 | `collab start --goal <text> [--session <id>] [--request-id <id>] [--mode controlled\|cooperative] [--cwd <abs>] [--name <display>]` | 为本机会话发起协作。受控模式接受创建请求后返回 `wake_accepted`，默认请求 ID 为 `<session>:create`。 |
 | `attach --space <id> [--mode controlled\|cooperative] [--session <id>] [--name <display>] [--cwd <abs>] [--request-id <id>]` | 把本机会话加入已有空间。受控模式默认请求 ID 为 `<session>:attach:<space>`。自主模式下，已经加入且参数一致时直接返回当前绑定。 |
-| `inbox [--session <id>] [--ack <item_id>] [--after <cursor>]` | 自主会话可从游标之后读取收件箱，或确认指定条目。游标默认 `0`，必须非负。同时传入时优先确认，确认请求 ID 为 `inbox:<id>`。 |
+| `inbox [--session <id>] [--item <item_id>] [--ack <item_id>] [--after <cursor>]` | 查看 Worker 收件箱、读取单条或确认已读。游标默认 `0`，必须非负。指定 `--ack` 时优先执行确认，确认请求 ID 为 `inbox:<id>`。 |
 | `claim [--session <id>] [--request-id <id>] <task_id>` | 自主会话加入空间后可以认领任务，同一时间只能认领一个。认领结果不明时须用同一任务重试。 |
 | `detach [--session <id>]` | 退出协作。受控会话由 Daemon 解绑并更新本地记录，请求 ID 为 `<attach_req>:detach`。自主会话须先处理待确认的认领，已退出时直接返回当前绑定，否则向 Server 申请退出并记录 `detached` 或 `detaching`。直连时按 Worker ID 退出。 |
 | `context [--session <id>] [--watch]` | 查看空间上下文，可每秒刷新。受控会话问 Daemon，自主会话和直连调用向 Server 查询。 |
@@ -132,7 +132,9 @@ Router 命令全部直连 Server，需要目标地址、`CONNIE_ROUTER_TOKEN` �
 | `steer [--task <id>] --instruction <text> [--request-id <id>]` | 给正在执行的受控任务发指导。 |
 | `cancel [--task <id>] --reason <text> [--request-id <id>]` | 请求取消任务。 |
 | `decision request --question <text> [--request-id <id>]` | 请用户做决定。 |
-| `reply --message <id> --text <text> [--request-id <id>]` | 回复用户消息或自主会话提问。 |
+| `inbox [--space <id>] [--item <item_id>] [--ack <item_id>] [--after <cursor>]` | 用 Router 凭据分页读取项目收件箱、查看详情或确认已读。 |
+| `send --worker <id> --text <text> [--request-id <id>]` | 写入指定 Worker 的收件箱。 |
+| `reply --message <id> --text <text> [--request-id <id>]` | 回复用户消息或 Worker 提问。 |
 | `collab finish --summary <text> [--request-id <id>]` | 提交结案摘要并结束空间。顶层帮助只列出 `collab`。 |
 | `worker spawn --role <role> --cwd <绝对路径> --tool codex --reason <text> [--request-id <id>]` | 申请创建受控 Worker，等待用户审批。 |
 
@@ -145,27 +147,43 @@ Router 命令全部直连 Server，需要目标地址、`CONNIE_ROUTER_TOKEN` �
 受管 Server 启动时会收到 `CONNIE_MANAGED_INSTANCE`、`CONNIE_MANAGED_LOG` 和 `CONNIE_HOST_MODE`，分别用于门禁与 HMAC 校验、指定受管日志路径（默认 `$CONNIE_HOME/logs/server.log`）和工作台 `/workbench/host.json` 的宿主模式。受管启动仅透传 `PATH`、`HOME`、`LANG`、`LC_ALL`、`LC_CTYPE`、`TERM`、`CONNIE_CODEX_BIN`、`DISPLAY`、`WAYLAND_DISPLAY`、`XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS`、`TMUX`。其中 `CONNIE_CODEX_BIN` 指定 Daemon 在真实模式下使用的 Codex 可执行文件，默认是 `codex`。
 
 <a id="四类调用路由规则"></a>
+<a id="cli-如何选择会话和服务端"></a>
 
-## 命令实际会找谁
+## CLI 如何操作本地存量会话
 
-本机实例管理使用本地文件、Daemon 的 Unix Socket 和 Server 的管理接口。`status` 用 `/healthz` 检查 Server，`stop` 向 `/_connie/shutdown` 发停机请求。需要联系 Daemon 时，CLI 通过本机套接字调用 `POST /control`，以用户 Bearer 凭据鉴权。详见[本机控制通道](daemon.md#本机控制通道unix-socket)。
+本地存量会话是已经在本机 Agent 中创建的会话。接入 Connie 项目后，可以回到原会话运行 `connie inbox` 查消息、用 `connie claim` 领取任务，再用 `connie report` 汇报进展或结果。
 
-### 什么时候使用本机会话
+### 识别并接入会话
 
-`collab start`、`attach`、`inbox`、`claim` 始终从本机会话开始。其余 Worker 命令在没有 `CONNIE_WORKER_TOKEN` 且给了 `--session` 或 `CONNIE_SESSION_ID` 时也走本地。目标地址必须是本机实例的地址，实例清单中也必须有 Daemon。CLI 在会话目录 `$CONNIE_HOME/sessions/<daemon_id>/<session_id>/` 持有 `lock`，在同一目录读写绑定记录 `binding.json`。文件字段见[本机私有文件与磁盘制品实体](storage.md#本机私有文件与磁盘制品实体)。
+CLI 优先使用 `--session` 指定的会话 ID，其次读取 `CONNIE_SESSION_ID`。两者都未指定时，CLI 会尝试从原 Agent 会话提供的环境信息识别会话。也可以从其他终端用工作台给出的 ID 指定会话，例如 `connie inbox --session <id> --json`。
 
-- **受控会话**由 Daemon 管理。发起协作、加入、查上下文、提问和退出都交给 Daemon。对应的控制操作依次为 `start_controlled`、`attach`、`controlled_context`、`controlled_question`、`detach_controlled`。任务由宿主执行并提供原生证据，受控会话不能用 `inbox`、`claim`、`report` 或 `artifact add`。
-- **自主会话**由已有会话自行认领任务并汇报。发起协作或加入空间时，CLI 先把待加入的记录 `pending_attach` 存到本地，再请 Daemon 登记本地密钥的摘要（`start_cooperative` 或 `attach_cooperative`）。查收件箱、看上下文、提问和退出时，CLI 从 Daemon 取成员凭据，再向 Server 发请求。汇报和上传改用任务凭据。凭据只在请求时使用，不写入磁盘。Server 返回 `401`，或返回带 `X-Connie-Credential-Stale: true` 的 `403` 时，CLI 会刷新一次凭据并重试。详见[已有会话自主协作链路](daemon.md#已有会话自主协作链路)。
+用 `connie attach --space <id>` 可以把当前会话接入已有项目，用 `connie collab start --goal <text>` 可以从当前会话发起协作。这两个命令均可通过 `--tool` 指定 Agent 类型。CLI 在本机加锁保存会话与项目的绑定，由 Daemon 向 Server 提交登记。详见 [本机私有文件](storage.md#本机私有文件与磁盘制品实体)和[本地存量会话的接入与协作](daemon.md#本地存量会话的接入与协作)。
+
+### 在会话中协作
+
+| 要做什么 | CLI 如何处理 |
+| --- | --- |
+| 查消息、看项目上下文、提问或退出 | 从 Daemon 取得短时成员凭据，再向 Server 发请求。 |
+| 认领任务 | 由 Daemon 核对工作目录是否经过授权，再向 Server 提交认领。 |
+| 汇报进度和结果、上传文件 | 从 Daemon 取得当前任务的短时凭据，再向 Server 发请求。 |
+
+短时凭据仅用于当次请求。Server 返回 `401`，或在 `403` 响应中通过 `X-Connie-Credential-Stale: true` 标记凭据失效时，CLI 会刷新凭据并重试一次。
 
 ### 认领或汇报中断后怎么继续
 
-发出认领前，CLI 会把任务和请求 ID 保存为 `pending_claim` 和 `claim_request`，然后调用 Daemon 的 `claim_cooperative`。第一次尝试认领时连不上 Daemon，或收到明确的业务拒绝（`rejected`）时，会清除这两项。收到明确未发出（`not_sent`）时，只有本次是首次尝试或同时收到 `404` 才会清除。重试时连不上、收到无法判断结果的错误，或收到其他仅能说明本次未发出的错误，都会保留原记录。此时要对同一任务重试，CLI 会沿用原请求 ID。在结果明确前，CLI 会阻止认领其他任务或退出协作。
+**认领任务**时，CLI 先保存任务和请求 ID，再请 Daemon 发起认领。第一次就连不上 Daemon，或 Daemon 明确拒绝认领时，CLI 清除待确认记录。Daemon 表明本次请求尚未发出时，首次尝试可以清除记录，后续尝试还需确认 Server 返回了任务不存在（`404`）。结果仍无法确认时，CLI 保留原记录。再次认领同一任务会沿用原请求 ID，直到结果明确后才能认领其他任务或退出。
 
-发送自主会话的 `report` 前，CLI 会把请求和序号保存为 `pending_report`。Server 确认的 `last_seq` 达到这次的序号后，CLI 才清掉待发送记录并推进本地序号。确认 `result` 时，也会清除当前任务和认领 ID。若会话正在退出（`detaching`），此时进入 `detached`。
+**汇报任务**时，CLI 先保存报告和序号。Server 确认已处理到该序号后，CLI 才清除待发送报告并更新本地序号。最终结果确认后，CLI 清除当前任务和认领 ID。如果会话正在退出，这时完成退出。
 
-### 什么时候直接请求 Server
+## CLI 如何访问 Connie 服务端
 
-登录、审批和 Router 操作都请求 Server 的 `/v1/collab/*`。接口与状态机见[服务端协作协议](server.md#协作协议面v1collab-与-v1collabworkbench)。设置 `CONNIE_WORKER_TOKEN` 后，`detach`、`context`、`ask-router`、`report`、`artifact add` 也可直接使用该凭据请求 Server。直连需要目标地址和相应角色的凭据。HTTP 客户端设置 15 秒超时，禁用代理、压缩和重定向。直连命令发送 POST 时会优先用提供的 `--request-id`，省略时生成 ID。本机会话则按命令生成或保存请求 ID，以便重放。
+登录、审批和 Router 命令会直接请求 Server 的 `/v1/collab/*`，并使用相应角色的凭据。例如，Router 可以在自己的会话里运行 `connie inbox --space <id> --json` 查看项目收件箱。Worker 设置 `CONNIE_WORKER_TOKEN` 后，也可直接执行 `context`、`ask-router`、`detach`、`report` 和 `artifact add`。
+
+直连的 HTTP 请求超时为 15 秒，客户端禁用代理、压缩和重定向。支持 `--request-id` 的命令可指定写请求的 ID，省略时由 CLI 生成。详见[服务端协作协议](server.md#协作协议面v1collab-与-v1collabworkbench)。
+
+### 管理本机运行的 Connie
+
+`connie status` 和 `connie stop` 从本机实例文件找到服务进程和地址，分别请求 Server 的 `/healthz` 和 `/_connie/shutdown`。需要操作本机会话或 Daemon 时，CLI 用本机用户凭据通过 Unix Socket 发送控制请求，此时 Server 地址须与本机实例一致。详见[本机控制通道](daemon.md#本机控制通道unix-socket)。
 
 ## 输出和文件上传的保护
 
@@ -205,9 +223,9 @@ CLI 读取协作接口的 JSON 响应时，单份响应上限是 4 MiB，并保�
 
 ## 未决事项
 
-1. 协作技能模板提到 `CONNIE_COLLAB_SESSION` 和同步到 `~/.codex/skills/connie-collab`。当前 CLI 读取 `CONNIE_SESSION_ID` 或 `CONNIE_SESSION`，只把技能写到 `$CONNIE_HOME/skills/collab/SKILL.md`。模板和实现以哪一侧为准仍待确认。见 [技能模板](../../skills/collab/SKILL.md)、[协作命令](../../server/internal/cli/collaboration.go)、[本机会话](../../server/internal/cli/session.go)和[技能安装实现](../../server/internal/lifecycle/instance.go)。
-2. `approvals list` 直接查询 Server。Daemon 已实现的 `approvals` 控制操作是否保留或复用仍待确认。见 [Daemon 控制入口](../../server/internal/daemon/run.go)和[协作命令](../../server/internal/cli/collaboration.go)。
-3. 生命周期代码直接调用存储和进程检查，仓库的生命周期代码、脚本和测试均未以子进程调用六个隐藏诊断入口。是否继续维护这些入口仍待确认。见 [CLI 入口](../../server/internal/cli/cli.go)和[诊断实现](../../server/internal/app/managed.go)。
-4. `CONNIE_HOME` 显式为空字符串时，`logs` 报错，其他常规命令回退到默认目录。是否统一仍待确认。见 [日志命令](../../server/internal/cli/logs.go)和[主目录解析](../../server/internal/lifecycle/instance.go)。
-5. CLI 目前只直接显示九种业务错误。是否扩展到 `not_intervenable`、`capability_unavailable`、`task_cancel_pending` 等仍待确认。见 [CLI 错误处理](../../server/internal/cli/native.go)。
-6. `--no-open`、`worker-terminal` 和 `--intervene` 后续是否接入可用功能或清理仍待确认。`--no-open` 仍由集成测试传入。见 [生命周期测试](../../tests/integration/lifecycle_test.go)、[终端实现](../../server/internal/host/terminal.go)和[Worker 介入实现](../../server/internal/daemon/worker.go)。
+1. 协作技能模板提到 `CONNIE_COLLAB_SESSION` 和同步到 `~/.codex/skills/connie-collab`。当前 CLI 读取 `CONNIE_SESSION_ID` 或 `CONNIE_SESSION`，只把技能写到 `$CONNIE_HOME/skills/collab/SKILL.md`。模板和实现以哪一侧为准仍待确认。见 [技能模板](../../skills/collab/SKILL.md)、[协作命令](../../internal/cli/collaboration.go)、[本机会话](../../internal/cli/session.go)和[技能安装实现](../../internal/cli/home/instance.go)。
+2. `approvals list` 直接查询 Server。Daemon 已实现的 `approvals` 控制操作是否保留或复用仍待确认。见 [Daemon 控制入口](../../internal/local/daemon/run.go)和[协作命令](../../internal/cli/collaboration.go)。
+3. 生命周期代码直接调用存储和进程检查，仓库的生命周期代码、脚本和测试均未以子进程调用六个隐藏诊断入口。是否继续维护这些入口仍待确认。见 [CLI 入口](../../internal/cli/cli.go)和[诊断实现](../../internal/server/managed.go)。
+4. `CONNIE_HOME` 显式为空字符串时，`logs` 报错，其他常规命令回退到默认目录。是否统一仍待确认。见 [日志命令](../../internal/cli/logs.go)和[主目录解析](../../internal/cli/home/instance.go)。
+5. CLI 目前只直接显示九种业务错误。是否扩展到 `not_intervenable`、`capability_unavailable`、`task_cancel_pending` 等仍待确认。见 [CLI 错误处理](../../internal/cli/native.go)。
+6. `--no-open`、`worker-terminal` 和 `--intervene` 后续是否接入可用功能或清理仍待确认。`--no-open` 仍由集成测试传入。见 [生命周期测试](../../tests/integration/lifecycle_test.go)、[终端实现](../../internal/local/host/terminal.go)和[Worker 介入实现](../../internal/local/daemon/worker.go)。

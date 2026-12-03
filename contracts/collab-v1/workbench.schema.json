@@ -46,6 +46,48 @@
       ],
       "additionalProperties": false
     },
+    "local_sessions": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "$ref": "urn:connie:collab:v1:common#/$defs/logical_session" },
+              "tool": { "$ref": "urn:connie:collab:v1:common#/$defs/tool" },
+              "title": { "$ref": "urn:connie:collab:v1:space#/$defs/member_label" },
+              "directory": { "$ref": "urn:connie:collab:v1:space#/$defs/member_label" },
+              "updated_at": { "$ref": "urn:connie:collab:v1:common#/$defs/millis" }
+            },
+            "required": ["id", "tool", "title", "updated_at"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["items"],
+      "additionalProperties": false
+    },
+    "attach_local_session": {
+      "type": "object",
+      "properties": {
+        "request_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "session_id": { "$ref": "urn:connie:collab:v1:common#/$defs/logical_session" }
+      },
+      "required": ["request_id", "session_id"],
+      "additionalProperties": false
+    },
+    "attached_local_session": {
+      "type": "object",
+      "properties": {
+        "session_id": { "$ref": "urn:connie:collab:v1:common#/$defs/logical_session" },
+        "worker_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "state": { "const": "attached" },
+        "execution_eligible": { "type": "boolean" }
+      },
+      "required": ["session_id", "worker_id", "state", "execution_eligible"],
+      "additionalProperties": false
+    },
     "user_task": {
       "type": "object",
       "properties": {
@@ -358,7 +400,10 @@
           "$ref": "urn:connie:collab:v1:common#/$defs/seq"
         },
         "data": {
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "origin_channel": {"$ref": "#/$defs/im_provider_id"}
+          }
         }
       },
       "required": [
@@ -415,7 +460,7 @@
         {"$ref": "#/$defs/user_text"},
         {
           "type": "object",
-          "description": "Terminal Router outcome without a reply, for a IM-origin message.",
+          "description": "Terminal Router outcome without a reply, for an IM-origin message.",
           "properties": {
             "request_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
             "outcome": {"$ref": "#/$defs/im_reply_outcome"}

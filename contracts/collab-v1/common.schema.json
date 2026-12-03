@@ -40,7 +40,8 @@
       "type": "string",
       "enum": [
         "codex",
-        "claude_code"
+        "claude_code",
+        "trae"
       ]
     },
     "scope": {

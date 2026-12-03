@@ -20,7 +20,7 @@ Connie 是面向个人和团队的多 Agent 协作产品。个人可在本地部
 ## 功能设计
 
 1. Router 新创建 Worker 需要经过用户审批，并且 Router 创建的 Worker 用户无法在本机 code agent 看到，默认后台执行。
-2. 用户可以把已有的本地 session attach 到协同空间，由 Router 调度。
+2. 用户可以在成员列表选择已有的本机 Agent 会话接入。Router 和 Worker 都通过收件箱接收消息。支持主动提醒的会话收到新消息提醒后，从收件箱读取正文。自主会话使用 Connie CLI 认领任务并回传结果，认领受项目目录授权约束。
 
 ## 详细设计入口
 

@@ -43,7 +43,7 @@ func testLifecycle(t *testing.T, mock bool) {
 		t.Fatal(err)
 	}
 	binary := filepath.Join(dir, "connie")
-	build := exec.CommandContext(t.Context(), "go", "build", "-mod=readonly", "-trimpath", "-o", binary, "./server/cmd/connie")
+	build := exec.CommandContext(t.Context(), "go", "build", "-mod=readonly", "-trimpath", "-o", binary, "./cmd/connie")
 	build.Dir = "../.."
 	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOPROXY=off")
 	if output, err := build.CombinedOutput(); err != nil {
@@ -229,12 +229,24 @@ func TestSyntheticRouterCLIProcess(t *testing.T) {
 			turns++
 			turnID := "fixture-turn-" + strconv.Itoa(turns)
 			text := frame.Params.Input[0].Text
-			if strings.HasPrefix(text, "Worker question: ") {
-				_, rest, _ := strings.Cut(text, "work_id=")
-				question, _, _ := strings.Cut(rest, ",")
+			if strings.HasPrefix(text, "Connie has new messages in your inbox. Read the question item") {
+				_, rest, _ := strings.Cut(text, " --item ")
+				question, _, _ := strings.Cut(rest, " ")
 				if !shell || question == "" || os.Getenv("CONNIE_SPACE_ID") == "" || os.Getenv("CONNIE_HOME") != "" ||
 					os.Getenv("CONNIE_USER_TOKEN") != "" || os.Getenv("CONNIE_ROUTER_TOKEN") == "" || os.Getenv("CONNIE_SERVER") == "" {
 					os.Exit(3)
+				}
+				raw, err := exec.Command("connie", "inbox", "--item", question, "--json").Output()
+				var item struct {
+					Kind string
+					Data struct{ Text string }
+				}
+				if err != nil || json.Unmarshal(raw, &item) != nil || item.Kind != "question" ||
+					item.Data.Text == "" || strings.Contains(text, item.Data.Text) {
+					os.Exit(4)
+				}
+				if err := exec.Command("connie", "inbox", "--ack", question, "--json").Run(); err != nil {
+					os.Exit(4)
 				}
 				if err := exec.Command("connie", "reply", "--message", question, "--text", "Use the workspace.", "--json").Run(); err != nil {
 					os.Exit(4)

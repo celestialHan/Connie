@@ -3,4 +3,4 @@ useDefault = true
 
 [[allowlists]]
 description = "Git metadata and local dependency/build directories (directory scan)"
-paths = ['''^\.git(?:/|$)''', '''^(?:node_modules|vendor|\.gocache|server/\.gocache)/''']
+paths = ['''^\.git(?:/|$)''', '''^(?:node_modules|vendor|\.gocache)/''']

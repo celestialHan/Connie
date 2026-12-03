@@ -107,6 +107,8 @@ a { color: var(--accent); }
 button:hover:not(:disabled), .action:hover { background: var(--accent-soft); }
 button:disabled, [aria-disabled="true"] { color: var(--ink-3); background: var(--bg-inset); cursor: default; }
 :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+main[tabindex="-1"]:focus, main[tabindex="-1"]:focus-visible,
+.approval[tabindex="-1"]:focus, .approval[tabindex="-1"]:focus-visible { outline: none; }
 .primary { background: var(--accent); color: var(--bg-surface-raised); border-color: var(--accent); }
 .primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
 [data-theme="dark"] .primary:not(:disabled) { background: var(--accent); color: #161412; border-color: var(--accent); }
@@ -154,13 +156,30 @@ button:disabled, [aria-disabled="true"] { color: var(--ink-3); background: var(-
 .workspace { display: grid; grid-template-columns: minmax(0, 1fr); min-height: calc(100dvh - var(--topbar-height)); }
 .workspace[data-page="project"] {
   height: calc(100dvh - var(--topbar-height)); min-height: 0; overflow: hidden;
-  --rail-width: 272px;
+  --rail-default-width: 272px;
+  --rail-width: var(--rail-user-width, var(--rail-default-width));
   grid-template-columns: var(--rail-width) minmax(0, 1fr);
 }
 .workspace[data-page="project"][data-rail="collapsed"] { --rail-width: 52px; }
 .rail {
-  display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0;
   background: var(--bg-sidebar); border-right: 1px solid var(--border-hairline);
+}
+.rail-resize {
+  position: absolute; inset-block: 0; inset-inline-end: -6px; width: 9px; z-index: 1;
+  cursor: col-resize; touch-action: none;
+}
+.rail-resize::after {
+  content: ""; position: absolute; inset-block: 0; inset-inline-start: 3px; width: 2px;
+  background: transparent;
+  transition: background-color var(--duration-sm) var(--ease-out);
+}
+.rail-resize:hover::after { background: var(--border-control); }
+.rail-resize:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.rail-resize:focus-visible::after, .rail-resize[data-resizing="true"]::after { background: var(--accent); }
+.workspace[data-rail="collapsed"] .rail-resize { display: none; }
+:root[data-rail-resizing="true"], :root[data-rail-resizing="true"] * {
+  user-select: none; -webkit-user-select: none; cursor: col-resize !important;
 }
 .rail-header { display: flex; align-items: center; justify-content: space-between; padding: 4px 3px 4px 18px; }
 .rail-header h2 { color: var(--ink-2); }
@@ -246,6 +265,18 @@ main { min-width: 0; padding: 20px 32px 40px; overflow-wrap: anywhere; }
 .project-summary { margin-bottom: 12px; color: var(--ink-2); }
 .row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .form-actions { justify-content: flex-end; }
+.worker-actions { gap: 6px; flex-wrap: nowrap; }
+.member-attach { width: 28px; min-height: 28px; padding: 0; border-color: transparent; background: transparent; color: var(--ink-3); }
+.member-attach:hover { background: var(--bg-accent-soft); color: var(--accent); }
+.session-options { min-inline-size: 0; padding: 0; border: 0; max-height: min(50vh, 28rem); overflow: auto; }
+.session-provider { text-align: start; }
+.session-back { min-height: 32px; }
+.session-option { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; min-width: 0; gap: 0.65rem; padding: 0.55rem; border-radius: 0.5rem; cursor: pointer; }
+.session-option:hover, .session-option:focus-within, .session-option:has(:checked) { background: var(--bg-accent-soft); }
+.session-option-label { min-width: 0; gap: 0.1rem; }
+.session-title { overflow-wrap: anywhere; line-height: 1.4; }
+.session-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-handoff { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .spread { justify-content: space-between; }
 
 .page-head { gap: 12px; padding-bottom: 0; border-bottom: 1px solid var(--border-hairline-strong); }
@@ -277,6 +308,19 @@ main { min-width: 0; padding: 20px 32px 40px; overflow-wrap: anywhere; }
 
 .chat-stream { grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .worker-started { justify-self: center; text-align: center; padding: 4px 0; overflow-wrap: anywhere; }
+.chat-user-row {
+  display: flex; align-items: center; justify-content: flex-end; gap: 6px;
+  width: 100%; min-width: 0;
+}
+.chat-user-row > .chat-bubble { max-width: min(78%, calc(100% - 42px)); }
+.chat-retry {
+  flex: 0 0 32px; width: 32px; min-height: 32px; height: 32px; padding: 0;
+  border-radius: 50%; border-color: transparent; background: transparent;
+  color: var(--status-danger);
+}
+.chat-retry:hover:not(:disabled) {
+  background: var(--status-danger-bg); border-color: var(--status-danger);
+}
 .chat-bubble {
   width: fit-content; max-width: 78%; gap: 4px; padding: 7px 12px;
   background: var(--bg-surface); border: 1px solid var(--border-hairline);
@@ -442,12 +486,12 @@ dialog::backdrop { background: var(--bg-overlay); }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 
 @media (max-width: 950px) {
-  .workspace[data-page="project"] { --rail-width: 240px; }
+  .workspace[data-page="project"] { --rail-default-width: 240px; }
   main { padding-inline: 20px; }
 }
 @media (max-width: 767px) {
   .mobile { display: inline-flex; }
-  .brand, .rail { display: none; }
+  .brand, .rail, .rail-resize { display: none; }
   .topbar { gap: 4px; padding-inline: 4px; }
   .project-switch { padding-inline: 8px; }
   .project-menu { width: min(340px, calc(100vw - 60px)); }
@@ -455,6 +499,7 @@ dialog::backdrop { background: var(--bg-overlay); }
   main { padding: 16px 12px 32px; }
   .tab-link { padding: 0 12px; }
   .chat-bubble { max-width: 88%; }
+  .chat-user-row > .chat-bubble { max-width: min(88%, calc(100% - 42px)); }
   dialog[data-mode="nav"] {
     margin: 0 auto 0 0; width: min(300px, 90vw); min-height: 100dvh; max-height: 100dvh;
     border-radius: 0 var(--radius-xl) var(--radius-xl) 0; box-shadow: var(--shadow-drawer);

@@ -12,9 +12,9 @@ Connie 以一个原生 Go 可执行文件发行，支持 macOS 和 Linux 的 amd
 
 Connie ships as one native Go executable for macOS and Linux on amd64 and arm64. The `connie` binary provides the CLI, server, daemon, embedded web workbench, and collaboration skill. Real hosting requires separate authenticated Codex profiles and Codex CLI `0.165.0` or later with the required capabilities.
 
-使用 `CGO_ENABLED=0 go build -mod=readonly -trimpath -o /tmp/connie ./server/cmd/connie` 从源码构建。`connie up` 使用同一可执行文件启动两个进程。仅重启 Server 时，CLI 与 Daemon 按需续签自主协作凭据。详见[运行说明](docs/technical-design/daemon.md#受管生命周期安装与诊断)。
+使用 `CGO_ENABLED=0 go build -mod=readonly -trimpath -o /tmp/connie ./cmd/connie` 从源码构建。`connie up` 使用同一可执行文件启动两个进程。仅重启 Server 时，CLI 与 Daemon 按需续签自主协作凭据。详见[运行说明](docs/technical-design/daemon.md#受管生命周期安装与诊断)。
 
-Build from source with `CGO_ENABLED=0 go build -mod=readonly -trimpath -o /tmp/connie ./server/cmd/connie`. The `connie up` command starts two processes from that executable. After a server-only restart, the CLI and daemon renew cooperative credentials on demand. See the [runtime notes](docs/technical-design/daemon.md#受管生命周期安装与诊断).
+Build from source with `CGO_ENABLED=0 go build -mod=readonly -trimpath -o /tmp/connie ./cmd/connie`. The `connie up` command starts two processes from that executable. After a server-only restart, the CLI and daemon renew cooperative credentials on demand. See the [runtime notes](docs/technical-design/daemon.md#受管生命周期安装与诊断).
 
 ### macOS / Linux
 

@@ -1,0 +1,44 @@
+package model
+
+type Route struct {
+	Method, Path, Roles string
+	Status              int
+}
+
+const WorkbenchRoutePrefix = "workbench/"
+
+const DaemonConnectRoute = "daemons/:daemon/connect"
+const CooperativeMembershipRoute = "spaces/:space/cooperative-membership"
+const LocalSessionsRoute = "spaces/:space/local-sessions"
+const LocalSessionAttachRoute = LocalSessionsRoute + "/attach"
+const RouterInboxRoute = "spaces/:space/inbox"
+const RouterInboxItemRoute = RouterInboxRoute + "/:item"
+const RouterInboxAckRoute = RouterInboxItemRoute + "/ack"
+const WorkerInboxRoute = "spaces/:space/workers/:worker/inbox"
+const WorkerInboxItemRoute = WorkerInboxRoute + "/:item"
+const WorkerInboxAckRoute = WorkerInboxItemRoute + "/ack"
+const WorkerMessageRoute = "spaces/:space/workers/:worker/messages"
+
+const SpaceIMRoute = "spaces/:space/im"
+
+const DeleteSpaceRoute = "spaces/:space/delete"
+
+// CollabInput holds decoded collaboration request fields and their response.
+type CollabInput struct {
+	Auth, Body, Space, Task, Result Object
+	Params                          map[string]string
+	Route                           Route
+	Secret                          string
+	Now, After                      int64
+	WorkPage                        string
+	WorkLimit                       int
+	LogLimit                        int
+	ArtifactBytes                   []byte
+}
+
+func (c *CollabInput) LogPageLimit() int {
+	if c.LogLimit == 0 {
+		return -1
+	}
+	return c.LogLimit
+}

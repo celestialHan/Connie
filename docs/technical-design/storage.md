@@ -10,21 +10,21 @@ Server 与本机端各自维护独立的 SQLite 数据库与受限目录，两�
 
 服务端在单个 SQLite 库中同时维护两组互不交叉的表集合：
 
-1. **协作域实体（Collab v1，`server/collab_store.go`）**：
+1. **协作域实体（Collab v1，`internal/server/dal/collab_store.go`）**：
    - `collab_space`：协同空间记录，承载目标 `goal`、所属 `owner_id`、绑定 `daemon_id`、目录与动作授权 `scope`、发起者 `initiator`、当前空间 `state` 及结案 `summary`。
    - `collab_space_im`：按 `space_id` 存储渠道 `provider`、机器人、会话、授权成员和回执选项。`(provider, bot_id, chat_id)` 唯一，`revision` 校验适配器正在使用的绑定版本。取消关联或删除项目会删除绑定。
    - `collab_worker`：空间成员记录，区分受控模式（`controlled`，`identity_source="host_verified"`）与自主模式（`cooperative`，`identity_source="local_registration"`），维护 `session_id`、`cwd`、`state`（`attached` | `detaching` | `detached`）、`membership_epoch`、`capabilities`、展示名及自主登记摘要。
    - `collab_task`：协同任务记录，关联 `space_id` 与 `worker_id`，记录指令、`scope`、任务 `state`、当前 `claim_id`、排队与取消锁存标记、原生 `session_id`/`turn_id`、结果与停止证据到达标记（`result_received`、`execution_stopped`、`result_conflict`）及自主完成依据（`completion_basis`、`self_reported_finished`）。
    - `collab_claim`：Daemon 或自主成员对工作项的认领记录（`wake`、`task`、`spawn`），维护 `claim_id`、`work_id`、认领 `state`、控制端身份摘要 `controller_grant`、`router_epoch` 与 `rewake_required` 标记。
    - `collab_spawn`：Router 发起的受控 Worker 新建审批记录，维护审批 `state`（`pending` | `approved` | `rejected` | `expired`）、`expires_at`、`binding_hash`、关联 `work_id`、`launch_state`（`not_started` | `claimed` | `started` | `unknown` | `failed`）、`launch_id` 与最终绑定的 `worker_id`。
-   - `collab_event`：按全局自增 `cursor` 与流内连续 `(stream, seq)` 组织的追加事件表，统一承载工作通知（`notice:<work_id>`）、任务报告（`task:<task_id>`）、认领事件（`claim:<claim_id>`）、用户消息与各方回复（`message:<id>`、`reply:<id>`、`router-reply:<id>`、`cooperative-reply:<id>`）、投递回执（`delivery:<work_id>`）及自主收件确认（`cooperative-ack:<stream>`）。
+   - `collab_event`：按全局自增 `cursor` 与流内连续 `(stream, seq)` 组织的追加事件表，统一承载工作通知（`notice:<work_id>`）、任务报告（`task:<task_id>`）、认领事件（`claim:<claim_id>`）、用户消息与各方回复（`message:<id>`、`reply:<id>`、`router-reply:<id>`、`cooperative-reply:<id>`）、投递回执（`delivery:<work_id>`）及收件箱已读确认（`cooperative-ack:<stream>`）。
    - `collab_artifact`：协同任务制品表，同时保存制品元数据 JSON 与上传后的原始字节 `bytes`（`BLOB`）。
    - `collab_token`：Daemon 签发的短时角色凭据表，以凭据明文的 SHA-256 摘要为主键，保存角色、`server_epoch`、`membership_epoch`/`router_epoch`、`expires_at`、授权 `scope` 与允许的路由命令列表。
    - `collab_request`：协作 `POST` 写请求持久幂等表，按请求主体摘要、路由操作与 `request_id` 保存请求体哈希、HTTP 状态码与原始响应 JSON（签发凭据时响应仅存 `nonce`）。
    - `collab_daemon`：Daemon 通过 `/capabilities` 申报的宿主模式、工具列表与执行能力快照。
    - `collab_retained_registration`：自主协作会话已使用过的 `(daemon_id, session_id, registration_hash)` 集合，防止旧登记密钥被同一逻辑会话重用。
 
-2. **任务信封与外围校验实体（F1 / Observer / Feishu，`server/store.go`、`observer_read.go`、`feishu.go`）**：
+2. **任务信封与外围校验实体（F1 / Observer / Feishu，`internal/server/dal/mock/schema.go`、`internal/server/dal/observer.go`、`internal/server/dal/feishu.go`）**：
    - `agent`：服务端启动配置中登记的 `(executor_id, agent_id)` 白名单表。
    - `task`：F1 任务主表，保存任务主键、全局唯一来源引用 `source_ref`、所属 `(executor_id, agent_id)`、来源分区 `source_kind`（`unknown` | `fixture` | `production`）及完整序列化的任务状态 JSON（`state`）。
    - `artifact`：F1 任务制品清单表，记录制品哈希、字节长度、媒体类型、执行端本地引用 `local_ref` 与服务端已验证磁盘文件名 `storage_key`。
@@ -32,7 +32,7 @@ Server 与本机端各自维护独立的 SQLite 数据库与受限目录，两�
 
 ### Daemon SQLite 实体（`daemon.db`）
 
-本机守护进程在 `$CONNIE_HOME/data/daemon.db` 中维护 11 张统一键值结构的 `STRICT` 表（`server/internal/localstore/store.go`）：
+本机守护进程在 `$CONNIE_HOME/data/daemon.db` 中维护 11 张统一键值结构的 `STRICT` 表（`internal/local/localstore/store.go`）：
 
 - `CollabInbox`：从 `/daemons/{id}/work` 分页拉取并去重的工作项，以及投递类条目的本机状态（如 `queued`、`dispatching`、`delivered`、`unknown`）。
 - `CollabOutbox`：待向 Server 发送的认领事件与投递回执队列（含重试次数、下次尝试时间与 `quarantined` 隔离标记）；同时以固定键 `"cursor"` 保存工作扫描的完整水位 `checkpoint`、`server_epoch`、续页游标及实例归属身份。
@@ -48,7 +48,7 @@ Server 与本机端各自维护独立的 SQLite 数据库与受限目录，两�
 
 ### 磁盘文件与内存态实体
 
-- **Server F1 制品文件（`--artifacts` 目录）**：由 `server/artifacts.go` 管理的 `blob-*` 只读（`0400`）普通文件，对应 `artifact.storage_key`。
+- **Server F1 制品文件（`--artifacts` 目录）**：由 `internal/server/dal/mock/artifacts.go` 管理的 `blob-*` 只读（`0400`）普通文件，对应 `artifact.storage_key`。
 - **Server 内存态 Daemon 连接表（`collabHub`）**：按 `daemon_id` 保存当前 WebSocket 句柄。进程重启后从空表开始。
 - **Server 内存态观察快照（`observerState`）**：观察页登录会话、`t_<sha256>` 任务快照与 HMAC 续页句柄仅保存在 Server 进程内存中，不落盘。
 - **本机 `$CONNIE_HOME` 私有文件**：
@@ -77,6 +77,7 @@ erDiagram
   COLLAB_SPACE ||..o{ COLLAB_EVENT : "space_id"
   COLLAB_SPACE ||..o{ COLLAB_TOKEN : "data.space_id"
   COLLAB_WORKER ||..o{ COLLAB_TASK : "data.worker_id"
+  COLLAB_WORKER |o..o{ COLLAB_EVENT : "收件人 ID 与成员代次"
   COLLAB_TASK ||..o| COLLAB_CLAIM : "data.claim_id"
   COLLAB_TASK ||..o{ COLLAB_ARTIFACT : "task_id"
   COLLAB_SPAWN ||..o| COLLAB_CLAIM : "data.work_id = id"
@@ -114,7 +115,7 @@ erDiagram
     TEXT stream "UNIQUE(stream, seq)"
     INTEGER seq "UNIQUE(stream, seq)"
     TEXT kind
-    TEXT data "JSON payload"
+    TEXT data "JSON: work_id, inbox_worker_id, membership_epoch"
   }
   COLLAB_ARTIFACT {
     TEXT task_id PK
@@ -247,10 +248,10 @@ erDiagram
 ## 存储选型
 
 1. **纯 Go 嵌入式 SQLite（`modernc.org/sqlite` v1.63.0）**：
-   - 采用零 CGO 纯 Go SQLite 驱动（`server/sqlite.go`），保证单二进制跨 Linux / macOS 的 `amd64` 与 `arm64` 离线静态交叉编译，无需宿主安装系统 SQLite 动态库。
+   - 采用零 CGO 纯 Go SQLite 驱动（`internal/server/dal/sqlite.go`），保证单二进制跨 Linux / macOS 的 `amd64` 与 `arm64` 离线静态交叉编译，无需宿主安装系统 SQLite 动态库。
    - Server 与 Daemon 各自独占单连接池（`db.SetMaxOpenConns(1)`），均配置 `_txlock=immediate`、`busy_timeout(5000)` 与 `synchronous(FULL)`，在进程内串行化写事务，避免多连接锁升级死锁：
-     - **Server SQLite**（`server/store.go`）：显式开启 `foreign_keys(1)`，未显式设置 `journal_mode=WAL`；观察页查询使用 `sql.TxOptions{ReadOnly: true}` 只读事务。
-     - **Daemon SQLite**（`server/internal/localstore/store.go`）：初始化强制校验 `PRAGMA journal_mode=WAL` 与 `PRAGMA user_version=1`（版本超出 `0..1` 直接拒绝打开），所有表启用 SQLite `STRICT` 类型检查。
+     - **Server SQLite**（`internal/server/dal/sqlite.go`）：显式开启 `foreign_keys(1)`，未显式设置 `journal_mode=WAL`；观察页查询使用 `sql.TxOptions{ReadOnly: true}` 只读事务。
+     - **Daemon SQLite**（`internal/local/localstore/store.go`）：初始化强制校验 `PRAGMA journal_mode=WAL` 与 `PRAGMA user_version=1`（版本超出 `0..1` 直接拒绝打开），所有表启用 SQLite `STRICT` 类型检查。
 2. **关系主键 + JSON 文档 + `json_extract` 表达式索引**：
    - 频繁演进的状态机属性、权限范围与执行证据以规范化 JSON 存入 `data`/`state`/`record` 列，同时对核心不变式（如同一活跃会话唯一挂载、同一 `work_id` 唯一认领、待消费 `spawn` 扫描、自主成员收件箱游标检索、Outbox 队头分组）建立 SQLite `json_extract` 部分索引或复合索引，兼顾无破坏性 Schema 演进与事务内强约束。
 3. **双轨制品存储（SQLite `BLOB` vs 受限目录 `os.OpenRoot`）**：
@@ -268,7 +269,7 @@ erDiagram
 
 连接参数：`file:<abs_db_path>?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)&_txlock=immediate`。启动恢复更新规则见 [server.md](server.md#重启降级与状态对账)。
 
-#### 1. 协作域实体（Collab v1，`server/collab_store.go`）
+#### 1. 协作域实体（Collab v1，`internal/server/dal/collab_store.go`）
 
 ##### `collab_space`（协同空间）
 
@@ -459,9 +460,10 @@ erDiagram
 - **索引与唯一约束**：
   - `PRIMARY KEY(cursor)`
   - `UNIQUE(stream, seq)`
-  - `collab_cooperative_inbox`（部分表达式索引）：`(space_id, json_extract(data, '$.cooperative_worker_id'), json_extract(data, '$.membership_epoch'), cursor) WHERE json_extract(data, '$.cooperative_worker_id') IS NOT NULL`
+  - `collab_worker_inbox` 是 `collab_event` 上的索引，按空间、`inbox_worker_id`、`membership_epoch` 和游标定位 Worker 的收件项。图中 `COLLAB_WORKER` 与 `COLLAB_EVENT` 的连线表示这层关联。
+  - `collab_router_inbox` 也是 `collab_event` 上的索引，按空间和游标定位 Router 的收件项。图中 `COLLAB_SPACE` 与 `COLLAB_EVENT` 的连线表示事件所属空间。
 - **`data` JSON 结构（按 `stream` 区分）**：
-  - `notice:<work_id>`：`{"work_id", "space_id", "daemon_id", "kind", "created_at", ...}`（随 `kind` 附带 `scope`、`task`、`spawn_id`/`binding_hash`、`instruction`、`reason`、`text`、`question`、`delivery_id`/`delivery_state` 或 `cooperative_worker_id`/`membership_epoch`）。
+  - `notice:<work_id>`：`{"work_id", "space_id", "daemon_id", "kind", "created_at", ...}`。定向给 Worker 的条目包含 `inbox_worker_id` 和 `membership_epoch`。受管会话的提醒回执依 `delivery_id` 关联。
   - `task:<task_id>`：`{"kind": "progress | blocked | result", "summary": "...", "artifact_ids": ["..."], "evidence": {...}}`。
   - `claim:<claim_id>`：`{"kind": "started | bound | stopped | unknown | failed | resumed | cancel_ack | reconcile", "evidence": {...}}`。
   - `message:<id>` / `reply:<item_id>` / `router-reply:<item_id>`：`{"space_id", "kind", "text", "created_at", "message_id" | "item_id", "reply_id", ...}`（需投递时含 `work_id`、`delivery_id`、`target_role`、`delivery_state` 或自主收件箱路由字段）。
@@ -478,7 +480,7 @@ erDiagram
 | `collab_daemon` | `id TEXT PRIMARY KEY NOT NULL`<br>`data TEXT NOT NULL` | `PRIMARY KEY(id)` | `data`：`{"tools": ["codex"], "host_mode": "real\|mock", "ws_wakeup": false, "http_fallback": true, "resume": bool, "orphan_reconcile": bool, "visible_spawn": bool, "background_spawn": bool, "bind_existing": bool, "input_busy": bool, "exclusive_turn": bool, "steer_supported": bool}` |
 | `collab_retained_registration` | `daemon_id TEXT NOT NULL`<br>`session_id TEXT NOT NULL`<br>`registration_hash TEXT NOT NULL` | `PRIMARY KEY(daemon_id, session_id, registration_hash)` | 无 JSON 字段（纯标量防重用表） |
 
-#### 2. F1 任务信封、观察页分区与飞书防重放实体（`server/store.go`、`observer_read.go`）
+#### 2. F1 任务信封、观察页分区与飞书防重放实体（`internal/server/dal/mock/schema.go`、`internal/server/dal/observer.go`）
 
 | 实体表 | 字段与存储类型 | 索引与约束 |
 | --- | --- | --- |
@@ -523,7 +525,7 @@ erDiagram
 
 ### Daemon SQLite 实体（`daemon.db`）
 
-连接参数：`file:<abs_db_path>?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)`，初始化校验 `PRAGMA journal_mode = WAL` 与 `PRAGMA user_version = 1`（`server/internal/localstore/store.go`）。
+连接参数：`file:<abs_db_path>?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)`，初始化校验 `PRAGMA journal_mode = WAL` 与 `PRAGMA user_version = 1`（`internal/local/localstore/store.go`）。
 
 全部 11 张表采用统一的 `STRICT` 表列结构：
 
@@ -605,6 +607,7 @@ erDiagram
 6. **`LocalSession`**：
    - 受控开放会话（`id = "<session_id>"`）：`{"state": "open", "host_mode": "real|mock", "session_id", "launch_id", "visible": false, "intervenable": false, "cwd"}`。
    - 自主成员登记（`id = "cooperative:<session_id>"`）：`{"worker_id", "space_id", "session_id", "daemon_id", "cwd", "state": "attached", "scope"?, "membership_epoch": 1, "attach_mode": "cooperative", "registration_hash": "64-hex"}`。
+   - 自主成员的 Codex 投递游标（`id = "cooperative-delivery:<worker_id>:<membership_epoch>"`）保存为最后处理的收件条目游标整数。
 7. **`LocalClaimRecovery`**（`id = "<claim_id>"`）：保存 `/work` 响应 `claims` 数组中单条在途受控认领投影 JSON。
 8. **`LocalEvent`**（`id = "<outbox_id>"`）：`{"claim_id": "string", "work_id": "string", "last_seq": 1}`。
 9. **`LocalDiagnostic`**（`id = "delivery:<sha256(outbox_id)>"`）：`{"stage": "retry | quarantined", "attempts": 1, "next_attempt_at": 1700000001000}`。

@@ -19,17 +19,21 @@ flowchart TB
   end
 
   subgraph ServerProc["协调服务端进程 (connie server)"]
-    MH["受管控制包装层 (managedHandler)"]
+    MH["受管控制包装层 (handler.Managed)"]
     WH["静态资源包装层 (web.Handler)"]
-    API["Server 核心处理器 (/v1/collab, /v1/*, /fixture/*, /observe/v1, /healthz)"]
+    API["HTTP 路由 (handler: /v1/collab, /observe/v1, /healthz)"]
     SDB[("Server SQLite (server.db)")]
     SART[("F1 制品目录 (artifacts/blob-*)")]
+    DOMAIN["业务层 (service)"]
+    DATA["数据访问层 (dal)"]
+    MOCK["Mock 路由 (handler/mock，仅 config.mock=true)"]
     IM["项目 IM 渠道适配器"]
     IMDB[("适配器收发状态")]
-    MH --> WH --> API
-    API --> SDB
-    API --> SART
+    IM --> DOMAIN
     IM --> IMDB
+    MH --> WH --> API --> DOMAIN --> DATA --> SDB
+    API --> MOCK --> DOMAIN
+    DATA --> SART
     FSH -. "幂等消费 feishu_nonce" .-> SDB
   end
 
@@ -39,8 +43,8 @@ flowchart TB
     DMN["Daemon 守护进程 (connie daemon run)"]
     DDB[("本机 SQLite WAL (daemon.db)")]
     HR["宿主运行时 (host.Runtime)"]
-    RCODEX["Router Codex 进程 (router-home / router-work)"]
-    WCODEX["受控 Worker Codex 进程 (worker-home / workspace)"]
+    ROUTER["Router 受管会话 (router-home / router-work)"]
+    WORKER["Worker 受管会话 (worker-home / workspace)"]
     COOP["外部已有会话 (通过 CLI 自主协作)"]
 
     CLI --> SESS
@@ -50,13 +54,13 @@ flowchart TB
     CLI -. "启停门禁与 HMAC 挑战" .-> MH
     DMN --> DDB
     DMN --> HR
-    HR -- "stdio JSON-RPC 或 exec" --> RCODEX
-    HR -- "stdio JSON-RPC (后台无窗)" --> WCODEX
+    HR -- "Router 宿主适配器" --> ROUTER
+    HR -- "Worker 宿主适配器" --> WORKER
   end
 
   WB -- "HTTP (/v1/collab/workbench/*, /workbench/host.json)" --> MH
   OBS -. "HTTPS + 独立 Cookie (/observe/v1/*，需宿主注入策略)" .-> MH
-  FIX -. "HTTP (/fixture/*, /v1/poll, /v1/events, /v1/artifacts/*)" .-> API
+  FIX -. "HTTP (/fixture/*, /v1/poll, /v1/events, /v1/artifacts/*)" .-> MOCK
   DMN -- "HTTP 轮询工作、认领、事件回执与凭据签发 (/v1/collab/*)" --> API
   DMN -- "WebSocket 保活 (/v1/collab/daemons/{daemon_id}/connect)" --> API
   CLI -- "HTTP 角色与用户请求 (/v1/collab/*)" --> API
@@ -64,12 +68,55 @@ flowchart TB
   IM -- "渠道事件与消息 API" --> IMPLATFORM["IM 平台"]
 ```
 
-- **服务端职责与协议边界**：见 [server.md](server.md) 与 [观察说明](../../server/OBSERVER.md)。
+- **服务端职责与协议边界**：见 [server.md](server.md) 与 [观察说明](../../internal/server/handler/OBSERVER.md)。
 - **CLI 命令入口、参数与角色分流**：见 [cli.md](cli.md)。
-- **本机生命周期、Daemon 守护进程与 Codex 宿主适配**：见 [daemon.md](daemon.md)。
+- **本机生命周期、Daemon 守护进程与宿主适配**：见 [daemon.md](daemon.md)。
 - **两端数据库与文件归属**：见 [storage.md](storage.md)。
 
 ## 业务核心流程图
+
+### 收件箱与会话提醒
+
+Router 和 Worker 共用 Server 收件箱的入箱、分页、详情和已读确认逻辑。发送方按角色或成员 ID 寻址。Server 先持久化正文，Daemon 再通过宿主适配器提醒目标会话读取。会话来源和适配器能力只影响提醒与执行方式。
+
+```mermaid
+sequenceDiagram
+  participant A as 发送方
+  participant S as Server
+  participant D as Daemon
+  participant B as 收件方会话
+
+  A->>S: 发送消息或创建协作事项
+  S->>S: 写入收件方的协作事件并生成 work_id
+  S-->>A: 已入箱
+  D->>S: 获取待提醒事项或受管任务
+  D-->>B: 有新消息，请查看收件箱
+  B->>S: 读取目标条目
+  B->>S: 确认已读
+```
+
+#### 存储与权限
+
+- `collab_event` 保存正文和收件人。Router 收件箱按 `space_id` 绑定当前 Router 角色，包含 Worker 提问、用户消息、用户对决策的回复及任务结果通知。Router 换绑后可凭当前项目授权读取已有条目。
+- Worker 收件箱按 `space_id`、`inbox_worker_id` 和 `membership_epoch` 绑定，包含定向消息、问题回复、任务、引导和取消。缺少收件人或成员代次的历史记录保留在事件表中。受管任务凭据限于当前任务绑定的条目。
+- `connie inbox --space SPACE --json` 以 Router 凭据读取项目的 Router 收件箱。`connie inbox --session SESSION --json` 以成员凭据读取 Worker 收件箱。两者均支持 `--after` 分页、`--item WORK_ID` 查看详情和 `--ack WORK_ID` 确认已读。超出列表预算的条目可单独读取。每次确认都校验权限，并按条目去重。
+- Router 通过 `connie send` 给 Worker 发送普通消息，通过 `connie reply` 将答复写到提问成员的收件箱。项目所有者可在工作台查看 Router 定向发给 Worker 的消息正文。
+
+#### 提醒与执行
+
+| 会话 | 提醒与读取 |
+| --- | --- |
+| 托管 Router | 支持会话内调用 Connie CLI 的宿主收到带条目 ID 的提醒，Router 通过 `connie inbox` 阅读。由用户消息触发的回合保留 PMO 自动回复绑定。 |
+| 托管 Worker | 宿主发送提醒或在任务回合开头提供条目 ID。运行中的引导和取消沿用宿主的引导与中断能力。Worker 通过 `inbox` 工具读取，旧线程可通过 `context` 工具读取当前提醒关联的条目。 |
+| 已接入的已有会话 | 支持原生队列的适配器按页合并提醒，Daemon 按成员保存投递游标。会话使用 `connie inbox` 拉取正文，主动提醒取决于适配器能力。 |
+
+受管任务由 Daemon 预留、认领和核验轮次，自主任务由 Worker 认领后执行。宿主工具可分段读取超长正文。
+
+#### 状态和恢复
+
+- **已入箱**由 Server 的事务提交确认。会话忙、宿主暂不可达或提醒结果未确认时，条目仍可读取。
+- **已提醒**由宿主接受输入或原生队列接受提醒确认。Daemon 按宿主投递回执或本机游标记录进度。可确认未入队的提醒可重试，结果不明确时保留收件箱并避免重复插入提醒。
+- **已读**由收件方发送 ACK 确认，与提醒回执、任务状态及回复写回各自记录。
 
 ### 受管实例冷启动与健康接管流程
 
@@ -77,7 +124,7 @@ flowchart TB
 
 ```mermaid
 sequenceDiagram
-  participant U as 用户 / CLI (lifecycle)
+  participant U as 用户 / CLI (cli/home)
   participant FS as $CONNIE_HOME (锁与清单)
   participant S as Server 子进程
   participant D as Daemon 子进程
@@ -128,7 +175,7 @@ sequenceDiagram
   S-->>D: claim(state=claimed)，空间进入 running
   D->>S: POST /v1/collab/tokens（role=router, claim_id）
   S-->>D: router 短时凭据
-  D->>H: StartRouter（隔离 router-home 启动 Codex 线程）
+  D->>H: StartRouter（在隔离目录下启动会话）
   H-->>D: 已验证原生线程证据
   D->>S: POST /v1/collab/claims/{claim_id}/events（kind=started）
   D->>H: Input（投递首轮空间目标协调提示）
@@ -136,25 +183,26 @@ sequenceDiagram
 
 ### PMO 最终回复写回流程
 
-仅用户消息触发的 Router `app-server` 回合会自动写回最终回复。宿主在回合成功结束后交接文本，Daemon 在后续 `Cycle` 中调用 `flushRouterReplies` 异步写回。后台 Router 已移除 `reply` 动态工具，主动回复由协作 skill 指引使用 `connie reply`。`--router-backend exec` 后备无法执行 Shell CLI 或写回 PMO 自然语言回复。宿主适配见 [Daemon 如何运行 Codex](daemon.md#daemon-如何运行-codex)。
+支持会话内调用 Connie CLI 和采集回复的宿主，会将用户消息触发的 Router 回合的最终回复自动写回 PMO。宿主在回合成功结束后交接文本，Daemon 在后续 `Cycle` 中调用 `flushRouterReplies` 异步写回。Router 可通过 `connie reply` 主动回复 Worker。宿主能力详见 [Daemon 工作处理与消息投递](daemon.md#工作处理与消息投递)。
 
 ```mermaid
 sequenceDiagram
   participant W as 工作台（PMO 对话）
   participant S as 协调服务端
   participant D as 本机 Daemon
-  participant H as Router 宿主（app-server）
+  participant H as Router 宿主
   participant L as 本机存储
 
   W->>S: 用户发送消息，POST /v1/collab/workbench/spaces/{space}/messages
-  S->>S: 写入 message 工作项，绑定 message_id，目标为 router
+  S->>S: 用户消息写入 Router 收件箱，绑定 message_id
   D->>S: GET /v1/collab/daemons/{id}/work
   S-->>D: 返回工作项
   alt deliver 收到 kind=message、target_role=router 且非通知
     D->>D: deliver 设置 Spec.ReplyMessageID 为 message_id
-    D->>H: Input 启动 turn/start
-    H->>H: 采集最终 agentMessage 文本，过滤过程文本、commentary 与工具调用
-    opt turn/completed 后为 succeeded、非 task、非 retired 且文本非空
+    D->>H: Input 启动回合，提醒读取用户消息
+    H->>S: 读取收件箱条目并确认已读
+    H->>H: 采集最终助手回复
+    opt 有可发送的最终回复文本，或 IM 消息回合结束且无答复
       H->>L: complete 交接至 localstore.Host["router-reply:"+message_id]，状态 pending
       Note over H,L: complete 持有宿主锁，仅做本机交接
       opt 本机交接失败
@@ -172,26 +220,26 @@ sequenceDiagram
             S-->>D: 409 event_conflict
             D->>L: 标记 skipped
           else 写入成功
-            S-->>D: 返回 reply
+            S-->>D: 返回 reply 或 IM 回合终态
             D->>L: 标记 sent
           end
         end
       end
     end
   else wake、question、result_available、reply、通知或受控 Worker 输入
-    Note over D,H: 无自动写回。自主 Worker 提问由下述 CLI 链路处理
+    Note over D,H: Worker 提问由 Router 读取并主动回复
   end
   W->>S: 轮询 GET /v1/collab/workbench/spaces/{space}/log?after={cursor}
   S-->>W: 返回日志增量，PMO 对话呈现已写入的 reply
 
-  Note over S,H: 技能 / CLI 主动回复使用同一回复 POST<br/>自主 Worker 通过 connie ask-router 提问，Router 通过 connie reply 回复到成员收件箱<br/>自主 Worker 通过 connie inbox --ack 确认，整条链路无自动写回
+  Note over S,H: 技能 / CLI 主动回复使用同一回复 POST<br/>Worker 通过 connie ask-router 提问，Router 通过 connie inbox 读取并确认<br/>Router 通过 connie reply 回复到成员收件箱，Worker 可确认已读
 ```
 
 ### IM 流程
 
 项目所有者在「设置 → 关联 IM」选择渠道、机器人和会话，并授权可触发 Router 的成员。每个项目保存一个绑定，Server 按 `provider` 注册适配器，统一管理绑定、访问范围、日志和启停。工作台从 Server 读取可选渠道、当前用户可见的机器人和渠道能力，再展示对应设置。适配器负责凭据、渠道专有标识校验、事件解析和发信，接入新渠道时在 Server 注册其适配器即可共用项目配置与 Router 链路。
 
-适配器确认消息来自已绑定会话和授权成员后，保留渠道标识、消息及发送人 ID，以及可取得的会话、话题、提及和引用上下文。Server 核对当前绑定版本，以项目所有者身份复用用户消息操作提交正文 `text` 和通用来源 `origin`。Daemon 将来源和引用提供给 Router。真实 `app-server` Router 的最终答复写回 Space，工作台显示答复，适配器按原消息或话题回帖。回合失败、取消或无正文结束时，`router_reply_closed` 结束工作台等待，并让支持表情的适配器清理回执。
+适配器确认消息来自已绑定会话和授权成员后，保留渠道标识、消息及发送人 ID，以及可取得的会话、话题、提及和引用上下文。Server 核对当前绑定版本，以项目所有者身份复用用户消息操作提交正文 `text` 和通用来源 `origin`。Daemon 提醒 Router 读取收件箱，条目详情包含正文、来源和引用。真实 `app-server` Router 的最终答复写回 Space，工作台显示答复，适配器按原消息或话题回帖。回合失败、取消或无正文结束时，`router_reply_closed` 结束工作台等待，并让支持表情的适配器清理回执。
 
 **飞书部署**
 
@@ -213,11 +261,11 @@ sequenceDiagram
 3. 启动 Server 载入注册表，在目标项目的 IM 设置选择飞书并保存。填写飞书群 ID，授权成员每行填一个应用视角下的 `open_id`，可用 `ou_sender=林乔` 填写别名。同一机器人可以服务多个绑定群，共用一条长连接。选择「未关联」并保存即可关闭当前项目的接入。
 4. 用 `connie logs --component server --follow` 查看 `provider=feishu` 的 `im.connected` 事件。首次连通后，在开放平台配置长连接订阅 `im.message.receive_v1` 并发布，将机器人加进目标群，再由授权成员 `@机器人` 验证收发。 [飞书长连接](https://open.feishu.cn/document/ukTMukTMukTM/uYDNxYjL2QTM24iN0EjN/event-subscription-configure-)
 
-飞书适配器持久化入站、去重键、回复游标与发送进度，重启后继续处理。入站保存后贴 `GoGoGo`，飞书确认回帖后换成 `DONE`，表情调用失败时仍可投递正式答复。发送 50 分钟后仍无法确认的回复保留待核对状态，记录 `im.reply_unconfirmed`。结合消息和回复摘要可在 Server 日志里关联收发记录。 [日志说明](../../server/pkg/log/LOGGING.md#im)
+飞书适配器持久化入站、去重键、回复游标与发送进度，重启后继续处理。入站保存后贴 `GoGoGo`，飞书确认回帖后换成 `DONE`，表情调用失败时仍可投递正式答复。发送 50 分钟后仍无法确认的回复保留待核对状态，记录 `im.reply_unconfirmed`。结合消息和回复摘要可在 Server 日志里关联收发记录。 [日志说明](../../internal/pkg/slogx/LOGGING.md#im)
 
 ### 受控 Worker 审批启动（Spawn）流程
 
-Router 申请新建受控 Worker 后，请求保持 `pending` 直至用户校验 `binding_hash` 明确批准；Daemon 认领并消费一次性批准票据，在后台拉起无终端窗口的隔离 Codex 会话并自动完成空间挂载。审批契约与票据校验见 [server.md](server.md#受控-worker-审批与票据消费)，后台拉起细节见 [daemon.md](daemon.md#工作处理与消息投递)。
+Router 申请新建受控 Worker 后，请求保持 `pending` 直至用户校验 `binding_hash` 明确批准；Daemon 认领并消费一次性批准票据，在后台拉起无终端窗口的隔离会话并自动完成空间挂载。审批契约与票据校验见 [server.md](server.md#受控-worker-审批与票据消费)，后台拉起细节见 [daemon.md](daemon.md#工作处理与消息投递)。
 
 ```mermaid
 sequenceDiagram
@@ -241,7 +289,7 @@ sequenceDiagram
   S-->>D: claim(state=claimed)
   D->>S: POST /v1/collab/spawns/{spawn_id}/consume（提交 approval_ticket 与 binding_hash）
   S-->>D: grant_outcome=granted, launch_id, launch_state=claimed
-  D->>H: Launch（隔离 worker-home 后台启动 codex app-server）
+  D->>H: Launch（在隔离目录下后台启动 Worker 会话）
   H-->>D: 原生线程证据（visible=false, intervenable=false）
   D->>S: POST /v1/collab/claims/{claim_id}/events（kind=started）
   D->>S: POST /v1/collab/tokens + POST /spaces/{space_id}/attachments（凭 attach_proof 挂载）
@@ -299,7 +347,7 @@ sequenceDiagram
 
 ### 已有会话自主协作（Cooperative）流程
 
-外部已有会话通过 CLI 经 Daemon Unix Socket 提交本地登记摘要加入空间；Router 派发的任务进入成员收件箱，CLI 在认领前由 Daemon 执行两阶段目录与授权核验，凭短时成员/任务凭据拉取收件箱、认领任务并自报进度与终态（`self_report`）。服务端自主协作接口见 [server.md](server.md#已有会话自主协作协议)，CLI 会话命令与本地绑定规则见 [cli.md](cli.md)，Daemon 侧协作桥接见 [daemon.md](daemon.md#已有会话自主协作链路)。
+外部已有会话通过 CLI 经 Daemon Unix Socket 提交本地登记摘要加入空间；Router 派发的任务进入成员收件箱，CLI 在认领前由 Daemon 执行两阶段目录与授权核验，凭短时成员/任务凭据拉取收件箱、认领任务并自报进度与终态（`self_report`）。服务端自主协作接口见 [server.md](server.md#已有会话自主协作协议)，CLI 命令见 [CLI 如何操作本地存量会话](cli.md#cli-如何操作本地存量会话)，Daemon 侧流程见 [本地存量会话的接入与协作](daemon.md#本地存量会话的接入与协作)。
 
 ```mermaid
 sequenceDiagram

@@ -685,6 +685,22 @@
       }
     },
     {
+      "method": "POST",
+      "path": "/v1/collab/workbench/spaces/{space_id}/local-sessions",
+      "roles": ["user"],
+      "status": 200,
+      "request": { "$ref": "urn:connie:collab:v1:common#/$defs/request_only" },
+      "response": { "$ref": "urn:connie:collab:v1:workbench#/$defs/local_sessions" }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/workbench/spaces/{space_id}/local-sessions/attach",
+      "roles": ["user"],
+      "status": 200,
+      "request": { "$ref": "urn:connie:collab:v1:workbench#/$defs/attach_local_session" },
+      "response": { "$ref": "urn:connie:collab:v1:workbench#/$defs/attached_local_session" }
+    },
+    {
       "method": "GET",
       "path": "/v1/collab/workbench/spaces/{space_id}/im",
       "roles": ["user"],
@@ -866,6 +882,42 @@
     },
     {
       "method": "GET",
+      "path": "/v1/collab/spaces/{space_id}/inbox",
+      "roles": [
+        "router"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "urn:connie:collab:v1:task#/$defs/cooperative_inbox"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/spaces/{space_id}/inbox/{item_id}",
+      "roles": [
+        "router"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "urn:connie:collab:v1:task#/$defs/worker_inbox_item"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/inbox/{item_id}/ack",
+      "roles": [
+        "router"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:common#/$defs/request_only"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:task#/$defs/cooperative_ack"
+      }
+    },
+    {
+      "method": "GET",
       "path": "/v1/collab/spaces/{space_id}/workers/{worker_id}/inbox",
       "roles": [
         "worker"
@@ -873,6 +925,31 @@
       "status": 200,
       "response": {
         "$ref": "urn:connie:collab:v1:task#/$defs/cooperative_inbox"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/spaces/{space_id}/workers/{worker_id}/inbox/{item_id}",
+      "roles": [
+        "worker"
+      ],
+      "status": 200,
+      "response": {
+        "$ref": "urn:connie:collab:v1:task#/$defs/worker_inbox_item"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/workers/{worker_id}/messages",
+      "roles": [
+        "router"
+      ],
+      "status": 202,
+      "request": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_text"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:task#/$defs/worker_message"
       }
     },
     {

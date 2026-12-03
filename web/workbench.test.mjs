@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
-  applyMention, approvalMachine, approvalPhase, completionNote, createAPI, createSpaceErrorMessage,
+  applyMention, approvalMachine, approvalPhase, clampRailWidth, completionNote, createAPI, createSpaceErrorMessage,
   isPinnedToBottom, listState, loadView, memberAgent, memberGroups, memberName, memberStatus, memberUser,
-  mentionCandidates, mentionQuery, normalizeTheme, parseRoute, pinBottomThreshold, requestGate, resolveTheme,
-  returnRoute, routeHash, routeState, startWorkbench, themeStorageKey,
+  mentionCandidates, mentionQuery, normalizeTheme, parseRailWidth, parseRoute, pinBottomThreshold,
+  railCollapsedWidth, railCompactDefaultWidth, railDefaultForViewport, railDefaultWidth, railKeyStep,
+  railMaxWidth, railMaxWidthCap, railMinMainWidth, railMinWidth, railWidthStep, railWidthStorageKey,
+  requestGate, resolveTheme, returnRoute, routeHash, routeState, startWorkbench, themeStorageKey,
 } from './workbench.js';
 
 const serverId = 'http://127.0.0.1:8080';
@@ -1148,12 +1150,22 @@ test('worker summaries retain public data and self-reports keep their own comple
   assert.match(completionNote({ result_received: true }), /等待执行停止证据/);
 });
 
+class TestStyle {
+  setProperty(name, value) { this[name] = String(value); }
+  removeProperty(name) {
+    const previous = this[name] ?? '';
+    delete this[name];
+    return previous;
+  }
+  getPropertyValue(name) { return this[name] ?? ''; }
+}
+
 // A minimal DOM that blurs a focused node when it is detached, including on moves.
 class TestNode extends EventTarget {
   childNodes = [];
   attributes = new Map();
   dataset = {};
-  style = {};
+  style = new TestStyle();
   value = '';
   parentNode = null;
   scrollLeft = 0;
@@ -1246,10 +1258,11 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => Promise.withResolvers();
 
 async function workbench(t, {
-  fetch, hash = routeHash(base), historyState = null, scrollHeight, clientHeight, storage: initialStorage = {}, prefersDark = false,
+  fetch, hash = routeHash(base), historyState = null, scrollHeight, clientHeight, viewportWidth,
+  storage: initialStorage = {}, storageThrows = false, prefersDark = false,
 } = {}) {
   const doc = new EventTarget(), window = new EventTarget();
-  const ids = Object.fromEntries(['workspace', 'rail', 'rail-toggle', 'members', 'main', 'layer', 'layer-title', 'layer-content',
+  const ids = Object.fromEntries(['workspace', 'rail', 'rail-toggle', 'rail-resize', 'members', 'main', 'layer', 'layer-title', 'layer-content',
     'task-drawer', 'task-drawer-content', 'task-drawer-close',
     'project-name', 'projects', 'project-picker', 'project-menu', 'menu', 'appearance', 'help', 'close', 'announcement']
     .map(id => [id, new TestNode(id, doc)]));
@@ -1262,29 +1275,50 @@ async function workbench(t, {
   doc.documentElement = doc.scrollingElement;
   if (Number.isFinite(scrollHeight)) doc.scrollingElement.scrollHeight = scrollHeight;
   if (Number.isFinite(clientHeight)) doc.scrollingElement.clientHeight = clientHeight;
+  let currentViewportWidth = Number.isFinite(viewportWidth) ? viewportWidth : undefined;
+  if (currentViewportWidth !== undefined) doc.scrollingElement.clientWidth = currentViewportWidth;
   doc.scrollingElement.append(ids.workspace);
   ids.workspace.append(ids.rail, ids.main);
-  ids.rail.append(ids.members);
+  ids.rail.append(ids.members, ids['rail-resize']);
   doc.visibilityState = 'visible';
   const storage = new Map(Object.entries(initialStorage));
-  const localStorage = {
-    get length() { return storage.size; },
-    key: index => [...storage.keys()][index] ?? null,
-    getItem: key => storage.has(key) ? storage.get(key) : null,
-    setItem: (key, value) => { storage.set(String(key), String(value)); },
-    removeItem: key => { storage.delete(key); },
-    clear: () => { storage.clear(); },
-  };
+  const localStorage = storageThrows
+    ? {
+      get length() { throw new Error('storage disabled'); },
+      key: () => { throw new Error('storage disabled'); },
+      getItem: () => { throw new Error('storage disabled'); },
+      setItem: () => { throw new Error('storage disabled'); },
+      removeItem: () => { throw new Error('storage disabled'); },
+      clear: () => { throw new Error('storage disabled'); },
+    }
+    : {
+      get length() { return storage.size; },
+      key: index => [...storage.keys()][index] ?? null,
+      getItem: key => storage.has(key) ? storage.get(key) : null,
+      setItem: (key, value) => { storage.set(String(key), String(value)); },
+      removeItem: key => { storage.delete(key); },
+      clear: () => { storage.clear(); },
+    };
   let darkMatches = prefersDark;
   const darkQueries = [];
+  const narrowQueries = [];
+  const wideQueries = [];
+  const matchesMedia = query => {
+    if (query === '(prefers-color-scheme: dark)') return darkMatches;
+    if (query === '(max-width: 767px)') return currentViewportWidth !== undefined && currentViewportWidth <= 767;
+    if (query === '(min-width: 768px)') return currentViewportWidth === undefined || currentViewportWidth >= 768;
+    return false;
+  };
   const matchMedia = query => {
     const mql = new EventTarget();
     mql.media = query;
     Object.defineProperty(mql, 'matches', {
       configurable: true,
-      get: () => query === '(prefers-color-scheme: dark)' ? darkMatches : false,
+      get: () => matchesMedia(query),
     });
     if (query === '(prefers-color-scheme: dark)') darkQueries.push(mql);
+    if (query === '(max-width: 767px)') narrowQueries.push(mql);
+    if (query === '(min-width: 768px)') wideQueries.push(mql);
     return mql;
   };
   const location = { origin: serverId, host: new URL(serverId).host, hash };
@@ -1297,6 +1331,7 @@ async function workbench(t, {
     document: doc, location, localStorage, history,
     addEventListener: window.addEventListener.bind(window), removeEventListener: window.removeEventListener.bind(window),
     matchMedia, scrollX: 0,
+    get innerWidth() { return currentViewportWidth; },
     get scrollY() { return doc.scrollingElement.scrollTop; },
     scrollTo: (_x, y) => { doc.scrollingElement.scrollTop = y; },
   };
@@ -1343,6 +1378,17 @@ async function workbench(t, {
     setPrefersDark: next => {
       darkMatches = Boolean(next);
       for (const mql of darkQueries) mql.dispatchEvent(Object.assign(new Event('change'), { matches: darkMatches }));
+    },
+    setViewportWidth: nextWidth => {
+      const wasNarrow = matchesMedia('(max-width: 767px)');
+      currentViewportWidth = nextWidth;
+      doc.scrollingElement.clientWidth = nextWidth;
+      const isNarrow = matchesMedia('(max-width: 767px)');
+      if (isNarrow !== wasNarrow) {
+        for (const mql of narrowQueries) mql.dispatchEvent(Object.assign(new Event('change'), { matches: isNarrow }));
+        for (const mql of wideQueries) mql.dispatchEvent(Object.assign(new Event('change'), { matches: !isNarrow }));
+      }
+      window.dispatchEvent(new Event('resize'));
     },
     advance: ms => { clock += ms; },
     delays: () => [...timers.values()].map(timer => timer.delay),
@@ -3245,7 +3291,7 @@ test('PMO conversation hides visible scrollbars while preserving scrolling, bott
   assert.ok(hasClass(scroller, 'project-scroll'));
   assert.equal(scroller.parentNode, layout);
   assert.equal(editorWrap.parentNode, layout);
-  assert.equal(scroller.attributes.get('tabindex'), '0');
+  assert.equal(scroller.attributes.get('tabindex'), undefined);
   assert.equal(wb.scroll, scroller);
   assert.equal(scroller.contains(stream), true);
   assert.equal(scroller.contains(composerForm), false);
@@ -3297,4 +3343,1236 @@ test('PMO conversation hides visible scrollbars while preserving scrolling, bott
   assert.match(css, /\.rail-inner\s*\{[^}]*overflow-y:\s*auto;/);
   assert.doesNotMatch(css, /\.rail-inner[^{]*\{[^}]*scrollbar-width:\s*none/);
   assert.doesNotMatch(css, /\.rail-inner::-webkit-scrollbar/);
+});
+
+test('member rail width helpers enforce 4px grid, viewport-aware bounds, and strict storage parsing', () => {
+  assert.equal(railWidthStorageKey, 'connie-workbench-rail-width');
+  assert.equal(railDefaultWidth, 272);
+  assert.equal(railCompactDefaultWidth, 240);
+  assert.equal(railCollapsedWidth, 52);
+  assert.equal(railMinWidth, 180);
+  assert.equal(railMaxWidthCap, 560);
+  assert.equal(railMinMainWidth, 400);
+  assert.equal(railWidthStep, 4);
+  assert.equal(railKeyStep, 16);
+
+  assert.equal(railDefaultForViewport(1440), 272);
+  assert.equal(railDefaultForViewport(951), 272);
+  assert.equal(railDefaultForViewport(950), 240);
+  assert.equal(railDefaultForViewport(768), 240);
+  assert.equal(railDefaultForViewport(undefined), 272);
+
+  assert.equal(railMaxWidth(1920), 560);
+  assert.equal(railMaxWidth(1440), 560);
+  assert.equal(railMaxWidth(1280), 560);
+  assert.equal(railMaxWidth(1024), 512);
+  assert.equal(railMaxWidth(900), 448);
+  assert.equal(railMaxWidth(800), 400);
+  assert.equal(railMaxWidth(768), 368);
+  assert.equal(railMaxWidth(500), 180);
+  assert.equal(railMaxWidth(undefined), 560);
+
+  assert.equal(clampRailWidth(100, 1440), 180);
+  assert.equal(clampRailWidth(322, 1440), 324);
+  assert.equal(clampRailWidth(321, 1440), 320);
+  assert.equal(clampRailWidth(700, 1440), 560);
+  assert.equal(clampRailWidth(700, 800), 400);
+  assert.equal(clampRailWidth(700, 768), 368);
+  assert.equal(clampRailWidth(Number.NaN, 1440), 272);
+  assert.equal(clampRailWidth(Number.NaN, 900), 240);
+
+  assert.equal(parseRailWidth('320'), 320);
+  assert.equal(parseRailWidth(' 322 '), 324);
+  assert.equal(parseRailWidth('180'), 180);
+  assert.equal(parseRailWidth('560'), 560);
+  for (const invalid of ['', '   ', 'abc', '320px', '-200', '0', '52', '179', '561', '9999', 'NaN', 'Infinity', '1e2', null, undefined, 320]) {
+    assert.equal(parseRailWidth(invalid), null, String(invalid));
+  }
+});
+
+test('member rail resizes via pointer drag, clamps to bounds, prevents text selection, and persists across reload', async t => {
+  const pointer = (type, clientX, extra = {}) => Object.assign(new Event(type, { cancelable: true }), {
+    pointerId: 1, button: 0, clientX, ...extra,
+  });
+
+  // Fresh launch with no stored width keeps CSS default without polluting localStorage.
+  const wb = await workbench(t, { hash: routeHash({ ...base, tab: 'pmo' }), viewportWidth: 1440 });
+  const handle = wb.ids['rail-resize'];
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '');
+  assert.equal(wb.storage.size, 0);
+  assert.equal(handle.hidden, false);
+  assert.equal(handle.attributes.get('aria-valuemin'), '180');
+  assert.equal(handle.attributes.get('aria-valuemax'), '560');
+  assert.equal(handle.attributes.get('aria-valuenow'), '272');
+
+  // Non-primary button and click-without-move do not alter width or write localStorage.
+  handle.dispatchEvent(pointer('pointerdown', 272, { button: 2 }));
+  assert.equal(wb.doc.documentElement.dataset.railResizing, undefined);
+  handle.dispatchEvent(pointer('pointerdown', 272));
+  assert.equal(wb.doc.documentElement.dataset.railResizing, 'true');
+  assert.equal(handle.dataset.resizing, 'true');
+  wb.window.dispatchEvent(pointer('pointerup', 272));
+  assert.equal(wb.doc.documentElement.dataset.railResizing, undefined);
+  assert.equal(handle.dataset.resizing, undefined);
+  assert.equal(wb.storage.size, 0);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '');
+
+  // Pointer drag snaps to 4px grid live, prevents text selection while dragging, and persists on release.
+  const down = pointer('pointerdown', 272);
+  handle.dispatchEvent(down);
+  assert.equal(down.defaultPrevented, true);
+  assert.equal(wb.doc.documentElement.dataset.railResizing, 'true');
+  wb.window.dispatchEvent(pointer('pointermove', 362));
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '364px');
+  assert.equal(handle.attributes.get('aria-valuenow'), '364');
+  assert.equal(wb.storage.size, 0);
+  wb.window.dispatchEvent(pointer('pointerup', 362));
+  assert.equal(wb.doc.documentElement.dataset.railResizing, undefined);
+  assert.equal(handle.dataset.resizing, undefined);
+  assert.equal(wb.storage.get(railWidthStorageKey), '364');
+
+  // Dragging below minimum and above maximum clamps strictly to [180, max(viewport)].
+  handle.dispatchEvent(pointer('pointerdown', 364));
+  wb.window.dispatchEvent(pointer('pointermove', 20));
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '180px');
+  wb.window.dispatchEvent(pointer('pointermove', 1200));
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '560px');
+  wb.window.dispatchEvent(pointer('pointerup', 1200));
+  assert.equal(wb.storage.get(railWidthStorageKey), '560');
+
+  // Pointer cancel reverts to the width before that drag and keeps the previous persisted value.
+  handle.dispatchEvent(pointer('pointerdown', 560));
+  wb.window.dispatchEvent(pointer('pointermove', 300));
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '300px');
+  wb.window.dispatchEvent(pointer('pointercancel', 300));
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '560px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '560');
+  assert.equal(wb.doc.documentElement.dataset.railResizing, undefined);
+
+  // Compact desktop viewport (800px) caps max width so the main pane keeps at least 400px.
+  wb.setViewportWidth(800);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '400px');
+  assert.equal(handle.attributes.get('aria-valuemax'), '400');
+  assert.equal(wb.storage.get(railWidthStorageKey), '560');
+  handle.dispatchEvent(pointer('pointerdown', 400));
+  wb.window.dispatchEvent(pointer('pointermove', 340));
+  wb.window.dispatchEvent(pointer('pointerup', 340));
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '340px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '340');
+
+  // Reloading restores the persisted width and preserves it across polls, tab switches, and project changes.
+  const reloaded = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    viewportWidth: 1440,
+    storage: Object.fromEntries(wb.storage),
+  });
+  assert.equal(reloaded.ids.workspace.style.getPropertyValue('--rail-user-width'), '340px');
+  assert.equal(reloaded.ids['rail-resize'].attributes.get('aria-valuenow'), '340');
+  await reloaded.tick();
+  assert.equal(reloaded.ids.workspace.style.getPropertyValue('--rail-user-width'), '340px');
+  await reloaded.goto(routeHash({ ...base, tab: 'tasks' }));
+  assert.equal(reloaded.ids.workspace.style.getPropertyValue('--rail-user-width'), '340px');
+  await reloaded.goto(routeHash({ serverId, projectId: 'space-b', tab: 'pmo' }));
+  assert.equal(reloaded.ids.workspace.style.getPropertyValue('--rail-user-width'), '340px');
+});
+
+test('member rail zero-delta pointerup after mid-drag viewport shrink keeps stored wide preference while genuine drags still persist', async t => {
+  const pointer = (type, clientX, extra = {}) => Object.assign(new Event(type, { cancelable: true }), {
+    pointerId: 1, button: 0, clientX, ...extra,
+  });
+
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    viewportWidth: 1440,
+    storage: { [railWidthStorageKey]: '560' },
+  });
+  const handle = wb.ids['rail-resize'];
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '560px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '560');
+
+  // Press without moving, shrink viewport to 800px (display clamps to 400px), then release at the original clientX.
+  handle.dispatchEvent(pointer('pointerdown', 560));
+  wb.setViewportWidth(800);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '400px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '560');
+  wb.window.dispatchEvent(pointer('pointerup', 560));
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '400px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '560');
+  assert.equal(wb.doc.documentElement.dataset.railResizing, undefined);
+
+  // Returning to 1440px restores the stored 560px preference intact.
+  wb.setViewportWidth(1440);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '560px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '560');
+
+  // A zero-delta pointermove during mid-drag viewport shrink also must not overwrite storage.
+  handle.dispatchEvent(pointer('pointerdown', 560));
+  wb.setViewportWidth(800);
+  wb.window.dispatchEvent(pointer('pointermove', 560));
+  wb.window.dispatchEvent(pointer('pointerup', 560));
+  assert.equal(wb.storage.get(railWidthStorageKey), '560');
+  wb.setViewportWidth(1440);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '560px');
+
+  // Genuinely dragging the handle after viewport shrink persists the new clamped width.
+  handle.dispatchEvent(pointer('pointerdown', 560));
+  wb.setViewportWidth(800);
+  wb.window.dispatchEvent(pointer('pointermove', 340));
+  wb.window.dispatchEvent(pointer('pointerup', 340));
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '340px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '340');
+  wb.setViewportWidth(1440);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '340px');
+
+  // Moving away and then dragging back to startX (delta = 0) still restores the visual width to startWidth.
+  handle.dispatchEvent(pointer('pointerdown', 340));
+  wb.window.dispatchEvent(pointer('pointermove', 420));
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '420px');
+  wb.window.dispatchEvent(pointer('pointermove', 340));
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '340px');
+  wb.window.dispatchEvent(pointer('pointerup', 340));
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '340px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '340');
+});
+
+test('member rail ignores invalid storage, tolerates unavailable localStorage, and keeps expanded width across collapse', async t => {
+  for (const invalid of ['abc', '', '0', '-100', '52', '179', '561', '9999', '300px']) {
+    const wb = await workbench(t, {
+      hash: routeHash({ ...base, tab: 'pmo' }),
+      viewportWidth: 1440,
+      storage: { [railWidthStorageKey]: invalid },
+    });
+    assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '', invalid);
+    assert.equal(wb.ids['rail-resize'].attributes.get('aria-valuenow'), '272', invalid);
+  }
+
+  // Unavailable localStorage falls back cleanly and still allows in-memory dragging.
+  const noStorage = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    viewportWidth: 1440,
+    storageThrows: true,
+  });
+  assert.equal(noStorage.ids.workspace.style.getPropertyValue('--rail-user-width'), '');
+  noStorage.ids['rail-resize'].dispatchEvent(Object.assign(new Event('pointerdown', { cancelable: true }), { pointerId: 1, button: 0, clientX: 272 }));
+  noStorage.window.dispatchEvent(Object.assign(new Event('pointermove'), { pointerId: 1, clientX: 352 }));
+  noStorage.window.dispatchEvent(Object.assign(new Event('pointerup'), { pointerId: 1, clientX: 352 }));
+  assert.equal(noStorage.ids.workspace.style.getPropertyValue('--rail-user-width'), '352px');
+
+  // Collapse uses the 52px collapsed state without persisting collapse, and re-expanding restores the stored width.
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    viewportWidth: 1440,
+    storage: { [railWidthStorageKey]: '360' },
+  });
+  const toggle = wb.ids['rail-toggle'];
+  const handle = wb.ids['rail-resize'];
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '360px');
+  toggle.dispatchEvent(new Event('click'));
+  assert.equal(wb.ids.workspace.dataset.rail, 'collapsed');
+  assert.equal(wb.ids.members.hidden, true);
+  assert.equal(handle.hidden, true);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '');
+  assert.equal(toggle.attributes.get('aria-expanded'), 'false');
+  assert.equal(toggle.attributes.get('aria-label'), '展开会话列表');
+  assert.deepEqual([...wb.storage.entries()], [[railWidthStorageKey, '360']]);
+
+  // Polling while collapsed keeps the 52px collapsed rail; expanding restores 360px.
+  await wb.tick();
+  assert.equal(wb.ids.workspace.dataset.rail, 'collapsed');
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '');
+  toggle.dispatchEvent(new Event('click'));
+  assert.equal(wb.ids.workspace.dataset.rail, 'expanded');
+  assert.equal(wb.ids.members.hidden, false);
+  assert.equal(handle.hidden, false);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '360px');
+  assert.equal(toggle.attributes.get('aria-expanded'), 'true');
+  assert.equal(toggle.attributes.get('aria-label'), '收起会话列表');
+
+  // Reloading after collapsing still opens expanded at the persisted 360px width.
+  toggle.dispatchEvent(new Event('click'));
+  assert.equal(wb.ids.workspace.dataset.rail, 'collapsed');
+  const reloaded = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    viewportWidth: 1440,
+    storage: Object.fromEntries(wb.storage),
+  });
+  assert.equal(reloaded.ids.workspace.dataset.rail, undefined);
+  assert.equal(reloaded.ids.members.hidden, false);
+  assert.equal(reloaded.ids.workspace.style.getPropertyValue('--rail-user-width'), '360px');
+});
+
+test('member rail supports keyboard resize, viewport clamping, narrow-screen isolation, and accessible markup', async t => {
+  const keydown = (node, key, extra = {}) => {
+    const event = Object.assign(new Event('keydown', { cancelable: true }), { key, ...extra });
+    node.dispatchEvent(event);
+    return event;
+  };
+
+  const wb = await workbench(t, { hash: routeHash({ ...base, tab: 'pmo' }), viewportWidth: 1440 });
+  const handle = wb.ids['rail-resize'];
+
+  assert.equal(keydown(handle, 'ArrowRight').defaultPrevented, true);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '288px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '288');
+
+  assert.equal(keydown(handle, 'ArrowRight', { shiftKey: true }).defaultPrevented, true);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '320px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '320');
+
+  assert.equal(keydown(handle, 'ArrowLeft').defaultPrevented, true);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '304px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '304');
+
+  assert.equal(keydown(handle, 'Home').defaultPrevented, true);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '180px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '180');
+
+  assert.equal(keydown(handle, 'End').defaultPrevented, true);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '560px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '560');
+
+  // Enter and dblclick reset back to CSS default and clear the stored width.
+  assert.equal(keydown(handle, 'Enter').defaultPrevented, true);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '');
+  assert.equal(wb.storage.has(railWidthStorageKey), false);
+  assert.equal(handle.attributes.get('aria-valuenow'), '272');
+
+  assert.equal(keydown(handle, 'ArrowRight').defaultPrevented, true);
+  assert.equal(wb.storage.get(railWidthStorageKey), '288');
+  handle.dispatchEvent(new Event('dblclick'));
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '');
+  assert.equal(wb.storage.has(railWidthStorageKey), false);
+
+  // Narrow viewport hides the desktop resize handle, ignores persisted width, and restores on wide return.
+  const narrowWb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    viewportWidth: 640,
+    storage: { [railWidthStorageKey]: '480' },
+  });
+  assert.equal(narrowWb.ids['rail-resize'].hidden, true);
+  assert.equal(narrowWb.ids.workspace.style.getPropertyValue('--rail-user-width'), '');
+  narrowWb.ids['rail-resize'].dispatchEvent(Object.assign(new Event('pointerdown', { cancelable: true }), { pointerId: 1, button: 0, clientX: 240 }));
+  assert.equal(narrowWb.doc.documentElement.dataset.railResizing, undefined);
+  narrowWb.ids.menu.dispatchEvent(new Event('click'));
+  assert.equal(narrowWb.ids.layer.open, true);
+  assert.equal(narrowWb.ids.layer.dataset.mode, 'nav');
+
+  // Returning to desktop width closes the mobile nav drawer and restores the persisted width clamped to viewport.
+  narrowWb.setViewportWidth(800);
+  assert.equal(narrowWb.ids.layer.open, false);
+  assert.equal(narrowWb.ids['rail-resize'].hidden, false);
+  assert.equal(narrowWb.ids.workspace.style.getPropertyValue('--rail-user-width'), '400px');
+  assert.equal(narrowWb.storage.get(railWidthStorageKey), '480');
+  narrowWb.setViewportWidth(1440);
+  assert.equal(narrowWb.ids.workspace.style.getPropertyValue('--rail-user-width'), '480px');
+
+  // Markup and CSS preserve accessible separator attributes, col-resize cursor, 52px collapse, and narrow-screen hiding.
+  const html = readFileSync(new URL('./workbench.html', import.meta.url), 'utf8');
+  assert.match(html, /id="rail-resize"[^>]*role="separator"[^>]*tabindex="0"[^>]*aria-orientation="vertical"[^>]*aria-label="调整成员列表宽度"/);
+  assert.match(html, /id="rail-toggle"[^>]*aria-label="收起会话列表"[^>]*aria-expanded="true"/);
+  const css = readFileSync(new URL('./workbench.css', import.meta.url), 'utf8');
+  assert.match(css, /\.workspace\[data-page="project"\]\s*\{[^}]*--rail-default-width:\s*272px;[^}]*--rail-width:\s*var\(--rail-user-width,\s*var\(--rail-default-width\)\);/);
+  assert.match(css, /\.workspace\[data-page="project"\]\[data-rail="collapsed"\]\s*\{\s*--rail-width:\s*52px;\s*\}/);
+  assert.match(css, /\.rail-resize\s*\{[^}]*cursor:\s*col-resize;/);
+  assert.match(css, /:root\[data-rail-resizing="true"\][^{]*\{[^}]*user-select:\s*none;[^}]*cursor:\s*col-resize !important;/);
+  assert.match(css, /@media\s*\(max-width:\s*950px\)\s*\{[^}]*--rail-default-width:\s*240px;/);
+  assert.match(css, /@media\s*\(max-width:\s*767px\)\s*\{[\s\S]*\.rail-resize\s*\{\s*display:\s*none;\s*\}/);
+});
+
+test('non-interactive layout containers omit tabindex and avoid focus outlines while controls keep :focus-visible', async t => {
+  const pendingApproval = {
+    spawn_id: 'spawn-focus-check',
+    space_id: 'space-a',
+    worker_id: 'worker-a',
+    state: 'pending',
+    binding_hash: 'bind-focus-check',
+    reason: '检查审批卡片焦点锚点',
+  };
+  const pendingDecision = deferred();
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    scrollHeight: 1400,
+    clientHeight: 500,
+    viewportWidth: 1440,
+    fetch: path => {
+      if (path === '/approvals') return response({ items: [pendingApproval] });
+      if (path === '/approvals/spawn-focus-check') return pendingDecision.promise;
+      return undefined;
+    },
+  });
+
+  // PMO scroller and passive layout containers are not placed in the tab order.
+  const pmoScroll = wb.scroll;
+  assert.ok(hasClass(pmoScroll, 'project-scroll'));
+  assert.equal(pmoScroll.attributes.get('tabindex'), undefined);
+  for (const className of ['project-detail', 'pmo-layout', 'chat-stream', 'chat-bubble']) {
+    const node = [...wb.ids.main.walk()].find(el => hasClass(el, className));
+    assert.ok(node, `expected .${className} on PMO tab`);
+    assert.equal(node.attributes.get('tabindex'), undefined, `.${className} should not carry tabindex`);
+  }
+  assert.equal(wb.ids.rail.attributes.get('tabindex'), undefined);
+  assert.equal(wb.ids.members.attributes.get('tabindex'), undefined);
+
+  // Only programmatic focus fallback cards use tabindex="-1" inside main; nothing inside main uses tabindex="0".
+  const mainTabindexed = [...wb.ids.main.walk()].filter(node => node !== wb.ids.main && node.attributes.has('tabindex'));
+  assert.equal(mainTabindexed.length, 1);
+  assert.ok(hasClass(mainTabindexed[0], 'approval'));
+  assert.equal(mainTabindexed[0].attributes.get('tabindex'), '-1');
+
+  // Interactive controls inside the approval card remain native focusable buttons, and programmatic restoreFocus still anchors on the card.
+  const approveBtn = [...mainTabindexed[0].walk()].find(node => node.dataset.focus === 'approval:spawn-focus-check:approve');
+  assert.ok(approveBtn);
+  assert.equal(approveBtn.localName, 'button');
+  assert.equal(approveBtn.attributes.get('tabindex'), undefined);
+  approveBtn.focus();
+  approveBtn.dispatchEvent(new Event('click'));
+  const updatedApproval = [...wb.ids.main.walk()].find(node => hasClass(node, 'approval'));
+  assert.equal(wb.doc.activeElement, updatedApproval);
+  assert.equal(updatedApproval.attributes.get('tabindex'), '-1');
+  pendingDecision.resolve(response({ ...pendingApproval, state: 'approved', launch_state: 'started' }));
+  await flush();
+
+  // Tasks, settings, and workbench fallback pages also omit tabindex from scroll and layout containers while preserving programmatic main.focus().
+  for (const tab of ['tasks', 'settings']) {
+    await wb.goto(routeHash({ ...base, tab }));
+    assert.equal(wb.doc.activeElement, wb.ids.main);
+    assert.ok(hasClass(wb.scroll, 'project-scroll'));
+    assert.equal(wb.scroll.attributes.get('tabindex'), undefined);
+    const tabindexed = [...wb.ids.main.walk()].filter(node => node !== wb.ids.main && node.attributes.has('tabindex'));
+    assert.deepEqual(tabindexed, [], `${tab} tab should not add tabindex to containers`);
+  }
+  await wb.goto('#/workbench');
+  assert.equal(wb.doc.activeElement, wb.ids.main);
+  const fallbackTabindexed = [...wb.ids.main.walk()].filter(node => node !== wb.ids.main && node.attributes.has('tabindex'));
+  assert.deepEqual(fallbackTabindexed, []);
+
+  // Static markup keeps tabindex="-1" only on #main and tabindex="0" only on the keyboard-operable #rail-resize separator.
+  const html = readFileSync(new URL('./workbench.html', import.meta.url), 'utf8');
+  const htmlTabindexes = [...html.matchAll(/<([a-z0-9-]+)\b([^>]*\btabindex="([^"]+)"[^>]*)>/gi)]
+    .map(([, tag, attrs, value]) => ({ tag, id: attrs.match(/\bid="([^"]+)"/)?.[1], role: attrs.match(/\brole="([^"]+)"/)?.[1], value }));
+  assert.deepEqual(htmlTabindexes, [
+    { tag: 'div', id: 'rail-resize', role: 'separator', value: '0' },
+    { tag: 'main', id: 'main', role: undefined, value: '-1' },
+  ]);
+
+  // CSS preserves global :focus-visible for keyboard controls, suppresses outlines on programmatic focus containers, and never disables outlines globally.
+  const css = readFileSync(new URL('./workbench.css', import.meta.url), 'utf8');
+  assert.match(css, /^:focus-visible\s*\{\s*outline:\s*2px solid var\(--focus-ring\);\s*outline-offset:\s*2px;\s*\}/m);
+  assert.match(css, /\.project-menu\s+\.list-link:focus-visible\s*\{\s*outline-offset:\s*-2px;\s*\}/);
+  assert.match(css, /\.rail-resize:focus-visible\s*\{\s*outline:\s*2px solid var\(--focus-ring\);\s*outline-offset:\s*-2px;\s*\}/);
+  assert.match(css, /\.composer-bar:focus-within\s*\{[^}]*border-color:\s*var\(--focus-ring\);/);
+
+  const cssWithoutComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const outlineNoneSelectors = new Set();
+  for (const [, rawSelectors, body] of cssWithoutComments.matchAll(/([^{};]+)\{([^{}]+)\}/g)) {
+    if (!/\boutline\s*:\s*(?:none|0(?:\b|;))/i.test(body)) continue;
+    for (const selector of rawSelectors.split(',')) {
+      outlineNoneSelectors.add(selector.trim().replace(/\s+/g, ' '));
+    }
+  }
+  assert.deepEqual(outlineNoneSelectors, new Set([
+    'main[tabindex="-1"]:focus',
+    'main[tabindex="-1"]:focus-visible',
+    '.approval[tabindex="-1"]:focus',
+    '.approval[tabindex="-1"]:focus-visible',
+    '.composer-bar textarea',
+  ]));
+});
+
+test('PMO send renders user bubble and waiting dots optimistically, transitions smoothly through delivered to Router reply, and deduplicates log sync', async t => {
+  const events = [];
+  let pendingPost;
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: (path, options) => {
+      if (path.startsWith('/spaces/space-a/log')) return response({ items: events });
+      if (path === '/spaces/space-a/messages' && options.method === 'POST') return pendingPost.promise;
+    },
+  });
+
+  const stream = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'chat-stream'));
+  const userBubbles = text => [...stream().walk()].filter(node =>
+    node.localName === 'article' && hasClass(node, 'chat-user') && node.textContent.includes(text));
+  const waiting = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'reply-wait'));
+  const retries = () => [...wb.ids.main.walk()].filter(node => hasClass(node, 'chat-retry'));
+  const form = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
+  const [area] = form.querySelectorAll('textarea');
+  const [send] = form.querySelectorAll('button');
+
+  assert.match(stream().textContent, /暂无会话记录/);
+  assert.equal(waiting(), undefined);
+
+  // Submitting immediately shows the user bubble and left-side loading bubble before POST resolves.
+  pendingPost = deferred();
+  area.focus();
+  area.value = '请帮我核对进度';
+  area.dispatchEvent(new Event('input'));
+  assert.equal(send.disabled, false);
+  form.dispatchEvent(new Event('submit', { cancelable: true }));
+
+  assert.equal(area.value, '');
+  assert.equal(send.disabled, true);
+  assert.equal(wb.doc.activeElement, area);
+  assert.deepEqual(wb.delays(), []);
+  assert.doesNotMatch(stream().textContent, /暂无会话记录/);
+  assert.equal(userBubbles('请帮我核对进度').length, 1);
+  assert.equal(waiting()?.attributes.get('role'), 'status');
+  assert.equal(retries().length, 0);
+
+  const postCalls = () => wb.calls.filter(call => call.path === '/spaces/space-a/messages' && call.options.method === 'POST');
+  assert.equal(postCalls().length, 1);
+  const postedBody = JSON.parse(postCalls()[0].options.body);
+  assert.equal(postedBody.text, '请帮我核对进度');
+  assert.ok(postedBody.request_id);
+
+  // POST succeeds and log returns the queued message: no duplicate bubble and waiting dots stay without flicker.
+  const savedMessage = {
+    message_id: 'msg-opt-1',
+    space_id: 'space-a',
+    kind: 'message',
+    text: '请帮我核对进度',
+    created_at: 1700000001000,
+    delivery_id: 'del-opt-1',
+    delivery_state: 'queued',
+  };
+  events.push({ cursor: 1, kind: 'message', data: savedMessage });
+  pendingPost.resolve(response(savedMessage, 202));
+  await flush();
+
+  assert.equal(userBubbles('请帮我核对进度').length, 1);
+  assert.ok(waiting());
+  assert.equal(retries().length, 0);
+
+  // Delivery receipt confirms delivered while awaiting Router reply: waiting dots remain and no duplicate bubble.
+  events.push({ cursor: 2, kind: 'delivery_receipt', data: { delivery_id: 'del-opt-1', delivery_state: 'delivered' } });
+  await wb.tick();
+  assert.equal(userBubbles('请帮我核对进度').length, 1);
+  assert.ok(waiting());
+
+  // An unrelated Router reply keeps waiting dots visible.
+  events.push({ cursor: 3, kind: 'reply', data: { item_id: 'other-msg', text: '其他回复', work_id: 'other' } });
+  await wb.tick();
+  assert.ok(waiting());
+
+  // The matching Router reply removes waiting dots and keeps a single user bubble.
+  events.push({ cursor: 4, kind: 'reply', data: { item_id: 'msg-opt-1', text: '已核对完成', work_id: 'reply-opt-1' } });
+  await wb.tick();
+  assert.equal(waiting(), undefined);
+  assert.equal(userBubbles('请帮我核对进度').length, 1);
+  assert.match(stream().textContent, /已核对完成/);
+});
+
+test('PMO send failure hides waiting dots, shows an accessible left-side red retry exclamation button, and retries with the same request_id', async t => {
+  const events = [];
+  let pendingPost;
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: (path, options) => {
+      if (path.startsWith('/spaces/space-a/log')) return response({ items: events });
+      if (path === '/spaces/space-a/messages' && options.method === 'POST') return pendingPost.promise;
+    },
+  });
+
+  const stream = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'chat-stream'));
+  const userBubbles = text => [...stream().walk()].filter(node =>
+    node.localName === 'article' && hasClass(node, 'chat-user') && node.textContent.includes(text));
+  const waiting = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'reply-wait'));
+  const retries = () => [...wb.ids.main.walk()].filter(node => hasClass(node, 'chat-retry'));
+  const postCalls = () => wb.calls.filter(call => call.path === '/spaces/space-a/messages' && call.options.method === 'POST');
+  const form = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
+  const [area] = form.querySelectorAll('textarea');
+
+  pendingPost = deferred();
+  area.value = '重试这条消息';
+  area.dispatchEvent(new Event('input'));
+  form.dispatchEvent(new Event('submit', { cancelable: true }));
+
+  assert.equal(userBubbles('重试这条消息').length, 1);
+  assert.ok(waiting());
+  assert.equal(postCalls().length, 1);
+  const firstBody = JSON.parse(postCalls()[0].options.body);
+  assert.ok(firstBody.request_id);
+
+  // POST failure collapses waiting dots and places a clickable red exclamation button to the left of the user bubble.
+  pendingPost.resolve(response(null, 503));
+  await flush();
+
+  assert.equal(waiting(), undefined);
+  assert.equal(form.querySelectorAll('p').length, 0);
+  assert.equal(area.readOnly, false);
+  assert.equal(userBubbles('重试这条消息').length, 1);
+  assert.equal(retries().length, 1);
+  const retryBtn = retries()[0];
+  const row = retryBtn.parentNode;
+  assert.ok(hasClass(row, 'chat-user-row'));
+  assert.equal(row.childNodes[0], retryBtn);
+  assert.equal(row.childNodes[1], userBubbles('重试这条消息')[0]);
+  assert.equal(retryBtn.localName, 'button');
+  assert.equal(retryBtn.attributes.get('type'), 'button');
+  assert.equal(retryBtn.attributes.get('tabindex'), undefined);
+  assert.equal(retryBtn.disabled, false);
+  assert.equal(retryBtn.querySelectorAll('svg').length, 1);
+  assert.equal(retryBtn.querySelectorAll('svg')[0].attributes.get('aria-hidden'), 'true');
+  const retryLabel = retryBtn.attributes.get('aria-label');
+  assert.match(retryLabel, /投递失败/);
+  assert.match(retryLabel, /重新发送/);
+
+  // Clicking the exclamation button retries with the exact same request_id and immediately restores waiting dots.
+  pendingPost = deferred();
+  retryBtn.dispatchEvent(new Event('click'));
+
+  assert.equal(retries().length, 0);
+  assert.equal(userBubbles('重试这条消息').length, 1);
+  assert.ok(waiting());
+  assert.equal(postCalls().length, 2);
+  const retryBody = JSON.parse(postCalls()[1].options.body);
+  assert.deepEqual(retryBody, firstBody);
+
+  // Once the retried POST succeeds and the log catches up, deduplication keeps a single bubble.
+  const saved = {
+    message_id: 'msg-retry-1',
+    space_id: 'space-a',
+    kind: 'message',
+    text: '重试这条消息',
+    delivery_id: 'del-retry-1',
+    delivery_state: 'queued',
+  };
+  events.push({ cursor: 1, kind: 'message', data: saved });
+  pendingPost.resolve(response(saved, 202));
+  await flush();
+
+  assert.equal(retries().length, 0);
+  assert.equal(userBubbles('重试这条消息').length, 1);
+  assert.ok(waiting());
+
+  events.push({ cursor: 2, kind: 'delivery_receipt', data: { delivery_id: 'del-retry-1', delivery_state: 'delivered' } });
+  await wb.tick();
+  assert.equal(userBubbles('重试这条消息').length, 1);
+  assert.ok(waiting());
+
+  events.push({ cursor: 3, kind: 'reply', data: { item_id: 'msg-retry-1', text: '重发后收到', work_id: 'reply-retry-1' } });
+  await wb.tick();
+  assert.equal(waiting(), undefined);
+  assert.equal(userBubbles('重试这条消息').length, 1);
+
+  const css = readFileSync(new URL('./workbench.css', import.meta.url), 'utf8');
+  assert.match(css, /\.chat-user-row\s*\{[^}]*display:\s*flex;[^}]*justify-content:\s*flex-end;/);
+  assert.match(css, /\.chat-retry\s*\{[^}]*color:\s*var\(--status-danger\);/);
+});
+
+test('PMO send unknown outcome never poses as delivered, reconciles realistic /log messages without request_id, and leaves inline reply composers untouched', async t => {
+  const events = [{ cursor: 1, kind: 'question', data: { work_id: 'item-q1', question: '需要确认吗？' } }];
+  let pendingPost;
+  let pendingReply;
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: (path, options) => {
+      if (path.startsWith('/spaces/space-a/log')) return response({ items: events });
+      if (path === '/spaces/space-a/messages' && options.method === 'POST') return pendingPost.promise;
+      if (path === '/spaces/space-a/inbox/item-q1/replies' && options.method === 'POST') return pendingReply.promise;
+    },
+  });
+
+  const stream = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'chat-stream'));
+  const userBubbles = text => [...stream().walk()].filter(node =>
+    node.localName === 'article' && hasClass(node, 'chat-user') && node.textContent.includes(text));
+  const waiting = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'reply-wait'));
+  const retries = () => [...wb.ids.main.walk()].filter(node => hasClass(node, 'chat-retry'));
+  const postCalls = () => wb.calls.filter(call => call.path === '/spaces/space-a/messages' && call.options.method === 'POST');
+  const pmoForm = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
+  const [pmoArea] = pmoForm.querySelectorAll('textarea');
+
+  // Network error yields unknown: waiting dots disappear, unknown badge is shown, and retry reuses request_id.
+  pendingPost = deferred();
+  pmoArea.value = '网络超时消息';
+  pmoArea.dispatchEvent(new Event('input'));
+  pmoForm.dispatchEvent(new Event('submit', { cancelable: true }));
+  assert.ok(waiting());
+  const firstRequestId = JSON.parse(postCalls()[0].options.body).request_id;
+
+  pendingPost.reject(new Error('network timeout'));
+  await flush();
+
+  assert.equal(waiting(), undefined);
+  assert.equal(retries().length, 1);
+  assert.match(retries()[0].attributes.get('aria-label'), /投递失败.*重新发送/);
+  assert.match(userBubbles('网络超时消息')[0].textContent, /投递结果待核实/);
+
+  // Retrying reuses the same request_id; if the server later reports delivery_state unknown, waiting dots stop cleanly.
+  pendingPost = deferred();
+  retries()[0].dispatchEvent(new Event('click'));
+  assert.equal(JSON.parse(postCalls()[1].options.body).request_id, firstRequestId);
+  assert.ok(waiting());
+
+  const savedUnknown = {
+    message_id: 'msg-unk-1',
+    space_id: 'space-a',
+    kind: 'message',
+    text: '网络超时消息',
+    delivery_id: 'del-unk-1',
+    delivery_state: 'queued',
+  };
+  events.push({ cursor: 2, kind: 'message', data: savedUnknown });
+  pendingPost.resolve(response(savedUnknown, 202));
+  await flush();
+  assert.equal(userBubbles('网络超时消息').length, 1);
+  assert.ok(waiting());
+
+  events.push({ cursor: 3, kind: 'delivery_receipt', data: { delivery_id: 'del-unk-1', delivery_state: 'unknown', delivery_reason: 'host_unconfirmed' } });
+  await wb.tick();
+  assert.equal(waiting(), undefined);
+  assert.equal(userBubbles('网络超时消息').length, 1);
+  assert.match(userBubbles('网络超时消息')[0].textContent, /投递结果待核实/);
+
+  // A second message whose realistic /log event omits request_id still reconciles without duplicating bubbles.
+  pendingPost = deferred();
+  pmoArea.value = '按真实投影去重';
+  pmoArea.dispatchEvent(new Event('input'));
+  pmoForm.dispatchEvent(new Event('submit', { cancelable: true }));
+  assert.ok(JSON.parse(postCalls()[2].options.body).request_id);
+  pendingPost.reject(new Error('dropped after persist'));
+  await flush();
+  assert.equal(retries().length, 1);
+  assert.equal(userBubbles('按真实投影去重').length, 1);
+  assert.match(wb.ids.announcement.textContent, /待核实/);
+
+  events.push({
+    cursor: 4,
+    kind: 'message',
+    data: {
+      message_id: 'msg-real-dedup',
+      space_id: 'space-a',
+      kind: 'message',
+      text: '按真实投影去重',
+      created_at: 1700000004000,
+      delivery_id: 'del-real-dedup',
+      delivery_state: 'queued',
+    },
+  });
+  await wb.tick();
+  assert.equal(retries().length, 0);
+  assert.equal(userBubbles('按真实投影去重').length, 1);
+  assert.equal(waiting(), undefined);
+  assert.doesNotMatch(wb.ids.announcement.textContent, /待核实/);
+
+  // Inline reply composer inside a question card keeps its own failure flow without optimistic bubbles or retry icons.
+  const replyForm = [...stream().walk()].find(node => node.localName === 'form' && hasClass(node, 'composer'));
+  assert.ok(replyForm);
+  const [replyArea] = replyForm.querySelectorAll('textarea');
+  pendingReply = deferred();
+  replyArea.value = '确认继续';
+  replyArea.dispatchEvent(new Event('input'));
+  replyForm.dispatchEvent(new Event('submit', { cancelable: true }));
+  assert.equal(waiting(), undefined);
+  assert.equal(retries().length, 0);
+
+  pendingReply.resolve(response(null, 503));
+  await flush();
+  assert.equal(waiting(), undefined);
+  assert.equal(retries().length, 0);
+  const updatedReplyForm = [...stream().walk()].find(node => node.localName === 'form' && hasClass(node, 'composer'));
+  assert.match(updatedReplyForm.textContent, /读取失败/);
+  assert.equal(updatedReplyForm.querySelectorAll('textarea')[0].value, '确认继续');
+});
+
+test('PMO unknown POST reconciles against realistic /log without request_id, clears retry and announcement, and survives tab/space switches', async t => {
+  const api = createAPI(async () => response({
+    items: [{
+      cursor: 1,
+      kind: 'message',
+      seq: 1,
+      data: {
+        message_id: 'msg-strip-check',
+        request_id: 'fake-non-contract-field',
+        space_id: 'space-a',
+        text: '过滤非契约字段',
+        created_at: 1700000000000,
+        delivery_id: 'del-strip-check',
+        delivery_state: 'queued',
+      },
+    }],
+  }));
+  const logResult = await api.log('space-a');
+  assert.equal(logResult.state, 'ready');
+  assert.equal(logResult.value[0].data.request_id, undefined);
+
+  const events = [];
+  let pendingPost;
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: (path, options) => {
+      if (path.startsWith('/spaces/space-a/log')) return response({ items: events });
+      if (path.startsWith('/spaces/space-b/log')) return response({ items: [] });
+      if (path === '/spaces/space-a/messages' && options.method === 'POST') return pendingPost.promise;
+    },
+  });
+
+  const stream = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'chat-stream'));
+  const userBubbles = text => [...stream().walk()].filter(node =>
+    node.localName === 'article' && hasClass(node, 'chat-user') && (!text || node.textContent.includes(text)));
+  const retries = () => [...wb.ids.main.walk()].filter(node => hasClass(node, 'chat-retry'));
+  const submitMessage = text => {
+    const form = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
+    const [area] = form.querySelectorAll('textarea');
+    area.value = text;
+    area.dispatchEvent(new Event('input'));
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+  };
+
+  // Unknown POST followed by realistic /log projection (no request_id) leaves 1 bubble, 0 retries, and clears the stale announcement.
+  pendingPost = deferred();
+  submitMessage('网络超时但服务端已受理');
+  pendingPost.reject(new Error('network dropped after persist'));
+  await flush();
+  assert.equal(userBubbles('网络超时但服务端已受理').length, 1);
+  assert.equal(retries().length, 1);
+  assert.match(wb.ids.announcement.textContent, /待核实/);
+
+  events.push({
+    cursor: 1,
+    kind: 'message',
+    data: {
+      message_id: 'msg-im-1',
+      space_id: 'space-a',
+      text: '网络超时但服务端已受理',
+      delivery_state: 'delivered',
+      origin_channel: 'test_chat',
+    },
+  }, {
+    cursor: 2,
+    kind: 'router_reply_closed',
+    data: { item_id: 'msg-im-1', outcome: 'cancelled' },
+  });
+  await wb.tick();
+  assert.equal(userBubbles('网络超时但服务端已受理').length, 2);
+  assert.equal(retries().length, 1);
+  assert.match(wb.ids.main.textContent, /Router 回合已取消/);
+  assert.equal([...wb.ids.main.walk()].find(node => hasClass(node, 'reply-wait')), undefined);
+  events.push({
+    cursor: 3,
+    kind: 'message',
+    data: {
+      message_id: 'msg-real-1',
+      space_id: 'space-a',
+      kind: 'message',
+      text: '网络超时但服务端已受理',
+      created_at: 1700000001000,
+      delivery_id: 'del-real-1',
+      delivery_state: 'queued',
+    },
+  });
+  await wb.tick();
+  assert.equal(userBubbles('网络超时但服务端已受理').length, 2);
+  assert.equal(retries().length, 0);
+  assert.equal(wb.ids.announcement.textContent, '消息已保存。');
+
+  // Switching away to another space after an unknown POST does not leak the bubble, and returning reconciles when /log has the persisted message.
+  pendingPost = deferred();
+  submitMessage('切空间后收敛');
+  pendingPost.reject(new Error('network dropped before switch'));
+  await flush();
+  assert.equal(userBubbles('切空间后收敛').length, 1);
+  assert.equal(retries().length, 1);
+
+  await wb.goto(routeHash({ serverId, projectId: 'space-b', tab: 'pmo' }));
+  assert.equal(userBubbles('切空间后收敛').length, 0);
+  assert.equal(retries().length, 0);
+
+  events.push({
+    cursor: 4,
+    kind: 'message',
+    data: {
+      message_id: 'msg-real-2',
+      space_id: 'space-a',
+      kind: 'message',
+      text: '切空间后收敛',
+      created_at: 1700000002000,
+      delivery_id: 'del-real-2',
+      delivery_state: 'delivered',
+    },
+  });
+  await wb.goto(routeHash({ ...base, tab: 'pmo' }));
+  assert.equal(userBubbles('切空间后收敛').length, 1);
+  assert.equal(retries().length, 0);
+  assert.equal(wb.ids.announcement.textContent, '消息已保存。');
+});
+
+test('PMO optimistic reconciliation never merges two independent sends with identical text', async t => {
+  const events = [{
+    cursor: 1,
+    kind: 'message',
+    data: {
+      message_id: 'msg-existing',
+      space_id: 'space-a',
+      kind: 'message',
+      text: '继续',
+      created_at: 1700000001000,
+      delivery_id: 'del-existing',
+      delivery_state: 'delivered',
+    },
+  }];
+  const pendingPosts = [];
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: (path, options) => {
+      if (path.startsWith('/spaces/space-a/log')) return response({ items: events });
+      if (path === '/spaces/space-a/messages' && options.method === 'POST') {
+        const next = deferred();
+        pendingPosts.push({ deferred: next, body: JSON.parse(options.body) });
+        return next.promise;
+      }
+    },
+  });
+
+  const stream = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'chat-stream'));
+  const userBubbles = text => [...stream().walk()].filter(node =>
+    node.localName === 'article' && hasClass(node, 'chat-user') && node.textContent.includes(text));
+  const retries = () => [...wb.ids.main.walk()].filter(node => hasClass(node, 'chat-retry'));
+  const submitMessage = text => {
+    const form = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
+    const [area] = form.querySelectorAll('textarea');
+    area.value = text;
+    area.dispatchEvent(new Event('input'));
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+  };
+
+  // 1. A new unknown send with the same text as an already-logged message must NOT merge into the older message.
+  submitMessage('继续');
+  assert.equal(userBubbles('继续').length, 2);
+  pendingPosts.shift().deferred.reject(new Error('not persisted'));
+  await flush();
+  await wb.tick();
+  assert.equal(userBubbles('继续').length, 2);
+  assert.equal(retries().length, 1);
+
+  // Once the second send actually appears at a newer cursor, only the second send reconciles (still 2 bubbles).
+  events.push({
+    cursor: 2,
+    kind: 'message',
+    data: {
+      message_id: 'msg-second',
+      space_id: 'space-a',
+      kind: 'message',
+      text: '继续',
+      created_at: 1700000002000,
+      delivery_id: 'del-second',
+      delivery_state: 'queued',
+    },
+  });
+  await wb.tick();
+  assert.equal(userBubbles('继续').length, 2);
+  assert.equal(retries().length, 0);
+
+  // 2. Two rapid sends with identical text: #1 succeeds and is pruned, #2 fails with unknown (not persisted).
+  // Even on subsequent polls after #1 is pruned, #2 must NOT merge into #1's logged message.
+  submitMessage('再次确认');
+  submitMessage('再次确认');
+  assert.equal(userBubbles('再次确认').length, 2);
+  const rapid1 = pendingPosts.shift();
+  const rapid2 = pendingPosts.shift();
+  const savedRapid1 = {
+    message_id: 'msg-rapid-1',
+    space_id: 'space-a',
+    kind: 'message',
+    text: '再次确认',
+    created_at: 1700000003000,
+    delivery_id: 'del-rapid-1',
+    delivery_state: 'delivered',
+  };
+  events.push({ cursor: 3, kind: 'message', data: savedRapid1 });
+  rapid1.deferred.resolve(response(savedRapid1, 202));
+  rapid2.deferred.reject(new Error('dropped before server'));
+  await flush();
+  await wb.tick();
+  assert.equal(userBubbles('再次确认').length, 2);
+  assert.equal(retries().length, 1);
+  // Second poll after #1 has already been pruned from deliveries: #2 must still stay separate.
+  await wb.tick();
+  assert.equal(userBubbles('再次确认').length, 2);
+  assert.equal(retries().length, 1);
+
+  // Retrying #2 reuses rapid2.body.request_id and converges cleanly once persisted as msg-rapid-2.
+  retries()[0].dispatchEvent(new Event('click'));
+  const rapid2Retry = pendingPosts.shift();
+  assert.deepEqual(rapid2Retry.body, rapid2.body);
+  const savedRapid2 = {
+    message_id: 'msg-rapid-2',
+    space_id: 'space-a',
+    kind: 'message',
+    text: '再次确认',
+    created_at: 1700000004000,
+    delivery_id: 'del-rapid-2',
+    delivery_state: 'queued',
+  };
+  events.push({ cursor: 4, kind: 'message', data: savedRapid2 });
+  rapid2Retry.deferred.resolve(response(savedRapid2, 202));
+  await flush();
+  assert.equal(userBubbles('再次确认').length, 2);
+  assert.equal(retries().length, 0);
+
+  // 3. Two concurrent unknown sends with identical text when ONLY ONE message appears in /log:
+  // avoid guessing which request_id succeeded; clicking retry resolves via idempotent message_id without dropping the other.
+  submitMessage('双超时');
+  submitMessage('双超时');
+  const ambig1 = pendingPosts.shift();
+  const ambig2 = pendingPosts.shift();
+  ambig1.deferred.reject(new Error('timeout 1'));
+  ambig2.deferred.reject(new Error('timeout 2'));
+  await flush();
+  const savedAmbig1 = {
+    message_id: 'msg-ambig-1',
+    space_id: 'space-a',
+    kind: 'message',
+    text: '双超时',
+    created_at: 1700000005000,
+    delivery_id: 'del-ambig-1',
+    delivery_state: 'queued',
+  };
+  events.push({ cursor: 5, kind: 'message', data: savedAmbig1 });
+  await wb.tick();
+  assert.equal(retries().length, 2);
+
+  // Retrying the first hits idempotency and claims msg-ambig-1; the second stays as an independent retryable message.
+  retries()[0].dispatchEvent(new Event('click'));
+  const ambig1Retry = pendingPosts.shift();
+  assert.deepEqual(ambig1Retry.body, ambig1.body);
+  ambig1Retry.deferred.resolve(response(savedAmbig1, 202));
+  await flush();
+  assert.equal(userBubbles('双超时').length, 2);
+  assert.equal(retries().length, 1);
+
+  retries()[0].dispatchEvent(new Event('click'));
+  const ambig2Retry = pendingPosts.shift();
+  assert.deepEqual(ambig2Retry.body, ambig2.body);
+  const savedAmbig2 = {
+    message_id: 'msg-ambig-2',
+    space_id: 'space-a',
+    kind: 'message',
+    text: '双超时',
+    created_at: 1700000006000,
+    delivery_id: 'del-ambig-2',
+    delivery_state: 'queued',
+  };
+  events.push({ cursor: 6, kind: 'message', data: savedAmbig2 });
+  ambig2Retry.deferred.resolve(response(savedAmbig2, 202));
+  await flush();
+  assert.equal(userBubbles('双超时').length, 2);
+  assert.equal(retries().length, 0);
+
+  // 4. Two concurrent unknown sends with identical text when BOTH appear in /log reconcile 1-to-1 cleanly.
+  submitMessage('双双落库');
+  submitMessage('双双落库');
+  pendingPosts.shift().deferred.reject(new Error('drop 1'));
+  pendingPosts.shift().deferred.reject(new Error('drop 2'));
+  await flush();
+  assert.equal(retries().length, 2);
+  events.push(
+    {
+      cursor: 7,
+      kind: 'message',
+      data: {
+        message_id: 'msg-both-1',
+        space_id: 'space-a',
+        kind: 'message',
+        text: '双双落库',
+        created_at: 1700000007000,
+        delivery_id: 'del-both-1',
+        delivery_state: 'queued',
+      },
+    },
+    {
+      cursor: 8,
+      kind: 'message',
+      data: {
+        message_id: 'msg-both-2',
+        space_id: 'space-a',
+        kind: 'message',
+        text: '双双落库',
+        created_at: 1700000008000,
+        delivery_id: 'del-both-2',
+        delivery_state: 'queued',
+      },
+    },
+  );
+  await wb.tick();
+  assert.equal(userBubbles('双双落库').length, 2);
+  assert.equal(retries().length, 0);
+
+  // 5. An earlier unknown send must not steal a /log entry produced by a newer still-submitting send with the same text.
+  submitMessage('竞态相同文本');
+  const race1 = pendingPosts.shift();
+  race1.deferred.reject(new Error('dropped before server'));
+  await flush();
+  assert.equal(retries().length, 1);
+
+  submitMessage('竞态相同文本');
+  const race2 = pendingPosts.shift();
+  const savedRace2 = {
+    message_id: 'msg-race-2',
+    space_id: 'space-a',
+    kind: 'message',
+    text: '竞态相同文本',
+    created_at: 1700000009000,
+    delivery_id: 'del-race-2',
+    delivery_state: 'queued',
+  };
+  events.push({ cursor: 9, kind: 'message', data: savedRace2 });
+  // Trigger a non-poll view reload while race2 is still submitting (e.g. tab switch round-trip).
+  await wb.goto(routeHash({ ...base, tab: 'tasks' }));
+  await wb.goto(routeHash({ ...base, tab: 'pmo' }));
+  // race1 must still retain its retry button rather than stealing race2's message.
+  assert.equal(retries().length, 1);
+  race2.deferred.resolve(response(savedRace2, 202));
+  await flush();
+  await wb.tick();
+  assert.equal(userBubbles('竞态相同文本').length, 2);
+  assert.equal(retries().length, 1);
+});
+
+test('PMO reconciliation and waiting dots ignore Worker messages (#41) and preserve Worker delivery badges beside router-intro replies', async t => {
+  const events = [
+    {
+      cursor: 1,
+      kind: 'reply',
+      data: {
+        work_id: 'intro-1',
+        space_id: 'space-a',
+        text: '我是这个项目的 Router。',
+        created_at: 1700000001000,
+      },
+    },
+    {
+      cursor: 2,
+      kind: 'message',
+      data: {
+        work_id: 'wmsg-coop-1',
+        space_id: 'space-a',
+        worker_id: 'worker-a',
+        text: '请检查日志',
+        created_at: 1700000002000,
+        delivery_state: 'queued',
+      },
+    },
+  ];
+  let pendingPost;
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: (path, options) => {
+      if (path.startsWith('/spaces/space-a/log')) return response({ items: events });
+      if (path === '/spaces/space-a/messages' && options.method === 'POST') return pendingPost.promise;
+    },
+  });
+
+  const stream = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'chat-stream'));
+  const userBubbles = text => [...stream().walk()].filter(node =>
+    node.localName === 'article' && hasClass(node, 'chat-user') && (!text || node.textContent.includes(text)));
+  const agentBubbles = text => [...stream().walk()].filter(node =>
+    node.localName === 'article' && hasClass(node, 'chat-agent') && (!text || node.textContent.includes(text)));
+  const retries = () => [...wb.ids.main.walk()].filter(node => hasClass(node, 'chat-retry'));
+  const waiting = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'reply-wait'));
+  const submitMessage = text => {
+    const form = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
+    const [area] = form.querySelectorAll('textarea');
+    area.value = text;
+    area.dispatchEvent(new Event('input'));
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+  };
+
+  // Unsolicited router-intro reply (no item_id) must not mark a Worker message as answered or wipe its delivery badge.
+  const initialWorkerCards = agentBubbles('Router 给 Worker 的消息');
+  assert.equal(initialWorkerCards.length, 1);
+  assert.match(initialWorkerCards[0].textContent, /请检查日志/);
+  assert.match(initialWorkerCards[0].textContent, /等待成员确认/);
+  assert.equal(userBubbles('请检查日志').length, 0);
+  assert.equal(waiting(), undefined);
+
+  // An unknown user PMO send must NEVER be claimed by a Worker message with identical text,
+  // whether the Worker message uses the real work_id-only projection or defensively carries a message_id.
+  pendingPost = deferred();
+  submitMessage('请检查日志');
+  pendingPost.reject(new Error('network timeout'));
+  await flush();
+  assert.equal(userBubbles('请检查日志').length, 1);
+  assert.equal(retries().length, 1);
+  assert.equal(waiting(), undefined);
+
+  events.push(
+    {
+      cursor: 3,
+      kind: 'message',
+      data: {
+        work_id: 'wmsg-ctrl-2',
+        space_id: 'space-a',
+        worker_id: 'worker-a',
+        text: '请检查日志',
+        created_at: 1700000003000,
+        delivery_id: 'wdel-ctrl-2',
+        delivery_state: 'queued',
+      },
+    },
+    {
+      cursor: 4,
+      kind: 'delivery_receipt',
+      data: {
+        delivery_id: 'wdel-ctrl-2',
+        delivery_state: 'delivered',
+      },
+    },
+    {
+      cursor: 5,
+      kind: 'message',
+      data: {
+        work_id: 'wmsg-synth-3',
+        message_id: 'msg-worker-synth-3',
+        space_id: 'space-a',
+        worker_id: 'worker-a',
+        text: '请检查日志',
+        created_at: 1700000004000,
+        delivery_id: 'wdel-synth-3',
+        delivery_state: 'delivered',
+      },
+    },
+  );
+  await wb.tick();
+
+  // All 3 Worker messages remain left-side agent cards with intact badges; waiting dots stay hidden;
+  // the user's unknown PMO send keeps its retry button and is not falsely reconciled.
+  const workerCards = agentBubbles('Router 给 Worker 的消息');
+  assert.equal(workerCards.length, 3);
+  assert.match(workerCards[0].textContent, /等待成员确认/);
+  assert.match(workerCards[1].textContent, /已提醒成员/);
+  assert.match(workerCards[2].textContent, /已提醒成员/);
+  assert.equal(userBubbles('请检查日志').length, 1);
+  assert.equal(retries().length, 1);
+  assert.equal(waiting(), undefined);
+  assert.match(wb.ids.announcement.textContent, /待核实/);
+
+  // Once the Worker ACKs (read), delivery_state stays 'read' despite the earlier delivered receipt.
+  events[2] = {
+    ...events[2],
+    data: { ...events[2].data, delivery_state: 'read' },
+  };
+  await wb.tick();
+  assert.match(agentBubbles('Router 给 Worker 的消息')[1].textContent, /成员已确认接收/);
+  assert.equal(retries().length, 1);
+
+  // Only a genuine user PMO message (no worker_id) reconciles the unknown send cleanly.
+  events.push({
+    cursor: 6,
+    kind: 'message',
+    data: {
+      message_id: 'msg-user-real-1',
+      space_id: 'space-a',
+      text: '请检查日志',
+      created_at: 1700000005000,
+      delivery_id: 'del-user-real-1',
+      delivery_state: 'delivered',
+    },
+  });
+  await wb.tick();
+  assert.equal(agentBubbles('Router 给 Worker 的消息').length, 3);
+  assert.equal(userBubbles('请检查日志').length, 1);
+  assert.equal(retries().length, 0);
+  assert.equal(wb.ids.announcement.textContent, '消息已保存。');
+  assert.ok(waiting());
 });
