@@ -829,7 +829,8 @@ func (c *Request) RequestSpawn() (model.Object, error) {
 		item := wirejson.Str(b, "source_item_id")
 		inbox := dal.Inbox{Space: wirejson.Str(c.Space, "space_id"), Router: true}
 		var stream string
-		if err := dal.FindInboxStream(c.Tx, inbox, item).Scan(&stream); err != nil {
+		var routerOnly bool
+		if err := dal.FindInboxStream(c.Tx, inbox, item).Scan(&stream, &routerOnly); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, model.Forbidden
 			}
