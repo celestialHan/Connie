@@ -788,11 +788,21 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
     assert.ok(pendingApproval.children.some(element => classIs(element, 'form-actions')));
     assert.ok(!get('main').textContent.includes(workerID));
 
-    const replyBadge = elements => elements.find(element => classIs(element, 'entry') &&
-      element.textContent.includes('用户回复')).children.find(element => classIs(element, 'badge'));
-    assert.equal(replyBadge(pmoStream).textContent, '等待成员确认');
+    const replyEntry = elements => elements.find(element => classIs(element, 'entry') &&
+      element.textContent.includes('用户回复'));
+    const replyBadge = elements => replyEntry(elements).children.find(element => classIs(element, 'badge'));
+    assert.equal(replyBadge(pmoStream), undefined);
+    assert.doesNotMatch(replyEntry(pmoStream).textContent, /等待成员确认|已提醒成员|成员已确认接收/);
+    paths['/spaces/space-a/log?after=0'].items[1].data.delivery_state = 'delivered';
+    paths['/spaces/space-a/log?after=0'].items[1].data.worker_id = workerID;
+    const deliveredStream = await show({ tab: 'pmo' });
+    assert.equal(replyBadge(deliveredStream), undefined);
+    assert.doesNotMatch(replyEntry(deliveredStream).textContent, /等待成员确认|已提醒成员|成员已确认接收/);
+    delete paths['/spaces/space-a/log?after=0'].items[1].data.worker_id;
     paths['/spaces/space-a/log?after=0'].items[1].data.delivery_state = 'read';
-    assert.equal(replyBadge(await show({ tab: 'pmo' })).textContent, '成员已确认接收');
+    const readStream = await show({ tab: 'pmo' });
+    assert.equal(replyBadge(readStream), undefined);
+    assert.doesNotMatch(replyEntry(readStream).textContent, /等待成员确认|已提醒成员|成员已确认接收/);
 
     await t.test('user messages and replies use right-side bubbles, Router and Worker messages use left-side bubbles', () => {
       for (const body of ['请检查结果', '用户回复']) {
@@ -804,7 +814,10 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
         assert.ok(classIs(entryWith(body), 'chat-bubble') && classIs(entryWith(body), 'chat-agent'));
       }
       assert.ok(entryWith('检查完毕').attributes['aria-label'].startsWith('Router 回复'));
-      assert.ok(entryWith('需要复查吗？').textContent.includes('已回复'));
+      const answeredQuestion = [...entryWith('需要复查吗？').walk()];
+      assert.ok(!entryWith('需要复查吗？').textContent.includes('已回复'));
+      assert.equal(answeredQuestion.some(element => element.tag === 'form' || element.tag === 'textarea'), false);
+      assert.equal(answeredQuestion.some(element => classIs(element, 'badge')), false);
       const decision = [...entryWith('确认范围？').walk()];
       assert.ok(decision.some(element => element.tag === 'textarea'));
       assert.ok(decision.some(element => classIs(element, 'form-actions')));
@@ -4307,7 +4320,7 @@ test('PMO optimistic reconciliation never merges two independent sends with iden
   assert.equal(retries().length, 1);
 });
 
-test('PMO reconciliation and waiting dots ignore Worker messages (#41) and preserve Worker delivery badges beside router-intro replies', async t => {
+test('PMO reconciliation and waiting dots ignore Worker messages (#41) and preserve Worker failure badges beside router-intro replies', async t => {
   const events = [
     {
       cursor: 1,
@@ -4346,6 +4359,7 @@ test('PMO reconciliation and waiting dots ignore Worker messages (#41) and prese
     node.localName === 'article' && hasClass(node, 'chat-user') && (!text || node.textContent.includes(text)));
   const agentBubbles = text => [...stream().walk()].filter(node =>
     node.localName === 'article' && hasClass(node, 'chat-agent') && (!text || node.textContent.includes(text)));
+  const badgesOf = node => [...node.walk()].filter(child => hasClass(child, 'badge'));
   const retries = () => [...wb.ids.main.walk()].filter(node => hasClass(node, 'chat-retry'));
   const waiting = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'reply-wait'));
   const submitMessage = text => {
@@ -4356,11 +4370,12 @@ test('PMO reconciliation and waiting dots ignore Worker messages (#41) and prese
     form.dispatchEvent(new Event('submit', { cancelable: true }));
   };
 
-  // Unsolicited router-intro reply (no item_id) must not mark a Worker message as answered or wipe its delivery badge.
+  // Unsolicited router-intro reply (no item_id) must not reclassify a Worker message; informational queued badge stays hidden.
   const initialWorkerCards = agentBubbles('Router 给 Worker 的消息');
   assert.equal(initialWorkerCards.length, 1);
   assert.match(initialWorkerCards[0].textContent, /请检查日志/);
-  assert.match(initialWorkerCards[0].textContent, /等待成员确认/);
+  assert.deepEqual(badgesOf(initialWorkerCards[0]), []);
+  assert.doesNotMatch(initialWorkerCards[0].textContent, /等待成员确认|已提醒成员|成员已确认接收/);
   assert.equal(userBubbles('请检查日志').length, 0);
   assert.equal(waiting(), undefined);
 
@@ -4413,25 +4428,39 @@ test('PMO reconciliation and waiting dots ignore Worker messages (#41) and prese
   );
   await wb.tick();
 
-  // All 3 Worker messages remain left-side agent cards with intact badges; waiting dots stay hidden;
+  // All 3 Worker messages remain left-side agent cards without informational badges; waiting dots stay hidden;
   // the user's unknown PMO send keeps its retry button and is not falsely reconciled.
   const workerCards = agentBubbles('Router 给 Worker 的消息');
   assert.equal(workerCards.length, 3);
-  assert.match(workerCards[0].textContent, /等待成员确认/);
-  assert.match(workerCards[1].textContent, /已提醒成员/);
-  assert.match(workerCards[2].textContent, /已提醒成员/);
+  for (const card of workerCards) {
+    assert.deepEqual(badgesOf(card), []);
+    assert.doesNotMatch(card.textContent, /等待成员确认|已提醒成员|成员已确认接收/);
+  }
   assert.equal(userBubbles('请检查日志').length, 1);
   assert.equal(retries().length, 1);
   assert.equal(waiting(), undefined);
   assert.match(wb.ids.announcement.textContent, /待核实/);
 
-  // Once the Worker ACKs (read), delivery_state stays 'read' despite the earlier delivered receipt.
+  // Unsolicited router-intro reply (no item_id) must not mark a Worker message answered or wipe its failure badge/reason.
+  events[3] = {
+    ...events[3],
+    data: { ...events[3].data, delivery_state: 'failed', delivery_reason: 'host_rejected' },
+  };
+  await wb.tick();
+  const failedWorkerCard = agentBubbles('Router 给 Worker 的消息')[1];
+  assert.deepEqual(badgesOf(failedWorkerCard).map(node => node.textContent), ['投递失败']);
+  assert.match(failedWorkerCard.textContent, /宿主拒绝投递/);
+  assert.equal(retries().length, 1);
+
+  // Once the Worker ACKs (read), delivery_state stays 'read' despite the earlier failed receipt without showing an informational badge.
   events[2] = {
     ...events[2],
     data: { ...events[2].data, delivery_state: 'read' },
   };
   await wb.tick();
-  assert.match(agentBubbles('Router 给 Worker 的消息')[1].textContent, /成员已确认接收/);
+  const readWorkerCard = agentBubbles('Router 给 Worker 的消息')[1];
+  assert.deepEqual(badgesOf(readWorkerCard), []);
+  assert.doesNotMatch(readWorkerCard.textContent, /投递失败|成员已确认接收/);
   assert.equal(retries().length, 1);
 
   // Only a genuine user PMO message (no worker_id) reconciles the unknown send cleanly.
@@ -4453,4 +4482,167 @@ test('PMO reconciliation and waiting dots ignore Worker messages (#41) and prese
   assert.equal(retries().length, 0);
   assert.equal(wb.ids.announcement.textContent, '消息已保存。');
   assert.ok(waiting());
+});
+
+test('conversation bubbles omit informational delivery and reply badges while keeping failure, unverified, unsupported, and retry states', async t => {
+  const events = [
+    { cursor: 1, kind: 'message', data: { message_id: 'msg-queued', text: '用户排队消息', delivery_state: 'queued' } },
+    { cursor: 2, kind: 'message', data: { message_id: 'msg-delivered', delivery_id: 'del-delivered', text: '用户已投递消息' } },
+    { cursor: 3, kind: 'delivery_receipt', data: { delivery_id: 'del-delivered', delivery_state: 'delivered' } },
+    { cursor: 4, kind: 'message', data: { message_id: 'msg-read', text: '用户已读消息', delivery_state: 'read' } },
+    { cursor: 5, kind: 'reply', data: { reply_id: 'reply-queued', text: '用户排队回复', delivery_state: 'queued' } },
+    { cursor: 6, kind: 'reply', data: { reply_id: 'reply-reminded', text: '用户提醒回复', worker_id: 'worker-a', delivery_state: 'delivered' } },
+    { cursor: 7, kind: 'reply', data: { reply_id: 'reply-read', text: '用户已确认回复', delivery_state: 'read' } },
+    { cursor: 8, kind: 'reply', data: { work_id: 'router-reply-1', item_id: 'msg-read', text: 'Router 普通回复', worker_id: 'worker-a', delivery_state: 'delivered' } },
+    { cursor: 9, kind: 'reply', data: { work_id: 'router-reply-2', item_id: 'q-answered', text: 'Router 已读回复', worker_id: 'worker-a', delivery_state: 'read' } },
+    { cursor: 10, kind: 'message', data: { message_id: 'w-msg-queued', worker_id: 'worker-a', text: 'Worker 排队消息', delivery_state: 'queued' } },
+    { cursor: 11, kind: 'message', data: { message_id: 'w-msg-delivered', worker_id: 'worker-a', text: 'Worker 提醒消息', delivery_state: 'delivered' } },
+    { cursor: 12, kind: 'message', data: { message_id: 'w-msg-read', worker_id: 'worker-a', text: 'Worker 已读消息', delivery_state: 'read' } },
+    { cursor: 13, kind: 'question', data: { work_id: 'q-answered', question: '旧问题已答复？', worker_id: 'worker-a', delivery_state: 'read' } },
+    { cursor: 14, kind: 'decision', data: { work_id: 'dec-open', question: '是否执行发布？', delivery_state: 'delivered' } },
+    { cursor: 15, kind: 'message', data: { message_id: 'msg-failed', delivery_id: 'del-failed', text: '投递失败消息' } },
+    { cursor: 16, kind: 'delivery_receipt', data: { delivery_id: 'del-failed', delivery_state: 'failed', delivery_reason: 'host_rejected' } },
+    { cursor: 17, kind: 'message', data: { message_id: 'w-msg-unknown', worker_id: 'worker-a', delivery_id: 'del-unknown', text: '结果待核实消息' } },
+    { cursor: 18, kind: 'delivery_receipt', data: { delivery_id: 'del-unknown', delivery_state: 'unknown', delivery_reason: 'host_unconfirmed' } },
+    { cursor: 19, kind: 'reply', data: { reply_id: 'reply-unsupported', delivery_id: 'del-unsupported', text: '不支持操作回复' } },
+    { cursor: 20, kind: 'delivery_receipt', data: { delivery_id: 'del-unsupported', delivery_state: 'unsupported', delivery_reason: 'host_unavailable' } },
+    { cursor: 21, kind: 'wake', data: { instruction: '唤醒失败提示', delivery_state: 'failed', delivery_reason: 'target_stopped' } },
+  ];
+  let replyAttempts = 0;
+  let messageAttempts = 0;
+  const wb = await workbench(t, {
+    fetch: (path, options) => {
+      if (path.startsWith('/spaces/space-a/log')) return response({ items: events });
+      if (path === '/spaces/space-a/inbox/dec-open/replies' && options?.method === 'POST') {
+        replyAttempts++;
+        if (replyAttempts === 1) return Promise.reject(new TypeError('network down'));
+        const body = JSON.parse(options.body);
+        return response({
+          reply_id: 'reply-dec-open', item_id: 'dec-open', space_id: 'space-a',
+          kind: 'reply', text: body.text, delivery_state: 'queued',
+        });
+      }
+      if (path === '/spaces/space-a/messages' && options?.method === 'POST') {
+        messageAttempts++;
+        if (messageAttempts === 1) return Promise.reject(new TypeError('network down'));
+        const body = JSON.parse(options.body);
+        return response({
+          message_id: 'msg-retried', space_id: 'space-a', kind: 'message', text: body.text, delivery_state: 'queued',
+        });
+      }
+    },
+  });
+
+  const entryOf = text => [...wb.ids.main.walk()].find(node => hasClass(node, 'entry') && node.textContent.includes(text));
+  const badgesOf = node => [...node.walk()].filter(child => hasClass(child, 'badge'));
+
+  // None of the informational status badges appear anywhere in the conversation stream.
+  assert.doesNotMatch(wb.ids.main.textContent, /等待成员确认|已提醒成员|成员已确认接收|已回复/);
+  for (const text of [
+    '用户排队消息', '用户已投递消息', '用户已读消息',
+    '用户排队回复', '用户提醒回复', '用户已确认回复',
+    'Router 普通回复', 'Router 已读回复',
+    'Worker 排队消息', 'Worker 提醒消息', 'Worker 已读消息',
+    '旧问题已答复？',
+  ]) {
+    const bubble = entryOf(text);
+    assert.ok(bubble, text);
+    assert.deepEqual(badgesOf(bubble), [], text);
+  }
+
+  // Worker messages keep #41 left-side agent classification and heading; delivered user message still waits for reply.
+  const workerBubble = entryOf('Worker 提醒消息');
+  assert.ok(hasClass(workerBubble, 'chat-agent'));
+  assert.ok(workerBubble.textContent.includes('Router 给 Worker 的消息'));
+  assert.ok([...wb.ids.main.walk()].some(node => hasClass(node, 'reply-wait')));
+
+  // Already-replied question hides its reply composer without rendering an informational badge.
+  const answeredBubble = entryOf('旧问题已答复？');
+  assert.equal(answeredBubble.querySelectorAll('form').length, 0);
+  assert.equal(answeredBubble.querySelectorAll('textarea').length, 0);
+
+  // Failure, unknown, and unsupported badges plus delivery reason captions remain visible.
+  const failedBubble = entryOf('投递失败消息');
+  assert.deepEqual(badgesOf(failedBubble).map(node => node.textContent), ['投递失败']);
+  assert.match(failedBubble.textContent, /宿主拒绝投递/);
+
+  const unknownBubble = entryOf('结果待核实消息');
+  assert.deepEqual(badgesOf(unknownBubble).map(node => node.textContent), ['投递结果待核实']);
+  assert.ok(hasClass(badgesOf(unknownBubble)[0], 'unknown'));
+  assert.match(unknownBubble.textContent, /宿主未返回可验证回执/);
+
+  const unsupportedBubble = entryOf('不支持操作回复');
+  assert.deepEqual(badgesOf(unsupportedBubble).map(node => node.textContent), ['宿主不支持此操作']);
+  assert.match(unsupportedBubble.textContent, /宿主缺少投递能力/);
+
+  const stoppedWake = entryOf('唤醒失败提示');
+  assert.deepEqual(badgesOf(stoppedWake).map(node => node.textContent), ['投递失败']);
+  assert.match(stoppedWake.textContent, /目标任务已停止/);
+
+  // Unreplied decision retains its reply composer and retry button on unknown submission, then hides the composer once replied.
+  const openDecision = entryOf('是否执行发布？');
+  assert.deepEqual(badgesOf(openDecision), []);
+  const [replyForm] = openDecision.querySelectorAll('form');
+  const [replyArea] = replyForm.querySelectorAll('textarea');
+  const [replyBtn] = replyForm.querySelectorAll('button');
+  assert.equal(replyBtn.textContent, '发送回复');
+  replyArea.value = '同意发布';
+  replyArea.dispatchEvent(new Event('input'));
+  replyForm.dispatchEvent(new Event('submit', { cancelable: true }));
+  await flush();
+
+  const retryDecision = entryOf('是否执行发布？');
+  const [retryForm] = retryDecision.querySelectorAll('form');
+  const [retryArea] = retryForm.querySelectorAll('textarea');
+  const [retryBtn] = retryForm.querySelectorAll('button');
+  assert.equal(retryArea.readOnly, true);
+  assert.equal(retryBtn.textContent, '重试相同提交');
+  assert.match(retryDecision.textContent, /提交结果未知/);
+  const firstReplyCall = wb.calls.findLast(call => call.path === '/spaces/space-a/inbox/dec-open/replies');
+  const replyRequestID = JSON.parse(firstReplyCall.options.body).request_id;
+
+  retryForm.dispatchEvent(new Event('submit', { cancelable: true }));
+  await flush();
+  const secondReplyCall = wb.calls.findLast(call => call.path === '/spaces/space-a/inbox/dec-open/replies');
+  assert.equal(JSON.parse(secondReplyCall.options.body).request_id, replyRequestID);
+
+  // Even before the log refresh adds the reply event, the replied decision hides its composer without showing "已回复".
+  const repliedDecisionBeforeLog = entryOf('是否执行发布？');
+  assert.equal(repliedDecisionBeforeLog.querySelectorAll('form').length, 0);
+  assert.equal(repliedDecisionBeforeLog.querySelectorAll('textarea').length, 0);
+  assert.deepEqual(badgesOf(repliedDecisionBeforeLog), []);
+  assert.doesNotMatch(repliedDecisionBeforeLog.textContent, /已回复/);
+
+  events.push({ cursor: 22, kind: 'reply', data: { reply_id: 'reply-dec-open', item_id: 'dec-open', text: '同意发布', delivery_state: 'read' } });
+  await wb.tick();
+  const repliedDecisionAfterLog = entryOf('是否执行发布？');
+  assert.equal(repliedDecisionAfterLog.querySelectorAll('form').length, 0);
+  assert.equal(repliedDecisionAfterLog.querySelectorAll('textarea').length, 0);
+  assert.deepEqual(badgesOf(repliedDecisionAfterLog), []);
+  assert.deepEqual(badgesOf(entryOf('同意发布')), []);
+  assert.doesNotMatch(wb.ids.main.textContent, /等待成员确认|已提醒成员|成员已确认接收|已回复/);
+
+  // Bottom PMO composer renders an optimistic bubble with a left-side retry button and unverified badge on unknown submission.
+  const pmoForm = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
+  const [pmoArea] = pmoForm.querySelectorAll('textarea');
+  pmoArea.value = '重试底栏消息';
+  pmoArea.dispatchEvent(new Event('input'));
+  pmoForm.dispatchEvent(new Event('submit', { cancelable: true }));
+  await flush();
+  const unknownOptimistic = entryOf('重试底栏消息');
+  assert.ok(unknownOptimistic);
+  assert.deepEqual(badgesOf(unknownOptimistic).map(node => node.textContent), ['投递结果待核实']);
+  const retryButtons = [...wb.ids.main.walk()].filter(node => hasClass(node, 'chat-retry'));
+  assert.equal(retryButtons.length, 1);
+  assert.equal(retryButtons[0].attributes.get('aria-label'), '投递失败，结果待核实，点击重新发送');
+  retryButtons[0].dispatchEvent(new Event('click'));
+  await flush();
+  const msgCalls = wb.calls.filter(call => call.path === '/spaces/space-a/messages');
+  assert.equal(msgCalls.length, 2);
+  assert.equal(JSON.parse(msgCalls[0].options.body).request_id, JSON.parse(msgCalls[1].options.body).request_id);
+  const retriedOptimistic = entryOf('重试底栏消息');
+  assert.ok(retriedOptimistic);
+  assert.deepEqual(badgesOf(retriedOptimistic), []);
+  assert.equal([...wb.ids.main.walk()].filter(node => hasClass(node, 'chat-retry')).length, 0);
+  assert.doesNotMatch(wb.ids.main.textContent, /等待成员确认|已提醒成员|成员已确认接收|已回复/);
 });

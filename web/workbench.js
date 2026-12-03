@@ -2218,10 +2218,7 @@ export function startWorkbench({
     const timestamp = Number.isFinite(data.created_at) ? date(data.created_at) : undefined;
     const references = data.artifact_ids?.filter(validID).map(id => make('span', { class: 'badge mono' }, '产物 ' + id));
     const taskID = data.task_id ?? data.task?.task_id;
-    const delivery = ({ queued: (workerMessage || event.kind === 'reply') && !data.delivery_id ? '等待成员确认' : undefined,
-      delivered: workerMessage || (event.kind === 'reply' && data.worker_id) ? '已提醒成员' : undefined,
-      read: '成员已确认接收', unsupported: '宿主不支持此操作',
-      failed: '投递失败', unknown: '投递结果待核实' })[data.delivery_state];
+    const delivery = ({ unsupported: '宿主不支持此操作', failed: '投递失败', unknown: '投递结果待核实' })[data.delivery_state];
     const reason = ({ host_unavailable: '宿主缺少投递能力', host_rejected: '宿主拒绝投递',
       host_unconfirmed: '宿主未返回可验证回执', target_stopped: '目标任务已停止' })[data.delivery_reason];
     const content = [
@@ -2243,7 +2240,7 @@ export function startWorkbench({
       make('h3', { class: 'meta' }, label), timestamp && make('time', { class: 'meta' }, timestamp)),
     content,
     allowReply && ['question', 'decision'].includes(event.kind) && validID(data.work_id) &&
-      (replied.has(data.work_id) ? badge('ready', '已回复') : composer(data.work_id)));
+      !replied.has(data.work_id) && composer(data.work_id));
   }
 
   function optimisticUserEntry(deliveryKey, record, { writable, replied, receipts }) {
