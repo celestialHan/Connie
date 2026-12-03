@@ -114,12 +114,110 @@ export function memberName(worker, id = worker?.worker_id) {
   return typeof id === 'string' && /^[a-f0-9]{64}$/i.test(id) ? '成员 #' + id.slice(-6) : '成员';
 }
 
+const trailingUrlPunctuation = new Set(['.', ',', ';', ':', '!', '?', "'"]);
+const balancedUrlClosers = new Map([[')', '('], [']', '['], ['}', '{']]);
+// biome-ignore lint/suspicious/noControlCharactersInRegex: Exclude ASCII control characters from URL matches.
+const urlCandidatePattern = /https?:\/\/[^\s<>"'`\\|^\u0000-\u001f\u007f\u2000-\u206f\u3000-\u303f\uff00-\uffef]+/gi;
+const asciiUrlAuthorityPattern = /^(?:[A-Za-z0-9._~-]+(?::[A-Za-z0-9._~-]*)?@)?(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)(?::\d{1,5})?$/;
+function hasUnmatchedTrailingCloser(value, end, opener, closer) {
+  let depth = 0;
+  for (let i = 0; i < end - 1; i++) {
+    const ch = value[i];
+    if (ch === opener) depth++;
+    else if (ch === closer && depth > 0) depth--;
+  }
+  return depth === 0;
+}
+
+function trimUrlCandidate(candidate) {
+  let end = candidate.length;
+  while (end > 0) {
+    const last = candidate[end - 1];
+    if (trailingUrlPunctuation.has(last)) {
+      end--;
+      continue;
+    }
+    const opener = balancedUrlClosers.get(last);
+    if (opener && hasUnmatchedTrailingCloser(candidate, end, opener, last)) {
+      end--;
+      continue;
+    }
+    break;
+  }
+  return candidate.slice(0, end);
+}
+
+function hasValidAsciiAuthority(raw) {
+  const afterScheme = raw.replace(/^https?:\/\//i, '');
+  const authEnd = afterScheme.search(/[/?#]/);
+  const authority = authEnd === -1 ? afterScheme : afterScheme.slice(0, authEnd);
+  return asciiUrlAuthorityPattern.test(authority);
+}
+
+export function safeHttpHref(raw) {
+  if (typeof raw !== 'string') return null;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: Reject ASCII control characters in URLs.
+  if (!/^https?:\/\//i.test(raw) || /[\s\u0000-\u001f\u007f]/.test(raw)) return null;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (!parsed.hostname) return null;
+  if (!parsed.hostname.startsWith('[')) {
+    const labels = parsed.hostname.split('.');
+    if (labels.some(label => !label || label.startsWith('-') || label.endsWith('-'))) return null;
+  }
+  return raw.replace(/^https?:/i, scheme => scheme.toLowerCase());
+}
+
+export function parseLinkSegments(value) {
+  if (typeof value !== 'string' || !value) return [];
+  const segments = [];
+  let cursor = 0;
+  const pushText = chunk => {
+    if (!chunk) return;
+    const prev = segments.at(-1);
+    if (prev?.type === 'text') prev.value += chunk;
+    else segments.push({ type: 'text', value: chunk });
+  };
+  for (const match of value.matchAll(urlCandidatePattern)) {
+    const start = match.index;
+    const raw = match[0];
+    const prevChar = start > 0 ? value[start - 1] : '';
+    if (prevChar && /[A-Za-z0-9._+@-]/.test(prevChar)) continue;
+    let tokenStart = start;
+    while (tokenStart > 0 && !/\s/.test(value[tokenStart - 1])) tokenStart--;
+    const tokenPrefix = value.slice(tokenStart, start);
+    if (/^(?:javascript|vbscript|data):/i.test(tokenPrefix)) continue;
+
+    const trimmed = trimUrlCandidate(raw);
+    if (!hasValidAsciiAuthority(trimmed)) continue;
+    const href = safeHttpHref(trimmed);
+    if (!href) continue;
+
+    if (start > cursor) pushText(value.slice(cursor, start));
+    segments.push({ type: 'link', text: trimmed, href });
+    cursor = start + trimmed.length;
+  }
+  if (cursor < value.length) pushText(value.slice(cursor));
+  return segments;
+}
+
 export function mentionQuery(value, cursor = typeof value === 'string' ? value.length : 0) {
   if (typeof value !== 'string') return null;
   const caret = Math.max(0, Math.min(cursor, value.length));
   const before = value.slice(0, caret);
   const at = before.lastIndexOf('@');
   if (at < 0) return null;
+  let offset = 0;
+  for (const segment of parseLinkSegments(value)) {
+    const length = segment.type === 'link' ? segment.text.length : segment.value.length;
+    if (segment.type === 'link' && at >= offset && at < offset + length) return null;
+    offset += length;
+  }
   if (at > 0 && /\S/.test(before[at - 1])) return null;
   const query = before.slice(at + 1);
   if (/[\s@]/.test(query)) return null;

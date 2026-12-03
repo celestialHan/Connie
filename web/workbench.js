@@ -5,7 +5,7 @@ import {
 import {
   agentLogos, applyMention, associateConversationEvents, completionNote, configureDomain,
   editMentionTokens, isPinnedToBottom, memberAgent, memberGroups, memberName, memberStatus,
-  mentionCandidates, mentionQuery, primaryTaskStates, safeLabel, spaceFields, taskColumns,
+  mentionCandidates, mentionQuery, parseLinkSegments, primaryTaskStates, safeHttpHref, safeLabel, spaceFields, taskColumns,
   taskFields, taskGroups, workerFields,
 } from './workbench/domain.js';
 import {
@@ -20,7 +20,7 @@ import {
 export { routeHash, routeState, parseRoute, returnRoute } from './workbench/routing.js';
 export {
   memberStatus, memberAgent, memberUser, memberGroups, pinBottomThreshold, isPinnedToBottom, completionNote,
-  associateConversationEvents, memberName, mentionQuery, mentionCandidates, applyMention,
+  associateConversationEvents, memberName, mentionQuery, mentionCandidates, applyMention, parseLinkSegments, safeHttpHref,
 } from './workbench/domain.js';
 export { requestGate, readState, listState, createAPI, loadView } from './workbench/api.js';
 export { createSpaceErrorMessage } from './workbench/constants.js';
@@ -66,6 +66,159 @@ export const parseRailWidth = raw => {
   if (!Number.isFinite(value) || value < railMinWidth || value > railMaxWidthCap) return null;
   return clampRailWidth(value);
 };
+const editorBlockTags = new Set(['div', 'p', 'li', 'blockquote', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
+const blockedEditorInputTypes = new Set([
+  'formatBold', 'formatItalic', 'formatUnderline', 'formatStrikeThrough',
+  'formatSuperscript', 'formatSubscript', 'formatJustifyFull',
+  'formatJustifyCenter', 'formatJustifyRight', 'formatJustifyLeft',
+  'formatIndent', 'formatOutdent', 'formatRemove', 'formatSetBlockTextDirection',
+  'formatSetInlineTextDirection', 'formatBackColor', 'formatFontColor', 'formatFontName',
+]);
+
+const domNodeTag = node => (node?.localName ?? node?.tag ?? node?.tagName ?? '').toLowerCase();
+const domNodeAttr = (node, name) => {
+  if (!node) return undefined;
+  if (typeof node.getAttribute === 'function') {
+    const value = node.getAttribute(name);
+    return value === null ? undefined : value;
+  }
+  if (node.attributes instanceof Map) return node.attributes.get(name);
+  return node.attributes?.[name];
+};
+const domNodeChildren = node => {
+  if (!node) return [];
+  if (Array.isArray(node.childNodes)) return node.childNodes;
+  if (node.childNodes && typeof node.childNodes.length === 'number') return [...node.childNodes];
+  if (Array.isArray(node.children)) return node.children;
+  return [];
+};
+const isDomTextNode = node => typeof node === 'string' || node?.nodeType === 3 || node?.localName === '#text';
+const domTextData = node => (typeof node === 'string' ? node : (node.data ?? node.nodeValue ?? ''))
+  .replace(/\r\n?/g, '\n')
+  .replace(/\u00a0/g, ' ');
+const isSentinelBreak = node => domNodeTag(node) === 'br' && domNodeAttr(node, 'data-composer-sentinel') === 'true';
+
+function inspectEditorDom(root, targetNode = null, targetOffset = -1) {
+  let text = '';
+  let foundOffset = null;
+  const checkTarget = (node, index) => {
+    if (foundOffset === null && node === targetNode && index === targetOffset) {
+      foundOffset = text.length;
+    }
+  };
+  const isTrailingPlaceholderBr = (children, index, isBlockContainer) => {
+    const child = children[index];
+    if (domNodeTag(child) !== 'br' || isSentinelBreak(child)) return false;
+    if (children.some(isSentinelBreak)) return false;
+    if (index !== children.length - 1) return false;
+    const meaningfulCount = children.filter(item =>
+      !isSentinelBreak(item) && !(isDomTextNode(item) && domTextData(item).length === 0)).length;
+    if (meaningfulCount === 1) return true;
+    return isBlockContainer && text.endsWith('\n');
+  };
+  const walk = (container, isRoot) => {
+    const children = domNodeChildren(container);
+    let hasContent = false;
+    for (let i = 0; i < children.length; i++) {
+      checkTarget(container, i);
+      const child = children[i];
+      if (isDomTextNode(child)) {
+        const chunk = domTextData(child);
+        if (foundOffset === null && child === targetNode) {
+          foundOffset = text.length + Math.max(0, Math.min(targetOffset, chunk.length));
+        }
+        text += chunk;
+        if (chunk.length > 0) hasContent = true;
+        continue;
+      }
+      const tag = domNodeTag(child);
+      if (tag === 'br') {
+        if (isSentinelBreak(child) || isTrailingPlaceholderBr(children, i, isRoot || editorBlockTags.has(domNodeTag(container)))) {
+          continue;
+        }
+        text += '\n';
+        hasContent = true;
+        continue;
+      }
+      if (editorBlockTags.has(tag)) {
+        if (hasContent) text += '\n';
+        walk(child, false);
+        hasContent = true;
+        continue;
+      }
+      walk(child, false);
+      if (domNodeChildren(child).length > 0) hasContent = true;
+    }
+    if (foundOffset === null && container === targetNode && targetOffset >= children.length) {
+      foundOffset = text.length;
+    }
+  };
+  walk(root, true);
+  return { text, offset: foundOffset };
+}
+
+export function readEditorText(root) {
+  return inspectEditorDom(root).text;
+}
+
+export function domPositionToTextOffset(root, targetNode, targetOffset) {
+  const { text, offset } = inspectEditorDom(root, targetNode, targetOffset);
+  return offset ?? text.length;
+}
+
+export function textOffsetToDomPosition(root, targetOffset) {
+  let remaining = Math.max(0, targetOffset);
+  let lastTextNode = null;
+  for (const child of domNodeChildren(root)) {
+    if (isDomTextNode(child)) {
+      const len = domTextData(child).length;
+      if (remaining <= len) return { node: child, offset: remaining };
+      remaining -= len;
+      lastTextNode = child;
+    } else if (domNodeTag(child) === 'a') {
+      const inner = domNodeChildren(child)[0];
+      if (inner && isDomTextNode(inner)) {
+        const len = domTextData(inner).length;
+        if (remaining <= len) return { node: inner, offset: remaining };
+        remaining -= len;
+        lastTextNode = inner;
+      }
+    }
+  }
+  if (lastTextNode) return { node: lastTextNode, offset: domTextData(lastTextNode).length };
+  return { node: root, offset: 0 };
+}
+
+function editorMatchesSegments(root, segments, needsSentinel) {
+  const children = domNodeChildren(root);
+  const expectedCount = segments.length + (needsSentinel ? 1 : 0);
+  if (children.length !== expectedCount) return false;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    const child = children[i];
+    if (seg.type === 'text') {
+      if (!isDomTextNode(child) || domTextData(child) !== seg.value) return false;
+    } else {
+      if (domNodeTag(child) !== 'a' || domNodeAttr(child, 'href') !== seg.href) return false;
+      const linkChildren = domNodeChildren(child);
+      if (linkChildren.length !== 1 || !isDomTextNode(linkChildren[0]) || domTextData(linkChildren[0]) !== seg.text) {
+        return false;
+      }
+    }
+  }
+  if (needsSentinel && !isSentinelBreak(children[expectedCount - 1])) return false;
+  return true;
+}
+
+function findAncestorLink(target, boundary) {
+  let current = target;
+  while (current && current !== boundary) {
+    if (domNodeTag(current) === 'a') return current;
+    current = current.parentNode;
+  }
+  return null;
+}
+
 export function approvalPhase(spawn) {
   if (spawn.ticket_state === 'expired' || spawn.state === 'expired') return '已过期';
   if (spawn.state !== 'approved') return undefined;
@@ -166,6 +319,17 @@ export function startWorkbench({
   };
   const button = (label, click, options = {}) => make('button', { type: 'button', on: { click }, ...options }, label);
   const text = (value, className = 'prose') => make('p', { class: className }, value);
+  const linkifyNodes = value => parseLinkSegments(String(value ?? '')).map(seg =>
+    seg.type === 'link'
+      ? make('a', {
+        class: 'inline-link',
+        href: seg.href,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+      }, seg.text)
+      : seg.value,
+  );
+  const linkifiedText = (value, className = 'prose') => make('p', { class: className }, linkifyNodes(value));
   const card = (...children) => make('section', { class: 'card stack' }, children);
   const notice = (state, message = notices[state]) => make('p', { class: 'card callout', role: 'status' }, message);
   const facts = (rows, className = 'facts') => make('dl', { class: className }, rows.filter(([, value]) => value != null && value !== '')
@@ -492,7 +656,8 @@ export function startWorkbench({
   const replyTargets = new Map();
   const imDrafts = new Map();
   const messageOwners = new Map(), spaceLogBaselines = new Map();
-  const mentionControllers = new WeakMap();
+  const mentionControllers = new WeakMap(), editorControllers = new WeakMap();
+  let composerUid = 0;
   const mentionDrafts = new Map();
   const memberGroupRefs = { rail: new Map(), drawer: new Map() };
   const createForm = { draft: '', state: 'idle', message: '', body: undefined };
@@ -1739,11 +1904,68 @@ export function startWorkbench({
     }
   }
 
+  function getEditorSelection(area) {
+    const textLength = readEditorText(area).length;
+    const sel = document.getSelection?.();
+    if (sel && sel.rangeCount > 0 && area.contains(sel.anchorNode) && area.contains(sel.focusNode)) {
+      const anchor = domPositionToTextOffset(area, sel.anchorNode, sel.anchorOffset);
+      const focus = domPositionToTextOffset(area, sel.focusNode, sel.focusOffset);
+      return {
+        start: Math.min(anchor, focus),
+        end: Math.max(anchor, focus),
+        direction: anchor > focus ? 'backward' : 'forward',
+      };
+    }
+    const start = Number.isInteger(area.selectionStart) ? Math.max(0, Math.min(area.selectionStart, textLength)) : textLength;
+    const end = Number.isInteger(area.selectionEnd) ? Math.max(start, Math.min(area.selectionEnd, textLength)) : start;
+    return {
+      start,
+      end,
+      direction: area.selectionDirection ?? 'forward',
+    };
+  }
+
+  function setEditorSelection(area, start, end = start, direction = 'forward') {
+    const textLength = readEditorText(area).length;
+    const clampedStart = Math.max(0, Math.min(Number.isInteger(start) ? start : textLength, textLength));
+    const clampedEnd = Math.max(clampedStart, Math.min(Number.isInteger(end) ? end : clampedStart, textLength));
+    const sel = document.getSelection?.();
+    if (sel && typeof document.createRange === 'function') {
+      const startPos = textOffsetToDomPosition(area, clampedStart);
+      const endPos = textOffsetToDomPosition(area, clampedEnd);
+      if (direction === 'backward' && typeof sel.setBaseAndExtent === 'function') {
+        sel.setBaseAndExtent(endPos.node, endPos.offset, startPos.node, startPos.offset);
+      } else {
+        const range = document.createRange();
+        range.setStart(startPos.node, startPos.offset);
+        range.setEnd(endPos.node, endPos.offset);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    } else {
+      area.setSelectionRange?.(clampedStart, clampedEnd, direction);
+    }
+  }
+
+  function captureEditorSelection(node) {
+    const controller = node && editorControllers.get(node);
+    if (controller) return controller.getSelection();
+    if (typeof node?.setSelectionRange === 'function' && node.selectionStart !== null) {
+      return {
+        start: node.selectionStart,
+        end: node.selectionEnd,
+        direction: node.selectionDirection,
+      };
+    }
+    return null;
+  }
+
   function composer(item) {
     const scope = viewKey(route), id = route.projectId, workerId = route.workerId;
     const key = composerKey(route, item);
     const pendingKey = item ? replyDeliveryKey(id, item) : key;
     const delivery = deliveries.get(pendingKey);
+    const readOnly = ['submitting', 'unknown'].includes(delivery?.state);
     const quote = !item && replyTargets.get(key);
     const workerLabel = workerId ? '发给' + nameOf(workerId) : undefined;
     let selected = (item || workerId) ? emptyImageSelection : imageDrafts.get(key) ?? emptyImageSelection;
@@ -1755,27 +1977,79 @@ export function startWorkbench({
       'aria-label': '可提及成员',
     });
     if (mentionMenu) setHidden(mentionMenu, true);
-    const area = make('textarea', {
-      rows: item ? 2 : 1, required: Boolean(item || workerId), 'aria-label': item ? '回复内容' : workerLabel ?? '消息内容',
+    const replyLabelId = item ? 'composer-reply-label-' + (++composerUid) : undefined;
+    const area = make('div', {
+      class: item ? 'composer-input composer-reply-input' : 'composer-input',
+      contenteditable: readOnly ? 'false' : 'true',
+      role: mentionMenu ? 'combobox' : 'textbox',
+      'aria-multiline': 'true',
+      'aria-required': (item || workerId) ? 'true' : undefined,
+      'aria-label': item ? '回复内容' : workerLabel ?? '消息内容',
+      'aria-labelledby': replyLabelId,
       'aria-describedby': !item ? 'pmo-composer-shortcuts' : undefined,
-      placeholder: !item ? workerLabel ?? '发送消息给 PMO' : undefined, 'data-focus': key,
-      value: delivery?.state === 'unknown' ? delivery.body.text : drafts.get(key) ?? '',
+      'aria-readonly': readOnly ? 'true' : undefined,
+      'data-readonly': readOnly ? 'true' : undefined,
+      'data-placeholder': !item ? workerLabel ?? '发送消息给 PMO' : undefined,
+      'data-focus': key,
       ...(mentionMenu && {
-        role: 'combobox',
-        'aria-multiline': 'true',
         'aria-haspopup': 'listbox',
         'aria-autocomplete': 'list',
         'aria-expanded': 'false',
         'aria-controls': mentionId,
       }),
     });
-    area.readOnly = ['submitting', 'unknown'].includes(delivery?.state);
+    const openEditorLink = (event, href) => {
+      if (event.altKey || (event.button !== undefined && event.button !== 0)) return;
+      const sel = document.getSelection?.();
+      const draggedSelection = sel && !sel.isCollapsed && area.contains(sel.anchorNode);
+      const safe = safeHttpHref(href);
+      if (draggedSelection || !safe) return;
+      if (!readOnly) {
+        event.preventDefault();
+        event.stopPropagation?.();
+        globalThis.open?.(safe, '_blank', 'noopener,noreferrer');
+      }
+    };
+    const syncEmptyState = value => {
+      if (value.length === 0) area.setAttribute('data-empty', 'true');
+      else area.removeAttribute?.('data-empty');
+    };
+    const renderEditorValue = (value, { preserveSelection = false } = {}) => {
+      const normalized = typeof value === 'string' ? value.replace(/\r\n?/g, '\n') : '';
+      const segments = parseLinkSegments(normalized);
+      const needsSentinel = normalized.endsWith('\n');
+      syncEmptyState(normalized);
+      if (editorMatchesSegments(area, segments, needsSentinel)) return;
+      const focused = document.activeElement === area || area.contains(document.activeElement);
+      const saved = preserveSelection && focused ? getEditorSelection(area) : null;
+      const children = segments.map(seg =>
+        seg.type === 'link'
+          ? make('a', {
+            class: 'inline-link',
+            href: seg.href,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            on: { click: event => openEditorLink(event, seg.href) },
+          }, seg.text)
+          : seg.value,
+      );
+      if (needsSentinel) children.push(make('br', { 'data-composer-sentinel': 'true' }));
+      area.replaceChildren(...children);
+      if (saved) setEditorSelection(area, saved.start, saved.end, saved.direction);
+    };
+    const initialDraft = delivery?.state === 'unknown' ? delivery.body.text : drafts.get(key) ?? '';
+    renderEditorValue(initialDraft);
+    editorControllers.set(area, {
+      getSelection: () => getEditorSelection(area),
+      setSelection: (start, end, direction) => setEditorSelection(area, start, end, direction),
+    });
+
     const sendLabel = delivery?.state === 'unknown' ? '重试相同提交' : item ? '发送回复' : '发送消息';
     const send = make('button', {
       type: 'submit', class: item ? 'primary' : 'primary composer-send',
       'data-focus': key + ':send', 'aria-label': !item ? sendLabel : undefined, title: !item ? sendLabel : undefined,
     }, item ? sendLabel : icon('send', 22));
-    const hasContent = () => Boolean(area.value.trim() || (!workerId && selected.length));
+    const hasContent = () => Boolean(readEditorText(area).trim() || (!workerId && selected.length));
     const updateSend = () => { send.disabled = delivery?.state === 'submitting' || (!item && !hasContent()); };
     updateSend();
     const sendErrors = { not_ready: '当前无法发送，请等待成员与项目状态更新。', too_large: '消息过长，请缩短后重试。' };
@@ -1785,7 +2059,7 @@ export function startWorkbench({
     const shortcuts = 'Enter 发送 · Shift+Enter 换行';
 
     let tokens = mentionMenu ? mentionDrafts.get(key) ?? [] : [];
-    let previousText = area.value;
+    let previousText = initialDraft;
     let editSelection;
     let mentionMatch = null;
     let mentionItems = [];
@@ -1825,13 +2099,13 @@ export function startWorkbench({
         if (tokens.length) mentionDrafts.set(key, tokens);
         else mentionDrafts.delete(key);
       }
-      previousText = area.value;
-      drafts.set(key, area.value);
-      if (!item && !area.readOnly) updateSend();
+      previousText = readEditorText(area);
+      drafts.set(key, previousText);
+      if (!item && !readOnly) updateSend();
     }
 
     function syncMentionTokens() {
-      const next = area.value;
+      const next = readEditorText(area);
       if (previousText !== next && tokens.length) {
         let [start, end] = editSelection ?? [0, previousText.length];
         let nextEnd = next.length - (previousText.length - end);
@@ -1853,13 +2127,13 @@ export function startWorkbench({
     }
 
     function deleteMention(backward) {
-      let start = area.selectionStart;
-      let end = area.selectionEnd;
+      let { start, end } = getEditorSelection(area);
+      const value = readEditorText(area);
       if (start === end) {
         if (backward) {
           start--;
           // Selection inserts a separating space and places the caret after it.
-          if (area.value[start] === ' ' && tokens.some(token => token.end === start)) start--;
+          if (value[start] === ' ' && tokens.some(token => token.end === start)) start--;
         } else end++;
       }
       const touched = tokens.filter(token => token.start < end && token.end > start);
@@ -1867,8 +2141,8 @@ export function startWorkbench({
       start = Math.min(start, ...touched.map(token => token.start));
       end = Math.max(end, ...touched.map(token => token.end));
       tokens = editMentionTokens(tokens, start, end, 0);
-      area.value = area.value.slice(0, start) + area.value.slice(end);
-      area.setSelectionRange(start, start);
+      renderEditorValue(value.slice(0, start) + value.slice(end));
+      setEditorSelection(area, start);
       saveDraft();
       updateMention();
       return true;
@@ -1876,32 +2150,33 @@ export function startWorkbench({
 
     function selectMention(index) {
       const chosen = mentionItems[index];
-      if (!chosen || !mentionMatch || composing?.area === area || area.readOnly) return;
+      if (!chosen || !mentionMatch || composing?.area === area || readOnly) return;
       const { start, end } = mentionMatch;
-      const applied = applyMention(area.value, mentionMatch, chosen.name);
-      tokens = [...editMentionTokens(tokens, start, end, applied.value.length - area.value.length + end - start),
+      const value = readEditorText(area);
+      const applied = applyMention(value, mentionMatch, chosen.name);
+      tokens = [...editMentionTokens(tokens, start, end, applied.value.length - value.length + end - start),
         { start, end: start + chosen.name.length + 1, worker_id: chosen.worker.worker_id }];
-      area.value = applied.value;
-      area.setSelectionRange?.(applied.cursor, applied.cursor);
+      renderEditorValue(applied.value);
       saveDraft();
       mentionDismissedAt = null;
       closeMention();
       area.focus?.();
+      setEditorSelection(area, applied.cursor, applied.cursor);
     }
 
     function updateMention() {
       if (!mentionMenu) return;
-      if (area.readOnly || composing?.area === area) {
+      if (readOnly || composing?.area === area) {
         closeMention();
         return;
       }
-      const start = Number.isInteger(area.selectionStart) ? area.selectionStart : area.value.length;
-      const end = Number.isInteger(area.selectionEnd) ? area.selectionEnd : start;
-      if (start !== end) {
+      const value = readEditorText(area);
+      const selection = getEditorSelection(area);
+      if (selection.start !== selection.end) {
         closeMention();
         return;
       }
-      const nextMatch = mentionQuery(area.value, start);
+      const nextMatch = mentionQuery(value, selection.start);
       if (!nextMatch || tokens.some(token => token.start < nextMatch.end && token.end > nextMatch.start)) {
         mentionDismissedAt = null;
         closeMention();
@@ -1978,8 +2253,8 @@ export function startWorkbench({
           showImageError('');
           renderImages();
           updateSend();
-          area.focus();
-        }, { class: 'composer-image-remove', 'aria-label': '移除图片 ' + (index + 1), disabled: area.readOnly }),
+          area.focus?.();
+        }, { class: 'composer-image-remove', 'aria-label': '移除图片 ' + (index + 1), disabled: readOnly }),
       )));
     }
 
@@ -1989,7 +2264,7 @@ export function startWorkbench({
     }
 
     function addImages(files) {
-      if (area.readOnly || !files.length) return;
+      if (readOnly || !files.length) return;
       const error = imageSelectionError([...selected.map(image => image.file), ...files]);
       showImageError(error);
       if (error) return;
@@ -2000,25 +2275,35 @@ export function startWorkbench({
     }
 
     const picker = !item && !workerId && make('input', { type: 'file', hidden: true, multiple: true,
-      accept: messageImageAccept, disabled: area.readOnly, on: { change: event => {
+      accept: messageImageAccept, disabled: readOnly, on: { change: event => {
         addImages(Array.from(event.target.files));
         event.target.value = '';
-        area.focus();
+        area.focus?.();
       } } });
     const choose = !item && !workerId && button(icon('image'), () => picker.click(), {
-      class: 'composer-choose-image', 'aria-label': '添加图片', title: '添加图片', disabled: area.readOnly,
+      class: 'composer-choose-image', 'aria-label': '添加图片', title: '添加图片', disabled: readOnly,
       'data-focus': key + ':image',
     });
     if (preview) renderImages();
-    const syncDraft = () => {
-      if (mentionMenu) syncMentionTokens();
+
+    function replaceSelectionWithText(insertText) {
+      const current = readEditorText(area);
+      const selection = getEditorSelection(area);
+      const nextValue = current.slice(0, selection.start) + insertText + current.slice(selection.end);
+      const nextCursor = selection.start + insertText.length;
+      tokens = editMentionTokens(tokens, selection.start, selection.end, insertText.length);
+      editSelection = undefined;
+      renderEditorValue(nextValue);
       saveDraft();
+      const focused = document.activeElement === area || area.contains(document.activeElement);
+      if (focused || !document.getSelection) setEditorSelection(area, nextCursor, nextCursor);
       updateMention();
-    };
+    }
+
     const form = make('form', { class: item ? 'card composer stack' : 'pmo-composer', on: { submit: async event => {
       event.preventDefault();
       closeMention();
-      const content = area.value.trim();
+      const content = readEditorText(area).trim();
       if (!item && !workerId) {
         if (!hasContent() || composing?.area === area) return;
         const selection = selected;
@@ -2032,7 +2317,9 @@ export function startWorkbench({
         selected = emptyImageSelection;
         mentionDrafts.delete(key);
         tokens = [];
-        previousText = area.value = '';
+        previousText = '';
+        renderEditorValue('');
+        if (document.activeElement === area || !document.getSelection) setEditorSelection(area, 0, 0);
         renderImages();
         showImageError('');
         updateSend();
@@ -2075,27 +2362,83 @@ export function startWorkbench({
         }
       }
     } } }, item
-      ? [make('label', { class: 'stack' }, '回复待确认项', area),
-        !area.readOnly && text(shortcuts, 'meta'), status,
-        make('div', { class: 'row form-actions' }, send)]
+      ? [make('div', { class: 'stack' },
+        make('span', {
+          id: replyLabelId,
+          class: 'composer-label',
+          on: { click: () => { if (!readOnly) area.focus?.(); } },
+        }, '回复待确认项'),
+        area),
+      !readOnly && text(shortcuts, 'meta'), status,
+      make('div', { class: 'row form-actions' }, send)]
       : [imageStatus, mentionMenu, status, quote && make('div', { class: 'composer-quote', 'aria-label': '回复引用' },
         quoteExcerpt(quote),
-        button('取消引用', () => setComposerQuote(key), { disabled: area.readOnly, 'data-focus': key + ':clear-reply' })),
+        button('取消引用', () => setComposerQuote(key), { disabled: readOnly, 'data-focus': key + ':clear-reply' })),
         make('div', { class: 'composer-bar' }, preview, area, picker, choose, send),
         make('span', { class: 'sr-only', id: 'pmo-composer-shortcuts' }, shortcuts)]);
-    if (!item && !workerId) {
-      area.addEventListener('paste', event => {
-        const files = clipboardImages(event.clipboardData);
-        if (!files.length) return;
+    area.addEventListener('input', () => {
+      if (readOnly) return;
+      const value = readEditorText(area);
+      if (mentionMenu) syncMentionTokens();
+      saveDraft();
+      if (composing?.area !== area) {
+        renderEditorValue(value, { preserveSelection: true });
+      } else {
+        syncEmptyState(value);
+      }
+      updateMention();
+    });
+    area.addEventListener('beforeinput', event => {
+      if (readOnly || blockedEditorInputTypes.has(event.inputType)) {
         event.preventDefault();
-        const caption = event.clipboardData.getData?.('text/plain');
-        if (caption && !area.readOnly) {
-          editSelection = [area.selectionStart, area.selectionEnd];
-          area.setRangeText(caption, area.selectionStart, area.selectionEnd, 'end');
-          syncDraft();
+        return;
+      }
+      if (mentionMenu) {
+        const { start, end } = getEditorSelection(area);
+        editSelection = [start, end];
+        if (event.cancelable && !event.isComposing && composing?.area !== area &&
+            ['deleteContentBackward', 'deleteContentForward'].includes(event.inputType) &&
+            deleteMention(event.inputType === 'deleteContentBackward')) {
+          editSelection = undefined;
+          event.preventDefault();
+          return;
+        }
+      }
+      if ((event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph') &&
+          composing?.area !== area && !event.isComposing) {
+        event.preventDefault();
+        replaceSelectionWithText('\n');
+      }
+    });
+    area.addEventListener('paste', event => {
+      if (readOnly) {
+        event.preventDefault();
+        return;
+      }
+      const files = (!item && !workerId) ? clipboardImages(event.clipboardData) : [];
+      const plain = event.clipboardData?.getData?.('text/plain');
+      if (files.length) {
+        event.preventDefault();
+        if (typeof plain === 'string' && plain) {
+          replaceSelectionWithText(plain.replace(/\r\n?/g, '\n'));
         }
         addImages(files);
-      });
+        return;
+      }
+      event.preventDefault();
+      if (typeof plain === 'string' && plain) replaceSelectionWithText(plain.replace(/\r\n?/g, '\n'));
+    });
+    area.addEventListener('drop', event => {
+      if (readOnly) {
+        event.preventDefault();
+        return;
+      }
+      if (!item && !workerId && Array.from(event.dataTransfer?.files ?? []).length) return;
+      const plain = event.dataTransfer?.getData?.('text/plain');
+      event.preventDefault();
+      if (typeof plain === 'string' && plain) replaceSelectionWithText(plain.replace(/\r\n?/g, '\n'));
+    });
+    if (!item && !workerId) {
       form.addEventListener('dragover', event => {
         if (Array.from(event.dataTransfer?.types ?? []).includes('Files')) event.preventDefault();
       });
@@ -2106,18 +2449,10 @@ export function startWorkbench({
         addImages(files);
       });
     }
-    area.addEventListener('input', syncDraft);
+    area.addEventListener('click', event => {
+      if (mentionMenu && !findAncestorLink(event.target, area)) updateMention();
+    });
     if (mentionMenu) {
-      area.addEventListener('beforeinput', event => {
-        editSelection = [area.selectionStart, area.selectionEnd];
-        if (event.cancelable && !event.isComposing && composing?.area !== area &&
-            ['deleteContentBackward', 'deleteContentForward'].includes(event.inputType) &&
-            deleteMention(event.inputType === 'deleteContentBackward')) {
-          editSelection = undefined;
-          event.preventDefault();
-        }
-      });
-      area.addEventListener('click', () => updateMention());
       area.addEventListener('keyup', event => {
         if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) updateMention();
       });
@@ -2130,7 +2465,8 @@ export function startWorkbench({
       });
     }
     area.addEventListener('keydown', event => {
-      if (event.isComposing || event.keyCode === 229 || composing?.area === area || area.readOnly) return;
+      if (event.isComposing || event.keyCode === 229 || composing?.area === area || readOnly) return;
+      if (event.target !== area && findAncestorLink(event.target, area)) return;
       if (mentionMenu && ['Backspace', 'Delete'].includes(event.key) && deleteMention(event.key === 'Backspace')) {
         event.preventDefault();
         return;
@@ -2171,8 +2507,11 @@ export function startWorkbench({
       // Let the IME commit and its Enter/input events finish before rendering.
       setTimeout(() => {
         if (composing !== composition) return;
+        const value = readEditorText(area);
         if (mentionMenu) syncMentionTokens();
         saveDraft();
+        if (!readOnly) renderEditorValue(value, { preserveSelection: true });
+        else syncEmptyState(value);
         composing = undefined;
         render();
         if (main.contains(area)) updateMention();
@@ -2208,7 +2547,7 @@ export function startWorkbench({
       make('div', { class: 'row spread' },
         make('h3', {}, 'Router 请求创建新的 Worker'),
         current.state && badge(record?.state === 'expired' || current.ticket_state === 'expired' ? 'expired' : current.state)),
-      facts([['Worker 名', sessionName], ['原因', current.reason]]),
+      facts([['Worker 名', sessionName], ['原因', current.reason ? linkifyNodes(current.reason) : undefined]]),
       phase && phase !== '已启动' && phase !== '已过期' && text(phase, 'muted'),
       record && !['ready', 'submitting'].includes(record.state) && text(notices[record.state] ?? notices.failed, 'muted'),
       record?.state === 'submitting' && text('正在提交…', 'muted'),
@@ -2278,7 +2617,7 @@ export function startWorkbench({
     input?.focus({ preventScroll: true });
   }
 
-  const quoteExcerpt = quote => quote && make('blockquote', { class: 'message-quote' }, quote.text);
+  const quoteExcerpt = quote => quote && make('blockquote', { class: 'message-quote' }, linkifyNodes(quote.text));
 
   function eventCard(event, allowReply, replied, chatRole, { summary = false } = {}) {
     const data = event.data;
@@ -2309,7 +2648,7 @@ export function startWorkbench({
       summary
         ? routeLink('查看 ' + nameOf(workerId) + ' 的会话', { ...base(), workerId },
           { class: 'action', 'data-focus': 'worker-message:' + event.cursor })
-        : [messageImages(images), body && text(body)],
+        : [messageImages(images), body && linkifiedText(body)],
       !summary && (routerReply || ['result', 'blocked', 'failed'].includes(event.kind)) && gitHubAuthHint(body),
       !summary && (!route.workerId || userDirect) && [
         delivery && badge(data.delivery_state, delivery),
@@ -2346,7 +2685,7 @@ export function startWorkbench({
 
   function optimisticUserEntry(deliveryKey, record, { writable, replied, receipts }) {
     const localImages = record.selection?.map(({ url }) => url);
-    const body = record.body.text && text(record.body.text);
+    const body = record.body.text && linkifiedText(record.body.text);
     if (record.state === 'submitting') {
       return make('article', {
         class: 'stack entry chat-bubble chat-user',
@@ -2697,14 +3036,18 @@ export function startWorkbench({
     }
   }
 
-  function restoreFocus(container, active) {
+  function restoreFocus(container, active, savedSelection = null) {
     const key = active?.dataset?.focus;
     if (!key || container.contains(active)) return;
     const candidates = [...container.querySelectorAll('[data-focus]')];
     const next = candidates.find(node => node.dataset.focus === key && !node.disabled) ??
       candidates.find(node => key.startsWith(node.dataset.focus + ':'));
     next?.focus({ preventScroll: true });
-    if (typeof active.setSelectionRange === 'function' && active.selectionStart !== null) {
+    const nextController = next && editorControllers.get(next);
+    if (nextController && savedSelection) {
+      nextController.setSelection(savedSelection.start, savedSelection.end, savedSelection.direction);
+      [next.scrollLeft, next.scrollTop] = [active.scrollLeft, active.scrollTop];
+    } else if (typeof active.setSelectionRange === 'function' && active.selectionStart !== null) {
       next?.setSelectionRange?.(active.selectionStart, active.selectionEnd, active.selectionDirection);
       if (next) [next.scrollLeft, next.scrollTop] = [active.scrollLeft, active.scrollTop];
     }
@@ -2920,6 +3263,7 @@ export function startWorkbench({
 
   function render() {
     const active = document.activeElement;
+    const activeSelection = captureEditorSelection(active);
     const [x, y] = [projectScroller?.scrollLeft ?? 0, projectScroller?.scrollTop ?? 0];
     const isProject = route?.state === 'ready';
     renderTaskDrawer();
@@ -2993,7 +3337,7 @@ export function startWorkbench({
             make('span', { class: 'list-label' }, project.name),
             icon('chevron', 16),
           ], { serverId, projectId: project.project_id }, { class: 'action list-link' })))));
-      restoreFocus(main, mainActive);
+      restoreFocus(main, mainActive, activeSelection);
       return;
     }
     const overview = view?.overview;
@@ -3049,7 +3393,7 @@ export function startWorkbench({
         route.tab !== 'settings' && summary, content);
       main.replaceChildren(make('div', pageAttrs, make('div', { class: 'stack' }, heading), projectScroller));
     }
-    restoreFocus(main, mainActive);
+    restoreFocus(main, mainActive, activeSelection);
     const nextBottom = pinnedToBottom ? bottomScrollY() : undefined;
     const targetY = pinnedToBottom && nextBottom > previousBottom && hasPmoBottomContent() ? nextBottom : y;
     [projectScroller.scrollLeft, projectScroller.scrollTop] = [x, targetY];
