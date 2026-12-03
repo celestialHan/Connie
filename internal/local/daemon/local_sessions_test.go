@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -16,6 +18,183 @@ import (
 	"connie/internal/local/localstore"
 	"connie/internal/pkg/privatefs"
 )
+
+func discoverableClaudeSession(t *testing.T) (string, agentadapter.Candidate) {
+	t.Helper()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	t.Setenv("TRAECLI_HOME", filepath.Join(home, ".trae"))
+	dir := filepath.Join(home, ".claude", "projects", "stored-project")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const native = "01900000-0000-4000-a000-000012345678"
+	const title = "Prepare the release plan"
+	row, err := json.Marshal(object{"type": "user", "sessionId": native, "cwd": home,
+		"message": object{"content": title}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, native+".jsonl"), append(row, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	id, tool := agentadapter.FromEnvironment(func(key string) string {
+		if key == "CLAUDE_CODE_SESSION_ID" {
+			return native
+		}
+		return ""
+	})
+	return home, agentadapter.Candidate{ID: id, Tool: tool, Name: tool, CWD: home, Title: title}
+}
+
+func checkSessionAvailability(t *testing.T, d *Daemon, home, space, id, want string) {
+	t.Helper()
+	value, status := d.localSessions(t.Context(), home, sessionCommand{Op: "list_local_sessions", Space: space})
+	if status != http.StatusOK {
+		t.Fatalf("list local sessions: %d, %v", status, value)
+	}
+	items := value.(object)["items"].([]localSessionItem)
+	if len(items) != 1 || items[0].ID != id || items[0].Availability != want {
+		t.Fatalf("list local sessions: %+v, want %s with availability %s", items, id, want)
+	}
+}
+
+func TestListLocalSessionsReportsBindingAvailability(t *testing.T) {
+	home, candidate := discoverableClaudeSession(t)
+	d := &Daemon{ID: "daemon-a"}
+	d.ready.Store(true)
+	checkSessionAvailability(t, d, home, "current", candidate.ID, "available")
+	if _, err := os.Stat(filepath.Join(home, "sessions")); !os.IsNotExist(err) {
+		t.Fatalf("listing an unbound session should leave the binding directory absent: %v", err)
+	}
+	dir := filepath.Join(home, "sessions", d.ID, candidate.ID)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "binding.json")
+	checkSessionAvailability(t, d, home, "current", candidate.ID, "available")
+	if _, err := os.Stat(filepath.Join(dir, "lock")); !os.IsNotExist(err) {
+		t.Fatalf("listing a session with an empty binding directory created a lock: %v", err)
+	}
+	for _, test := range []struct{ state, space, want string }{
+		{"attached", "current", "attached_to_current"},
+		{"pending_attach", "current", "available"},
+		{"detaching", "current", "attached_to_current"},
+		{"attached", "other", "bound_to_other"},
+		{"pending_attach", "other", "bound_to_other"},
+		{"detached", "other", "available"},
+	} {
+		t.Run(test.state+"/"+test.space, func(t *testing.T) {
+			binding := localstore.Binding{Session: candidate.ID, Space: test.space, State: test.state,
+				Mode: "cooperative", Tool: candidate.Tool, CWD: home}
+			if err := privatefs.WriteJSON(path, binding); err != nil {
+				t.Fatal(err)
+			}
+			checkSessionAvailability(t, d, home, "current", candidate.ID, test.want)
+			if _, err := os.Stat(filepath.Join(dir, "lock")); !os.IsNotExist(err) {
+				t.Fatalf("listing a session with binding.json created a lock: %v", err)
+			}
+		})
+	}
+}
+
+func TestListLocalSessionsAllowsRetryAfterFailedRegistration(t *testing.T) {
+	home, candidate := discoverableClaudeSession(t)
+	requests := 0
+	d := &Daemon{ID: "daemon-a", Store: setupStore(t), HTTP: localTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.Method != http.MethodPost || r.URL.Path != collabclient.Route("spaces", "current", "cooperative-registrations") {
+			t.Errorf("unexpected server request: %s %s", r.Method, r.URL.Path)
+		}
+		http.Error(w, "registration unavailable", http.StatusServiceUnavailable)
+	}))}
+	d.ready.Store(true)
+	if _, err := d.attachLocalSession(t.Context(), home, "current", candidate); err == nil {
+		t.Fatal("expected registration to fail")
+	}
+	binding, err := localstore.ReadBinding(home, d.ID, candidate.ID)
+	if err != nil || binding.State != "pending_attach" || binding.Space != "current" {
+		t.Fatalf("binding after failed registration: %+v, %v", binding, err)
+	}
+	checkSessionAvailability(t, d, home, "current", candidate.ID, "available")
+	checkSessionAvailability(t, d, home, "other", candidate.ID, "bound_to_other")
+	if requests != 1 {
+		t.Fatalf("expected one registration request and no list status requests, got %d", requests)
+	}
+}
+
+func TestListLocalSessionsAllowsReattachAfterWorkerDeletion(t *testing.T) {
+	for _, destination := range []string{"original_project", "another_project"} {
+		t.Run(destination, func(t *testing.T) {
+			f := newRecoveryFixture(t, host.New(t.Context(), "", "", "app-server", true))
+			d := f.d
+			home, candidate := discoverableClaudeSession(t)
+			space := f.post("user-test", collabclient.Route("spaces"), "project-a", object{"goal": "Original project"})["space_id"].(string)
+			other := f.post("user-test", collabclient.Route("spaces"), "project-b", object{"goal": "Another project"})["space_id"].(string)
+			if err := d.Cycle(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			member, err := d.attachLocalSession(t.Context(), home, space, candidate)
+			if err != nil {
+				t.Fatalf("initial attach: %v", err)
+			}
+			checkSessionAvailability(t, d, home, space, candidate.ID, "attached_to_current")
+			checkSessionAvailability(t, d, home, other, candidate.ID, "bound_to_other")
+
+			// This route shares the workbench's delete handler without requiring a loopback Origin.
+			f.post("user-test", collabclient.Route("spaces", space, "workers", member.ID, "delete"), "remove-worker", object{})
+			path := filepath.Join(home, "sessions", d.ID, candidate.ID, "binding.json")
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var binding localstore.Binding
+			if err := json.Unmarshal(before, &binding); err != nil || binding.State != "attached" || binding.Space != space {
+				t.Fatalf("local binding after deletion: %+v, %v", binding, err)
+			}
+			transport := d.HTTP
+			statusRequests := 0
+			d.HTTP = localTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				statusRequests++
+				if r.URL.Path != collabclient.Route("spaces", space, "cooperative-membership") {
+					t.Errorf("unexpected status request: %s", r.URL.Path)
+				}
+				http.Error(w, "status unavailable", http.StatusServiceUnavailable)
+			}))
+			checkSessionAvailability(t, d, home, space, candidate.ID, "attached_to_current")
+			checkSessionAvailability(t, d, home, other, candidate.ID, "bound_to_other")
+			d.HTTP = transport
+			if statusRequests != 2 {
+				t.Fatalf("expected two failed status requests, got %d", statusRequests)
+			}
+
+			checkSessionAvailability(t, d, home, space, candidate.ID, "available")
+			checkSessionAvailability(t, d, home, other, candidate.ID, "available")
+			after, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("listing changed binding.json: %v", err)
+			}
+			target := space
+			if destination == "another_project" {
+				target = other
+				binding.State = "detaching"
+				if err := privatefs.WriteJSON(path, binding); err != nil {
+					t.Fatal(err)
+				}
+				checkSessionAvailability(t, d, home, other, candidate.ID, "available")
+			}
+			again, err := d.attachLocalSession(t.Context(), home, target, candidate)
+			if err != nil || again.Space != target || again.State != "attached" {
+				t.Fatalf("reattach to %s: %+v, %v", target, again, err)
+			}
+		})
+	}
+}
 
 func TestNewCooperativeMemberNotifiesRouterInBackground(t *testing.T) {
 	ctx := t.Context()

@@ -228,7 +228,10 @@ func (c *Request) Apply() (model.Object, error) {
 		return c.Control()
 	}
 	if wirejson.Str(c.Auth, "role") == "user" {
-		if c.Route.Path == model.SpaceIMRoute {
+		switch c.Route.Path {
+		case model.RenameWorkerRoute, model.DeleteWorkerRoute:
+			return c.UserWorkerOperation()
+		case model.SpaceIMRoute:
 			return c.IMProjects.Settings(c.Tx, c.CollabInput)
 		}
 		return c.UserSpaceOperation()

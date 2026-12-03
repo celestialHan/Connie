@@ -33,22 +33,41 @@ type Binding struct {
 
 var bindingPart = regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}$`)
 
+// ReadBinding reads a snapshot without locking. Binding writes replace the file atomically.
+func ReadBinding(home, daemon, session string) (Binding, error) {
+	dir, err := bindingDirectory(home, daemon, session, false)
+	if err != nil {
+		return Binding{}, err
+	}
+	var binding Binding
+	err = privatefs.ReadJSON(filepath.Join(dir, "binding.json"), &binding)
+	return binding, err
+}
+
 func LockBinding(home, daemon, session string, create bool) (string, *os.File, error) {
+	dir, err := bindingDirectory(home, daemon, session, create)
+	if err != nil {
+		return "", nil, err
+	}
+	lock, err := privatefs.Lock(filepath.Join(dir, "lock"), false)
+	return filepath.Join(dir, "binding.json"), lock, err
+}
+
+func bindingDirectory(home, daemon, session string, create bool) (string, error) {
 	if !bindingPart.MatchString(daemon) || !bindingPart.MatchString(session) {
-		return "", nil, errors.New("invalid binding identity")
+		return "", errors.New("invalid binding identity")
 	}
 	dir := filepath.Join(home, "sessions")
 	for _, path := range []string{dir, filepath.Join(dir, daemon), filepath.Join(dir, daemon, session)} {
 		if create {
 			if err := os.Mkdir(path, 0700); err != nil && !os.IsExist(err) {
-				return "", nil, err
+				return "", err
 			}
 		}
 		if err := privatefs.CheckDirectory(path); err != nil {
-			return "", nil, err
+			return "", err
 		}
 		dir = path
 	}
-	lock, err := privatefs.Lock(filepath.Join(dir, "lock"), false)
-	return filepath.Join(dir, "binding.json"), lock, err
+	return dir, nil
 }

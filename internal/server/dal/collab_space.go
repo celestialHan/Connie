@@ -90,7 +90,7 @@ func RejectSpaceSpawns(tx *sql.Tx, space string) (sql.Result, error) {
 
 func UserSpaceLog(tx *sql.Tx, space any, after int64, limit int) ([]wirejson.Object, error) {
 	return CollabRows(tx, `SELECT json_object('cursor',e.cursor,'kind',e.kind,'seq',e.seq,'data',json(`+cooperativeDeliveryData+`),
-		'stream',e.stream,'worker_launch',json((SELECT json_object('spawn_id',s.id,'session_name',json_extract(s.data,'$.role'))
+		'stream',e.stream,'worker_launch',json((SELECT json_object('spawn_id',s.id,'session_name',json_extract(s.data,'$.role'),'worker_id',json_extract(s.data,'$.worker_id'))
 			FROM collab_claim cl JOIN collab_spawn s ON s.id=json_extract(cl.data,'$.spawn_id')
 			WHERE e.kind IN ('started','bound') AND e.stream LIKE 'claim:%'
 			AND cl.id=substr(e.stream,7) AND json_extract(cl.data,'$.kind')='spawn'
@@ -112,7 +112,7 @@ func DeliveryReceiptSource(tx *sql.Tx, workID any, daemon any, owner any) *sql.R
 	return tx.QueryRow(`SELECT e.data FROM collab_event e JOIN collab_space s ON s.id=e.space_id
   WHERE json_extract(e.data,'$.work_id')=? AND json_extract(e.data,'$.daemon_id')=?
   AND json_extract(s.data,'$.owner_id')=?
-  AND (e.kind IN ('message','reply','steer','result_available','wake','question','worker_joined')
+  AND (e.kind IN ('message','reply','steer','result_available','wake','question','worker_joined','worker_removed','worker_message_notice')
     OR (e.kind='cancel' AND json_extract(e.data,'$.target_role')='worker'))
   AND json_extract(e.data,'$.cooperative_worker_id') IS NULL
   AND (e.kind!='question' OR json_extract(e.data,'$.question_epoch') IS NOT NULL)`, workID, daemon, owner)

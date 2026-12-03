@@ -9,7 +9,7 @@ import (
 )
 
 func TestWorkbenchAndObserverAssets(t *testing.T) {
-	handler := Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	handler := Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "fallback", http.StatusNotFound)
 	}))
 	for _, asset := range []struct{ path, file, mediaType string }{

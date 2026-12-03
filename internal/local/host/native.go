@@ -16,11 +16,11 @@ import (
 var ErrBusy = errors.New("host input is busy")
 var nativeID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}$`)
 
-type ToolHandler func(context.Context, Evidence, string, string, string, map[string]string) (any, error)
+type ToolHandler func(ctx context.Context, proof Evidence, token, callID, name string, args map[string]string) (any, error)
 
 type Facts interface {
-	Save(Evidence) error
-	Load(string) (Evidence, error)
+	Save(proof Evidence) error
+	Load(claim string) (Evidence, error)
 }
 
 var toolKeys = map[string][]string{
@@ -56,7 +56,7 @@ const routerSkillInstruction = "Use the collaboration instructions below from th
 	"- Check live state with `space`, `workers`, and `log` before acting or reporting status. Never invent tool or CLI outcomes, task progress, or approval decisions.\n" +
 	"- When a turn is triggered by a user message in PMO, Connie automatically writes your final assistant response at the end of the turn back to the PMO conversation bound to that message. Do not call `connie reply` for PMO user messages; finish such turns with a clear, concise final response directly addressing the user.\n" +
 	"- Do not emit pre-tool narration or status filler (such as \"Let me check the space first\" or \"I will call the tool now\") before invoking tools or CLI commands. Execute needed calls silently first, then output only the final user-facing response after all calls complete.\n" +
-	"- To request a Worker, call `spawn` with all four arguments: a short `role` describing the Worker, an absolute `cwd` inside the space scope, `tool=\"codex\"`, and a `reason` for the launch. When the request succeeds, tell the user that it awaits approval in the PMO conversation without copying the approval payload into chat.\n" +
+	"- To request a Worker, call `spawn` with all four arguments: a short `role` describing the Worker, an absolute `cwd` inside the space scope, `tool=\"codex\"`, and a `reason` for the launch. If the result is pending, tell the user that it awaits approval in the PMO conversation without copying the approval payload into chat. If the result is approved, the Worker can start without another confirmation.\n" +
 	"- Send a message to any attached Worker with `connie send --space <SPACE_ID> --worker <WORKER_ID> --text \"<MESSAGE>\" --json`. Answer a Worker's question with `connie reply --space <SPACE_ID> --message <QUESTION_WORK_ID> --text \"<ANSWER>\" --json`. Both write to the Worker's inbox.\n" +
 	"- Only Codex supports controlled Worker launches. Claude Code and TRAE CLI can join as existing cooperative sessions and pull tasks through Connie CLI.\n" +
 	"- Do not claim disconnected features such as production Feishu HTTP callbacks, observer policy in the default binary, or Workbench artifact downloads are available.\n" +
@@ -68,7 +68,7 @@ type RouterReply struct {
 }
 
 type RouterReplyRecorder interface {
-	SaveRouterReply(RouterReply) error
+	SaveRouterReply(reply RouterReply) error
 }
 
 func (r *Runtime) ConfigureRouterReplies(recorder RouterReplyRecorder) {
@@ -91,7 +91,7 @@ func (r *Runtime) RetryRouterReplies() {
 	defer r.mu.Unlock()
 	pending := r.pendingRouterReplies
 	remaining := pending[:0]
-	diagnostics, _ := r.routerReplies.(interface{ DiagnoseRouterReplyFailure(string) error })
+	diagnostics, _ := r.routerReplies.(interface{ DiagnoseRouterReplyFailure(messageID string) error })
 	for _, entry := range pending {
 		if entry.attempts < maxRouterReplySaveAttempts || diagnostics == nil {
 			if r.routerReplies.SaveRouterReply(entry.reply) == nil {
@@ -158,7 +158,8 @@ func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string,
 		}
 		r.mu.Unlock()
 	}
-	rpc, err := r.open(ctx, cwd, extraEnv,
+	workspaceWrite := role == "router" || b.workspace != ""
+	rpc, err := r.open(ctx, cwd, workspaceWrite, extraEnv,
 		func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 			return r.tool(ctx, b, keys, method, raw)
 		},
@@ -184,9 +185,9 @@ func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string,
 	var thread string
 	if resume == nil {
 		params := map[string]any{"dynamicTools": specs(keys), "developerInstructions": instruction}
-		thread, err = r.newNativeThread(ctx, rpc, cwd, params)
+		thread, err = r.newNativeThread(ctx, rpc, cwd, workspaceWrite, params)
 	} else {
-		thread, err = r.resumeNativeThread(ctx, rpc, cwd, *resume, instruction)
+		thread, err = r.resumeNativeThread(ctx, rpc, cwd, *resume, instruction, workspaceWrite)
 	}
 	if err != nil {
 		return Evidence{}, err
@@ -209,17 +210,17 @@ func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string,
 	return proof, nil
 }
 
-func (r *Runtime) newNativeThread(ctx context.Context, rpc agentadapter.Session, cwd string, params map[string]any) (string, error) {
-	if r.role == "router" {
+func (r *Runtime) newNativeThread(ctx context.Context, rpc agentadapter.Session, cwd string, workspaceWrite bool, params map[string]any) (string, error) {
+	if workspaceWrite {
 		// Omit environments to keep Codex's default local shell environment.
 		params["runtimeWorkspaceRoots"] = []string{cwd}
 	} else {
 		params["environments"] = []string{}
 	}
-	return r.callNativeThread(ctx, rpc, cwd, false, params)
+	return r.callNativeThread(ctx, rpc, cwd, false, workspaceWrite, params)
 }
 
-func (r *Runtime) resumeNativeThread(ctx context.Context, rpc agentadapter.Session, cwd, thread, instruction string) (string, error) {
+func (r *Runtime) resumeNativeThread(ctx context.Context, rpc agentadapter.Session, cwd, thread, instruction string, workspaceWrite bool) (string, error) {
 	if thread == "" {
 		// Old installs did not store the native ID. Only adopt a unique,
 		// non-ephemeral thread in this claim's private Router directory.
@@ -233,13 +234,15 @@ func (r *Runtime) resumeNativeThread(ctx context.Context, rpc agentadapter.Sessi
 		}
 		thread = page.Data[0].ID
 	}
-	return r.callNativeThread(ctx, rpc, cwd, true, map[string]any{
-		"threadId": thread, "excludeTurns": true, "developerInstructions": instruction,
-	})
+	params := map[string]any{"threadId": thread, "excludeTurns": true, "developerInstructions": instruction}
+	if workspaceWrite {
+		params["runtimeWorkspaceRoots"] = []string{cwd}
+	}
+	return r.callNativeThread(ctx, rpc, cwd, true, workspaceWrite, params)
 }
 
-func (r *Runtime) callNativeThread(ctx context.Context, rpc agentadapter.Session, cwd string, resume bool, params map[string]any) (string, error) {
-	params["cwd"], params["sandbox"], params["approvalPolicy"] = cwd, r.sandboxMode(), "never"
+func (r *Runtime) callNativeThread(ctx context.Context, rpc agentadapter.Session, cwd string, resume, workspaceWrite bool, params map[string]any) (string, error) {
+	params["cwd"], params["sandbox"], params["approvalPolicy"] = cwd, sandboxMode(workspaceWrite), "never"
 	var response agentadapter.ThreadDetails
 	var err error
 	if resume {
@@ -251,14 +254,14 @@ func (r *Runtime) callNativeThread(ctx context.Context, rpc agentadapter.Session
 		return "", err
 	}
 	if !nativeID.MatchString(response.Thread.ID) || response.CWD != cwd || response.ApprovalPolicy != "never" ||
-		response.Sandbox.NetworkAccess != (r.role == "router") {
+		response.Sandbox.NetworkAccess != workspaceWrite {
 		return "", ErrBinding
 	}
 	if resume && (response.Thread.ID != params["threadId"] || response.Thread.CWD != cwd ||
 		response.Thread.Status.Type != "idle") {
 		return "", ErrBinding
 	}
-	if r.role == "router" {
+	if workspaceWrite {
 		if response.Sandbox.Type != "workspaceWrite" || len(response.Sandbox.WritableRoots) != 0 ||
 			!response.Sandbox.ExcludeTmpdirEnvVar || !response.Sandbox.ExcludeSlashTmp ||
 			!slices.Equal(response.RuntimeWorkspaceRoots, []string{cwd}) {
@@ -365,7 +368,7 @@ func (r *Runtime) startTurn(ctx context.Context, b *binding, text string, input 
 			return Evidence{}, ErrBusy
 		}
 	}
-	rpc, thread := b.rpc, b.proof.Thread
+	rpc, thread, workspace := b.rpc, b.proof.Thread, b.workspace
 	b.startingTurn = true
 	b.replyMessageID, b.inboxItem = input.ReplyMessageID, input.InboxItem
 	b.inboxOffset = 0
@@ -381,7 +384,7 @@ func (r *Runtime) startTurn(ctx context.Context, b *binding, text string, input 
 	b.interrupting = false
 	b.proof.Turn, b.terminalTurn, b.terminalState, b.summary = "", "", "", ""
 	r.mu.Unlock()
-	turn, err := rpc.StartTurn(ctx, thread, text)
+	turn, err := rpc.StartTurn(ctx, thread, text, workspace)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	b.startingTurn = false

@@ -19,9 +19,9 @@ type fixtureIMProvider struct {
 func (p fixtureIMProvider) Channel() model.IMChannel {
 	return model.IMChannel{ID: p.channel, Name: p.channel}
 }
-func (p fixtureIMProvider) Bots() []model.IMBot                 { return p.bots }
-func (fixtureIMProvider) ValidateBinding(model.IMBinding) error { return nil }
-func (fixtureIMProvider) Run(context.Context, model.IMSource)   {}
+func (p fixtureIMProvider) Bots() []model.IMBot                          { return p.bots }
+func (fixtureIMProvider) ValidateBinding(binding model.IMBinding) error  { return nil }
+func (fixtureIMProvider) Run(ctx context.Context, source model.IMSource) {}
 
 func TestIMProjectSettingsAndDelivery(t *testing.T) {
 	l := newCollabL1(t)

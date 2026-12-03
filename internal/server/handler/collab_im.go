@@ -31,7 +31,7 @@ func (s *Server) IMBindingActive(ctx context.Context, b model.IMBinding) (bool, 
 	return dal.IMBindingActive(ctx, s.db, b)
 }
 
-func (s *Server) imCall(ctx context.Context, b model.IMBinding, input *model.CollabInput, use func(*service.Request, model.Object) error) error {
+func (s *Server) imCall(ctx context.Context, b model.IMBinding, input *model.CollabInput, use func(request *service.Request, binding model.Object) error) error {
 	return s.transact(ctx, func(tx *sql.Tx) error {
 		space, binding, err := s.imProjects.AuthorizeBinding(tx, b)
 		if err != nil {
@@ -78,7 +78,7 @@ func (s *Server) IMReplyLog(ctx context.Context, b model.IMBinding, after int64,
 	input := &model.CollabInput{After: after, LogLimit: limit}
 	var result model.Object
 	var request *service.Request
-	err := s.imCall(ctx, b, input, func(c *service.Request, _ model.Object) error {
+	err := s.imCall(ctx, b, input, func(c *service.Request, binding model.Object) error {
 		request = c
 		var readErr error
 		result, readErr = c.UserLog()

@@ -25,7 +25,7 @@ type recoveryFixture struct {
 	d     *Daemon
 	api   testserver.Server
 	scope object
-	post  func(string, string, string, object) object
+	post  func(token, route, request string, body object) object
 }
 
 func TestWorkerThreadRecoveryRequiresLaunchOrMatchingTaskEvidence(t *testing.T) {
@@ -216,7 +216,7 @@ func (h *recoveryWorker) Probe() host.Capabilities {
 	return c
 }
 
-func (h *recoveryWorker) Launch(_ context.Context, spec host.Spec) (host.Evidence, error) {
+func (h *recoveryWorker) Launch(ctx context.Context, spec host.Spec) (host.Evidence, error) {
 	h.launches++
 	spec.Session = "launched-worker"
 	h.binding = host.Evidence{Spec: spec, Thread: "worker-thread", Verified: true, Owned: true}
@@ -231,9 +231,9 @@ func (h *recoveryWorker) Refresh(ctx context.Context, spec host.Spec, token stri
 	return h.Host.Refresh(ctx, spec, token)
 }
 
-func (h *recoveryWorker) WithinWorkspace(string) bool { return true }
+func (h *recoveryWorker) WithinWorkspace(path string) bool { return true }
 
-func (h *recoveryWorker) Takeover(context.Context, string) error {
+func (h *recoveryWorker) Takeover(ctx context.Context, session string) error {
 	h.takeovers++
 	return nil
 }
@@ -259,7 +259,7 @@ func (h *recoveryWorker) Inspect(ctx context.Context, id string) (host.Evidence,
 	return h.Host.Inspect(ctx, id)
 }
 
-func (h *recoveryWorker) Reserve(_ context.Context, s host.Spec) error {
+func (h *recoveryWorker) Reserve(ctx context.Context, s host.Spec) error {
 	if h.reserved != "" || s.Session != h.binding.Session {
 		return host.ErrBusy
 	}
@@ -267,7 +267,7 @@ func (h *recoveryWorker) Reserve(_ context.Context, s host.Spec) error {
 	return nil
 }
 
-func (h *recoveryWorker) Start(_ context.Context, s host.Spec) (host.Evidence, error) {
+func (h *recoveryWorker) Start(ctx context.Context, s host.Spec) (host.Evidence, error) {
 	if h.reserved != s.Task {
 		return host.Evidence{}, host.ErrBinding
 	}
@@ -293,7 +293,7 @@ func (h *recoveryWorker) Release(s host.Spec) error {
 	return nil
 }
 
-func newWorkerFixture(t *testing.T) (recoveryFixture, *recoveryWorker, func(string) string, string) {
+func newWorkerFixture(t *testing.T) (recoveryFixture, *recoveryWorker, func(request string) string, string) {
 	t.Helper()
 	h := &recoveryWorker{Host: host.New(t.Context(), "", "", "app-server", true)}
 	f := newRecoveryFixture(t, h)
@@ -491,11 +491,11 @@ func TestWorkerResultAfterProgressAndLostAcknowledgement(t *testing.T) {
 
 type rejectedResumeHost struct{ *recoveryWorker }
 
-func (h rejectedResumeHost) WorkerGrant(string) (host.Evidence, string, error) {
+func (h rejectedResumeHost) WorkerGrant(session string) (host.Evidence, string, error) {
 	return host.Evidence{}, "", host.ErrBinding
 }
 
-func (h rejectedResumeHost) ResumeWorker(context.Context, host.Spec, string) (host.Evidence, error) {
+func (h rejectedResumeHost) ResumeWorker(ctx context.Context, spec host.Spec, thread string) (host.Evidence, error) {
 	return host.Evidence{}, agentadapter.ErrRejected
 }
 

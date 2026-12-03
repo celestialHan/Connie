@@ -285,14 +285,19 @@ erDiagram
 {
   "space_id": "string",
   "goal": "string",
+  "session_name": "string (optional Router member name)",
+  "display_name": "string (optional Router member name)",
   "scope": { "directories": ["/abs/path"], "actions": ["edit"] },
   "owner_id": "string",
   "daemon_id": "string",
   "state": "awaiting_attach | ready | running | waiting_user | unknown | finished",
   "initiator": "string",
-  "summary": "string (optional)"
+  "summary": "string (optional)",
+  "auto_approve_spawn": false
 }
 ```
+
+`auto_approve_spawn` 为可选布尔字段，旧空间缺省为关闭。
 
 ##### `collab_worker`（空间成员）
 
@@ -326,14 +331,18 @@ erDiagram
     "self_pull": false,
     "self_report": true
   },
-  "session_name": "string (optional, controlled)",
+  "session_name": "string (optional)",
   "display_name": "string (optional in controlled, required in cooperative)",
   "registration_hash": "64-hex sha256 (optional, cooperative)",
   "registration_grant": "64-hex sha256 (optional, cooperative)",
+  "registration_name_hash": "64-hex sha256 (optional, after owner rename)",
+  "removed_at": 1700000000000,
   "last_seen_at": 1700000000000,
   "execution_eligible": true
 }
 ```
+
+`registration_name_hash` 在所有者首次改名后保留自主成员原登记名称的校验摘要。`removed_at` 仅用于所有者移除成员，记录移除时间并从成员列表隐藏该绑定。
 
 ##### `collab_task`（协同任务）
 
@@ -445,6 +454,8 @@ erDiagram
   "worker_id": "string (optional)"
 }
 ```
+
+空间自动批准的申请直接存为 `approved`，与手动批准使用相同的字段和启动索引。批准来源记在申请和工作通知事件的 `data.auto_approved` 中。
 
 ##### `collab_event`（空间与流事件日志）
 

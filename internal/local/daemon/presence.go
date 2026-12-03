@@ -87,7 +87,7 @@ func readPresence(ctx context.Context, conn *websocket.Conn) error {
 	}()
 
 	conn.SetReadLimit(1024)
-	refresh := func(string) error {
+	refresh := func(payload string) error {
 		return conn.SetReadDeadline(time.Now().Add(presenceIdleTimeout))
 	}
 	_ = refresh("")

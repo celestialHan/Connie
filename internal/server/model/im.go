@@ -55,10 +55,10 @@ var (
 )
 
 type IMSource interface {
-	IMBindings(context.Context, string) ([]IMBinding, error)
-	IMBindingActive(context.Context, IMBinding) (bool, error)
-	SubmitIMMessage(context.Context, IMBinding, json.RawMessage) (string, error)
-	IMReplyLog(context.Context, IMBinding, int64, int) ([]IMEvent, error)
+	IMBindings(ctx context.Context, provider string) ([]IMBinding, error)
+	IMBindingActive(ctx context.Context, binding IMBinding) (bool, error)
+	SubmitIMMessage(ctx context.Context, binding IMBinding, request json.RawMessage) (string, error)
+	IMReplyLog(ctx context.Context, binding IMBinding, after int64, limit int) ([]IMEvent, error)
 }
 
 // IMProvider owns channel-specific validation, credentials and transport. Run
@@ -66,6 +66,6 @@ type IMSource interface {
 type IMProvider interface {
 	Channel() IMChannel
 	Bots() []IMBot
-	ValidateBinding(IMBinding) error
-	Run(context.Context, IMSource)
+	ValidateBinding(binding IMBinding) error
+	Run(ctx context.Context, source IMSource)
 }

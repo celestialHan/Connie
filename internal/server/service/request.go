@@ -24,8 +24,8 @@ type Request struct {
 	taskOperations
 }
 
-func NewRequest(input *model.CollabInput, registry map[string]model.Object, epoch string, routes []model.Route, activity func(string) (string, string),
-	query func(context.Context, string, ...any) (*sql.Rows, error)) *Request {
+func NewRequest(input *model.CollabInput, registry map[string]model.Object, epoch string, routes []model.Route, activity func(daemon string) (string, string),
+	query func(ctx context.Context, query string, args ...any) (*sql.Rows, error)) *Request {
 	state := &collab.State{CollabInput: input, Registry: registry, Epoch: epoch, Routes: routes, Activity: activity, QueryContext: query}
 	c := &Request{State: state}
 	c.spaceOperations = space.Request{State: state, Dependencies: c}

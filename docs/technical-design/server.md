@@ -99,6 +99,11 @@ flowchart LR
   - `router` 凭据绑定空间最新活跃 `wake` 认领（`claimed`/`started` 且 `rewake_required != true`）、`router_epoch` 与已绑定的 `session_id`。
 - **回环工作台免密用户态（`/v1/collab/workbench/*`）**：仅当监听套接字本身绑定 `127.0.0.1` 或 `::1`（由 `WorkbenchListenerContext` 记录）、`Host` 为回环主机名且未带 `Authorization` 头时，注入 `{"role":"user","subject":"local-user"}`；`POST` 请求另须携带唯一同源 `Origin` 且无 `Sec-Fetch-Site: cross-site`。
 - **项目删除**由所有者提交 `POST /v1/collab/workbench/spaces/{space_id}/delete`。服务端在同一事务记录删除时间、退役认领、解除成员绑定并撤销尚未消费的审批。已认领的任务或尚未完成挂载的 Worker 启动会暂时阻止删除，所有者可重试同一请求。删除后，同一 Daemon 可通过 `cooperative-membership` 查询已解除的旧绑定。查询仍校验原控制端授权、会话、登记摘要和成员代次。
+- **Router 改名**由项目所有者通过 `POST /v1/collab/workbench/spaces/{space_id}/router/rename` 或用户态镜像 `POST /v1/collab/spaces/{space_id}/router/rename` 提交 `request_id` 和 `session_name`。沿用 Worker 改名的名称归一化、脱敏校验和幂等规则，名称不可用时返回 `400 invalid_display_name`。成功返回 `200` 和更新后的 `user_space`。两个空间详情接口的用户投影均可读取 `space.session_name` 和 `space.display_name`，两者在空间记录中同步存储，表示成员列表里的 Router 名称。项目名仍取 `goal`。旧空间的名称字段可缺省，工作台默认显示「Codex」，模拟模式显示「模拟 Agent」。
+- **Worker 改名与删除**由项目所有者提交 `POST /v1/collab/workbench/spaces/{space_id}/workers/{worker_id}/rename` 或 `POST /v1/collab/workbench/spaces/{space_id}/workers/{worker_id}/delete`。带用户凭据的调用方可使用去掉 `/workbench` 的对应接口。两条接口都要求 `request_id`，同一接口及目标的相同请求重放返回缓存的 `200` 响应。只有项目内的 Worker 可作为目标。调用方无权访问项目或 Worker 属于其他项目时返回 `403`，目标不存在时返回 `404`。
+  - 改名请求额外携带 `session_name`。服务端复用 `NormalizeDisplayName` 执行 NFC 归一化、去首尾空格和字符校验，限制为 64 个码点、256 个 UTF-8 字节，再经 `safeCollabName` 脱敏校验。名称无效或无法安全展示时返回 `400 invalid_display_name`。成功时将名称同时写入 `session_name` 和 `display_name`，返回更新后的公开成员投影。对已移除成员提交新的改名请求时返回 `404`。
+  - 删除请求只需 `request_id`，成功返回 `{worker_id, deleted: true}`。目标仍有已认领未结任务，或项目存在尚未完成挂载的启动时，返回 `409 not_ready`，结束后可用同一请求重试。事务内将成员置为 `detached`、递增成员代次并记录 `removed_at`，撤销该成员可取消的队列和关联的未消费审批，随后按现有规则收敛项目状态。成员列表过滤 `removed_at`，成员主动 `detach` 后仍可作为离线成员显示。已移除成员再次删除直接返回成功。
+  - 同一删除事务写入面向 Router 的 `worker_removed` 后台通知，内容包含列表展示名和 `worker_id`。通知以 `notification_only`、`delivery_state: queued` 进入 Daemon 投递队列，沿用 Router 唤醒规则。删除请求在事务提交后返回，无需等待投递回执或 Router 回复。工作台会话流忽略该通知。
 - **范围收敛与持久幂等（`collab_request`）** 校验目录与动作的 `narrower` 子集约束及凭据的 `commands` 白名单。所有 `POST` 请求必须携带 `request_id`，JSON 请求体上限为 1 MiB。写请求按主体摘要、路由参数与 `request_id` 持久去重。同键同内容返回原响应并复核有效态。同键不同内容对自主请求返回 `409 request_conflict`，其余返回 `409 conflict`。成员状态查询每次读取当前绑定。
 
 ### Daemon WebSocket 保活
@@ -151,8 +156,8 @@ Daemon 传 `after` 与可选 `limit`（默认 `50`，`1..100`）或 HMAC 签名�
 
 #### 受控 Worker 审批与票据消费
 
-- Router 调 `POST /spaces/:space/spawns` 创建 30 分钟有效期的 `pending` 记录并计算 `CollabSpawnBinding` 摘要。同一事务内记录 `spawn_requested`，由工作台定位会话卡片。
-- 用户经 `GET /approvals` 查看待批项（惰性过期超时项），经 `POST /approvals/:spawn` 校验 `binding_hash` 提交 `approve`/`reject`（超时先落盘 `expired` 再返回 `410`）；批准后写入 `notice:<work_id>`。
+- Router 调 `POST /spaces/:space/spawns` 创建 30 分钟有效的启动记录并计算 `CollabSpawnBinding` 摘要。同一事务内记录 `spawn_requested`。默认状态为 `pending`。空间开启 `auto_approve_spawn` 时，服务端直接置为 `approved` 并生成常规启动通知，两个事件带 `auto_approved: true`，工作台据此跳过审批卡。
+- 用户经 `GET /approvals` 查看待批项（惰性过期超时项），经 `POST /approvals/:spawn` 校验 `binding_hash` 提交 `approve`/`reject`（超时先落盘 `expired` 再返回 `410`）。批准后写入 `notice:<work_id>`，可同时提交 `auto_approve_spawn: true` 保存空间偏好。空间所有者可经 `POST /spaces/:space/spawn-auto-approval/disable` 或其工作台镜像关闭偏好，之后的新申请恢复待审批。已有待批项继续由用户处理，已批准票据按原有规则消费和过期。
 - Daemon（须具备 `background_spawn` 与 `orphan_reconcile`）认领 `spawn` 后调 `POST /spawns/:spawn/consume` 校验 `approval_ticket`、`binding_hash` 与 `daemon_instance_id`，首次消费置 `launch_state='claimed'` 并返回 `launch_id`（`granted`）；随后依次上报 `started`（记录 `session_id`）与 `bound`（核验已挂载 `worker_id` 后结案）。
 - 工作台日志在每个 Worker 启动认领的首条有效 `started` 或 `bound` 事件中透出 `spawn_id` 和可展示的 `session_name`。工作台据此展示一次启动通知。
 
@@ -231,6 +236,8 @@ F1 接口遵循 [contracts/v1.schema.json](../../contracts/v1.schema.json)，服
 ### 日志脱敏规范
 
 `internal/pkg/slogx` 默认使用 `log/slog` JSON 处理器输出 `component="server"` 与固定事件名（详见 [LOGGING.md](../../internal/pkg/slogx/LOGGING.md) 与 [代码审查规范](../engineering/code-review.md#日志规范)）。F1 链路关联 `task_id_hash`、`message_id_hash`、`executor_id_hash`、`agent_id_hash`、`threadId_hash`、`turnId_hash` 与正整数 `event_seq`；Collab 链路通过 `collab.request` 记录 `space_id_hash`、`claim_id_hash`、`spawn_id_hash`、`request_id_hash`、`daemon_id_hash`、阶段（`authenticate` | `authorize` | `decode` | `transaction`）与 `elapsed_ms`，一律不写入凭据、载荷正文、本机路径或原始错误文本。
+
+Router 或 Worker 改名和自主登记的显示名校验失败时，`collab.request` 在 `stage=transaction` 记录 `level=WARN`、`result=rejected`、`reason=invalid_display_name` 和 `http_status=400`。
 
 ### 标准 HTTP 错误映射
 

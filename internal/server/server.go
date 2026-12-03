@@ -21,9 +21,9 @@ import (
 	"connie/web"
 )
 
-type WorkbenchSessions func(context.Context, string, string) (wirejson.Object, string)
+type WorkbenchSessions func(ctx context.Context, space, session string) (wirejson.Object, string)
 
-func Run(args []string, sessions func(string) WorkbenchSessions) int {
+func Run(args []string, sessions func(generation string) WorkbenchSessions) int {
 	if handled, code := managementUtility(args); handled {
 		return code
 	}
@@ -38,7 +38,7 @@ func Run(args []string, sessions func(string) WorkbenchSessions) int {
 	return 0
 }
 
-func run(args []string, logger *slog.Logger, sessions func(string) WorkbenchSessions) string {
+func run(args []string, logger *slog.Logger, sessions func(generation string) WorkbenchSessions) string {
 	flags := flag.NewFlagSet("connie server", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	listen := flags.String("listen", "", "HTTP listen address")

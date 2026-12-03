@@ -105,7 +105,7 @@ func readLog(path string) ([]byte, error) {
 
 // ReadLogs reads the existing managed log files and applies the public field
 // whitelist before returning entries. Follow mode emits one entry at a time.
-func ReadLogs(ctx context.Context, home, component string, tail int, follow bool, emit func(LogEntry) error) ([]LogEntry, error) {
+func ReadLogs(ctx context.Context, home, component string, tail int, follow bool, emit func(entry LogEntry) error) ([]LogEntry, error) {
 	names := []string{"server", "daemon"}
 	switch component {
 	case "all":

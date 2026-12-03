@@ -52,11 +52,17 @@ func (c *Request) CooperativeRegistration() (model.Object, error) {
 	grant := collab.CollabDigest([]byte(c.Secret))
 	title := collab.CleanNativeSessionTitle(wirejson.Str(b, "session_name"))
 	if wirejson.Str(old, "state") == "attached" {
-		if old["cwd"] != b["cwd"] || textnorm.NFC(wirejson.Str(old, "display_name")) != b["display_name"] ||
+		// An owner rename retains the original registration name for binding checks.
+		nameHash := wirejson.Str(old, "registration_name_hash")
+		ownerRenamed := nameHash != ""
+		if !ownerRenamed {
+			nameHash = collab.CollabDigest([]byte(textnorm.NFC(wirejson.Str(old, "display_name"))))
+		}
+		if old["cwd"] != b["cwd"] || nameHash != collab.CollabDigest([]byte(wirejson.Str(b, "display_name"))) ||
 			old["registration_hash"] != b["registration_hash"] || old["registration_grant"] != grant || old["tool"] != tool {
 			return nil, collab.BindingConflict
 		}
-		if title != "" && title != wirejson.Str(old, "session_name") {
+		if !ownerRenamed && title != "" && title != wirejson.Str(old, "session_name") {
 			old["session_name"] = title
 			if err := dal.CollabSave(c.Tx, dal.Workers, key, old); err != nil {
 				return nil, err
@@ -174,8 +180,14 @@ func (c *Request) DaemonMembership(b model.Object) (model.Object, error) {
 	if err != nil && err != model.NotFound {
 		return nil, err
 	}
+	epoch := wirejson.Num(w, "membership_epoch")
+	if c.Route.Path == model.CooperativeMembershipRoute && wirejson.Has(w, "removed_at") {
+		// The former daemon binding may confirm detachment with its original epoch.
+		epoch--
+		w["membership_epoch"] = epoch
+	}
 	if w["attach_mode"] != collab.Cooperative || w["registration_hash"] != b["registration_hash"] ||
-		w["registration_grant"] != collab.CollabDigest([]byte(c.Secret)) || wirejson.Num(w, "membership_epoch") != wirejson.Num(b, "membership_epoch") {
+		w["registration_grant"] != collab.CollabDigest([]byte(c.Secret)) || epoch != wirejson.Num(b, "membership_epoch") {
 		return nil, model.Forbidden
 	}
 	return w, nil

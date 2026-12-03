@@ -1,5 +1,5 @@
 package process
 
-func SignalManaged(string) int { return 5 }
+func SignalManaged(value string) int { return 5 }
 
 func CheckPidfd() int { return 3 }

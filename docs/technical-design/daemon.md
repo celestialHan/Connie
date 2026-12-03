@@ -28,7 +28,7 @@ flowchart TB
   end
 
   subgraph HostLayer["Codex 宿主适配 (host / agentadapter)"]
-    RT["host.Runtime (版本 / 登录态 / 只读无审批策略校验)"]
+    RT["host.Runtime (版本 / 登录态 / 沙箱策略校验)"]
     RMOD["Router 运行时 (router-home: app-server stdio 或 exec)"]
     WMOD["Worker 子运行时 (worker-home: app-server stdio, <=48 绑定)"]
     RPC["agentadapter.Session (行分隔 JSON-RPC 2.0 / 动态工具拦截)"]
@@ -186,6 +186,10 @@ flowchart TD
 
 ## 本地存量会话的接入与协作
 
+Daemon 只读获取本机 `binding.json` 的快照。绑定文件通过原子替换写入，列表读取无需加锁，也不会创建绑定目录、创建 `lock` 或改写 `binding.json`。无绑定、无法读取绑定、本机状态为 `detached`，或同项目状态为 `pending_attach` 时返回 `available`。其他项目的 `pending_attach` 仍返回 `bound_to_other`。
+
+本机状态为 `attached` 或 `detaching` 时，Daemon 沿用接入流程的 `cooperative_status` 核对服务端成员状态。服务端确认 `detached` 后，该会话在所有项目中均返回 `available`。核对失败时按本机绑定的所属项目分类，当前项目返回 `attached_to_current`，其他项目返回 `bound_to_other`。工作台将缺省值视为 `available`，并在勾选前禁用两种已绑定会话。接入时仍会重新校验绑定。
+
 ```mermaid
 sequenceDiagram
   actor U as 工作台用户
@@ -197,8 +201,14 @@ sequenceDiagram
   S->>S: 校验项目所有权
   S->>D: 通过私有 Unix Socket 查询本机会话
   D->>D: 解析 Agent 数据根目录并校验会话文件
-  D-->>S: 返回各 Agent 的候选会话
-  S-->>U: 显示会话标题或首条消息预览
+  D->>D: 只读获取 binding.json 快照
+  opt 本机状态为 attached 或 detaching
+    D->>S: 核对服务端成员状态
+    S-->>D: 返回成员状态
+  end
+  D->>D: 按成员状态与项目判断可用性
+  D-->>S: 返回各 Agent 的候选会话及 availability
+  S-->>U: 显示会话及绑定状态，禁用已绑定项
   U->>S: 选中会话并确认接入
   S->>D: 校验项目所有权后转发接入请求
   D->>D: 加锁读写 CLI 共用的 binding.json
@@ -249,9 +259,10 @@ Daemon 在后台启动 Codex，管理 Router 和受控 Worker 的会话。两者
 | 会话 | 可以执行的操作 |
 | --- | --- |
 | Router（`app-server`） | 可使用本机 Shell。文件写入仅限自己的 `router-work/<session_id>` 目录。允许访问本机回环地址、内网和公网，可以通过 Connie CLI 访问 Server。创建线程时通过 `developerInstructions` 传入协作规则，会话也可以读取已安装的 Skill。 |
-| 受控 Worker（`app-server`）和 Router（`exec`） | 在只读沙箱中运行，关闭 Shell 工具、Skill 和沙箱网络。 |
+| Router 经审批启动的 Worker（`app-server`） | 可使用本机 Shell 和出站网络，写入限于审批绑定的工作目录。会话恢复后沿用该目录，Daemon 仍按原授权认领并运行任务。 |
+| 通过 `connie session open` 打开的受控会话和 Router（`exec`） | 在只读沙箱中运行，关闭 Shell 工具、Skill 和沙箱网络。 |
 
-受管会话关闭 Codex 自身的审批提示、网页搜索、MCP、统一执行工具、Hooks、Apps、远程插件和工具推荐。Codex 通过标准输入输出调用原生协作工具，由 Daemon 访问 Server。app-server Router 另通过 shell 中的 Connie CLI 直接访问配置的 Server，收发与确认消息。宿主在启动和恢复线程时校验 Router 的工作区写入策略与出站网络权限，并校验受管 Worker 使用关闭网络的只读策略。详见 [主要技术决策](decisions.md#主要技术决策)。
+受管会话关闭 Codex 自身的审批提示、网页搜索、MCP、统一执行工具、Hooks、Apps、远程插件和工具推荐。Codex 通过标准输入输出调用原生协作工具，由 Daemon 访问 Server。app-server Router 另通过 shell 中的 Connie CLI 直接访问配置的 Server，收发与确认消息。宿主在启动和恢复线程时校验各会话的沙箱模式、出站网络和可写目录。Worker 的 Connie 工具继续使用成员或任务凭据，通过 Daemon 访问收件箱和报告接口。详见 [主要技术决策](decisions.md#主要技术决策)。
 
 单个 Daemon 最多维护 48 个受控 Worker 绑定。这些会话由 `Runtime.Launch` 在后台创建，供 Router 派发任务（`visible=false`、`intervenable=false`、`delegate=true`）。CLI 请求 `--intervene` 会收到 `409 not_intervenable`。终端发现与接管逻辑目前只用于测试路径，入口见 [CLI 内部诊断](cli.md#隐藏内部诊断仅测试覆盖与兼容入口)。
 

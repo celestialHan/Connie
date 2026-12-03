@@ -62,7 +62,7 @@ func TestJSONLineSeparatorsKeepWireSize(t *testing.T) {
 
 type interruptedBody struct{}
 
-func (interruptedBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+func (interruptedBody) Read(buffer []byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 
 func TestArtifactStagingWithoutDatabase(t *testing.T) {
 	s := mockdal.Artifacts{Dir: t.TempDir()}

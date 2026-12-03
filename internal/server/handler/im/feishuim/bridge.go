@@ -24,17 +24,17 @@ const (
 )
 
 type collaboration interface {
-	submit(context.Context, json.RawMessage) (string, error)
-	log(context.Context, int64) ([]logEntry, error)
+	submit(ctx context.Context, request json.RawMessage) (string, error)
+	log(ctx context.Context, after int64) ([]logEntry, error)
 }
 
 type feishuAPI interface {
-	chatName(context.Context, string) string
-	userName(context.Context, string) string
-	quoted(context.Context, string, string) quote
-	reply(context.Context, origin, string, string) (string, error)
-	addReaction(context.Context, string, string) (string, error)
-	removeReaction(context.Context, string, string) error
+	chatName(ctx context.Context, chatID string) string
+	userName(ctx context.Context, openID string) string
+	quoted(ctx context.Context, chatID, messageID string) quote
+	reply(ctx context.Context, target origin, text, uuid string) (string, error)
+	addReaction(ctx context.Context, messageID, emoji string) (string, error)
+	removeReaction(ctx context.Context, messageID, reactionID string) error
 }
 
 type bridge struct {
@@ -44,7 +44,7 @@ type bridge struct {
 	feishu  feishuAPI
 	logger  *slog.Logger
 	wake    chan struct{}
-	active  func(context.Context) (bool, error)
+	active  func(ctx context.Context) (bool, error)
 }
 
 func (b *bridge) receive(ctx context.Context, event *larkim.P2MessageReceiveV1) error {

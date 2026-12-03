@@ -37,11 +37,11 @@ type worker struct {
 }
 
 type workerHost interface {
-	Attachment(string) (host.Evidence, string, error)
-	WorkerGrant(string) (host.Evidence, string, error)
-	Release(host.Spec) error
-	Takeover(context.Context, string) error
-	WithinWorkspace(string) bool
+	Attachment(session string) (host.Evidence, string, error)
+	WorkerGrant(session string) (host.Evidence, string, error)
+	Release(spec host.Spec) error
+	Takeover(ctx context.Context, session string) error
+	WithinWorkspace(path string) bool
 }
 
 func digest(value []byte) string { sum := sha256.Sum256(value); return hex.EncodeToString(sum[:]) }
@@ -154,7 +154,9 @@ func (d *Daemon) spawn(ctx context.Context, w work) error {
 	if err = d.persist(localstore.Launch, r); err != nil {
 		return err
 	}
-	proof, err := d.Host.Launch(ctx, r.Spec)
+	spec := r.Spec
+	spec.ApprovedSpawn = true
+	proof, err := d.Host.Launch(ctx, spec)
 	if err != nil || !proof.Owned || !proof.Verified || proof.Visible || proof.Intervenable || proof.Thread == "" || proof.CWD != r.CWD || proof.Launch != r.Launch || proof.Session == "" {
 		r.State = "unknown"
 		return d.stage(localstore.Launch, r, "unknown", object{"launch_id": r.Launch})
@@ -180,7 +182,7 @@ func (d *Daemon) spawn(ctx context.Context, w work) error {
 
 func (d *Daemon) resumeWorker(ctx context.Context, w worker) error {
 	runtime, ok := d.Host.(interface {
-		ResumeWorker(context.Context, host.Spec, string) (host.Evidence, error)
+		ResumeWorker(ctx context.Context, spec host.Spec, thread string) (host.Evidence, error)
 	})
 	if !ok || time.Now().Before(d.workerRetryAt[w.ID]) {
 		return host.ErrUnavailable
@@ -197,7 +199,7 @@ func (d *Daemon) resumeWorker(ctx context.Context, w worker) error {
 	if err != nil {
 		return err
 	}
-	spec := host.Spec{Launch: launch.Launch, Session: w.Session, Space: w.Space, CWD: w.CWD, Scope: w.Scope}
+	spec := host.Spec{Launch: launch.Launch, Session: w.Session, Space: w.Space, CWD: w.CWD, Scope: w.Scope, ApprovedSpawn: true}
 	deadline, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	proof, err := runtime.ResumeWorker(deadline, spec, thread)

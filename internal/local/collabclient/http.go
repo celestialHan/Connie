@@ -33,7 +33,7 @@ func New(origin string) (*HTTP, error) {
 	tr.Proxy = nil
 	tr.DisableCompression = true
 	return &HTTP{strings.TrimSuffix(origin, "/"), &http.Client{
-		Transport: tr, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport: tr, Timeout: 15 * time.Second, CheckRedirect: func(request *http.Request, via []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
 }
 

@@ -10,7 +10,7 @@ import (
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 )
 
-type sdkTransport func(*http.Request) (*http.Response, error)
+type sdkTransport func(req *http.Request) (*http.Response, error)
 
 func (f sdkTransport) Do(r *http.Request) (*http.Response, error) { return f(r) }
 

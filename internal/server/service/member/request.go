@@ -21,7 +21,7 @@ type Dependencies interface {
 	LatestRouterClaim(spaceID string) (model.Object, error)
 	Notice(kind string, data model.Object) (model.Object, error)
 	QueueIdleRouterWake() error
-	RedactUserText(ctx context.Context, result model.Object, query func(context.Context, string, ...any) (*sql.Rows, error)) error
+	RedactUserText(ctx context.Context, result model.Object, query func(ctx context.Context, query string, args ...any) (*sql.Rows, error)) error
 	RouterClaimEvent(cl model.Object, kind string, e model.Object) error
 	SaveSpace(state string) error
 	SettleSpace() error

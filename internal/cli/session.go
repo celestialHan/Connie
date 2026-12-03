@@ -29,8 +29,8 @@ var localSessionID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,100}$`)
 type sessionBinding = localstore.Binding
 
 func localSession(ctx context.Context, i home.Instance, name string, v values, pos []string,
-	controlCall func(context.Context, string, string, any, any) error,
-	serverCall func(context.Context, *collabclient.HTTP, string, string, string, any) (map[string]any, error),
+	controlCall func(ctx context.Context, socket, token string, payload, out any) error,
+	serverCall func(ctx context.Context, client *collabclient.HTTP, method, path, token string, body any) (map[string]any, error),
 ) (map[string]any, error) {
 	session := first(v["session"], os.Getenv("CONNIE_SESSION_ID"))
 	attaching := name == "attach" || name == "collab start"
@@ -251,7 +251,7 @@ func localSession(ctx context.Context, i home.Instance, name string, v values, p
 	if err != nil {
 		return nil, err
 	}
-	withCredential := func(task bool, send func(string) (map[string]any, error)) (map[string]any, error) {
+	withCredential := func(task bool, send func(token string) (map[string]any, error)) (map[string]any, error) {
 		return cooperativeRequest(func(refresh bool) (string, error) { return creds(task, refresh) }, send)
 	}
 	send := func(task bool, method, path string, payload any) (map[string]any, error) {
@@ -267,7 +267,7 @@ func localSession(ctx context.Context, i home.Instance, name string, v values, p
 			return nil, errors.New("no task claimed")
 		}
 		path, id := collabclient.Route("spaces", b.Space, "tasks", b.Task, "artifacts"), first(v["request-id"], identity.ID())
-		return publishArtifactWithCredential(ctx, client, path, id, i.Home, pos[0], func(send func(string) (map[string]any, error)) (map[string]any, error) {
+		return publishArtifactWithCredential(ctx, client, path, id, i.Home, pos[0], func(send func(token string) (map[string]any, error)) (map[string]any, error) {
 			return withCredential(true, send)
 		})
 	case "claim":
@@ -410,7 +410,7 @@ func localSession(ctx context.Context, i home.Instance, name string, v values, p
 	}
 }
 
-func readInbox(path string, v values, send func(string, string, any) (map[string]any, error)) (map[string]any, error) {
+func readInbox(path string, v values, send func(method, path string, payload any) (map[string]any, error)) (map[string]any, error) {
 	if id := v["ack"]; id != "" {
 		if !localSessionID.MatchString(id) {
 			return nil, flag.ErrHelp
@@ -430,7 +430,7 @@ func readInbox(path string, v values, send func(string, string, any) (map[string
 	return send(http.MethodGet, path+"?after="+strconv.FormatInt(after, 10), nil)
 }
 
-func cooperativeRequest(credential func(refresh bool) (string, error), send func(string) (map[string]any, error)) (map[string]any, error) {
+func cooperativeRequest(credential func(refresh bool) (string, error), send func(token string) (map[string]any, error)) (map[string]any, error) {
 	token, err := credential(false)
 	if err != nil {
 		return nil, err

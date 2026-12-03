@@ -9,11 +9,23 @@
         "space_id": {
           "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },
+        "session_name": {
+          "description": "Router name in the member list.",
+          "$ref": "urn:connie:collab:v1:common#/$defs/display_name"
+        },
+        "display_name": {
+          "description": "Router member name, synchronized with session_name.",
+          "$ref": "urn:connie:collab:v1:common#/$defs/display_name"
+        },
         "goal": {
           "$ref": "urn:connie:collab:v1:common#/$defs/text"
         },
         "state": {
           "$ref": "urn:connie:collab:v1:common#/$defs/space_state"
+        },
+        "auto_approve_spawn": {
+          "type": "boolean",
+          "description": "Omitted values are treated as false."
         },
         "summary": {
           "$ref": "urn:connie:collab:v1:common#/$defs/text"
@@ -28,6 +40,19 @@
         "state",
         "project_id"
       ],
+      "additionalProperties": false
+    },
+    "disabled_spawn_auto_approval": {
+      "type": "object",
+      "properties": {
+        "space_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "auto_approve_spawn": {
+          "const": false
+        }
+      },
+      "required": ["space_id", "auto_approve_spawn"],
       "additionalProperties": false
     },
     "deleted_space": {
@@ -58,7 +83,11 @@
               "tool": { "$ref": "urn:connie:collab:v1:common#/$defs/tool" },
               "title": { "$ref": "urn:connie:collab:v1:space#/$defs/member_label" },
               "directory": { "$ref": "urn:connie:collab:v1:space#/$defs/member_label" },
-              "updated_at": { "$ref": "urn:connie:collab:v1:common#/$defs/millis" }
+              "updated_at": { "$ref": "urn:connie:collab:v1:common#/$defs/millis" },
+              "availability": {
+                "description": "Availability for the requesting project. Omission means available.",
+                "enum": ["available", "attached_to_current", "bound_to_other"]
+              }
             },
             "required": ["id", "tool", "title", "updated_at"],
             "additionalProperties": false
@@ -86,6 +115,38 @@
         "execution_eligible": { "type": "boolean" }
       },
       "required": ["session_id", "worker_id", "state", "execution_eligible"],
+      "additionalProperties": false
+    },
+    "rename_member": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "session_name": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/display_name"
+        }
+      },
+      "required": [
+        "request_id",
+        "session_name"
+      ],
+      "additionalProperties": false
+    },
+    "deleted_worker": {
+      "type": "object",
+      "properties": {
+        "worker_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "deleted": {
+          "const": true
+        }
+      },
+      "required": [
+        "worker_id",
+        "deleted"
+      ],
       "additionalProperties": false
     },
     "user_task": {
@@ -403,6 +464,13 @@
           "type": "object",
           "properties": {
             "origin_channel": {"$ref": "#/$defs/im_provider_id"},
+            "auto_approved": {
+              "const": true,
+              "description": "A spawn request or work notice approved by the space preference."
+            },
+            "sender_role": {
+              "$ref": "urn:connie:collab:v1:common#/$defs/worker_message_sender"
+            },
             "router_intro": {
               "const": true,
               "description": "A persistent Router welcome that the workbench may reveal shortly after project creation."
@@ -648,6 +716,22 @@
         "text",
         "created_at"
       ],
+      "additionalProperties": false
+    },
+    "user_worker_message": {
+      "type": "object",
+      "properties": {
+        "work_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "space_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "worker_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "delivery_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "created_at": { "$ref": "urn:connie:collab:v1:common#/$defs/millis" },
+        "kind": { "const": "message" },
+        "text": { "$ref": "urn:connie:collab:v1:common#/$defs/text" },
+        "sender_role": { "const": "user" },
+        "delivery_state": { "const": "queued" }
+      },
+      "required": ["work_id", "space_id", "worker_id", "created_at", "kind", "text", "sender_role", "delivery_state"],
       "additionalProperties": false
     },
     "user_reply": {

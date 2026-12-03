@@ -123,8 +123,9 @@ func (c *Request) SpaceOperation() (model.Object, error) {
 		}
 		return model.Object{"space": c.Space, "tasks": items}, nil
 	case "spaces/:space/workers":
-		items, err := dal.CollabList(c.Tx, dal.Workers, key)
+		items, err := dal.VisibleWorkers(c.Tx, key)
 		for _, item := range items {
+			delete(item, "registration_name_hash")
 			delete(item, "registration_hash")
 			delete(item, "registration_grant")
 		}

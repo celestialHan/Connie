@@ -102,7 +102,7 @@ func (s *Store) initialize() error {
 
 func (s *Store) Close() error { return s.db.Close() }
 
-func (s *Store) Transaction(apply func(*Tx) error) error {
+func (s *Store) Transaction(apply func(tx *Tx) error) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err

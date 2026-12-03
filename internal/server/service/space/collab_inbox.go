@@ -39,14 +39,19 @@ func (c *Request) Inbox() (model.Object, error) {
 			return nil, model.Invalid
 		}
 		var stream string
-		err := dal.FindInboxStream(c.Tx, inbox, item).Scan(&stream)
+		var routerOnly bool
+		err := dal.FindInboxStream(c.Tx, inbox, item).Scan(&stream, &routerOnly)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, model.Forbidden
 		}
 		if err != nil {
 			return nil, err
 		}
-		_, err = c.Dependencies.Event("cooperative-ack:"+stream, "read", c.Params["space"], 1, model.Object{"item_id": item})
+		data := model.Object{"item_id": item}
+		if routerOnly {
+			data["router_only"] = true
+		}
+		_, err = c.Dependencies.Event("cooperative-ack:"+stream, "read", c.Params["space"], 1, data)
 		return model.Object{"state": "read", "item_id": item}, err
 	}
 	items, err := dal.InboxPage(c.Tx, inbox, c.After)
@@ -60,7 +65,7 @@ func (c *Request) Inbox() (model.Object, error) {
 		}
 		if len(wirejson.JSONBytes(item))+1 > collab.CollabPageBytes-1024 {
 			data := wirejson.Obj(item, "data")
-			summary := collab.PublicFields(data, "work_id", "space_id", "inbox_worker_id", "membership_epoch", "delivery_state", "read")
+			summary := collab.PublicFields(data, "work_id", "space_id", "inbox_worker_id", "membership_epoch", "delivery_state", "read", "sender_role")
 			summary["detail_required"] = true
 			item["data"] = summary
 		}
@@ -78,6 +83,9 @@ func (c *Request) SendWorkerMessage() (model.Object, error) {
 		return nil, model.Invalid
 	}
 	worker, err := dal.CollabGet(c.Tx, dal.Workers, c.Params["worker"])
+	if err == model.NotFound && c.Auth["role"] == "user" {
+		return nil, model.Forbidden
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -87,8 +95,30 @@ func (c *Request) SendWorkerMessage() (model.Object, error) {
 	if worker["state"] != "attached" || !collab.DispatchableSpace(c.Space["state"]) {
 		return nil, model.NotReady
 	}
-	work, err := c.WorkerNotice("message", model.Object{"text": c.Body["text"]}, worker)
-	return collab.PublicFields(work, "work_id", "space_id", "worker_id", "kind", "created_at", "delivery_id", "delivery_state"), err
+	role := wirejson.Str(c.Auth, "role")
+	data := model.Object{"text": c.Body["text"], "sender_role": role}
+	if role == "user" && len(wirejson.JSONBytes(data)) > collab.MaxCooperativeInboxItem-4096 {
+		// Reserve space for both inbox envelopes, including their scoped IDs.
+		return nil, model.TooLarge
+	}
+	work, err := c.WorkerNotice("message", data, worker)
+	if err != nil {
+		return nil, err
+	}
+	fields := []string{"work_id", "space_id", "worker_id", "kind", "created_at", "delivery_id", "delivery_state"}
+	if role == "user" {
+		_, err = c.Notice("worker_message_notice", model.Object{
+			"target_role": "router", "router_only": true, "notification_only": true,
+			"delivery_state": "queued", "worker_id": worker["worker_id"],
+			"sender_role": role, "sender_id": c.Auth["subject"], "source_work_id": work["work_id"],
+			"text": c.Body["text"],
+		})
+		if err != nil {
+			return nil, err
+		}
+		fields = append(fields, "text", "sender_role")
+	}
+	return collab.PublicFields(work, fields...), nil
 }
 
 func (c *Request) WorkerNotice(kind string, data, worker model.Object) (model.Object, error) {

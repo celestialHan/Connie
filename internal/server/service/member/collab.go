@@ -3,9 +3,11 @@ package member
 import (
 	"crypto/hmac"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"connie/internal/pkg/wirejson"
@@ -818,17 +820,24 @@ func (c *Request) RequestSpawn() (model.Object, error) {
 	cwd := filepath.Clean(wirejson.Str(b, "cwd"))
 	deadline := c.Now + collab.CollabTTL.Milliseconds()
 	sp := model.Object{"spawn_id": key, "space_id": c.Space["space_id"], "daemon_id": c.Space["daemon_id"], "role": b["role"],
-		"cwd": cwd, "tool": b["tool"], "reason": b["reason"], "state": "pending", "expires_at": deadline, "launch_state": "not_started"}
+		"cwd": cwd, "tool": b["tool"], "reason": b["reason"], "state": "pending", "expires_at": json.Number(strconv.FormatInt(deadline, 10)), "launch_state": "not_started"}
 	sp["binding_hash"] = wirejson.CollabSpawnBinding(key, wirejson.Str(sp, "space_id"), wirejson.Str(sp, "daemon_id"), wirejson.Str(b, "role"), cwd, wirejson.Str(b, "tool"), wirejson.Str(b, "reason"), deadline)
-	if err := dal.CollabSave(c.Tx, dal.Spawns, key, sp); err != nil {
+	event := model.Object{"spawn_id": key, "space_id": c.Space["space_id"], "created_at": c.Now, "reason": b["reason"]}
+	automatic := c.Space["auto_approve_spawn"] == true
+	if automatic {
+		event["auto_approved"] = true
+	}
+	if _, err := c.Dependencies.Event("spawn-request:"+key, "spawn_requested", wirejson.Str(c.Space, "space_id"), 1, event); err != nil {
 		return nil, err
 	}
-	if _, err := c.Dependencies.Event("spawn-request:"+key, "spawn_requested", wirejson.Str(c.Space, "space_id"), 1, model.Object{
-		"spawn_id": key, "space_id": c.Space["space_id"], "created_at": c.Now, "reason": b["reason"],
-	}); err != nil {
+	if automatic {
+		if err := c.approveSpawn(sp, true); err != nil {
+			return nil, err
+		}
+	} else if err := dal.CollabSave(c.Tx, dal.Spawns, key, sp); err != nil {
 		return nil, err
 	}
-	return model.Object{"spawn_id": key, "state": "pending", "expires_at": deadline}, nil
+	return model.Object{"spawn_id": key, "state": sp["state"], "expires_at": deadline}, nil
 }
 
 func (c *Request) ExpireSpawn(sp model.Object) error {
@@ -861,7 +870,12 @@ func (c *Request) DecideSpawn(s, sp model.Object) (model.Object, error) {
 	if wirejson.Str(b, "binding_hash") != wirejson.Str(sp, "binding_hash") {
 		return nil, model.Forbidden
 	}
-	if !wirejson.Enum("approve", "reject")(b["decision"]) {
+	if !wirejson.Enum("approve", "reject")(b["decision"]) ||
+		wirejson.Has(b, "auto_approve_spawn") && !wirejson.Boolean(b["auto_approve_spawn"]) {
+		return nil, model.Invalid
+	}
+	remember := b["auto_approve_spawn"] == true
+	if remember && b["decision"] != "approve" {
 		return nil, model.Invalid
 	}
 	want := "approved"
@@ -869,6 +883,9 @@ func (c *Request) DecideSpawn(s, sp model.Object) (model.Object, error) {
 		want = "rejected"
 	}
 	if wirejson.Str(sp, "state") == want {
+		if remember {
+			return nil, model.Conflict
+		}
 		return c.PublicSpawn(sp), nil
 	}
 	if err := c.ExpireSpawn(sp); err != nil {
@@ -880,19 +897,38 @@ func (c *Request) DecideSpawn(s, sp model.Object) (model.Object, error) {
 	if wirejson.Str(sp, "state") != "pending" || wirejson.Str(s, "state") == "finished" {
 		return nil, model.Conflict
 	}
-	sp["state"] = want
 	c.Space = s
 	if want == "approved" {
-		work, err := c.Dependencies.Notice("spawn", c.PublicSpawn(sp))
-		if err != nil {
+		if err := c.approveSpawn(sp, false); err != nil {
 			return nil, err
 		}
-		sp["work_id"] = work["work_id"]
-	}
-	if err := dal.CollabSave(c.Tx, dal.Spawns, wirejson.Str(sp, "spawn_id"), sp); err != nil {
-		return nil, err
+		if remember {
+			s["auto_approve_spawn"] = true
+			if err := dal.CollabSave(c.Tx, dal.Spaces, wirejson.Str(s, "space_id"), s); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		sp["state"] = want
+		if err := dal.CollabSave(c.Tx, dal.Spawns, wirejson.Str(sp, "spawn_id"), sp); err != nil {
+			return nil, err
+		}
 	}
 	return c.PublicSpawn(sp), nil
+}
+
+func (c *Request) approveSpawn(sp model.Object, automatic bool) error {
+	sp["state"] = "approved"
+	notice := c.PublicSpawn(sp)
+	if automatic {
+		notice["auto_approved"] = true
+	}
+	work, err := c.Dependencies.Notice("spawn", notice)
+	if err != nil {
+		return err
+	}
+	sp["work_id"] = work["work_id"]
+	return dal.CollabSave(c.Tx, dal.Spawns, wirejson.Str(sp, "spawn_id"), sp)
 }
 
 // The ticket is delivered only through authenticated Daemon work. Binding it

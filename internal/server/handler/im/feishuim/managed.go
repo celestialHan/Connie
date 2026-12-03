@@ -135,7 +135,7 @@ type manager struct {
 	projects map[string]projectRun
 	mu       sync.RWMutex
 	routes   map[managedRoute]*bridge
-	connect  func(BotProfile, func(context.Context, *larkim.P2MessageReceiveV1) error) (*feishuClient, func(context.Context) error)
+	connect  func(profile BotProfile, receive receiveMessage) (*feishuClient, func(ctx context.Context) error)
 }
 
 // Run serves all registered Feishu project bindings for this Server. It shares
@@ -183,7 +183,7 @@ func runManaged(ctx context.Context, source model.IMSource, profiles []BotProfil
 	for _, profile := range profiles {
 		m.profiles[profile.AppID] = profile
 	}
-	m.connect = func(profile BotProfile, receive func(context.Context, *larkim.P2MessageReceiveV1) error) (*feishuClient, func(context.Context) error) {
+	m.connect = func(profile BotProfile, receive receiveMessage) (*feishuClient, func(ctx context.Context) error) {
 		client, ws := newFeishuClient(Config{AppID: profile.AppID}, profile.AppSecret, logger, receive)
 		return client, ws.Start
 	}
@@ -220,7 +220,7 @@ func (m *manager) reconcile(ctx context.Context, bindings []model.IMBinding) {
 	}
 	routes := make(map[managedRoute]*bridge, len(desired))
 	used := make(map[string]bool)
-	starting := make(map[string]func(context.Context) error)
+	starting := make(map[string]func(ctx context.Context) error)
 	for space, binding := range desired {
 		profile := m.profiles[binding.BotID]
 		bot, ok := m.bots[binding.BotID]
@@ -272,7 +272,7 @@ func (m *manager) reconcile(ctx context.Context, bindings []model.IMBinding) {
 	}
 }
 
-func runBackground(ctx context.Context, run func(context.Context)) func() {
+func runBackground(ctx context.Context, run func(ctx context.Context)) func() {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {

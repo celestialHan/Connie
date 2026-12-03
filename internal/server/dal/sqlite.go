@@ -58,7 +58,7 @@ CREATE INDEX IF NOT EXISTS feishu_nonce_expiry ON feishu_nonce(expires_at);`)
 	err = InitializeCollab(tx)
 	return
 }
-func Transact(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error, failed func(string)) error {
+func Transact(ctx context.Context, db *sql.DB, fn func(tx *sql.Tx) error, failed func(operation string)) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		failed("begin")

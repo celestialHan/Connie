@@ -42,7 +42,7 @@ type DialError struct{ cause error }
 func (e *DialError) Error() string { return e.cause.Error() }
 func (e *DialError) Unwrap() error { return e.cause }
 
-type Handler func(context.Context, json.RawMessage) (any, int)
+type Handler func(ctx context.Context, raw json.RawMessage) (any, int)
 
 func Listen(path, token string, handle Handler) (*http.Server, net.Listener, error) {
 	if token == "" {
@@ -115,7 +115,7 @@ func Call(ctx context.Context, path, token string, operation any, out any) error
 	if len(body) > Limit {
 		return errors.New("control request too large")
 	}
-	tr := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	tr := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 		if err := CheckSocket(path); err != nil {
 			return nil, &DialError{err}
 		}
@@ -126,7 +126,7 @@ func Call(ctx context.Context, path, token string, operation any, out any) error
 		return conn, nil
 	}}
 	defer tr.CloseIdleConnections()
-	client := http.Client{Transport: tr, Timeout: 18 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := http.Client{Transport: tr, Timeout: 18 * time.Second, CheckRedirect: func(request *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://connie.local/control", bytes.NewReader(body))
 	if err != nil {
 		return err

@@ -28,7 +28,7 @@ var collabRoutes = registerCollabRoutes()
 
 func registerCollabRoutes() []model.Route {
 	// Preserve route order for the command list issued with role tokens.
-	routes := make([]model.Route, 68)
+	routes := make([]model.Route, 79)
 	space.Register(routes)
 	member.Register(routes)
 	task.Register(routes)
@@ -38,6 +38,9 @@ func registerCollabRoutes() []model.Route {
 func matchCollab(method string, segments []string) (collabRoute, map[string]string, error) {
 	err := error(model.NotFound)
 	for _, route := range collabRoutes {
+		if route.Path == "" {
+			continue
+		}
 		parts := strings.Split(route.Path, "/")
 		if len(parts) != len(segments) {
 			continue
@@ -62,11 +65,11 @@ func matchCollab(method string, segments []string) (collabRoute, map[string]stri
 }
 
 type collaboration interface {
-	Begin(*sql.Tx, int64)
+	Begin(tx *sql.Tx, now int64)
 	Authenticate() error
 	AuthorizePath() error
 	Execute() (model.Object, error)
-	RedactUserResponse(context.Context, model.Object) error
+	RedactUserResponse(ctx context.Context, result model.Object) error
 	RefreshWorkerPresence() error
 }
 

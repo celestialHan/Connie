@@ -71,7 +71,7 @@ type fakeConnie struct {
 	events     []logEntry
 }
 
-func (f *fakeConnie) submit(_ context.Context, request json.RawMessage) (string, error) {
+func (f *fakeConnie) submit(ctx context.Context, request json.RawMessage) (string, error) {
 	f.requests = append(f.requests, slices.Clone(request))
 	if f.loseSubmit && len(f.requests) == 1 {
 		return "", errors.New("lost Connie response")
@@ -79,7 +79,7 @@ func (f *fakeConnie) submit(_ context.Context, request json.RawMessage) (string,
 	return "connie-message", nil
 }
 
-func (f *fakeConnie) log(_ context.Context, cursor int64) ([]logEntry, error) {
+func (f *fakeConnie) log(ctx context.Context, cursor int64) ([]logEntry, error) {
 	f.logs++
 	var result []logEntry
 	for _, event := range f.events {
@@ -104,13 +104,13 @@ type postedReply struct {
 	uuid   string
 }
 
-func (f *fakeFeishu) chatName(context.Context, string) string { return f.name }
-func (f *fakeFeishu) userName(context.Context, string) string { return "查到的人名" }
-func (f *fakeFeishu) quoted(_ context.Context, _, id string) quote {
+func (f *fakeFeishu) chatName(ctx context.Context, chatID string) string { return f.name }
+func (f *fakeFeishu) userName(ctx context.Context, openID string) string { return "查到的人名" }
+func (f *fakeFeishu) quoted(ctx context.Context, chatID, id string) quote {
 	f.operations = append(f.operations, "quote:"+id)
 	return quote{MessageID: id, Status: "available", TextExcerpt: "支付错误率升高"}
 }
-func (f *fakeFeishu) reply(_ context.Context, target origin, text, uuid string) (string, error) {
+func (f *fakeFeishu) reply(ctx context.Context, target origin, text, uuid string) (string, error) {
 	f.operations = append(f.operations, "reply")
 	f.replies = append(f.replies, postedReply{target, text, uuid})
 	if len(f.replies) == 1 && f.firstReplyErr != nil {
@@ -118,14 +118,14 @@ func (f *fakeFeishu) reply(_ context.Context, target origin, text, uuid string) 
 	}
 	return "om_posted", nil
 }
-func (f *fakeFeishu) addReaction(_ context.Context, id, emoji string) (string, error) {
+func (f *fakeFeishu) addReaction(ctx context.Context, id, emoji string) (string, error) {
 	f.operations = append(f.operations, emoji+":"+id)
 	if f.failReactions {
 		return "", errors.New("reaction unavailable")
 	}
 	return "reaction-" + emoji, nil
 }
-func (f *fakeFeishu) removeReaction(_ context.Context, id, reaction string) error {
+func (f *fakeFeishu) removeReaction(ctx context.Context, id, reaction string) error {
 	f.operations = append(f.operations, "remove:"+reaction+":"+id)
 	return nil
 }

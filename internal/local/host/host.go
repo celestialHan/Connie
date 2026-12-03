@@ -57,6 +57,7 @@ type Spec struct {
 	InboxItem          string `json:"-"`
 	InboxOffset        int    `json:"-"`
 	Worker             string `json:"-"`
+	ApprovedSpawn      bool   `json:"-"`
 }
 
 type Evidence struct {
@@ -75,16 +76,16 @@ type Evidence struct {
 
 type Host interface {
 	Probe() Capabilities
-	StartRouter(context.Context, Spec) (Evidence, error)
-	Launch(context.Context, Spec) (Evidence, error)
-	Inspect(context.Context, string) (Evidence, error)
-	Reserve(context.Context, Spec) error
-	Start(context.Context, Spec) (Evidence, error)
-	Input(context.Context, Spec, string) (Evidence, error)
-	Steer(context.Context, Spec, string) (Evidence, error)
-	Interrupt(context.Context, Spec, string) error
-	Reconcile(context.Context, Spec) (Evidence, error)
-	Refresh(context.Context, Spec, string) error
+	StartRouter(ctx context.Context, spec Spec) (Evidence, error)
+	Launch(ctx context.Context, spec Spec) (Evidence, error)
+	Inspect(ctx context.Context, claim string) (Evidence, error)
+	Reserve(ctx context.Context, spec Spec) error
+	Start(ctx context.Context, spec Spec) (Evidence, error)
+	Input(ctx context.Context, spec Spec, text string) (Evidence, error)
+	Steer(ctx context.Context, spec Spec, text string) (Evidence, error)
+	Interrupt(ctx context.Context, spec Spec, expectedTurn string) error
+	Reconcile(ctx context.Context, spec Spec) (Evidence, error)
+	Refresh(ctx context.Context, spec Spec, token string) error
 	Close()
 }
 
@@ -93,7 +94,7 @@ type Runtime struct {
 	routerReplies              RouterReplyRecorder
 	pendingRouterReplies       []pendingRouterReply
 
-	bootstrap         func(context.Context, string, string) error
+	bootstrap         func(ctx context.Context, session, goal string) error
 	workspace         string
 	worker            *Runtime
 	tools             ToolHandler
@@ -122,6 +123,7 @@ type binding struct {
 	interrupting  bool
 	deadline      *time.Timer
 	attachProof   string
+	workspace     string
 	terminal      *terminalSession
 	reserved      string
 	delegate      bool
@@ -212,12 +214,13 @@ func newRuntime(ctx context.Context, home, cwd, backend, role string, mock bool)
 	}
 	handshake, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	rpc, err := r.open(handshake, cwd, nil, nil, nil)
+	workspaceWrite := r.role == "router"
+	rpc, err := r.open(handshake, cwd, workspaceWrite, nil, nil, nil)
 	if err != nil {
 		r.caps.Reason = "native_policy_unverified"
 		return r
 	}
-	_, err = r.newNativeThread(handshake, rpc, cwd, map[string]any{"ephemeral": true, "dynamicTools": []any{}})
+	_, err = r.newNativeThread(handshake, rpc, cwd, workspaceWrite, map[string]any{"ephemeral": true, "dynamicTools": []any{}})
 	rpc.Close()
 	if err != nil {
 		r.caps.Reason = "native_thread_unverified"
@@ -323,14 +326,14 @@ func (r *Runtime) probeCommand(args ...string) (string, error) {
 	return out.String(), err
 }
 
-var workerPolicy = []string{
+var readOnlyPolicy = []string{
 	"-c", `approval_policy="never"`, "-c", `sandbox_mode="read-only"`,
 	"-c", "features.shell_tool=false", "-c", "features.unified_exec=false", "-c", "features.hooks=false",
 	"-c", "features.skills=false", "-c", `web_search="disabled"`, "-c", "mcp_servers={}",
 	"-c", "features.apps=false", "-c", "features.remote_plugin=false", "-c", "features.tool_suggest=false",
 }
 
-var routerPolicy = []string{
+var workspaceWritePolicy = []string{
 	"-c", `approval_policy="never"`, "-c", `sandbox_mode="workspace-write"`,
 	"-c", "sandbox_workspace_write.writable_roots=[]", "-c", "sandbox_workspace_write.network_access=true",
 	"-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true", "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
@@ -339,8 +342,8 @@ var routerPolicy = []string{
 	"-c", "features.apps=false", "-c", "features.remote_plugin=false", "-c", "features.tool_suggest=false",
 }
 
-func (r *Runtime) sandboxMode() string {
-	if r.role == "router" {
+func sandboxMode(workspaceWrite bool) string {
+	if workspaceWrite {
 		return "workspace-write"
 	}
 	return "read-only"
@@ -348,13 +351,17 @@ func (r *Runtime) sandboxMode() string {
 
 func (r *Runtime) ConfigureServerOrigin(origin string) { r.serverOrigin = origin }
 
-func (r *Runtime) open(ctx context.Context, cwd string, extraEnv []string, request agentadapter.Handler, notify agentadapter.Notification) (agentadapter.Session, error) {
-	router := r.role == "router"
-	policy := workerPolicy
-	if router {
-		policy = routerPolicy
+func (r *Runtime) open(ctx context.Context, cwd string, workspaceWrite bool, extraEnv []string, request agentadapter.Handler, notify agentadapter.Notification) (agentadapter.Session, error) {
+	args := []string{"app-server", "--listen", "stdio://"}
+	if workspaceWrite {
+		args = append(args, workspaceWritePolicy...)
+		if r.role == "worker" {
+			args = append(args, "-c", "features.skills=false")
+		}
+	} else {
+		args = append(args, readOnlyPolicy...)
 	}
-	cmd, err := r.command(r.ctx, cwd, append([]string{"app-server", "--listen", "stdio://"}, policy...)...)
+	cmd, err := r.command(r.ctx, cwd, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -384,7 +391,7 @@ func (r *Runtime) open(ctx context.Context, cwd string, extraEnv []string, reque
 	if err != nil {
 		return nil, err
 	}
-	if applied.Approval != "never" || applied.Sandbox != r.sandboxMode() || applied.Search != "disabled" || len(applied.MCP) != 0 {
+	if applied.Approval != "never" || applied.Sandbox != sandboxMode(workspaceWrite) || applied.Search != "disabled" || len(applied.MCP) != 0 {
 		return nil, ErrBinding
 	}
 	for _, name := range []string{"unified_exec", "hooks", "apps"} {
@@ -392,7 +399,7 @@ func (r *Runtime) open(ctx context.Context, cwd string, extraEnv []string, reque
 			return nil, ErrBinding
 		}
 	}
-	if flag := applied.Features["shell_tool"]; flag == nil || *flag != router {
+	if flag := applied.Features["shell_tool"]; flag == nil || *flag != workspaceWrite {
 		return nil, ErrBinding
 	}
 	verified = true

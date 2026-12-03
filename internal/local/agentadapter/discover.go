@@ -131,7 +131,7 @@ func Discover(ctx context.Context, home, codexHome, claudeHome, traeHome string)
 
 // FromEnvironment matches the identity selected in the Workbench when a CLI
 // command runs inside that native Agent session.
-func FromEnvironment(getenv func(string) string) (string, string) {
+func FromEnvironment(getenv func(key string) string) (string, string) {
 	traeDir := filepath.Clean(getenv("TRAECLI_SESSION_INBOX"))
 	var trae string
 	if filepath.IsAbs(traeDir) && filepath.Base(traeDir) == "inbox.d" {

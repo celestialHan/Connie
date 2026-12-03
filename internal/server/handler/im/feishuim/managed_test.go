@@ -11,21 +11,19 @@ import (
 
 	"connie/internal/pkg/slogx"
 	"connie/internal/server/model"
-
-	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 )
 
 type managedSubmission struct{ space, chat string }
 
 type managedFixture struct{ submitted chan managedSubmission }
 
-func (managedFixture) IMBindings(context.Context, string) ([]model.IMBinding, error) {
+func (managedFixture) IMBindings(ctx context.Context, provider string) ([]model.IMBinding, error) {
 	return nil, nil
 }
-func (managedFixture) IMBindingActive(context.Context, model.IMBinding) (bool, error) {
+func (managedFixture) IMBindingActive(ctx context.Context, binding model.IMBinding) (bool, error) {
 	return true, nil
 }
-func (f managedFixture) SubmitIMMessage(_ context.Context, b model.IMBinding, payload json.RawMessage) (string, error) {
+func (f managedFixture) SubmitIMMessage(ctx context.Context, b model.IMBinding, payload json.RawMessage) (string, error) {
 	var in message
 	if err := json.Unmarshal(payload, &in); err != nil {
 		return "", err
@@ -33,7 +31,7 @@ func (f managedFixture) SubmitIMMessage(_ context.Context, b model.IMBinding, pa
 	f.submitted <- managedSubmission{b.SpaceID, in.Origin.ChatID}
 	return b.SpaceID + "-message", nil
 }
-func (managedFixture) IMReplyLog(context.Context, model.IMBinding, int64, int) ([]model.IMEvent, error) {
+func (managedFixture) IMReplyLog(ctx context.Context, binding model.IMBinding, after int64, limit int) ([]model.IMEvent, error) {
 	return nil, nil
 }
 
@@ -60,9 +58,9 @@ func TestManagedFeishuSharesBotAndRoutesByProject(t *testing.T) {
 	profile := BotProfile{AppID: testConfig.AppID, TenantKey: testConfig.TenantKey, BotOpenID: testConfig.BotOpenID}
 	m := manager{source: fixture, store: store, logger: slogx.NewJSONLogger(io.Discard),
 		profiles: map[string]BotProfile{profile.AppID: profile}, bots: map[string]botRun{}, projects: map[string]projectRun{}}
-	var receive func(context.Context, *larkim.P2MessageReceiveV1) error
+	var receive receiveMessage
 	var connections int
-	m.connect = func(_ BotProfile, deliver func(context.Context, *larkim.P2MessageReceiveV1) error) (*feishuClient, func(context.Context) error) {
+	m.connect = func(profile BotProfile, deliver receiveMessage) (*feishuClient, func(ctx context.Context) error) {
 		connections++
 		receive = deliver
 		return &feishuClient{}, func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }

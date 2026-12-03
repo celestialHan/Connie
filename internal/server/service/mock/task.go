@@ -18,7 +18,7 @@ type Config struct {
 	Sources    map[string]model.Source
 	Seeds      map[string]model.Seed
 	Media      map[string]bool
-	Registered func(string, string) bool
+	Registered func(executor, agent string) bool
 	TTL        time.Duration
 }
 
@@ -30,7 +30,7 @@ type Service struct {
 	Artifacts ArtifactStore
 }
 
-func (s *Service) Ingress(tx *sql.Tx, e model.Envelope, didExpire *bool, fillLink func(*Task)) (TaskView, error) {
+func (s *Service) Ingress(tx *sql.Tx, e model.Envelope, didExpire *bool, fillLink func(task *Task)) (TaskView, error) {
 	p := e.Payload
 	if e.Type == "dispatch" && model.DispatchHash(p) != wirejson.Str(p, "content_hash") {
 		return TaskView{}, model.InvalidHash
@@ -469,7 +469,7 @@ func (s *Service) OwnedTask(tx *sql.Tx, id, executor string) (*Task, error) {
 
 // Router receives only verified dispatches. Its output must preserve the envelope.
 type Router interface {
-	Route(model.Envelope, model.Source) (model.Envelope, error)
+	Route(envelope model.Envelope, source model.Source) (model.Envelope, error)
 }
 
 type MockRouter struct{}
@@ -489,7 +489,9 @@ type Sender interface {
 
 type MockSender struct{}
 
-func (MockSender) Outcome(source model.Source, _ model.Envelope) string { return source.ReplyOutcome }
+func (MockSender) Outcome(source model.Source, result model.Envelope) string {
+	return source.ReplyOutcome
+}
 
 type ReplyView struct {
 	State     string  `json:"state"`
@@ -566,18 +568,18 @@ func SaveTask(tx *sql.Tx, t *Task) error {
 }
 
 type ArtifactStore interface {
-	Stage(io.Reader, model.Artifact) (string, error)
-	Publish(*sql.Tx, string, string, *model.Artifact, string) (bool, error)
-	Remove(string)
-	OpenVerified(*model.Artifact) (*os.File, error)
-	PublishSeed(*sql.Tx, string, string, model.Seed) error
+	Stage(reader io.Reader, expected model.Artifact) (string, error)
+	Publish(tx *sql.Tx, taskID, id string, artifact *model.Artifact, key string) (bool, error)
+	Remove(key string)
+	OpenVerified(artifact *model.Artifact) (*os.File, error)
+	PublishSeed(tx *sql.Tx, taskID, id string, input model.Seed) error
 }
 
 func (s *Service) Registered(executor, agent string) bool {
 	return s.Config.Registered(executor, agent)
 }
 
-func (s *Service) ViewTask(tx *sql.Tx, id string, fillLink func(*Task)) (TaskView, bool, error) {
+func (s *Service) ViewTask(tx *sql.Tx, id string, fillLink func(task *Task)) (TaskView, bool, error) {
 	task, err := LoadTask(tx, id)
 	if err != nil {
 		return TaskView{}, false, err
@@ -590,7 +592,7 @@ func (s *Service) ViewTask(tx *sql.Tx, id string, fillLink func(*Task)) (TaskVie
 	return task.View, expired, err
 }
 
-func (s *Service) Artifact(tx *sql.Tx, taskID, artifactID, executor string, forUpload bool, fillLink func(*Task)) (*model.Artifact, error) {
+func (s *Service) Artifact(tx *sql.Tx, taskID, artifactID, executor string, forUpload bool, fillLink func(task *Task)) (*model.Artifact, error) {
 	task, err := s.OwnedTask(tx, taskID, executor)
 	if err != nil {
 		return nil, err

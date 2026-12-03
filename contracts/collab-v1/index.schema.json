@@ -106,6 +106,20 @@
     },
     {
       "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/spawn-auto-approval/disable",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:common#/$defs/request_only"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/disabled_spawn_auto_approval"
+      }
+    },
+    {
+      "method": "POST",
       "path": "/v1/collab/spaces/{space_id}/delete",
       "roles": [
         "user"
@@ -180,6 +194,48 @@
       },
       "response": {
         "$ref": "urn:connie:collab:v1:common#/$defs/notice"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/router/rename",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/rename_member"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_space"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/workers/{worker_id}/rename",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/rename_member"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_worker"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/workers/{worker_id}/delete",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:common#/$defs/request_only"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/deleted_worker"
       }
     },
     {
@@ -418,7 +474,7 @@
         "$ref": "urn:connie:collab:v1:approval#/$defs/request_spawn"
       },
       "response": {
-        "$ref": "urn:connie:collab:v1:approval#/$defs/pending_spawn"
+        "$ref": "urn:connie:collab:v1:approval#/$defs/requested_spawn"
       }
     },
     {
@@ -672,6 +728,20 @@
     },
     {
       "method": "POST",
+      "path": "/v1/collab/workbench/spaces/{space_id}/spawn-auto-approval/disable",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:common#/$defs/request_only"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/disabled_spawn_auto_approval"
+      }
+    },
+    {
+      "method": "POST",
       "path": "/v1/collab/workbench/spaces/{space_id}/delete",
       "roles": [
         "user"
@@ -699,6 +769,48 @@
       "status": 200,
       "request": { "$ref": "urn:connie:collab:v1:workbench#/$defs/attach_local_session" },
       "response": { "$ref": "urn:connie:collab:v1:workbench#/$defs/attached_local_session" }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/workbench/spaces/{space_id}/router/rename",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/rename_member"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_space"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/workbench/spaces/{space_id}/workers/{worker_id}/rename",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/rename_member"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_worker"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/workbench/spaces/{space_id}/workers/{worker_id}/delete",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:common#/$defs/request_only"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/deleted_worker"
+      }
     },
     {
       "method": "GET",
@@ -786,6 +898,18 @@
       },
       "response": {
         "$ref": "urn:connie:collab:v1:workbench#/$defs/user_message"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/workbench/spaces/{space_id}/workers/{worker_id}/messages",
+      "roles": ["user"],
+      "status": 202,
+      "request": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_text"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_worker_message"
       }
     },
     {

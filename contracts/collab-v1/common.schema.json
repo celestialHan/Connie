@@ -282,6 +282,9 @@
       ],
       "additionalProperties": false
     },
+    "worker_message_sender": {
+      "enum": ["user", "router"]
+    },
     "notice": {
       "type": "object",
       "required": [
@@ -311,8 +314,17 @@
           "$ref": "#/$defs/id"
         },
         "notification_only": {
-          "description": "A wake sent while the previous Router claim is active cannot be claimed for launch.",
+          "description": "A delivery-only notice does not claim or start a Router. This also applies to wake notices sent while a Router claim is active. A worker_message_notice informs the Router of a user message already in the Worker inbox and does not request a response or forwarding.",
           "$ref": "#/$defs/bool"
+        },
+        "sender_role": {
+          "$ref": "#/$defs/worker_message_sender"
+        },
+        "sender_id": {
+          "$ref": "#/$defs/id"
+        },
+        "source_work_id": {
+          "$ref": "#/$defs/id"
         },
         "router_only": {
           "description": "Internal Router notice, omitted from the user log along with its delivery receipt.",

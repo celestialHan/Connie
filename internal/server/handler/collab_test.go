@@ -79,42 +79,51 @@ func (l *collabL1) caps() {
 
 func (l *collabL1) setup() {
 	l.t.Helper()
+	l.setupSpace("")
+}
+
+func (l *collabL1) setupSpace(suffix string) {
+	l.t.Helper()
 	l.caps()
-	create := Object{"role": "worker", "session_id": "terminal", "create_request": "create", "cwd": "/workspace/project", "scope": l.scope}
-	token := wirejson.Str(l.write("/tokens", "daemon-a", "issue-create", create, 200), "token")
-	if got := wirejson.Str(l.write("/tokens", "daemon-a", "issue-create", create, 200), "token"); got != token {
+	write := func(path, bearer, request string, body Object, status int) Object {
+		l.t.Helper()
+		return l.write(path, bearer, request+suffix, body, status)
+	}
+	create := Object{"role": "worker", "session_id": "terminal" + suffix, "create_request": "create" + suffix, "cwd": "/workspace/project", "scope": l.scope}
+	token := wirejson.Str(write("/tokens", "daemon-a", "issue-create", create, 200), "token")
+	if got := wirejson.Str(write("/tokens", "daemon-a", "issue-create", create, 200), "token"); got != token {
 		l.t.Fatal("issuance replay differs")
 	}
 	body := Object{"goal": "goal", "scope": l.scope}
-	space := l.write("/spaces", token, "create", body, 201)
-	if wirejson.Str(space, "state") != "awaiting_attach" || !wirejson.Same(space, l.write("/spaces", token, "create", body, 201)) {
+	space := write("/spaces", token, "create", body, 201)
+	if wirejson.Str(space, "state") != "awaiting_attach" || !wirejson.Same(space, write("/spaces", token, "create", body, 201)) {
 		l.t.Fatal(space)
 	}
-	l.write("/spaces", token, "create", Object{"goal": "changed", "scope": l.scope}, 409)
+	write("/spaces", token, "create", Object{"goal": "changed", "scope": l.scope}, 409)
 	l.space = "/spaces/" + wirejson.Str(space, "space_id")
-	worker := Object{"role": "worker", "space_id": space["space_id"], "session_id": "terminal", "cwd": "/workspace/project", "attach_proof_hash": service.Digest([]byte("proof"))}
-	l.worker = wirejson.Str(l.write("/tokens", "daemon-a", "issue-worker", worker, 200), "token")
-	attach := Object{"tool": "codex", "session_id": "terminal", "cwd": "/workspace/project", "attach_proof": "proof", "capabilities": Object{"bind_existing": true, "input_busy": true}}
-	l.write(l.space+"/wake", l.worker, "early", Object{}, 409)
-	l.write(l.space+"/attachments", l.worker, "missing-cap", attach, 409)
+	worker := Object{"role": "worker", "space_id": space["space_id"], "session_id": "terminal" + suffix, "cwd": "/workspace/project", "attach_proof_hash": service.Digest([]byte("proof"))}
+	l.worker = wirejson.Str(write("/tokens", "daemon-a", "issue-worker", worker, 200), "token")
+	attach := Object{"tool": "codex", "session_id": "terminal" + suffix, "cwd": "/workspace/project", "attach_proof": "proof", "capabilities": Object{"bind_existing": true, "input_busy": true}}
+	write(l.space+"/wake", l.worker, "early", Object{}, 409)
+	write(l.space+"/attachments", l.worker, "missing-cap", attach, 409)
 	wirejson.Obj(attach, "capabilities")["exclusive_turn"] = true
-	attached := l.write(l.space+"/attachments", l.worker, "attach", attach, 201)
-	if !wirejson.Same(attached, l.write(l.space+"/attachments", l.worker, "attach", attach, 201)) || l.state() != "ready" {
+	attached := write(l.space+"/attachments", l.worker, "attach", attach, 201)
+	if !wirejson.Same(attached, write(l.space+"/attachments", l.worker, "attach", attach, 201)) || l.state() != "ready" {
 		l.t.Fatal(attached)
 	}
 	l.workerID = wirejson.Str(attached, "worker_id")
-	wake := l.write(l.space+"/wake", l.worker, "wake", Object{}, 202)
+	wake := write(l.space+"/wake", l.worker, "wake", Object{}, 202)
 	workID := wirejson.Str(wake, "work_id")
 	work := l.call("GET", "/daemons/daemon-a/work?after=9999", "daemon-a", nil, 200)
 	if len(wirejson.List(work, "items")) != 1 || l.state() != "ready" {
 		l.t.Fatal(work)
 	}
-	l.wakeClaim = wirejson.Str(l.write("/claims", "daemon-a", "wake-claim", Object{"daemon_id": "daemon-a", "work_id": workID}, 200), "claim_id")
+	l.wakeClaim = wirejson.Str(write("/claims", "daemon-a", "wake-claim", Object{"daemon_id": "daemon-a", "work_id": workID}, 200), "claim_id")
 	if l.state() != "running" {
 		l.t.Fatal(l.state())
 	}
-	l.write("/claims/"+l.wakeClaim+"/events", "daemon-a", "router-started", Object{"seq": 1, "kind": "started", "evidence": Object{"session_id": "router-session"}}, 200)
-	l.router = wirejson.Str(l.write("/tokens", "daemon-a", "issue-router", Object{"role": "router", "space_id": space["space_id"], "claim_id": l.wakeClaim}, 200), "token")
+	write("/claims/"+l.wakeClaim+"/events", "daemon-a", "router-started", Object{"seq": 1, "kind": "started", "evidence": Object{"session_id": "router-session" + suffix}}, 200)
+	l.router = wirejson.Str(write("/tokens", "daemon-a", "issue-router", Object{"role": "router", "space_id": space["space_id"], "claim_id": l.wakeClaim}, 200), "token")
 }
 
 func (l *collabL1) resignWorker(request string) string {
@@ -446,10 +455,109 @@ func TestCollabL1Spawn(t *testing.T) {
 	l.write(l.space+"/delete", "user-a", "delete-after-spawn-bound", Object{}, 200)
 }
 
+func TestCollabL1SpaceSpawnAutoApproval(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	other := *l
+	other.setupSpace("-other")
+	request := func(project *collabL1, tag, state string) Object {
+		t.Helper()
+		response := project.write(project.space+"/spawns", project.router, tag, Object{
+			"role": "reviewer", "cwd": "/workspace/project", "tool": "codex", "reason": tag,
+		}, 202)
+		if response["state"] != state {
+			t.Fatal(response)
+		}
+		return response
+	}
+	preference := func(project *collabL1, prefix string) any {
+		t.Helper()
+		return wirejson.Obj(project.call("GET", prefix+project.space, "user-a", nil, 200), "space")["auto_approve_spawn"]
+	}
+	pending := request(l, "remember", "pending")
+	old := request(l, "already-pending", "pending")
+	key := wirejson.Str(pending, "spawn_id")
+	view := l.call("GET", l.space+"/spawns/"+key, "user-a", nil, 200)
+	decision := Object{"decision": "approve", "binding_hash": view["binding_hash"], "auto_approve_spawn": true}
+	l.write("/approvals/"+key, "user-b", "wrong-owner", decision, 403)
+	l.write("/workbench/approvals/"+key, "user-a", "reject-and-remember", Object{
+		"decision": "reject", "binding_hash": view["binding_hash"], "auto_approve_spawn": true,
+	}, 400)
+	if preference(l, "") == true {
+		t.Fatal("failed decisions changed the preference")
+	}
+	l.write("/workbench/approvals/"+key, "user-a", "enable-auto", decision, 200)
+	if preference(l, "/workbench") != true || preference(&other, "") == true {
+		t.Fatal("preference did not persist independently by space")
+	}
+	var stored bool
+	if err := l.app.db.QueryRow("SELECT json_extract(data, '$.auto_approve_spawn') FROM collab_space WHERE id=?",
+		strings.TrimPrefix(l.space, "/spaces/")).Scan(&stored); err != nil || !stored {
+		t.Fatalf("stored preference = %v, error = %v", stored, err)
+	}
+	request(&other, "other-spawn", "pending")
+	auto := request(l, "auto-spawn", "approved")
+	autoKey := wirejson.Str(auto, "spawn_id")
+	if !wirejson.Same(auto, request(l, "auto-spawn", "approved")) {
+		t.Fatal("spawn replay changed the response")
+	}
+	markers := map[string]int{}
+	for _, raw := range wirejson.List(l.call("GET", "/workbench"+l.space+"/log", "user-a", nil, 200), "items") {
+		e := raw.(Object)
+		data := wirejson.Obj(e, "data")
+		if data["spawn_id"] == autoKey && data["auto_approved"] == true {
+			markers[wirejson.Str(e, "kind")]++
+		}
+	}
+	if markers["spawn_requested"] != 1 || markers["spawn"] != 1 {
+		t.Fatal(markers)
+	}
+	for _, prefix := range []string{"", "/workbench"} {
+		items := wirejson.List(l.call("GET", prefix+"/approvals", "user-a", nil, 200), "items")
+		if len(items) != 2 || !slices.ContainsFunc(items, func(item any) bool {
+			return item.(Object)["spawn_id"] == old["spawn_id"]
+		}) {
+			t.Fatal(items)
+		}
+	}
+	disable := l.space + "/spawn-auto-approval/disable"
+	l.write(disable, l.router, "router-disable", Object{}, 403)
+	l.write("/workbench"+disable, "user-b", "other-disable", Object{}, 403)
+	l.write("/workbench"+disable, "user-a", "disable-auto", Object{}, 200)
+	l.write(disable, "user-a", "disable-auto", Object{}, 200)
+	l.write("/approvals/"+key, "user-a", "enable-auto", decision, 200)
+	l.write("/approvals/"+key, "user-a", "new-decision-on-approved", decision, 409)
+	if preference(l, "") != false {
+		t.Fatal("replaying approval after disable re-enabled the preference")
+	}
+	request(l, "manual-again", "pending")
+	request(l, "auto-spawn", "approved")
+	page := l.call("GET", "/daemons/daemon-a/work?after=9999", "daemon-a", nil, 200)
+	for _, raw := range wirejson.List(page, "items") {
+		item := raw.(Object)
+		if item["spawn_id"] != autoKey {
+			continue
+		}
+		grant := l.write("/spawns/"+autoKey+"/consume", "daemon-a", "auto-consume", l.spawnConsume(item), 200)
+		if grant["grant_outcome"] != "granted" || grant["launch_state"] != "claimed" {
+			t.Fatal(grant)
+		}
+		l.reopen()
+		if preference(l, "/workbench") != false {
+			t.Fatal("disabled preference was lost after restart")
+		}
+		return
+	}
+	t.Fatal("automatic approval did not produce consumable daemon work", page)
+}
+
 func TestCollabL1Permissions(t *testing.T) {
 	l := newCollabL1(t)
 	l.setup()
 	for _, route := range collabRoutes {
+		if route.Path == "" {
+			continue
+		}
 		path := "/" + route.Path
 		for _, pair := range []struct{ old, new string }{{"spaces/:space", l.space[1:]}, {":worker", l.workerID}, {":task", "task"}, {":claim", "claim"}, {":artifact", "file"}, {":spawn", "spawn"}, {":daemon", "daemon-a"}, {":item", "item"}} {
 			path = strings.ReplaceAll(path, pair.old, pair.new)
@@ -1142,7 +1250,7 @@ func TestCollabL1LoopbackWorkbench(t *testing.T) {
 	binding := items[0].(Object)["binding_hash"]
 	decision := Object{"request_id": "local-approval", "decision": "approve", "binding_hash": binding}
 	sameOrigin := http.Header{"Origin": {"http://" + host}}
-	l.app.workbenchSessions = func(_ context.Context, space, session string) (Object, string) {
+	l.app.workbenchSessions = func(ctx context.Context, space, session string) (Object, string) {
 		if space != strings.TrimPrefix(l.space, "/spaces/") {
 			t.Fatalf("local session request for unauthorized project %q", space)
 		}
@@ -2135,4 +2243,356 @@ func TestCollabL1WorkerCreateSpaceScope(t *testing.T) {
 		out["state"] != "awaiting_attach" || wirejson.Has(out, "project_id") || !wirejson.Same(out["scope"], l.scope) {
 		t.Fatal(out)
 	}
+}
+
+func TestCollabWorkbenchWorkerRenameAndDelete(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	path := l.space + "/workers"
+	member := path + "/" + l.workerID
+	workbench := "/workbench" + member
+	for _, action := range []string{"rename", "delete"} {
+		l.write(workbench+"/"+action, "user-b", "nonowner", Object{}, 403)
+		l.write(member+"/"+action, l.router, "router", Object{}, 403)
+		l.write(path+"/"+l.wakeClaim+"/"+action, "user-a", "router-target", Object{"session_name": "Router"}, 404)
+	}
+
+	for _, bad := range []any{nil, "", "?", "——", "()", "/private", strings.Repeat("字", 65), "user-a", l.worker} {
+		if got := l.write(workbench+"/rename", "user-a", "rename", Object{"session_name": bad}, 400); got["code"] != "invalid_display_name" {
+			t.Fatal(got)
+		}
+	}
+	body := Object{"session_name": "  Cafe\u0301 · 审阅  "}
+	renamed := l.write(workbench+"/rename", "user-a", "rename", body, 200)
+	if renamed["worker_id"] != l.workerID || renamed["session_name"] != "Café · 审阅" || renamed["session_name"] != renamed["display_name"] ||
+		wirejson.Has(renamed, "session_id") || wirejson.Has(renamed, "cwd") {
+		t.Fatal(renamed)
+	}
+	if got := l.write(member+"/rename", "user-a", "rename", body, 200); !wirejson.Same(got, renamed) {
+		t.Fatal(got)
+	}
+	l.write(member+"/rename", "user-a", "rename", Object{"session_name": "其他名称"}, 409)
+	if got := l.call("GET", "/workbench"+path, "user-a", nil, 200); !wirejson.Same(wirejson.List(got, "workers")[0], renamed) {
+		t.Fatal(got)
+	}
+
+	task, queued := l.task()
+	want := Object{"worker_id": l.workerID, "deleted": true}
+	for _, route := range []struct{ path, request string }{
+		{workbench, "delete"}, {member, "delete"}, {member, "retry-delete"},
+	} {
+		if got := l.write(route.path+"/delete", "user-a", route.request, Object{}, 200); !wirejson.Same(got, want) {
+			t.Fatal(got)
+		}
+	}
+	if got := l.call("GET", "/workbench"+path, "user-a", nil, 200); len(wirejson.List(got, "workers")) != 0 {
+		t.Fatal(got)
+	}
+	l.write(member+"/rename", "user-a", "rename-after-removal", body, 404)
+	l.call("GET", l.space, l.worker, nil, 403)
+	l.write("/claims", "daemon-a", "claim-after-removal", Object{
+		"daemon_id": "daemon-a", "work_id": queued["work_id"], "session_id": "terminal",
+		"input_busy": false, "exclusive_turn": true,
+	}, 409)
+	if got := l.call("GET", l.space+"/tasks/"+wirejson.Str(task, "task_id"), "user-a", nil, 200); wirejson.Obj(got, "task")["state"] != "cancelled" {
+		t.Fatal(got)
+	}
+
+	work := l.call("GET", "/daemons/daemon-a/work", "daemon-a", nil, 200)
+	var notifications []Object
+	for _, raw := range wirejson.List(work, "items") {
+		item := raw.(Object)
+		if item["kind"] == model.WorkerRemovedNotice {
+			notifications = append(notifications, item)
+		}
+		if item["work_id"] == queued["work_id"] {
+			t.Fatal("revoked task remains queued")
+		}
+	}
+	if len(notifications) != 1 {
+		t.Fatal(work)
+	}
+	notice := notifications[0]
+	if notice["worker_id"] != l.workerID || notice["delivery_state"] != "queued" || notice["target_role"] != "router" ||
+		notice["notification_only"] != true || !strings.Contains(wirejson.Str(notice, "text"), "Café · 审阅") ||
+		!strings.Contains(wirejson.Str(notice, "text"), l.workerID) {
+		t.Fatal(notice)
+	}
+	l.write("/daemons/daemon-a/receipts", "daemon-a", "receipt-after-removal", Object{
+		"work_id": notice["work_id"], "delivery_state": "delivered", "receipt_id": "host-receipt",
+		"session_id": "router-session", "claim_id": l.wakeClaim,
+	}, 200)
+}
+
+func TestCollabDeleteWorkerWaitsForClaimAndLaunch(t *testing.T) {
+	for _, blocker := range []string{"claimed task", "unbound launch"} {
+		t.Run(blocker, func(t *testing.T) {
+			l := newCollabL1(t)
+			l.setup()
+			if blocker == "claimed task" {
+				_, item := l.task()
+				l.write("/claims", "daemon-a", "task-claim", Object{
+					"daemon_id": "daemon-a", "work_id": item["work_id"], "session_id": "terminal",
+					"input_busy": false, "exclusive_turn": true,
+				}, 200)
+			} else if err := l.app.transact(context.Background(), func(tx *sql.Tx) error {
+				return dal.CollabSave(tx, dal.Spawns, "unbound", Object{
+					"space_id": strings.TrimPrefix(l.space, "/spaces/"), "session_id": "terminal", "launch_state": "started",
+				})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			path := "/workbench" + l.space + "/workers"
+			if got := l.write(path+"/"+l.workerID+"/delete", "user-a", "delete", Object{}, 409); got["code"] != "not_ready" {
+				t.Fatal(got)
+			}
+			if got := l.call("GET", path, "user-a", nil, 200); len(wirejson.List(got, "workers")) != 1 {
+				t.Fatal(got)
+			}
+			log := l.call("GET", "/workbench"+l.space+"/log", "user-a", nil, 200)
+			for _, raw := range wirejson.List(log, "items") {
+				if raw.(Object)["kind"] == model.WorkerRemovedNotice {
+					t.Fatal("failed removal wrote a notice")
+				}
+			}
+		})
+	}
+}
+
+func TestCollabWorkbenchWorkerSelfDetachRemainsVisible(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	path := l.space + "/workers"
+	l.write(path+"/"+l.workerID+"/detach", l.worker, "detach", Object{}, 202)
+	workers := wirejson.List(l.call("GET", "/workbench"+path, "user-a", nil, 200), "workers")
+	if len(workers) != 1 || workers[0].(Object)["state"] != "detached" {
+		t.Fatal(workers)
+	}
+}
+
+func TestCollabOwnerRemovalRevokesCooperativeMembership(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	registration := Object{
+		"session_id": "cs_" + strings.Repeat("a", 64), "cwd": "/workspace/project", "display_name": "Registered Name",
+		"registration_hash": service.Digest([]byte("registration-proof")), "session_name": "Native Title",
+	}
+	path := l.space + "/cooperative-registrations"
+	member := l.write(path, "daemon-a", "register", registration, 200)
+	worker := l.space + "/workers/" + wirejson.Str(member, "worker_id")
+	l.write(worker+"/rename", "user-a", "rename", Object{"session_name": "Owned Name"}, 200)
+	if got := l.write(path, "daemon-a", "register-again", registration, 200); got["display_name"] != "Owned Name" {
+		t.Fatal(got)
+	}
+	workers := wirejson.List(l.call("GET", "/workbench"+l.space+"/workers", "user-a", nil, 200), "workers")
+	if !slices.ContainsFunc(workers, func(raw any) bool {
+		w := raw.(Object)
+		return w["worker_id"] == member["worker_id"] && w["session_name"] == "Owned Name"
+	}) {
+		t.Fatal(workers)
+	}
+	proof := Object{"registration_hash": registration["registration_hash"], "session_id": registration["session_id"]}
+	proof["membership_epoch"] = member["membership_epoch"]
+	role := Object{"role": "worker", "attach_mode": service.Cooperative, "space_id": strings.TrimPrefix(l.space, "/spaces/"),
+		"session_id": proof["session_id"], "membership_epoch": proof["membership_epoch"], "registration_hash": proof["registration_hash"]}
+	token := wirejson.Str(l.write("/tokens", "daemon-a", "membership-token", role, 200), "token")
+	task := l.write(l.space+"/tasks", l.router, "cooperative-queued", Object{
+		"worker_id": member["worker_id"], "instruction": "queued task", "scope": l.scope,
+	}, 202)
+	l.write(worker+"/delete", "user-a", "remove-worker", Object{}, 200)
+	l.call("GET", worker+"/inbox", token, nil, 403)
+	l.write("/tokens", "daemon-a", "token-after-removal", role, 403)
+	status := l.write(l.space+"/cooperative-membership", "daemon-a", "confirm-removal", proof, 200)
+	if status["state"] != "detached" || status["membership_epoch"] != member["membership_epoch"] {
+		t.Fatal(status)
+	}
+	if got := l.call("GET", l.space+"/tasks/"+wirejson.Str(task, "task_id"), "user-a", nil, 200); wirejson.Obj(got, "task")["state"] != "cancelled" {
+		t.Fatal(got)
+	}
+}
+
+func TestCollabWorkbenchRouterRename(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	path := l.space + "/router/rename"
+	workbench := "/workbench" + path
+	before := wirejson.Obj(l.call("GET", "/workbench"+l.space, "user-a", nil, 200), "space")
+	if wirejson.Has(before, "session_name") || wirejson.Has(before, "display_name") {
+		t.Fatal(before)
+	}
+	l.write(workbench, "user-b", "nonowner", Object{"session_name": "Router"}, 403)
+	l.write(path, l.router, "router", Object{"session_name": "Router"}, 403)
+	for _, bad := range []any{nil, "", "()", "a/b", strings.Repeat("字", 65), "user-a"} {
+		if got := l.write(workbench, "user-a", "rename", Object{"session_name": bad}, 400); got["code"] != "invalid_display_name" {
+			t.Fatal(got)
+		}
+	}
+	body := Object{"session_name": "  Cafe\u0301 · 协调  "}
+	got := l.write(workbench, "user-a", "rename", body, 200)
+	if got["session_name"] != "Café · 协调" || got["display_name"] != got["session_name"] ||
+		got["goal"] != before["goal"] || got["state"] != before["state"] || got["project_id"] != before["project_id"] ||
+		wirejson.Has(got, "daemon_id") || wirejson.Has(got, "owner_id") {
+		t.Fatal(got)
+	}
+	l.write(path, "user-a", "rename", Object{"session_name": "其他名称"}, 409)
+	l.reopen()
+	if replay := l.write(path, "user-a", "rename", body, 200); !wirejson.Same(replay, got) {
+		t.Fatal(replay)
+	}
+	for _, prefix := range []string{"", "/workbench"} {
+		overview := l.call("GET", prefix+l.space, "user-a", nil, 200)
+		space := wirejson.Obj(overview, "space")
+		if space["session_name"] != got["session_name"] || space["display_name"] != got["display_name"] || space["goal"] != got["goal"] {
+			t.Fatal(overview)
+		}
+		l.write(prefix+l.space+"/router/delete", "user-a", "no-delete", Object{}, 404)
+	}
+}
+
+func TestWorkbenchDirectWorkerMessages(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	spaceID := strings.TrimPrefix(l.space, "/spaces/")
+	controlled := l.space + "/workers/" + l.workerID
+	register := l.write(l.space+"/cooperative-registrations", "daemon-a", "register-direct-target", Object{
+		"session_id": "cs_direct", "cwd": "/workspace/project", "display_name": "Direct target",
+		"registration_hash": service.Digest([]byte("direct-proof")),
+	}, 200)
+	cooperativeID := wirejson.Str(register, "worker_id")
+	cooperative := l.space + "/workers/" + cooperativeID
+	token := wirejson.Str(l.write("/tokens", "daemon-a", "issue-direct-target", Object{
+		"role": "worker", "attach_mode": "cooperative", "space_id": spaceID, "session_id": "cs_direct",
+		"membership_epoch": register["membership_epoch"], "registration_hash": service.Digest([]byte("direct-proof")),
+	}, 200), "token")
+	if _, err := l.app.db.Exec(`INSERT INTO collab_space(id,data)
+		SELECT 'different-space', json_set(data,'$.space_id','different-space') FROM collab_space WHERE id=?`, spaceID); err != nil {
+		t.Fatal(err)
+	}
+
+	path := "/workbench" + controlled + "/messages"
+	message := "Check this credential: Bearer " + l.worker
+	body := Object{"text": message}
+	l.write(path, "user-b", "non-owner", Object{"text": "denied"}, 403)
+	l.write(path, l.router, "wrong-role", Object{"text": "denied"}, 403)
+	l.write(controlled+"/messages", "user-a", "old-route", Object{"text": "denied"}, 403)
+	l.write("/workbench/spaces/different-space/workers/"+l.workerID+"/messages",
+		"user-a", "cross-space", Object{"text": "denied"}, 403)
+	l.write("/workbench"+l.space+"/workers/absent/messages", "user-a", "missing-worker", Object{"text": "denied"}, 403)
+	l.write(path, "user-a", "fake-sender", Object{"text": "denied", "sender_role": "router"}, 400)
+	crossOrigin := httptest.NewRequest("POST", "http://127.0.0.1"+collabURL+path,
+		bytes.NewReader(wirejson.JSONBytes(Object{"request_id": "cross-origin", "text": "denied"})))
+	crossOrigin.Header.Set("Origin", "http://localhost")
+	crossOrigin.Header.Set("Content-Type", "application/json")
+	crossOrigin.Header.Set("Authorization", "Bearer user-a")
+	recorder := httptest.NewRecorder()
+	l.app.ServeHTTP(recorder, crossOrigin)
+	l.expect(recorder, 403)
+	for _, workerPath := range []string{controlled, cooperative} {
+		l.write("/workbench"+workerPath+"/messages", "user-a", "too-large",
+			Object{"text": strings.Repeat("x", service.MaxCooperativeInboxItem)}, 413)
+	}
+	if overview := l.call("GET", "/workbench"+l.space, "user-a", nil, 200); overview["router_activity_state"] != "offline" {
+		t.Fatal(overview)
+	}
+	if _, err := l.app.db.Exec(`CREATE TRIGGER fail_direct_notice BEFORE INSERT ON collab_event
+		WHEN NEW.kind='worker_message_notice' BEGIN SELECT RAISE(ABORT, 'injected notice failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	l.write(path, "user-a", "direct", body, 503)
+	if _, err := l.app.db.Exec("DROP TRIGGER fail_direct_notice"); err != nil {
+		t.Fatal(err)
+	}
+	if items := wirejson.List(l.call("GET", controlled+"/inbox", l.worker, nil, 200), "items"); len(items) != 0 {
+		t.Fatal("Worker message was committed without the Router notice")
+	}
+
+	a := l.write(path, "user-a", "direct", body, 202)
+	if !wirejson.Same(a, l.write(path, "user-a", "direct", body, 202)) {
+		t.Fatal("retry changed the accepted message")
+	}
+	l.write(path, "user-a", "direct", Object{"text": "different"}, 409)
+	b := l.write("/workbench"+cooperative+"/messages", "user-a", "direct", body, 202)
+	if a["work_id"] == b["work_id"] || !wirejson.Has(a, "delivery_id") || wirejson.Has(b, "delivery_id") {
+		t.Fatal(a, b)
+	}
+
+	want := map[any]Object{}
+	for _, target := range []struct {
+		msg             Object
+		path, token, id string
+	}{
+		{a, controlled, l.worker, l.workerID},
+		{b, cooperative, token, cooperativeID},
+	} {
+		item := target.msg
+		if item["worker_id"] != target.id || item["space_id"] != spaceID || item["sender_role"] != "user" ||
+			item["kind"] != "message" || item["delivery_state"] != "queued" || strings.Contains(wirejson.Str(item, "text"), l.worker) {
+			t.Fatal("unexpected user response")
+		}
+		want[item["work_id"]] = item
+		itemPath := target.path + "/inbox/" + wirejson.Str(item, "work_id")
+		detail := wirejson.Obj(l.call("GET", itemPath, target.token, nil, 200), "data")
+		if detail["sender_role"] != "user" || detail["text"] != message || detail["inbox_worker_id"] != target.id ||
+			wirejson.Num(detail, "membership_epoch") < 1 {
+			t.Fatal("unexpected worker inbox detail")
+		}
+		l.write(itemPath+"/ack", target.token, "read", Object{}, 200)
+	}
+
+	notices := map[any]bool{}
+	for _, raw := range wirejson.List(l.call("GET", l.space+"/inbox", l.router, nil, 200), "items") {
+		entry := raw.(Object)
+		data := wirejson.Obj(entry, "data")
+		source := data["source_work_id"]
+		if entry["kind"] != "worker_message_notice" || notices[source] || want[source] == nil ||
+			data["text"] != message || data["worker_id"] != want[source]["worker_id"] ||
+			data["sender_role"] != "user" || data["sender_id"] != "owner" ||
+			data["notification_only"] != true || data["router_only"] != true {
+			t.Fatal("unexpected Router inbox notification")
+		}
+		notices[source] = true
+		path := l.space + "/inbox/" + wirejson.Str(data, "work_id")
+		l.call("GET", path, l.router, nil, 200)
+		l.write(path+"/ack", l.router, "read-notice", Object{}, 200)
+		l.write(l.space+"/messages/"+wirejson.Str(data, "work_id")+"/replies", l.router, "no-auto-reply", Object{"text": "denied"}, 404)
+	}
+	if len(notices) != 2 {
+		t.Fatalf("expected two Router notifications, got %d", len(notices))
+	}
+	count := 0
+	for _, raw := range wirejson.List(l.call("GET", "/workbench"+l.space+"/log", "user-a", nil, 200), "items") {
+		entry := raw.(Object)
+		data := wirejson.Obj(entry, "data")
+		if entry["kind"] == "worker_message_notice" || wirejson.Has(data, "source_work_id") || wirejson.Has(data, "sender_id") {
+			t.Fatal("Router inbox data leaked to the workbench")
+		}
+		if want[data["work_id"]] == nil {
+			continue
+		}
+		count++
+		if data["sender_role"] != "user" || data["delivery_state"] != "read" || strings.Contains(wirejson.Str(data, "text"), l.worker) {
+			t.Fatal("unexpected workbench projection")
+		}
+		for _, key := range []string{"cwd", "session_id", "thread_id", "inbox_worker_id", "target_role"} {
+			if wirejson.Has(data, key) {
+				t.Fatalf("unexpected public field %s", key)
+			}
+		}
+	}
+	if count != 2 {
+		t.Fatalf("expected two workbench messages, got %d", count)
+	}
+
+	// Verify that detaching and detached members can no longer receive new sends.
+	l.write(cooperative+"/detach", token, "leave", Object{}, 202)
+	l.write("/workbench"+cooperative+"/messages", "user-a", "after-leave", Object{"text": "denied"}, 409)
+	l.write(controlled+"/detach", l.worker, "leave", Object{}, 202)
+	l.write(path, "user-a", "during-leave", Object{"text": "denied"}, 409)
+	if _, err := l.app.db.Exec(`UPDATE collab_space SET data=json_set(data,'$.state','finished') WHERE id=?`, spaceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.app.db.Exec(`UPDATE collab_worker SET data=json_set(data,'$.state','attached') WHERE id=?`, l.workerID); err != nil {
+		t.Fatal(err)
+	}
+	l.write(path, "user-a", "after-finish", Object{"text": "denied"}, 409)
 }

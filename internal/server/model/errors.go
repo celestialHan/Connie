@@ -9,6 +9,7 @@ type ResponseError struct {
 func (e *ResponseError) Error() string { return e.Code + ": " + e.Message }
 
 var (
+	InvalidDisplayName = &ResponseError{400, "invalid_display_name", "invalid session display name"}
 	Invalid            = &ResponseError{400, "invalid_request", "invalid request"}
 	UnsupportedVersion = &ResponseError{400, "unsupported_version", "unsupported envelope version"}
 	Unauthorized       = &ResponseError{401, "unauthorized", "bearer authentication required"}

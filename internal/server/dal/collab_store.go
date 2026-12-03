@@ -43,7 +43,8 @@ DROP INDEX IF EXISTS collab_cooperative_inbox;
 DROP INDEX IF EXISTS collab_member_inbox;
 CREATE INDEX IF NOT EXISTS collab_worker_inbox ON collab_event(space_id,` + InboxRecipient + `,` + InboxEpoch + `,cursor)
  WHERE ` + InboxRecipient + ` IS NOT NULL;
-CREATE INDEX IF NOT EXISTS collab_router_inbox ON collab_event(space_id,cursor)
+DROP INDEX IF EXISTS collab_router_inbox;
+CREATE INDEX IF NOT EXISTS collab_router_inbox_v2 ON collab_event(space_id,cursor)
  WHERE ` + RouterInboxEvent + `;
 CREATE INDEX IF NOT EXISTS collab_worker_tasks ON collab_task(
  json_extract(data,'$.space_id'),json_extract(data,'$.worker_id'),json_extract(data,'$.state'));
@@ -197,7 +198,7 @@ const InboxEpoch = `json_extract(data,'$.membership_epoch')`
 
 // Router mail is scoped to the space so it remains readable after a Router rebind.
 const RouterInboxEvent = `(kind IN ('question','result_available')
-  OR (kind IN ('message','reply') AND json_extract(data,'$.target_role')='router'))`
+  OR (kind IN ('message','reply','worker_message_notice') AND json_extract(data,'$.target_role')='router'))`
 const InboxRead = `EXISTS (SELECT 1 FROM collab_event ack WHERE ack.stream='cooperative-ack:'||e.stream
   AND ack.seq=1 AND ack.kind='read' AND ack.space_id=e.space_id
   AND json_extract(ack.data,'$.item_id')=json_extract(e.data,'$.work_id'))`

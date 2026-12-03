@@ -54,11 +54,13 @@ func providerFailure(response *larkcore.ApiResp, code int) error {
 	return providerError{status: status, code: code}
 }
 
+type receiveMessage func(ctx context.Context, event *larkim.P2MessageReceiveV1) error
+
 func newFeishuClient(cfg Config, secret string, logger *slog.Logger,
-	receive func(context.Context, *larkim.P2MessageReceiveV1) error) (*feishuClient, *larkws.Client) {
+	receive receiveMessage) (*feishuClient, *larkws.Client) {
 	// Use our own diagnostics. SDK trace messages may include raw event payloads.
 	logLevel := larkcore.LogLevelError + 1
-	httpClient := &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+	httpClient := &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(req *http.Request, previous []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
 	sdk := lark.NewClient(cfg.AppID, secret, lark.WithLogLevel(logLevel), lark.WithHttpClient(httpClient))

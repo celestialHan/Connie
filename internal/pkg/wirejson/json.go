@@ -146,7 +146,7 @@ func tokenValue(d *json.Decoder, depth int, canonicalNumbers bool) (any, error) 
 	return t, nil
 }
 
-type Rule func(any) bool
+type Rule func(value any) bool
 
 func Shape(v any, required, optional map[string]Rule) bool {
 	o, ok := v.(Object)

@@ -6,19 +6,23 @@ const validID = value => typeof value === 'string' && value !== '.' && value !==
   // biome-ignore lint/suspicious/noControlCharactersInRegex: Reject literal control characters in IDs.
   value.length > 0 && new TextEncoder().encode(value).length <= 1024 && !/[\u0000-\u001f\u007f]/u.test(value);
 const esc = encodeURIComponent;
-const approvalEntry = entry => (entry.kind === 'spawn_requested' || entry.kind === 'spawn') && validID(entry.data.spawn_id);
+const workerUnavailable = '该 Worker 不可用，已返回 Router';
+const directWorker = data => [data.worker_id, data.task?.worker_id].find(validID);
+const approvalEntry = entry => (entry.kind === 'spawn_requested' || entry.kind === 'spawn') &&
+  entry.data.auto_approved !== true && validID(entry.data.spawn_id);
 
-export function routeHash({ projectId, tab = 'pmo', item }) {
+export function routeHash({ projectId, tab = 'pmo', item, workerId }) {
   const targetTab = tabs.includes(tab) ? tab : 'pmo';
   const base = '#/p/' + esc(projectId);
-  if (targetTab === 'pmo') return base;
+  if (targetTab === 'pmo') return workerId ? base + '/w/' + esc(workerId) : base;
   if (targetTab === 'tasks' && item) return base + '/tasks/' + esc(item);
   return base + '/' + targetTab;
 }
 
 export function routeState(route) {
   return route?.tab === 'tasks' && route.item && route.from === 'pmo'
-    ? { from: 'pmo', projectId: route.projectId, item: route.item }
+    ? { from: 'pmo', projectId: route.projectId, item: route.item,
+      ...(validID(route.fromWorkerId) && { worker_id: route.fromWorkerId }) }
     : null;
 }
 
@@ -107,6 +111,13 @@ export function parseRoute(hash, serverId, projects, historyState) {
     if (params.has('item') || params.has('from') || params.has('view') || params.has('fromItem')) {
       warnings.push('参数无效，已打开「会话」。');
     }
+  } else if (segments[0] === 'w') {
+    if (segments.length > 2) return { state: 'invalid' };
+    let worker;
+    try { worker = segments[1] && decodeURIComponent(segments[1]); }
+    catch { worker = undefined; }
+    if (validID(worker)) result.workerId = worker;
+    else result.invalidWorker = true;
   } else if (segments[0] === 'tasks') {
     if (segments.length > 2) return { state: 'invalid' };
     result.tab = 'tasks';
@@ -141,10 +152,13 @@ export function parseRoute(hash, serverId, projects, historyState) {
 
   if (result.tab === 'tasks' && result.item && !result.from && !params.has('from') && !params.has('fromItem')) {
     const historyFrom = readHistoryFrom(historyState, project, result.item);
-    if (historyFrom) result.from = historyFrom;
+    if (historyFrom) {
+      result.from = historyFrom;
+      if (validID(historyState.worker_id)) result.fromWorkerId = historyState.worker_id;
+    }
   }
 
-  if (hash !== routeHash(result)) result.canonical = true;
+  if (!result.invalidWorker && hash !== routeHash(result)) result.canonical = true;
 
   return { ...result, warnings };
 }
@@ -156,7 +170,9 @@ export function returnRoute(route, validSources = ['pmo']) {
   const allowed = typeof validSources === 'boolean'
     ? validSources && from === 'pmo'
     : Array.isArray(validSources) && from === 'pmo' && validSources.includes(from);
-  if (base.tab === 'tasks' && item && allowed) return { ...scope, tab: 'pmo' };
+  if (base.tab === 'tasks' && item && allowed) {
+    return { ...scope, tab: 'pmo', ...(route.fromWorkerId && { workerId: route.fromWorkerId }) };
+  }
   return base;
 }
 
@@ -173,7 +189,7 @@ export function requestGate() {
   };
 }
 
-const spaceFields = ['space_id', 'project_id', 'goal', 'state', 'summary'];
+const spaceFields = ['space_id', 'project_id', 'goal', 'state', 'summary', 'session_name', 'display_name', 'auto_approve_spawn'];
 const taskFields = ['task_id', 'space_id', 'worker_id', 'title', 'instruction', 'state', 'queued', 'cancel_requested',
   'result_received', 'execution_stopped', 'result_conflict', 'execution_mode', 'completion_basis', 'self_reported_finished',
   'created_at', 'started_at', 'finished_at', 'result_at'];
@@ -267,9 +283,9 @@ export const completionNote = task => {
 
 const artifactFields = ['artifact_id', 'task_id', 'hash', 'size', 'type', 'published'];
 const spawnFields = ['spawn_id', 'space_id', 'daemon_id', 'role', 'cwd', 'tool', 'reason', 'state', 'expires_at', 'binding_hash', 'launch_state', 'worker_id', 'ticket_state'];
-const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'space_id', 'created_at', 'text', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id', 'session_name', 'delivery_id', 'delivery_state', 'delivery_reason', 'router_intro', 'outcome', 'origin_channel'];
+const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'space_id', 'created_at', 'text', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id', 'session_name', 'delivery_id', 'delivery_state', 'delivery_reason', 'router_intro', 'auto_approved', 'sender_role', 'outcome', 'origin_channel'];
 const isRouterWelcome = event => event.kind === 'reply' && event.data.router_intro === true;
-const writes = ['message_id', 'reply_id', 'item_id', 'space_id', 'kind', 'text', 'created_at', 'delivery_id', 'delivery_state'];
+const writes = ['work_id', 'worker_id', 'sender_role', 'message_id', 'reply_id', 'item_id', 'space_id', 'kind', 'text', 'created_at', 'delivery_id', 'delivery_state'];
 
 export function readState(status) {
   if (status === 401 || status === 403) return 'forbidden';
@@ -298,7 +314,7 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
   const list = (value, field, project) => value[field].map(project);
   const project = fields => value => pick(value, fields);
   const listOf = (field, fields) => value => list(value, field, project(fields));
-  async function request(path, projectValue, { signal, body, detail = false, readError = false } = {}) {
+  async function request(path, projectValue, { signal, body, detail = false, readError = false, uncertainOnServerError = false } = {}) {
     const deadline = timeout();
     try {
       const response = await fetcher('/v1/collab/workbench' + path, {
@@ -307,6 +323,7 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
         ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
       });
       if (!response.ok) {
+        if (uncertainOnServerError && response.status >= 500) return safeFailure('unknown');
         const baseState = response.status === 404 && !detail ? 'unconnected' : readState(response.status);
         if (!readError) return safeFailure(baseState);
         let errorBody;
@@ -329,6 +346,7 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
     }
   }
   const space = id => '/spaces/' + esc(id);
+  const worker = (id, key) => space(id) + '/workers/' + esc(key);
   const log = value => list(value, 'items', entry => {
     const data = pick(entry.data, eventFields);
     if (entry.data.task) data.task = pick(entry.data.task, taskFields);
@@ -354,11 +372,23 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
       return value.deleted;
     }, { body: { request_id }, readError: true }),
     localSessions: (id, requestId, signal) => request(space(id) + '/local-sessions',
-      listOf('items', ['id', 'tool', 'title', 'directory', 'updated_at']), { body: { request_id: requestId }, signal, readError: true }),
+      listOf('items', ['id', 'tool', 'title', 'directory', 'updated_at', 'availability']), { body: { request_id: requestId }, signal, readError: true }),
     attachLocalSession: (id, { request_id, session_id }) => request(space(id) + '/local-sessions/attach', value => {
       if (value?.session_id !== session_id || value.state !== 'attached' || !validID(value.worker_id)) throw new Error();
       return pick(value, ['session_id', 'worker_id', 'execution_eligible']);
     }, { body: { request_id, session_id }, readError: true }),
+    renameRouter: (id, body) => request(space(id) + '/router/rename', value => {
+      if (value?.project_id !== id || typeof value.session_name !== 'string') throw new Error();
+      return pick(value, ['session_name', 'display_name']);
+    }, { body, detail: true, readError: true }),
+    renameWorker: (id, key, body) => request(worker(id, key) + '/rename', value => {
+      if (value?.worker_id !== key || typeof value.session_name !== 'string') throw new Error();
+      return pick(value, workerFields);
+    }, { body, detail: true, readError: true }),
+    deleteWorker: (id, key, body) => request(worker(id, key) + '/delete', value => {
+      if (value?.worker_id !== key || value.deleted !== true) throw new Error();
+      return value.deleted;
+    }, { body, detail: true, readError: true }),
     overview: (id, signal) => request(space(id), value => ({
       space: pick(value.space, spaceFields), tasks: listOf('tasks', taskFields)(value),
       router_activity_state: value.router_activity_state === 'online' ? 'online' : 'offline',
@@ -377,9 +407,19 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
     artifacts: (id, signal) => request(space(id) + '/artifacts', listOf('artifacts', artifactFields), { signal }),
     approvals: signal => request('/approvals', listOf('items', spawnFields), { signal }),
     spawn: (id, spawn, signal) => request(space(id) + '/spawns/' + esc(spawn), project(spawnFields), { signal, detail: true }),
-    decision: (spawn, { request_id, decision, binding_hash }) => request('/approvals/' + esc(spawn), project(spawnFields),
-      { body: { request_id, decision, binding_hash }, detail: true }),
+    decision: (spawn, body) => request('/approvals/' + esc(spawn), project(spawnFields),
+      { body: pick(body, ['request_id', 'decision', 'binding_hash', 'auto_approve_spawn']), detail: true }),
+    disableSpawnAutoApproval: (id, request_id) => request(space(id) + '/spawn-auto-approval/disable', value => {
+      if (value?.space_id !== id || value.auto_approve_spawn !== false) throw new Error();
+      return pick(value, ['space_id', 'auto_approve_spawn']);
+    }, { body: { request_id } }),
     message: (id, { request_id, text }) => request(space(id) + '/messages', project(writes), { body: { request_id, text } }),
+    workerMessage: (id, worker, { request_id, text }) => request(space(id) + '/workers/' + esc(worker) + '/messages', value => {
+      const result = pick(value, writes);
+      if (!validID(result.work_id) || result.space_id !== id || result.worker_id !== worker ||
+          result.sender_role !== 'user' || result.kind !== 'message') throw new Error();
+      return result;
+    }, { body: { request_id, text }, detail: true, readError: true, uncertainOnServerError: true }),
     reply: (id, item, { request_id, text }) => request(space(id) + '/inbox/' + esc(item) + '/replies', project(writes),
       { body: { request_id, text }, detail: true }),
   });
@@ -403,6 +443,53 @@ export async function loadView(api, route, signal) {
   const result = Object.fromEntries(entries);
   if (result.approvals?.state === 'ready') result.approvals.value = result.approvals.value.filter(spawn => spawn.space_id === id);
   return result;
+}
+
+export function associateConversationEvents(events, tasks = []) {
+  const timeline = [...new Map(events.map(entry => [entry.cursor, entry])).values()].sort((a, b) => a.cursor - b.cursor);
+  const taskWorkers = new Map();
+  const questionWorkers = new Map();
+  const workItems = new Map();
+  const deliveryItems = new Map();
+  const receipts = new Map();
+
+  for (const task of tasks) if (validID(task.worker_id)) taskWorkers.set(task.task_id, task.worker_id);
+  for (const { data } of timeline) {
+    const task = data.task_id ?? data.task?.task_id;
+    if (validID(task) && directWorker(data)) taskWorkers.set(task, directWorker(data));
+  }
+  const taskWorker = data => taskWorkers.get(data.task_id ?? data.task?.task_id);
+  for (const { kind, data } of timeline) {
+    if (kind === 'question') {
+      const worker = directWorker(data) ?? taskWorker(data);
+      if (worker) {
+        for (const id of [data.work_id, data.item_id].filter(validID)) questionWorkers.set(id, worker);
+      }
+    }
+  }
+  const ownerOf = ({ kind, data }) => directWorker(data) ??
+    (kind === 'reply' ? questionWorkers.get(data.item_id) : undefined) ??
+    (kind !== 'delivery_receipt' ? taskWorker(data) : undefined);
+  for (const entry of timeline) {
+    if (entry.kind === 'delivery_receipt') continue;
+    if (validID(entry.data.work_id)) workItems.set(entry.data.work_id, entry);
+    if (validID(entry.data.delivery_id)) deliveryItems.set(entry.data.delivery_id, entry);
+  }
+  const receiptSource = data => deliveryItems.get(data.delivery_id) ?? workItems.get(data.work_id);
+  for (const { kind, data } of timeline) {
+    if (kind !== 'delivery_receipt' || !data.delivery_state) continue;
+    const source = receiptSource(data);
+    if (source && receipts.get(source)?.delivery_state !== 'read') receipts.set(source, data);
+  }
+  return timeline.map(entry => {
+    const source = entry.kind === 'delivery_receipt' ? receiptSource(entry.data) : undefined;
+    const workerId = ownerOf(entry) ?? (source && ownerOf(source));
+    const receipt = receipts.get(entry);
+    const data = receipt?.delivery_state && entry.data.delivery_state !== 'read'
+      ? { ...entry.data, delivery_state: receipt.delivery_state, delivery_reason: receipt.delivery_reason }
+      : entry.data;
+    return { ...entry, data, workerId };
+  });
 }
 
 export function memberName(worker, id = worker?.worker_id) {
@@ -472,13 +559,14 @@ export function approvalMachine(api, id = () => globalThis.crypto.randomUUID()) 
   let sequence = 0;
   const key = spawn => JSON.stringify([spawn.space_id, spawn.spawn_id]);
   const read = spawn => records.get(key(spawn));
-  async function submit(spawn, decision) {
+  async function submit(spawn, decision, remember = false) {
     if (!['approve', 'reject'].includes(decision) || spawn.state !== 'pending' || spawn.ticket_state === 'expired') return;
     const record = read(spawn);
     if (['submitting', 'expired'].includes(record?.state) || record?.spawn.ticket_state === 'expired' || record?.spawn.state && record.spawn.state !== 'pending') return;
     if (record?.body && (!['unknown', 'failed'].includes(record.state) || record.body.decision !== decision ||
       record.body.binding_hash !== spawn.binding_hash)) return;
-    const body = record?.body ?? { request_id: id(), decision, binding_hash: spawn.binding_hash };
+    const body = record?.body ?? { request_id: id(), decision, binding_hash: spawn.binding_hash,
+      ...(decision === 'approve' && remember ? { auto_approve_spawn: true } : {}) };
     const pending = { body, spawn, state: 'submitting' };
     records.set(key(spawn), pending);
     const result = await api.decision(spawn.spawn_id, body);
@@ -935,19 +1023,28 @@ export function startWorkbench({
   const mentionControllers = new WeakMap();
   const memberGroupRefs = { rail: new Map(), drawer: new Map() };
   const createForm = { draft: '', state: 'idle', message: '', body: undefined };
-  let deletion;
+  let deletion, memberEdit, previousConversationWorker, invalidWorkerHash, workerReadFailed;
+  const approvalDrafts = new Set();
+  const disablingSpawnAutoApproval = new Set();
   let sessionPicker;
   let pendingWelcomeProject, welcomeTimer;
   const welcomePending = () => pendingWelcomeProject !== undefined && route?.projectId === pendingWelcomeProject;
+  const wideScreen = globalThis.matchMedia?.('(min-width: 768px)');
 
-  const viewKey = current => routeHash(current);
-  const scrollKey = current => current.tab === 'tasks' ? routeHash({ ...current, item: undefined }) : viewKey(current);
-  const composerKey = (scope, item) => JSON.stringify([scope, item ?? 'message']);
-  const pmoDeliveryKey = (scope, requestId) => JSON.stringify([scope, 'message', requestId]);
+  const viewKey = current => current.invalidWorker ? routeHash(current) + '/w/' : routeHash(current);
+  const scrollKey = current => JSON.stringify([serverId,
+    current.tab === 'tasks' ? routeHash({ ...current, item: undefined }) : viewKey(current),
+  ]);
+  const composerKey = (current, item) => JSON.stringify([
+    serverId, current.projectId, current.workerId ? 'worker' : 'router', current.workerId ?? null, item ?? null,
+  ]);
+  // Both conversation views answer the same inbox item.
+  const replyDeliveryKey = (id, item) => JSON.stringify([serverId, id, 'reply', item]);
+  const pmoDeliveryKey = (scope, requestId) => JSON.stringify([serverId, scope, 'message', requestId]);
   const messageOwnerKey = (spaceId, messageId) => JSON.stringify([spaceId, messageId]);
   const terminalDeliveryStates = new Set(['answered', 'failed', 'unsupported', 'unknown']);
-  const isWorkerMessage = entry => entry.kind === 'message' && validID(entry.data.worker_id);
-  const isUserMessage = entry => entry.kind === 'message' && !validID(entry.data.worker_id);
+  const isWorkerMessage = entry => entry.kind === 'message' && Boolean(directWorker(entry.data));
+  const isUserMessage = entry => entry.kind === 'message' && !directWorker(entry.data);
   const pmoDeliveriesForSpace = spaceId => [...deliveries.entries()]
     .filter(([, record]) => record.kind === 'pmo-message' && record.spaceId === spaceId);
   function recordSpaceLogBaseline(spaceId, events) {
@@ -1082,8 +1179,13 @@ export function startWorkbench({
   const projectList = () => projects?.state === 'ready' ? projects.value : [];
   const activeProject = () => projectList().find(item => item.project_id === route?.projectId);
   const currentWorkers = () => view?.workers ?? retainedWorkers;
+  const routerName = () => {
+    const space = view?.overview?.value?.space ?? activeProject();
+    return safeLabel(space?.session_name) || safeLabel(space?.display_name) || (mockRouter ? '模拟 Agent' : 'Codex');
+  };
   const routerStatus = () => view?.overview?.value?.router_activity_state ?? 'offline';
   const list = key => view?.[key]?.state === 'ready' ? view[key].value : [];
+  const selectedWorker = () => workerList().find(worker => worker.worker_id === route?.workerId);
   const workerList = () => currentWorkers()?.state === 'ready' ? currentWorkers().value : [];
   const nameOf = id => id && memberName(workerList().find(worker => worker.worker_id === id), id);
   const announce = value => { $('announcement').textContent = value; };
@@ -1092,7 +1194,7 @@ export function startWorkbench({
   const visibleView = () => route?.state === 'ready' && view;
   const bottomScrollY = () => Math.max(0, (projectScroller?.scrollHeight ?? 0) - (projectScroller?.clientHeight ?? 0));
   const hasPmoBottomContent = () => Boolean(visibleView() && (
-    list('log').length > 0 || list('approvals').length > 0 || approvals.forSpace(route.projectId).length > 0 ||
+    route.workerId && view.log?.state === 'ready' || list('log').length > 0 || list('approvals').length > 0 || approvals.forSpace(route.projectId).length > 0 ||
     pmoDeliveriesForSpace(route.projectId).length > 0
   ));
   const defaultScrollY = tab => tab === 'pmo' && view?.overview?.state !== 'forbidden' && hasPmoBottomContent()
@@ -1118,12 +1220,43 @@ export function startWorkbench({
     const sessionName = memberName(worker);
     const agent = memberAgent(worker);
     return make('article', { class: 'member-row', 'data-worker-id': worker.worker_id || undefined, role: 'listitem' },
-      make('div', { class: 'member-row-main' },
+      routeLink(make('div', { class: 'member-row-main' },
         statusDot(memberStatus(worker)),
         agentAvatar(worker.tool, agent),
         make('h3', { class: 'member-name', title: sessionName, 'data-field': 'session' }, sessionName)),
+      { ...base(), workerId: worker.worker_id }, {
+        class: 'member-conversation-link',
+        'aria-current': route.tab === 'pmo' && route.workerId === worker.worker_id ? 'page' : undefined,
+        on: { click: () => focusCurrentConversation(worker.worker_id) },
+      }),
+      validID(worker.worker_id) && make('div', { class: 'member-actions' },
+        memberActionButton('改名', 'rename', worker.worker_id, sessionName),
+        memberActionButton('删除', 'delete', worker.worker_id, sessionName)),
       worker.activity_state === 'offline' && worker.activity_reason === 'daemon_unreachable' &&
         make('span', { class: 'member-activity-reason' }, '电脑不可达'));
+  }
+
+  function memberActionButton(label, action, id, name) {
+    const trigger = button(label, () => {
+      memberEdit = {
+        action, name, draft: name, id, project: route.projectId,
+        fromNav: layer.open && layer.dataset.mode === 'nav',
+      };
+      showLayer('member', trigger);
+    }, { 'aria-haspopup': 'dialog', 'aria-label': label + '「' + name + '」',
+      'data-focus': 'member:' + (id ? 'worker:' + id : 'router') + ':' + action });
+    return trigger;
+  }
+
+  function focusConversation() {
+    const heading = [...main.querySelectorAll('[data-focus]')].find(node => node.dataset.focus === 'conversation-title');
+    (heading || main).focus({ preventScroll: true });
+  }
+
+  function focusCurrentConversation(workerId) {
+    if (route.tab === 'pmo' && route.workerId === workerId) queueMicrotask(() => {
+      if (!layer.open && location.hash === routeHash(route)) focusConversation();
+    });
   }
 
   function statusDot(status) {
@@ -1137,13 +1270,22 @@ export function startWorkbench({
     if (view?.overview?.state === 'forbidden') return [notice('forbidden')];
     const workersResult = currentWorkers();
     const workers = workerList();
+    const routerLabel = routerName();
     return [
       make('section', { class: 'member-section', 'aria-label': 'Router' },
         make('h2', { class: 'member-section-head' }, 'Router'),
-        make('p', { class: 'router-agent' },
-          statusDot(routerStatus()),
-          agentAvatar(mockRouter ? undefined : 'codex'),
-          mockRouter ? '模拟 Agent' : 'Codex')),
+        make('div', { class: 'router-row' },
+          routeLink([
+            statusDot(routerStatus()),
+            agentAvatar(mockRouter ? undefined : 'codex'),
+            make('span', { class: 'router-name', title: routerLabel }, routerLabel),
+          ], base(), {
+            class: 'router-agent member-conversation-link',
+            'aria-current': route.tab === 'pmo' && !route.workerId && !route.invalidWorker ? 'page' : undefined,
+            on: { click: () => focusCurrentConversation() },
+          }),
+          make('div', { class: 'member-actions' },
+            memberActionButton('改名', 'rename', undefined, routerLabel)))),
       make('section', { class: 'member-section', 'aria-label': 'Worker' },
         make('header', { class: 'row spread member-section-head' },
           make('h2', {}, 'Worker'),
@@ -1217,6 +1359,12 @@ export function startWorkbench({
   function tabLinks() {
     return tabs.map(tab => {
       const destination = { ...base(), tab };
+      if (tab === 'pmo') {
+        const workerId = route.tab === 'pmo' ? route.workerId : route.fromWorkerId ?? previousConversationWorker;
+        if (workerId && (currentWorkers()?.state !== 'ready' || workerList().some(worker => worker.worker_id === workerId))) {
+          destination.workerId = workerId;
+        }
+      }
       const hash = routeHash(destination);
       return routeLink(labels[tab], destination, {
         class: 'tab-link',
@@ -1249,7 +1397,7 @@ export function startWorkbench({
       ], destination, {
         class: 'action list-link', 'aria-current': current ? 'page' : undefined,
         on: { click: () => {
-          positions.delete(routeHash(destination));
+          positions.delete(scrollKey(destination));
           setProjectMenuOpen(false);
           projectTrigger.focus({ preventScroll: true });
         } },
@@ -1286,12 +1434,14 @@ export function startWorkbench({
       create: '创建项目',
       delete: '删除项目',
       attach: '接入已有会话',
+      member: memberEdit?.action === 'rename' ? '改名' : '删除成员',
     };
     $('layer-title').textContent = titles[mode];
     fillLayer(mode);
     if (!layer.open) layer.showModal();
-    if (mode === 'create' || mode === 'delete') {
-      const focusKey = mode === 'create' ? 'create-name' : 'delete-cancel';
+    if (mode === 'create' || mode === 'delete' || mode === 'member') {
+      const focusKey = { create: 'create-name', delete: 'delete-cancel',
+        member: memberEdit?.action === 'rename' ? 'worker-name' : 'worker-cancel' }[mode];
       [...$('layer-content').querySelectorAll('[data-focus]')]
         .find(node => node.dataset.focus === focusKey)?.focus();
     }
@@ -1314,8 +1464,10 @@ export function startWorkbench({
   async function attachSessions(event) {
     event.preventDefault();
     const current = sessionPicker;
-    if (current?.state !== 'ready' || route?.projectId !== current.id || !current.selected.size) return;
-    const selected = current.items.filter(item => item.tool === current.tool && current.selected.has(item.id));
+    if (current?.state !== 'ready' || route?.projectId !== current.id) return;
+    const selected = current.items.filter(item => item.tool === current.tool &&
+      current.selected.has(item.id) && !pickerUnavailableReason(item));
+    if (!selected.length) return;
     current.state = 'submitting';
     current.failures = [];
     fillLayer('attach');
@@ -1354,6 +1506,8 @@ export function startWorkbench({
   }
 
   const pickerSessionTitle = item => item.title || '未命名会话';
+  const pickerUnavailableReason = item => item.availability === 'attached_to_current'
+    ? '已接入当前项目' : item.availability === 'bound_to_other' ? '已绑定到其他项目' : '';
 
   function sessionAgentPicker(current, pending) {
     const label = [
@@ -1397,6 +1551,9 @@ export function startWorkbench({
         : '无法读取本机会话。请在启动 Connie 的电脑上打开工作台。', 'muted');
     }
     const pending = current.state === 'submitting';
+    for (const item of current.items) {
+      if (pickerUnavailableReason(item)) current.selected.delete(item.id);
+    }
     const selectionLabel = () => current.selected.size ? `已选 ${current.selected.size} 个会话` : '请选择会话';
     const selection = make('span', {}, selectionLabel());
     const submit = make('button', { type: 'submit', class: 'primary', 'data-focus': 'attach-confirm',
@@ -1406,24 +1563,29 @@ export function startWorkbench({
         make('span', { class: 'sr-only' }, '会话：'), selection, icon('chevron', 16)),
       make('fieldset', { class: 'session-options stack' },
         make('legend', { class: 'sr-only' }, '选择会话'),
-        current.items.filter(item => item.tool === current.tool).map(item => make('label', { class: 'session-option' },
-          make('input', { type: 'checkbox', name: 'local-session', value: item.id,
-            'data-focus': 'session:' + item.id, checked: current.selected.has(item.id), disabled: pending,
-            on: { change: event => {
-              if (event.target.checked) current.selected.add(item.id);
-              else current.selected.delete(item.id);
-              selection.textContent = selectionLabel();
-              submit.disabled = !current.selected.size;
-            } } }),
-          agentAvatar(item.tool),
-          make('span', { class: 'stack session-option-label' },
-            make('strong', { class: 'session-title' }, pickerSessionTitle(item)),
-            make('small', { class: 'muted session-meta' }, [item.directory, date(item.updated_at)].filter(Boolean).join(' · ')))))));
+        current.items.filter(item => item.tool === current.tool).map(item => {
+          const reason = pickerUnavailableReason(item);
+          return make('label', { class: reason ? 'session-option session-option-unavailable' : 'session-option' },
+            make('input', { type: 'checkbox', name: 'local-session', value: item.id,
+              'data-focus': 'session:' + item.id, checked: current.selected.has(item.id), disabled: pending || Boolean(reason),
+              on: { change: event => {
+                if (current.state !== 'ready' || reason) return;
+                if (event.target.checked) current.selected.add(item.id);
+                else current.selected.delete(item.id);
+                selection.textContent = selectionLabel();
+                submit.disabled = !current.selected.size;
+              } } }),
+            agentAvatar(item.tool),
+            make('span', { class: 'stack session-option-label' },
+              make('strong', { class: 'session-title' }, pickerSessionTitle(item)),
+              make('small', { class: 'muted session-meta' }, [item.directory, date(item.updated_at)].filter(Boolean).join(' · ')),
+              reason && make('small', { class: 'muted' }, reason)));
+        })));
     return make('form', { class: 'stack', on: { submit: event => void attachSessions(event) } },
       make('div', { class: 'session-field' }, make('span', {}, 'Agent'), sessionAgentPicker(current, pending)),
       sessions && make('div', { class: 'session-field' }, make('span', {}, '会话'), sessions),
       current.failures.length > 0 && make('ul', { class: 'callout session-failures', role: 'alert' },
-        current.failures.map(({ item, reason }) => make('li', {}, pickerSessionTitle(item) + ' · ' + reason))),
+        current.failures.map(({ item, reason }) => make('li', {}, `未能接入「${pickerSessionTitle(item)}」。${reason}`))),
       make('div', { class: 'row form-actions' },
         button('取消', () => layer.close(), { disabled: pending }), submit));
   }
@@ -1531,17 +1693,108 @@ export function startWorkbench({
     await navigate({ focus: true });
   }
 
+  function closeMemberLayer() {
+    const current = memberEdit;
+    memberEdit = undefined;
+    if (current?.fromNav && !wideScreen?.matches && route?.projectId === current.project) {
+      const trigger = opener;
+      $('close').disabled = false;
+      showLayer('nav', $('menu'));
+      restoreFocus($('layer-content'), trigger);
+      if (!$('layer-content').contains(document.activeElement)) $('close').focus();
+    } else {
+      layer.close();
+    }
+  }
+
+  async function submitMemberEdit(event) {
+    event.preventDefault();
+    const current = memberEdit;
+    if (!current || current.pending || route?.projectId !== current.project) return;
+    const renaming = current.action === 'rename';
+    const name = current.draft.normalize('NFC').replace(/^ +| +$/g, '');
+    if (renaming && (!/^[\p{L}\p{M}\p{N} ._·()-]+$/u.test(name) || [...name].length > 64 || new TextEncoder().encode(name).length > 256)) {
+      current.message = '请输入 1 至 64 个字符的名称，可使用文字、数字、空格和 -_.·()。';
+      fillLayer('member');
+      return;
+    }
+    current.requestId ??= crypto.randomUUID();
+    const body = { request_id: current.requestId, ...(renaming && { session_name: name }) };
+    current.pending = true;
+    current.message = '';
+    fillLayer('member');
+    const result = await whileWriting(() => {
+      if (!current.id) return api.renameRouter(current.project, body);
+      return renaming ? api.renameWorker(current.project, current.id, body)
+        : api.deleteWorker(current.project, current.id, body);
+    });
+    if (memberEdit !== current || route?.projectId !== current.project || !layer.open) return;
+    current.pending = false;
+    if (result.state !== 'ready') {
+      current.message = result.state === 'not_ready' ? '成员仍有执行中的任务或正在启动，请稍后重试。'
+        : result.code === 'invalid_display_name' ? '此名称不可用，请修改后重试。'
+          : result.state === 'forbidden' ? '当前用户无法操作此成员。'
+            : result.state === 'unknown' ? notices.unknown : '操作失败，请重试。';
+      fillLayer('member');
+      announce(current.message);
+      return;
+    }
+    if (!current.id) {
+      projects = { ...projects, value: projectList().map(project => project.project_id === current.project
+        ? { ...project, ...result.value } : project) };
+      if (view?.overview?.state === 'ready') {
+        view.overview = { ...view.overview, value: { ...view.overview.value,
+          space: { ...view.overview.value.space, ...result.value } } };
+      }
+    } else {
+      const workers = { state: 'ready', value: workerList().flatMap(worker =>
+        worker.worker_id !== current.id ? [worker] : renaming ? [result.value] : []) };
+      retainedWorkers = workers;
+      if (view) view = { ...view, workers };
+    }
+    render();
+    closeMemberLayer();
+    announce(renaming ? '成员已改名。' : '成员已删除。');
+  }
+
+  function memberEditForm() {
+    const { action, pending, message, draft, name } = memberEdit;
+    const renaming = action === 'rename';
+    const field = make('input', {
+      id: 'worker-name', name: 'session_name', required: true, readonly: pending,
+      value: draft, 'data-focus': 'worker-name', 'aria-describedby': 'worker-name-hint',
+    });
+    field.addEventListener('input', () => {
+      memberEdit.draft = field.value;
+      memberEdit.requestId = undefined;
+    });
+    $('close').disabled = Boolean(pending);
+    return make('form', { class: 'stack create-form', on: { submit: event => void submitMemberEdit(event) } },
+      renaming ? [
+        make('label', { class: 'stack', for: 'worker-name' }, '成员名称', field),
+        make('p', { id: 'worker-name-hint', class: 'muted' }, '最多 64 个字符'),
+      ] : make('p', { class: 'prose' }, `确定从项目删除「${name}」？`),
+      message && make('p', { class: 'callout create-status', role: 'alert' }, message),
+      pending && text('正在提交…', 'muted'),
+      make('div', { class: 'row form-actions' },
+        button('取消', closeMemberLayer, { 'data-focus': 'worker-cancel', disabled: pending }),
+        make('button', { type: 'submit', class: renaming ? 'primary' : 'danger',
+          'data-focus': 'worker-submit', disabled: pending }, renaming ? '保存' : '确认删除')));
+  }
+
   function fillLayer(mode) {
     const content = $('layer-content');
     const snapshot = JSON.stringify(
       mode === 'create'
         ? [mode, createForm.state, createForm.message]
+        : mode === 'member' ? [mode, memberEdit?.id, memberEdit?.action, memberEdit?.pending, memberEdit?.message]
         : mode === 'delete' ? [mode, deletion?.id, deletion?.state, deletion?.message]
         : mode === 'attach' ? [mode, sessionPicker?.id, sessionPicker?.state, sessionPicker?.tool]
         : [
           mode,
           route,
-          mode === 'nav' ? [mockRouter, view?.overview?.state, routerStatus(), currentWorkers()]
+          mode === 'nav' ? [route.tab, route.workerId, route.invalidWorker, mockRouter,
+            view?.overview?.state, routerStatus(), routerName(), currentWorkers()]
             : mode === 'appearance' ? [themePreference, resolveTheme(themePreference, Boolean(colorSchemeQuery?.matches))]
               : projects,
         ],
@@ -1598,6 +1851,8 @@ export function startWorkbench({
         submitting && text('正在提交…', 'muted'),
         make('div', { class: 'row form-actions' }, submit));
       content.replaceChildren(form);
+    } else if (mode === 'member') {
+      content.replaceChildren(memberEditForm());
     } else if (mode === 'delete') {
       const pending = deletion.state === 'submitting';
       $('close').disabled = pending;
@@ -1625,6 +1880,7 @@ export function startWorkbench({
   layer.addEventListener('close', () => {
     sessionPicker?.controller.abort();
     sessionPicker = undefined;
+    memberEdit = undefined;
     memberGroupRefs.drawer.clear();
     $('layer-content').replaceChildren();
     renderedLayer = undefined;
@@ -1637,7 +1893,7 @@ export function startWorkbench({
     opener?.setAttribute('aria-expanded', 'false');
     let returnTarget = opener;
     const key = returnTarget?.dataset?.focus;
-    const root = key === 'attach-session:rail' ? $('members') : main;
+    const root = key === 'attach-session:rail' || key?.startsWith('member:') ? $('members') : main;
     if (key === 'attach-session:drawer') returnTarget = $('menu');
     else if (key && !root.contains(returnTarget)) {
       returnTarget = [...root.querySelectorAll('[data-focus]')].find(node => node.dataset.focus === key && !node.disabled) ?? null;
@@ -1646,12 +1902,31 @@ export function startWorkbench({
     if (returnTarget && !returnTarget.hidden) returnTarget.focus();
     else main.focus({ preventScroll: true });
   });
-  const layerWriting = () => layer.dataset.mode === 'delete' && deletion?.state === 'submitting' ||
-    layer.dataset.mode === 'attach' && sessionPicker?.state === 'submitting';
-  layer.addEventListener('cancel', event => { if (layerWriting()) event.preventDefault(); });
-  layer.addEventListener('click', event => { if (event.target === layer && !layerWriting()) layer.close(); });
-  $('close').addEventListener('click', () => layer.close());
+  const layerSubmitting = () => layer.dataset.mode === 'delete' && deletion?.state === 'submitting' ||
+    layer.dataset.mode === 'attach' && sessionPicker?.state === 'submitting' ||
+    layer.dataset.mode === 'member' && memberEdit?.pending;
+  const dismissLayer = () => {
+    if (layerSubmitting()) return;
+    if (layer.dataset.mode === 'member') closeMemberLayer();
+    else layer.close();
+  };
+  layer.addEventListener('cancel', event => {
+    event.preventDefault();
+    dismissLayer();
+  });
+  layer.addEventListener('click', event => { if (event.target === layer) dismissLayer(); });
+  $('close').addEventListener('click', dismissLayer);
+
+  function taskReturnRoute() {
+    const source = route.fromWorkerId;
+    return returnRoute(route, !source || workerList().some(worker => worker.worker_id === source));
+  }
+
   function closeTaskDrawer() {
+    if (route.fromWorkerId) {
+      location.hash = routeHash(taskReturnRoute());
+      return;
+    }
     drawerReturnFocus = 'link:' + routeHash({ ...base(), tab: 'tasks', item: route.item });
     location.hash = routeHash({ ...base(), tab: 'tasks' });
   }
@@ -1687,7 +1962,7 @@ export function startWorkbench({
     if (!projectMenu.hidden && !projectPicker.contains(event.target)) setProjectMenuOpen(false);
     renderedPmoView?.mention?.dismissOutside(event.target);
   });
-  globalThis.matchMedia?.('(min-width: 768px)')?.addEventListener?.('change', event => {
+  wideScreen?.addEventListener?.('change', event => {
     if (event.matches && layer.open && layer.dataset.mode === 'nav') layer.close();
     syncRailViewport();
   });
@@ -1774,9 +2049,11 @@ export function startWorkbench({
       }
       projects = found;
     }
+    if (location.hash !== handledHash) invalidWorkerHash = undefined;
     const next = projects.state === 'ready'
       ? parseRoute(location.hash, serverId, projects.value, globalThis.history?.state)
       : { state: projects.state };
+    if ((next.tab !== 'pmo' || next.workerId) && $('announcement').textContent === workerUnavailable) announce('');
     if (next.state === 'ready' && (!location.hash || location.hash === '#' || next.canonical)) {
       globalThis.history?.replaceState(routeState(next), '', routeHash(next));
     }
@@ -1786,6 +2063,8 @@ export function startWorkbench({
     const sameProject = next.state === 'ready' && wasProject && next.projectId === route.projectId;
     const sameTasks = sameProject && next.tab === 'tasks' && route.tab === 'tasks';
     const previousFrom = route?.from;
+    if (!sameProject) previousConversationWorker = undefined;
+    else if (route.tab === 'pmo' && next.tab !== 'pmo') previousConversationWorker = route.workerId;
     route = next;
     if (sameView && route.from !== previousFrom) renderTaskDrawer();
     if (!sameProject) {
@@ -1804,28 +2083,47 @@ export function startWorkbench({
     }
     if (layer.open && (route.state !== 'ready' && layer.dataset.mode === 'nav' ||
         layer.dataset.mode === 'delete' && route.projectId !== deletion?.id ||
-        layer.dataset.mode === 'attach' && route.projectId !== sessionPicker?.id)) layer.close();
+        layer.dataset.mode === 'attach' && route.projectId !== sessionPicker?.id ||
+        layer.dataset.mode === 'member' && route.projectId !== memberEdit?.project)) layer.close();
     else if (layer.open) fillLayer(layer.dataset.mode);
     if (focus && !layer.open && !taskDrawer.open) {
       const returnFocus = drawerReturnFocus && [...main.querySelectorAll('[data-focus]')]
         .find(node => node.dataset.focus === drawerReturnFocus);
-      (returnFocus || main).focus({ preventScroll: true });
+      if (next.tab === 'pmo') focusConversation();
+      else (returnFocus || main).focus({ preventScroll: true });
       drawerReturnFocus = undefined;
     }
     if (route.state !== 'ready') return projectFailed;
-    const scope = route;
+    let scope = route;
     const loaded = await loadView(api, scope, request.signal);
     if (!request.current()) return;
     const readFailed = Object.entries(loaded).some(([key, result]) =>
       result.state !== 'ready' && !(key === 'task' && result.state === 'missing'));
+    workerReadFailed = loaded.workers.state !== 'ready';
+    let fellBack = false;
+    if (!workerReadFailed && (scope.invalidWorker || scope.workerId &&
+        !loaded.workers.value.some(worker => worker.worker_id === scope.workerId))) {
+      const { workerId: _workerId, invalidWorker: _invalidWorker, ...router } = scope;
+      scope = route = router;
+      invalidWorkerHash = handledHash = routeHash(router);
+      globalThis.history?.replaceState(null, '', handledHash);
+      fellBack = true;
+      announce(workerUnavailable);
+    }
     const previousView = view;
-    view = loaded;
+    view = { ...loaded };
     // Keep the current view usable during a transient read failure.
     const failed = sameView && previousView ? Object.keys(loaded).filter(key => loaded[key].state === 'failed' &&
       previousView[key]?.state === 'ready') : [];
     for (const key of failed) view[key] = previousView[key];
     if (view.workers?.state === 'ready') retainedWorkers = view.workers;
     if (scope.tab === 'pmo' && view.log?.state === 'ready') {
+      const workIds = new Set(view.log.value.map(entry => entry.data.work_id).filter(validID));
+      for (const [key, record] of deliveries) {
+        if (record.kind === 'worker-message' && record.spaceId === scope.projectId && workIds.has(record.response.work_id)) {
+          deliveries.delete(key);
+        }
+      }
       const { reconciledUnknown } = prunePmoDeliveries(scope.projectId, view.log.value);
       recordSpaceLogBaseline(scope.projectId, view.log.value);
       if (reconciledUnknown && !pmoDeliveriesForSpace(scope.projectId).some(([, record]) => record.state === 'unknown')) {
@@ -1847,10 +2145,12 @@ export function startWorkbench({
     }
     render();
     if (layer.open && layer.dataset.mode === 'nav') fillLayer('nav');
-    if (!sameView && projectScroller) {
+    if ((fellBack || !sameView) && projectScroller) {
       [projectScroller.scrollLeft, projectScroller.scrollTop] = positions.get(scrollKey(scope)) ?? [0, defaultScrollY(scope.tab)];
     }
-    if (scope.tab === 'pmo' && loaded.overview.state !== 'forbidden') {
+    if ((focus || fellBack) && scope.tab === 'pmo' && !layer.open && !taskDrawer.open &&
+        (document.activeElement === main || fellBack || !sameView && !main.contains(document.activeElement))) focusConversation();
+    if (scope.tab === 'pmo' && !scope.workerId && loaded.overview.state !== 'forbidden') {
       const historical = list('log').filter(approvalEntry);
       const pending = new Set(list('approvals').map(spawn => spawn.spawn_id));
       const known = new Map([
@@ -1951,11 +2251,13 @@ export function startWorkbench({
   }
 
   function composer(item) {
-    const scope = viewKey(route), id = route.projectId;
-    const key = composerKey(scope, item);
-    const delivery = item ? deliveries.get(key) : undefined;
+    const scope = viewKey(route), id = route.projectId, workerId = route.workerId;
+    const key = composerKey(route, item);
+    const pendingKey = item ? replyDeliveryKey(id, item) : key;
+    const delivery = deliveries.get(pendingKey);
+    const workerLabel = workerId ? '发给' + nameOf(workerId) : undefined;
     const mentionId = 'pmo-mention-listbox';
-    const mentionMenu = !item && make('div', {
+    const mentionMenu = !item && !workerId && make('div', {
       id: mentionId,
       class: 'mention-menu',
       role: 'listbox',
@@ -1963,10 +2265,11 @@ export function startWorkbench({
     });
     if (mentionMenu) setHidden(mentionMenu, true);
     const area = make('textarea', {
-      rows: item ? 2 : 1, required: true, 'aria-label': item ? '回复内容' : '消息内容',
+      rows: item ? 2 : 1, required: true, 'aria-label': item ? '回复内容' : workerLabel ?? '消息内容',
       'aria-describedby': !item ? 'pmo-composer-shortcuts' : undefined,
-      placeholder: !item ? '发送消息给 PMO' : undefined, 'data-focus': key, value: drafts.get(key) ?? '',
-      ...(!item && {
+      placeholder: !item ? workerLabel ?? '发送消息给 PMO' : undefined, 'data-focus': key,
+      value: delivery?.state === 'unknown' ? delivery.body.text : drafts.get(key) ?? '',
+      ...(mentionMenu && {
         role: 'combobox',
         'aria-multiline': 'true',
         'aria-haspopup': 'listbox',
@@ -1982,8 +2285,10 @@ export function startWorkbench({
       'data-focus': key + ':send', 'aria-label': !item ? sendLabel : undefined, title: !item ? sendLabel : undefined,
     }, item ? sendLabel : icon('send', 22));
     send.disabled = delivery?.state === 'submitting' || (!item && !area.value.trim());
+    const sendErrors = { not_ready: '当前无法发送，请等待成员与项目状态更新。', too_large: '消息过长，请缩短后重试。' };
     const status = delivery && !['ready', 'submitting'].includes(delivery.state) &&
-      make('p', { class: 'muted', role: 'status' }, notices[delivery.state] ?? notices.failed);
+      make('p', { class: 'composer-warning', role: 'status' },
+        sendErrors[delivery.code ?? delivery.state] ?? notices[delivery.state] ?? '发送失败，请重试。');
     const shortcuts = 'Enter 发送 · Shift+Enter 换行';
 
     let mentionMatch = null;
@@ -2108,7 +2413,7 @@ export function startWorkbench({
       event.preventDefault();
       closeMention();
       const content = area.value.trim();
-      if (!item) {
+      if (!item && !workerId) {
         if (!content || composing?.area === area) return;
         drafts.delete(key);
         area.value = '';
@@ -2116,33 +2421,41 @@ export function startWorkbench({
         void submitPmoMessage({ scope, spaceId: id, body: { request_id: crypto.randomUUID(), text: content } });
         return;
       }
-      const prior = deliveries.get(key);
-      if (!content || composing?.area === area || prior?.state === 'submitting') return;
+      const prior = deliveries.get(pendingKey);
+      if (!content || composing?.area === area || prior?.state === 'submitting' || item && prior?.state === 'ready') return;
       if (prior?.state === 'unknown' && prior.body.text !== content) {
         announce('请先核对提交结果。');
         return;
       }
       const body = prior?.state !== 'ready' && prior?.body.text === content
         ? prior.body : { request_id: crypto.randomUUID(), text: content };
-      deliveries.set(key, { state: 'submitting', body });
+      deliveries.set(pendingKey, { state: 'submitting', body });
       render();
-      const result = await whileWriting(() => api.reply(id, item, body));
+      const result = await whileWriting(() => item ? api.reply(id, item, body) : api.workerMessage(id, workerId, body));
       if (result.state === 'ready') {
-        if (drafts.get(key)?.trim() === content) drafts.delete(key);
-        deliveries.set(key, { state: 'ready', body, response: result.value });
-        if (route?.state === 'ready' && scope === viewKey(route)) {
-          announce('回复已保存。');
-          void navigate();
+        if (drafts.get(key)?.trim() === content || prior?.state === 'unknown') drafts.delete(key);
+        const record = { state: 'ready', body, response: result.value };
+        if (item) deliveries.set(pendingKey, record);
+        else {
+          deliveries.delete(pendingKey);
+          deliveries.set(pmoDeliveryKey(scope, body.request_id), { ...record, kind: 'worker-message', spaceId: id, workerId });
         }
       } else {
-        deliveries.set(key, { state: result.state, body });
-        if (route?.state === 'ready' && scope === viewKey(route)) render();
+        deliveries.set(pendingKey, { state: result.state, code: result.code, body });
+      }
+      const active = route?.state === 'ready' && scope === viewKey(route);
+      if (active || item && route?.projectId === id && route.tab === 'pmo') {
+        render();
+        if (result.state === 'ready') {
+          if (active) announce(item ? '回复已保存。' : '消息已入收件箱。');
+          void navigate();
+        }
       }
     } } }, item
       ? [make('label', { class: 'stack' }, '回复待确认项', area),
         !area.readOnly && text(shortcuts, 'meta'), status,
         make('div', { class: 'row form-actions' }, send)]
-      : [mentionMenu, make('div', { class: 'composer-bar' }, area, send),
+      : [mentionMenu, status, make('div', { class: 'composer-bar' }, area, send),
         make('span', { class: 'sr-only', id: 'pmo-composer-shortcuts' }, shortcuts)]);
     area.addEventListener('input', () => {
       drafts.set(key, area.value);
@@ -2215,9 +2528,11 @@ export function startWorkbench({
     const worker = current.worker_id && workerList().find(item => item.worker_id === current.worker_id);
     const sessionName = (worker && memberName(worker)) || safeLabel(current.role) || 'Worker';
     const focusKey = 'approval:' + spawn.spawn_id;
+    const draftKey = JSON.stringify([spawn.space_id, spawn.spawn_id]);
     const update = async decision => {
       const machine = approvals, context = viewKey(route);
-      const pending = whileWriting(() => machine.submit(current, decision));
+      const pending = whileWriting(() => machine.submit(current, decision, approvalDrafts.has(draftKey)));
+      approvalDrafts.delete(draftKey);
       render();
       const outcome = await pending;
       if (route?.state !== 'ready' || viewKey(route) !== context) return;
@@ -2236,6 +2551,12 @@ export function startWorkbench({
       record && !['ready', 'submitting'].includes(record.state) && text(notices[record.state] ?? notices.failed, 'muted'),
       record?.state === 'submitting' && text('正在提交…', 'muted'),
       record?.check && record.check !== record.state && text(notices[record.check] ?? notices.failed, 'muted'),
+      canDecide && make('label', { class: 'row' },
+        make('input', { type: 'checkbox', checked: retry ? record.body.auto_approve_spawn === true : approvalDrafts.has(draftKey),
+          disabled: Boolean(retry), 'data-focus': focusKey + ':remember', on: { change: event => {
+            if (event.target.checked) approvalDrafts.add(draftKey);
+            else approvalDrafts.delete(draftKey);
+          } } }), '始终确认'),
       canDecide && make('div', { class: 'row form-actions' },
         (!retry || record.body?.decision === 'approve') && button(retry ? '重试批准' : '批准', () => update('approve'), { class: 'primary', 'data-focus': focusKey + ':approve' }),
         (!retry || record.body?.decision === 'reject') && button(retry ? '重试拒绝' : '拒绝', () => update('reject'), { 'data-focus': focusKey + ':reject' })));
@@ -2258,13 +2579,16 @@ export function startWorkbench({
     messageTime.style.left = Math.max(margin, Math.min(event.clientX - width / 2, clientWidth - width - margin)) + 'px';
   }
 
-  function eventCard(event, allowReply, replied, chatRole) {
+  function eventCard(event, allowReply, replied, chatRole, { summary = false } = {}) {
     const data = event.data;
     const body = data.text ?? data.question ?? data.summary ?? data.instruction ?? data.reason ?? data.task?.instruction;
     const routerReply = chatRole === 'agent' && event.kind === 'reply';
     const message = chatRole === 'user' || routerReply;
     const workerMessage = isWorkerMessage(event);
-    const label = routerReply ? 'Router 回复' : workerMessage ? 'Router 给 Worker 的消息' : eventNames[event.kind];
+    const userDirect = workerMessage && data.sender_role === 'user';
+    const workerId = workerMessage ? directWorker(data) : undefined;
+    const label = routerReply ? 'Router 回复' : userDirect ? '用户发给 Worker 的消息' :
+      workerMessage ? 'Router 给 Worker 的消息' : eventNames[event.kind];
     const timestamp = Number.isFinite(data.created_at) ? date(data.created_at) : undefined;
     const references = data.artifact_ids?.filter(validID).map(id => make('span', { class: 'badge mono' }, '产物 ' + id));
     const taskID = data.task_id ?? data.task?.task_id;
@@ -2272,13 +2596,21 @@ export function startWorkbench({
     const reason = ({ host_unavailable: '宿主缺少投递能力', host_rejected: '宿主拒绝投递',
       host_unconfirmed: '宿主未返回可验证回执', target_stopped: '目标任务已停止' })[data.delivery_reason];
     const replyOutcome = routerReplyOutcomeLabels.get(data.reply_outcome);
+    const workerStatus = route.workerId && userDirect &&
+      ({ queued: '已入箱', delivered: '已提醒', read: '已读' })[data.delivery_state];
     const content = [
-      body && text(body),
-      delivery && badge(data.delivery_state, delivery),
-      reason && text(reason, 'muted'),
-      replyOutcome && badge(data.reply_outcome, replyOutcome),
+      summary
+        ? routeLink('查看 ' + nameOf(workerId) + ' 的会话', { ...base(), workerId },
+          { class: 'action', 'data-focus': 'worker-message:' + event.cursor })
+        : body && text(body),
+      !summary && (!route.workerId || userDirect) && [
+        delivery && badge(data.delivery_state, delivery),
+        workerStatus && text(workerStatus, 'meta'),
+        reason && text(reason, 'muted'),
+        replyOutcome && badge(data.reply_outcome, replyOutcome),
+      ],
       references?.length ? make('div', { class: 'row' }, references) : null,
-      taskID && routeLink('查看任务', { ...base(), tab: 'tasks', item: taskID, from: 'pmo' },
+      taskID && routeLink('查看任务', { ...base(), tab: 'tasks', item: taskID, from: 'pmo', fromWorkerId: route.workerId },
         { class: 'action', 'data-focus': 'event-task:' + event.cursor }),
     ];
     return make('article', {
@@ -2288,7 +2620,7 @@ export function startWorkbench({
         pointerenter: event => showMessageTime(event, timestamp),
         pointerleave: hideMessageTime,
       } : undefined,
-    }, !message && make('div', { class: 'row meta' },
+    }, (!message || userDirect) && make('div', { class: 'row meta' },
       make('h3', { class: 'meta' }, label), timestamp && make('time', { class: 'meta' }, timestamp)),
     content,
     allowReply && ['question', 'decision'].includes(event.kind) && validID(data.work_id) &&
@@ -2354,6 +2686,53 @@ export function startWorkbench({
     }, retryButton, bubble);
   }
 
+  function repliedItems(events) {
+    const replied = new Set(events.filter(entry => entry.kind === 'reply').map(entry => entry.data.item_id).filter(validID));
+    for (const delivery of deliveries.values()) {
+      if (delivery.state === 'ready' && delivery.response?.space_id === route.projectId && delivery.response.item_id) {
+        replied.add(delivery.response.item_id);
+      }
+    }
+    return replied;
+  }
+
+  function workerConversation() {
+    const worker = route.workerId && selectedWorker();
+    const space = view.overview.value?.space;
+    const ready = view.overview.state === 'ready' && view.log.state === 'ready' && view.workers.state === 'ready';
+    const writable = ready && worker?.state === 'attached' && ['ready', 'running', 'waiting_user'].includes(space?.state);
+    const events = list('log');
+    const replies = repliedItems(events);
+    const timeline = associateConversationEvents(events, view.overview.value?.tasks);
+    const scoped = timeline.filter(entry => route.workerId && entry.workerId === route.workerId);
+    const workIds = new Set(scoped.map(entry => entry.data.work_id).filter(validID));
+    const entries = scoped.flatMap(entry => {
+      if (['started', 'bound'].includes(entry.kind) && validID(entry.data.spawn_id)) {
+        return text('Worker 已启动', 'worker-started muted');
+      }
+      const message = isWorkerMessage(entry);
+      if (!message && !['question', 'decision', 'reply', 'result', 'blocked', 'failed'].includes(entry.kind)) return [];
+      const user = message ? entry.data.sender_role === 'user' : entry.kind === 'reply' && validID(entry.data.reply_id);
+      return eventCard(entry, Boolean(writable), replies, user ? 'user' : 'agent');
+    });
+    for (const record of deliveries.values()) {
+      if (record.kind === 'worker-message' && record.spaceId === route.projectId && record.workerId === route.workerId &&
+          !workIds.has(record.response.work_id)) {
+        entries.push(eventCard({ kind: 'message', data: record.response }, false, replies, 'user'));
+      }
+    }
+    const pending = route.workerId && deliveries.get(composerKey(route));
+    if (pending?.state === 'submitting') entries.push(text('正在提交…', 'muted'));
+    const readOnly = worker && ready && !writable && (space?.state === 'finished'
+      ? '项目已结束，仍可查看协作记录。'
+      : worker.state === 'attached' ? '项目当前不可发送消息。' : '该 Worker 正在退出或已退出，仍可查看协作记录。');
+    return { writable: Boolean(writable), stream: make('section', { class: 'stack chat-stream', 'aria-label': '会话记录' },
+      text('这里只展示 Connie 协作内容。发送消息会写入 Worker 收件箱。', 'meta'),
+      workerReadFailed && notice('failed', '成员读取失败，将自动重试。'),
+      readOnly && notice('invalid', readOnly),
+      entries.length ? entries : failure(view.log, '暂无协作消息')) };
+  }
+
   function conversation() {
     const waitingForWelcome = welcomePending() && welcomeTimer !== undefined;
     const events = waitingForWelcome ? list('log').filter(event => !isRouterWelcome(event)) : list('log');
@@ -2363,13 +2742,7 @@ export function startWorkbench({
     for (const [, record] of pmoDeliveries) {
       if (record.state === 'ready' && validID(record.response?.message_id)) messageIDs.add(record.response.message_id);
     }
-    const replied = new Set(events.filter(e => e.kind === 'reply').map(e => e.data.item_id).filter(validID));
-    // Also hold a confirmed reply while a refresh is unavailable.
-    for (const delivery of deliveries.values()) {
-      if (delivery.kind !== 'pmo-message' && delivery.state === 'ready' && delivery.response?.space_id === route.projectId && delivery.response.item_id) {
-        replied.add(delivery.response.item_id);
-      }
-    }
+    const replied = repliedItems(events);
     const spawns = new Map(approvals.forSpace(route.projectId).map(r => [r.spawn.spawn_id, r.spawn]));
     for (const spawn of list('approvals')) spawns.set(spawn.spawn_id, spawn);
     const receipts = new Map(events
@@ -2378,7 +2751,8 @@ export function startWorkbench({
     const replyOutcomes = new Map(events.filter(e => e.kind === 'router_reply_closed' &&
       validID(e.data.item_id) && routerReplyOutcomeLabels.has(e.data.outcome)).map(e => [e.data.item_id, e.data.outcome]));
     const requests = new Set(events.filter(entry => entry.kind === 'spawn_requested').map(entry => entry.data.spawn_id));
-    const timeline = events.filter(entry => entry.kind !== 'spawn' || !requests.has(entry.data.spawn_id)).map(entry => {
+    const timeline = events.filter(entry => entry.kind !== 'worker_removed' &&
+      (entry.kind !== 'spawn' || !requests.has(entry.data.spawn_id))).map(entry => {
       const receipt = entry.kind !== 'delivery_receipt' && validID(entry.data.delivery_id) && receipts.get(entry.data.delivery_id);
       const answered = isUserMessage(entry) && validID(entry.data.message_id) && replied.has(entry.data.message_id);
       const replyOutcome = isUserMessage(entry) && !answered ? replyOutcomes.get(entry.data.message_id) : undefined;
@@ -2432,7 +2806,7 @@ export function startWorkbench({
       const userEvent = isUserMessage(e) || (e.kind === 'reply' && !routerReply);
       const agentEvent = workerMessage || routerReply || ['question', 'decision', 'result', 'blocked', 'failed'].includes(e.kind) ||
         (e.kind === 'wake' && e.data.delivery_state === 'failed');
-      return userEvent || agentEvent ? eventCard(e, writable, replied, userEvent ? 'user' : 'agent') : [];
+      return userEvent || agentEvent ? eventCard(e, writable, replied, userEvent ? 'user' : 'agent', { summary: workerMessage }) : [];
     });
     // Older pending applications may predate the request event.
     entries.push(...[...spawns.values()].map(spawn => approvalCard(spawn)), ...optimisticEntries);
@@ -2490,11 +2864,11 @@ export function startWorkbench({
     const detail = item?.task;
     const worker = detail && nameOf(detail.worker_id);
     const note = detail && completionNote(detail);
-    const snapshot = JSON.stringify([key, route.from, view?.task, worker]);
+    const snapshot = JSON.stringify([key, route.from, route.fromWorkerId, currentWorkers(), view?.task, worker]);
     if (snapshot !== renderedTaskDrawer) {
       const y = drawerItem === key ? taskDrawerContent.scrollTop : 0;
       const active = document.activeElement;
-      const backTarget = returnRoute(route);
+      const backTarget = taskReturnRoute();
       taskDrawerContent.replaceChildren(...[
         backTarget.tab === 'pmo' && make('div', {}, back(backTarget)),
         detail ? card(
@@ -2537,7 +2911,7 @@ export function startWorkbench({
     const next = candidates.find(node => node.dataset.focus === key && !node.disabled) ??
       candidates.find(node => key.startsWith(node.dataset.focus + ':'));
     next?.focus({ preventScroll: true });
-    if (typeof active.setSelectionRange === 'function') {
+    if (typeof active.setSelectionRange === 'function' && active.selectionStart !== null) {
       next?.setSelectionRange?.(active.selectionStart, active.selectionEnd, active.selectionDirection);
       if (next) [next.scrollLeft, next.scrollTop] = [active.scrollLeft, active.scrollTop];
     }
@@ -2549,7 +2923,27 @@ export function startWorkbench({
       showLayer('delete', remove);
     }, { class: 'danger', 'data-focus': 'delete-project', 'aria-haspopup': 'dialog',
       'aria-expanded': String(Boolean(layer.open && layer.dataset.mode === 'delete')) });
-    return make('div', { class: 'reading stack' }, imSettings(), make('div', { class: 'row' }, remove));
+    const id = route.projectId;
+    const enabled = view.overview.value.space.auto_approve_spawn === true;
+    const disable = async () => {
+      if (disablingSpawnAutoApproval.has(id)) return;
+      disablingSpawnAutoApproval.add(id);
+      render();
+      const result = await whileWriting(() => api.disableSpawnAutoApproval(id, crypto.randomUUID()));
+      disablingSpawnAutoApproval.delete(id);
+      if (route?.projectId !== id) return;
+      if (result.state === 'ready' && view?.overview?.state === 'ready') {
+        view.overview.value.space.auto_approve_spawn = false;
+      }
+      announce(result.state === 'ready' ? '已恢复每次确认 Worker 启动。' : notices[result.state] ?? notices.failed);
+      render();
+    };
+    return make('div', { class: 'reading stack' },
+      make('div', { class: 'row' }, text(enabled ? 'Worker 启动审批：始终确认' : 'Worker 启动审批：每次确认'),
+        enabled && button('恢复每次确认', disable, {
+          disabled: disablingSpawnAutoApproval.has(id), 'data-focus': 'disable-spawn-auto-approval',
+        })),
+      imSettings(), make('div', {}, remove));
   }
 
   function imSettings() {
@@ -2685,7 +3079,7 @@ export function startWorkbench({
           members.replaceChildren();
         }
       } else {
-        const railSnapshot = JSON.stringify([route.projectId, mockRouter, view?.overview?.state, routerStatus(), currentWorkers()]);
+        const railSnapshot = JSON.stringify([route.projectId, route.tab, route.workerId, route.invalidWorker, mockRouter, view?.overview?.state, routerStatus(), routerName(), currentWorkers()]);
         if (renderedRail !== railSnapshot) {
           const railActive = members.contains(active) ? active : null;
           const railScroll = [members.scrollLeft, members.scrollTop];
@@ -2701,9 +3095,9 @@ export function startWorkbench({
     composing = undefined;
     const mainActive = main.contains(active) ? active : null;
     const imDraft = route?.tab === 'settings' ? imDrafts.get(route.projectId) : undefined;
-    const snapshot = JSON.stringify([route, isProject ? activeProject()?.goal : projectList(), view, staleView,
-      approvals.forSpace(route?.projectId), [...deliveries], welcomePending(), imDraft?.provider ?? view?.im?.value?.binding?.provider ?? 'none',
-      imDraft?.state, imDraft?.message]);
+    const snapshot = JSON.stringify([route, isProject ? activeProject()?.goal : projectList(), view, staleView, workerReadFailed, invalidWorkerHash, previousConversationWorker,
+      approvals.forSpace(route?.projectId), [...deliveries], welcomePending(), disablingSpawnAutoApproval.has(route?.projectId),
+      imDraft?.provider ?? view?.im?.value?.binding?.provider ?? 'none', imDraft?.state, imDraft?.message]);
     if (renderedView === snapshot) return;
     renderedView = snapshot;
     hideMessageTime();
@@ -2747,8 +3141,12 @@ export function startWorkbench({
     const pageAttrs = { class: 'page project-detail stack section', 'data-page-view': 'project' };
     const heading = [
       make('header', { class: 'page-head stack' },
-        make('h1', { class: 'sr-only' }, projectTitle),
+        route.tab !== 'pmo' && make('h1', { class: 'sr-only' }, projectTitle),
         make('nav', { class: 'tab-bar', 'aria-label': '项目视图' }, tabLinks())),
+      route.tab === 'pmo' && make('h1', {
+        class: route.workerId ? 'conversation-title' : 'sr-only', tabindex: '-1', 'data-focus': 'conversation-title',
+      }, route.workerId ? nameOf(route.workerId) : projectTitle),
+      route.tab === 'pmo' && invalidWorkerHash === location.hash && notice('invalid', workerUnavailable),
       ...(route.warnings ?? []).map(warning => notice('invalid', warning)),
       staleView && notice('failed', '同步失败，仍显示上次读取的数据。将自动重试。'),
       overview && overview.state !== 'ready' && notice(overview.state),
@@ -2762,14 +3160,16 @@ export function startWorkbench({
         projectScroller = events;
         main.replaceChildren(make('div', pageAttrs, header, make('div', { class: 'pmo-layout' }, events, editor)));
       }
-      const { stream, writable } = conversation();
+      const { stream, writable } = route.workerId || route.invalidWorker ? workerConversation() : conversation();
       renderedPmoView.header.replaceChildren(...heading);
       renderedPmoView.events.replaceChildren(...[summary, stream].filter(Boolean));
-      if (renderedPmoView.writable !== writable) {
+      const editorKey = JSON.stringify([writable, route.workerId && nameOf(route.workerId),
+        route.workerId && deliveries.get(composerKey(route))?.state]);
+      if (renderedPmoView.editorKey !== editorKey) {
         const nextComposer = writable ? composer() : undefined;
         renderedPmoView.editor.replaceChildren(...(nextComposer ? [nextComposer] : []));
         renderedPmoView.mention = nextComposer ? mentionControllers.get(nextComposer) : undefined;
-        renderedPmoView.writable = writable;
+        renderedPmoView.editorKey = editorKey;
       } else {
         renderedPmoView.mention?.refresh();
       }

@@ -24,8 +24,8 @@ type State struct {
 	Routes       []model.Route
 	Epoch        string
 	Registry     map[string]Object
-	Activity     func(string) (string, string)
-	QueryContext func(context.Context, string, ...any) (*sql.Rows, error)
+	Activity     func(daemon string) (string, string)
+	QueryContext func(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 
 	Tx *sql.Tx
 	*model.CollabInput
@@ -163,7 +163,7 @@ const MaxCooperativeInboxItem = CollabPageBytes - 4096
 
 var (
 	LogicalSession        = regexp.MustCompile(`^cs_[A-Za-z0-9_-]{1,80}$`)
-	InvalidDisplayName    = &model.ResponseError{Status: 400, Code: "invalid_display_name", Message: "invalid session display name"}
+	InvalidDisplayName    = model.InvalidDisplayName
 	BindingConflict       = &model.ResponseError{Status: 409, Code: "binding_conflict", Message: "session already has a different binding"}
 	CapabilityUnavailable = &model.ResponseError{Status: 409, Code: "capability_unavailable", Message: "member does not support this operation"}
 )
@@ -195,7 +195,7 @@ func PublicFields(value Object, fields ...string) Object {
 }
 
 func PublicSpace(space Object) Object {
-	out := PublicFields(space, "space_id", "goal", "state", "summary")
+	out := PublicFields(space, "space_id", "goal", "state", "summary", "session_name", "display_name", "auto_approve_spawn")
 	out["project_id"] = space["space_id"]
 	return out
 }

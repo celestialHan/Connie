@@ -16,8 +16,8 @@ import (
 const FrameLimit = 1024 * 1024
 const concurrency = 16
 
-type Handler func(context.Context, string, json.RawMessage) (any, error)
-type Notification func(string, json.RawMessage)
+type Handler func(ctx context.Context, method string, raw json.RawMessage) (any, error)
+type Notification func(method string, raw json.RawMessage)
 
 type frame struct {
 	Version string          `json:"jsonrpc,omitempty"`
@@ -319,9 +319,16 @@ func (c *Client) ResumeThread(ctx context.Context, params map[string]any) (Threa
 	return response, err
 }
 
-func (c *Client) StartTurn(ctx context.Context, thread, text string) (string, error) {
+func (c *Client) StartTurn(ctx context.Context, thread, text, localWorkspace string) (string, error) {
 	var response struct{ Turn struct{ ID string } }
-	err := c.Call(ctx, "turn/start", map[string]any{"threadId": thread, "input": textInput(text)}, &response)
+	params := map[string]any{"threadId": thread, "input": textInput(text)}
+	if localWorkspace != "" {
+		// A resumed thread may have started with the local environment disabled.
+		params["environments"] = []map[string]any{{
+			"environmentId": "local", "cwd": localWorkspace, "runtimeWorkspaceRoots": []string{localWorkspace},
+		}}
+	}
+	err := c.Call(ctx, "turn/start", params, &response)
 	return response.Turn.ID, err
 }
 

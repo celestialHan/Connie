@@ -204,7 +204,7 @@ func TestFeishuChallengeAndDefaultHTTPBoundary(t *testing.T) {
 	r.expect(r.request("GET", "/v1/poll?executor_id=pc-1&agent_id=codex-1", "executor", "", nil), 404)
 }
 
-type feishuResolverFunc func(context.Context, string, string, string) (FeishuConfirmationBinding, error)
+type feishuResolverFunc func(ctx context.Context, app, tenant, ref string) (FeishuConfirmationBinding, error)
 
 func (f feishuResolverFunc) LookupFeishuConfirmation(ctx context.Context, app, tenant, ref string) (FeishuConfirmationBinding, error) {
 	return f(ctx, app, tenant, ref)
@@ -219,7 +219,7 @@ func TestFeishuCardRequiresRegisteredBoundInitiator(t *testing.T) {
 		AppID: "cli_test", TenantKey: "tenant-1", InitiatorOpenID: "ou_test", CardMessageID: "om_card",
 		OriginalDispatch: d, Decision: "approve", BindingHash: model.ConfirmationHash(d.Payload, exp), ExpiresAt: exp,
 	}
-	r := feishuTestServer(t, &now, feishuResolverFunc(func(_ context.Context, app, tenant, ref string) (FeishuConfirmationBinding, error) {
+	r := feishuTestServer(t, &now, feishuResolverFunc(func(ctx context.Context, app, tenant, ref string) (FeishuConfirmationBinding, error) {
 		if app != "cli_test" || tenant != "tenant-1" || ref != "opaque-button" {
 			return FeishuConfirmationBinding{}, model.Forbidden
 		}

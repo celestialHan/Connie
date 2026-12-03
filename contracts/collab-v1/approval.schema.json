@@ -108,6 +108,10 @@
         },
         "binding_hash": {
           "$ref": "urn:connie:collab:v1:common#/$defs/hash"
+        },
+        "auto_approve_spawn": {
+          "type": "boolean",
+          "description": "Omitted values are treated as false."
         }
       },
       "required": [
@@ -115,7 +119,18 @@
         "decision",
         "binding_hash"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "if": {
+        "required": ["auto_approve_spawn"],
+        "properties": {
+          "auto_approve_spawn": { "const": true }
+        }
+      },
+      "then": {
+        "properties": {
+          "decision": { "const": "approve" }
+        }
+      }
     },
     "question": {
       "type": "object",
@@ -149,7 +164,7 @@
       ],
       "additionalProperties": false
     },
-    "pending_spawn": {
+    "requested_spawn": {
       "type": "object",
       "required": [
         "spawn_id",
@@ -161,7 +176,7 @@
           "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },
         "state": {
-          "const": "pending"
+          "enum": ["pending", "approved"]
         },
         "expires_at": {
           "$ref": "urn:connie:collab:v1:common#/$defs/millis"

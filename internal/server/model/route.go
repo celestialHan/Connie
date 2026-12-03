@@ -21,6 +21,15 @@ const WorkerMessageRoute = "spaces/:space/workers/:worker/messages"
 
 const SpaceIMRoute = "spaces/:space/im"
 
+const (
+	RenameRouterRoute   = "spaces/:space/router/rename"
+	RenameWorkerRoute   = "spaces/:space/workers/:worker/rename"
+	DeleteWorkerRoute   = "spaces/:space/workers/:worker/delete"
+	WorkerRemovedNotice = "worker_removed"
+)
+
+const DisableSpawnAutoApprovalRoute = "spaces/:space/spawn-auto-approval/disable"
+
 const DeleteSpaceRoute = "spaces/:space/delete"
 
 // CollabInput holds decoded collaboration request fields and their response.

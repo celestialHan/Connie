@@ -50,8 +50,27 @@ func (c *Request) UserSpaceOperation() (model.Object, error) {
 			items[i] = collab.PublicSpace(item)
 		}
 		return model.Object{"items": items}, err
+	case model.DisableSpawnAutoApprovalRoute:
+		if !wirejson.Shape(c.Body, map[string]wirejson.Rule{"request_id": wirejson.ID}, nil) {
+			return nil, model.Invalid
+		}
+		c.Space["auto_approve_spawn"] = false
+		if err := dal.CollabSave(c.Tx, dal.Spaces, space, c.Space); err != nil {
+			return nil, err
+		}
+		return model.Object{"space_id": space, "auto_approve_spawn": false}, nil
 	case model.DeleteSpaceRoute:
 		return c.DeleteSpace()
+	case model.RenameRouterRoute:
+		name, err := c.Dependencies.RequestedMemberName()
+		if err != nil {
+			return nil, err
+		}
+		c.Space["session_name"], c.Space["display_name"] = name, name
+		if err := dal.CollabSave(c.Tx, dal.Spaces, space, c.Space); err != nil {
+			return nil, err
+		}
+		return collab.PublicSpace(c.Space), nil
 	case "spaces/:space", "spaces/:space/tasks":
 		items, err := dal.CollabList(c.Tx, dal.Tasks, space)
 		for i, item := range items {
@@ -90,6 +109,8 @@ func (c *Request) UserSpaceOperation() (model.Object, error) {
 		return model.Object{"artifacts": items}, err
 	case "spaces/:space/log":
 		return c.UserLog()
+	case model.WorkerMessageRoute:
+		return c.SendWorkerMessage()
 	case "spaces/:space/messages", "spaces/:space/inbox/:item/replies":
 		return c.UserMessage()
 	}
@@ -142,7 +163,7 @@ func (c *Request) UserLog() (model.Object, error) {
 		// Claim and report evidence can contain arbitrary host fields.
 		out := collab.PublicFields(data, "work_id", "item_id", "reply_id", "message_id", "space_id", "created_at",
 			"text", "question", "worker_id", "summary", "instruction", "reason", "task_id", "artifact_ids", "spawn_id", "delivery_id", "delivery_state", "delivery_reason",
-			"outcome", "router_intro")
+			"outcome", "router_intro", "auto_approved", "sender_role")
 		if channel := wirejson.Str(wirejson.Obj(data, "origin"), "channel"); model.ValidIMProvider(channel) {
 			out["origin_channel"] = channel
 		}
@@ -154,6 +175,9 @@ func (c *Request) UserLog() (model.Object, error) {
 		}
 		if launch := wirejson.Obj(item, "worker_launch"); launch != nil {
 			out["spawn_id"] = launch["spawn_id"]
+			if wirejson.ID(launch["worker_id"]) {
+				out["worker_id"] = launch["worker_id"]
+			}
 			if name := collab.CleanCollabName(wirejson.Str(launch, "session_name")); name != "" {
 				out["session_name"] = name
 			}

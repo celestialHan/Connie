@@ -3,10 +3,10 @@ package space
 import "connie/internal/server/model"
 
 func Register(routes []model.Route) {
-	routes[64] = model.Route{Method: "GET", Path: model.SpaceIMRoute, Roles: "user", Status: 200}
-	routes[65] = model.Route{Method: "POST", Path: model.SpaceIMRoute, Roles: "user", Status: 200}
-	routes[66] = model.Route{Method: "GET", Path: model.WorkbenchRoutePrefix + model.SpaceIMRoute, Roles: "user", Status: 200}
-	routes[67] = model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + model.SpaceIMRoute, Roles: "user", Status: 200}
+	routes[75] = model.Route{Method: "GET", Path: model.SpaceIMRoute, Roles: "user", Status: 200}
+	routes[76] = model.Route{Method: "POST", Path: model.SpaceIMRoute, Roles: "user", Status: 200}
+	routes[77] = model.Route{Method: "GET", Path: model.WorkbenchRoutePrefix + model.SpaceIMRoute, Roles: "user", Status: 200}
+	routes[78] = model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + model.SpaceIMRoute, Roles: "user", Status: 200}
 	routes[0] = model.Route{Method: "POST", Path: "spaces", Roles: "worker user", Status: 201}
 	routes[1] = model.Route{Method: "GET", Path: "spaces", Roles: "user", Status: 200}
 	routes[2] = model.Route{Method: "GET", Path: "spaces/:space", Roles: "worker router user", Status: 200}
@@ -34,4 +34,10 @@ func Register(routes []model.Route) {
 	routes[55] = model.Route{Method: "GET", Path: model.WorkbenchRoutePrefix + "spaces/:space/log", Roles: "user", Status: 200}
 	routes[59] = model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + "spaces/:space/messages", Roles: "user", Status: 202}
 	routes[60] = model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + "spaces/:space/inbox/:item/replies", Roles: "user", Status: 202}
+	routes[64] = model.Route{Method: "POST", Path: model.RenameRouterRoute, Roles: "user", Status: 200}
+	routes[65] = model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + model.RenameRouterRoute, Roles: "user", Status: 200}
+	routes[70] = model.Route{Method: "POST", Path: model.DisableSpawnAutoApprovalRoute, Roles: "user", Status: 200}
+	routes[71] = model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + model.DisableSpawnAutoApprovalRoute, Roles: "user", Status: 200}
+	// Slots 72 and 73 are reserved for other changes.
+	routes[74] = model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + model.WorkerMessageRoute, Roles: "user", Status: 202}
 }
