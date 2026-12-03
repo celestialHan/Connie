@@ -28,7 +28,7 @@ flowchart TB
   end
 
   subgraph HostLayer["Codex 宿主适配 (host / agentadapter)"]
-    RT["host.Runtime (版本 / 登录态 / 只读无审批策略校验)"]
+    RT["host.Runtime (版本 / 登录态 / 沙箱策略校验)"]
     RMOD["Router 运行时 (router-home: app-server stdio 或 exec)"]
     WMOD["Worker 子运行时 (worker-home: app-server stdio, <=48 绑定)"]
     RPC["agentadapter.Session (行分隔 JSON-RPC 2.0 / 动态工具拦截)"]
@@ -249,9 +249,10 @@ Daemon 在后台启动 Codex，管理 Router 和受控 Worker 的会话。两者
 | 会话 | 可以执行的操作 |
 | --- | --- |
 | Router（`app-server`） | 可使用本机 Shell。文件写入仅限自己的 `router-work/<session_id>` 目录。允许访问本机回环地址、内网和公网，可以通过 Connie CLI 访问 Server。创建线程时通过 `developerInstructions` 传入协作规则，会话也可以读取已安装的 Skill。 |
-| 受控 Worker（`app-server`）和 Router（`exec`） | 在只读沙箱中运行，关闭 Shell 工具、Skill 和沙箱网络。 |
+| Router 经审批启动的 Worker（`app-server`） | 可使用本机 Shell 和出站网络，写入限于审批绑定的工作目录。会话恢复后沿用该目录，Daemon 仍按原授权认领并运行任务。 |
+| 通过 `connie session open` 打开的受控会话和 Router（`exec`） | 在只读沙箱中运行，关闭 Shell 工具、Skill 和沙箱网络。 |
 
-受管会话关闭 Codex 自身的审批提示、网页搜索、MCP、统一执行工具、Hooks、Apps、远程插件和工具推荐。Codex 通过标准输入输出调用原生协作工具，由 Daemon 访问 Server。app-server Router 另通过 shell 中的 Connie CLI 直接访问配置的 Server，收发与确认消息。宿主在启动和恢复线程时校验 Router 的工作区写入策略与出站网络权限，并校验受管 Worker 使用关闭网络的只读策略。详见 [主要技术决策](decisions.md#主要技术决策)。
+受管会话关闭 Codex 自身的审批提示、网页搜索、MCP、统一执行工具、Hooks、Apps、远程插件和工具推荐。Codex 通过标准输入输出调用原生协作工具，由 Daemon 访问 Server。app-server Router 另通过 shell 中的 Connie CLI 直接访问配置的 Server，收发与确认消息。宿主在启动和恢复线程时校验各会话的沙箱模式、出站网络和可写目录。Worker 的 Connie 工具继续使用成员或任务凭据，通过 Daemon 访问收件箱和报告接口。详见 [主要技术决策](decisions.md#主要技术决策)。
 
 单个 Daemon 最多维护 48 个受控 Worker 绑定。这些会话由 `Runtime.Launch` 在后台创建，供 Router 派发任务（`visible=false`、`intervenable=false`、`delegate=true`）。CLI 请求 `--intervene` 会收到 `409 not_intervenable`。终端发现与接管逻辑目前只用于测试路径，入口见 [CLI 内部诊断](cli.md#隐藏内部诊断仅测试覆盖与兼容入口)。
 

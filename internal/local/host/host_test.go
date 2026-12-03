@@ -27,6 +27,7 @@ func TestSyntheticCodexProcess(t *testing.T) {
 		os.Exit(9)
 	}
 	shell := slices.Contains(os.Args, "features.shell_tool=true")
+	router := !slices.Contains(os.Args, "features.skills=false")
 	sandboxMode := "read-only"
 	sandbox := map[string]any{"type": "readOnly", "networkAccess": false}
 	if shell {
@@ -69,7 +70,7 @@ func TestSyntheticCodexProcess(t *testing.T) {
 			instruction := "You are a Connie Worker. Work within the task scope and call report with a short summary before ending a delegated turn."
 			wantTools := []string{"ask", "context", "inbox", "report", "workspace_list"}
 			origin, space, token := os.Getenv("CONNIE_SERVER"), os.Getenv("CONNIE_SPACE_ID"), os.Getenv("CONNIE_ROUTER_TOKEN")
-			if shell {
+			if router {
 				instruction = "You are the Connie Router. Use Connie coordination tools to read the space and coordinate work.\n\n" + routerSkillInstruction
 				wantTools = []string{"cancel", "dispatch", "finish", "log", "space", "spawn", "steer", "workers"}
 				exe, err := os.Executable()
@@ -80,7 +81,7 @@ func TestSyntheticCodexProcess(t *testing.T) {
 				if frame.Params["ephemeral"] != true && filepath.Base(home) == "profile" && (origin != "http://127.0.0.1:8080" || space != "space" || token != "test-router-grant") {
 					os.Exit(11)
 				}
-			} else if origin != "" || space != "" || token != "" || !slices.Contains(os.Args, "features.skills=false") || !slices.Contains(os.Args, "features.shell_tool=false") {
+			} else if origin != "" || space != "" || token != "" {
 				os.Exit(12)
 			}
 			var names []string
@@ -95,6 +96,10 @@ func TestSyntheticCodexProcess(t *testing.T) {
 			if err != nil || frame.Params["cwd"] != cwd {
 				os.Exit(5)
 			}
+			if !router && frame.Params["ephemeral"] != true &&
+				(filepath.Base(cwd) == "approved" || filepath.Base(cwd) == "mismatched-thread") != shell {
+				os.Exit(19)
+			}
 			if filepath.Base(cwd) == "mismatched-thread" {
 				cwd = filepath.Dir(cwd)
 			}
@@ -105,7 +110,7 @@ func TestSyntheticCodexProcess(t *testing.T) {
 				"approvalPolicy": "never", "sandbox": sandbox, "runtimeWorkspaceRoots": []string{cwd}}
 		case "thread/list":
 			cwd, _ := os.Getwd()
-			if !shell || frame.Params["cwd"] != cwd {
+			if !router || frame.Params["cwd"] != cwd {
 				os.Exit(16)
 			}
 			data := []map[string]any{{"id": "native-thread", "cwd": cwd, "ephemeral": false}}
@@ -118,8 +123,8 @@ func TestSyntheticCodexProcess(t *testing.T) {
 			if frame.Params["threadId"] != "native-thread" || frame.Params["cwd"] != cwd ||
 				frame.Params["excludeTurns"] != true || frame.Params["sandbox"] != sandboxMode ||
 				frame.Params["approvalPolicy"] != "never" ||
-				shell && os.Getenv("CONNIE_ROUTER_TOKEN") != "test-router-grant" ||
-				!shell && !slices.Contains(os.Args, "features.shell_tool=false") {
+				router && os.Getenv("CONNIE_ROUTER_TOKEN") != "test-router-grant" ||
+				shell && !reflect.DeepEqual(frame.Params["runtimeWorkspaceRoots"], []any{cwd}) {
 				os.Exit(17)
 			}
 			result = map[string]any{
@@ -127,6 +132,13 @@ func TestSyntheticCodexProcess(t *testing.T) {
 				"cwd":    cwd, "approvalPolicy": "never", "sandbox": sandbox, "runtimeWorkspaceRoots": []string{cwd},
 			}
 		case "turn/start":
+			if shell && !router {
+				cwd, _ := os.Getwd()
+				expected := []any{map[string]any{"environmentId": "local", "cwd": cwd, "runtimeWorkspaceRoots": []any{cwd}}}
+				if !reflect.DeepEqual(frame.Params["environments"], expected) {
+					os.Exit(20)
+				}
+			}
 			result = map[string]any{"turn": map[string]string{"id": "native-turn"}}
 		case "turn/interrupt":
 			if frame.Params["threadId"] != "native-thread" || frame.Params["turnId"] != "native-turn" {
@@ -322,10 +334,17 @@ func TestWorkerLaunchUsesApprovedCWDAndCleansBindings(t *testing.T) {
 		t.Fatalf("background host unavailable: %+v", caps)
 	}
 
-	spec := Spec{Launch: "launch", Session: "session", Claim: "claim", CWD: mismatched}
+	spec := Spec{Launch: "launch", Session: "session", Claim: "claim", CWD: mismatched, ApprovedSpawn: true}
 	if _, err := r.Launch(t.Context(), spec); err != ErrBinding {
 		t.Fatalf("mismatched native directory accepted: %v", err)
 	}
+	if _, err := r.Launch(t.Context(), Spec{Launch: "local", Session: "local", CWD: base}); err != nil {
+		t.Fatalf("local session launch: %v", err)
+	}
+	worker.mu.Lock()
+	local := worker.binding["local"]
+	worker.closeBindingLocked(local)
+	worker.mu.Unlock()
 	spec.CWD = approved
 	proof, err := r.Launch(t.Context(), spec)
 	if err != nil || !proof.Verified || !proof.Owned || proof.CWD != approved || proof.Visible || proof.Intervenable {
@@ -350,6 +369,11 @@ func TestWorkerLaunchUsesApprovedCWDAndCleansBindings(t *testing.T) {
 	}
 	if _, _, err := r.Attachment(spec.Session); err == nil {
 		t.Fatal("reserved binding allowed a new attachment")
+	}
+	wrongWorkspace := task
+	wrongWorkspace.CWD = base
+	if _, err := r.Start(t.Context(), wrongWorkspace); err != ErrBinding {
+		t.Fatalf("Worker accepted a different working directory: %v", err)
 	}
 	started, err := r.Start(t.Context(), task)
 	if err != nil || !started.Verified || !started.Owned || started.Visible || started.Intervenable ||
@@ -393,6 +417,16 @@ func TestWorkerLaunchUsesApprovedCWDAndCleansBindings(t *testing.T) {
 			t.Fatalf("RPC exit left %d aliases", count)
 		}
 		time.Sleep(time.Millisecond)
+	}
+	spec.Space = "space"
+	if recovered, err := r.ResumeWorker(t.Context(), spec, proof.Thread); err != nil || !recovered.Verified {
+		t.Fatalf("resume approved Worker: %+v, %v", recovered, err)
+	}
+	if err := r.Reserve(t.Context(), task); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Start(t.Context(), task); err != nil {
+		t.Fatalf("resumed Worker could not start with its approved workspace: %v", err)
 	}
 }
 

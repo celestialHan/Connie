@@ -157,7 +157,8 @@ func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string,
 		}
 		r.mu.Unlock()
 	}
-	rpc, err := r.open(ctx, cwd, extraEnv,
+	workspaceWrite := role == "router" || b.workspace != ""
+	rpc, err := r.open(ctx, cwd, workspaceWrite, extraEnv,
 		func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 			return r.tool(ctx, b, keys, method, raw)
 		},
@@ -183,9 +184,9 @@ func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string,
 	var thread string
 	if resume == nil {
 		params := map[string]any{"dynamicTools": specs(keys), "developerInstructions": instruction}
-		thread, err = r.newNativeThread(ctx, rpc, cwd, params)
+		thread, err = r.newNativeThread(ctx, rpc, cwd, workspaceWrite, params)
 	} else {
-		thread, err = r.resumeNativeThread(ctx, rpc, cwd, *resume, instruction)
+		thread, err = r.resumeNativeThread(ctx, rpc, cwd, *resume, instruction, workspaceWrite)
 	}
 	if err != nil {
 		return Evidence{}, err
@@ -208,17 +209,17 @@ func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string,
 	return proof, nil
 }
 
-func (r *Runtime) newNativeThread(ctx context.Context, rpc agentadapter.Session, cwd string, params map[string]any) (string, error) {
-	if r.role == "router" {
+func (r *Runtime) newNativeThread(ctx context.Context, rpc agentadapter.Session, cwd string, workspaceWrite bool, params map[string]any) (string, error) {
+	if workspaceWrite {
 		// Omit environments to keep Codex's default local shell environment.
 		params["runtimeWorkspaceRoots"] = []string{cwd}
 	} else {
 		params["environments"] = []string{}
 	}
-	return r.callNativeThread(ctx, rpc, cwd, false, params)
+	return r.callNativeThread(ctx, rpc, cwd, false, workspaceWrite, params)
 }
 
-func (r *Runtime) resumeNativeThread(ctx context.Context, rpc agentadapter.Session, cwd, thread, instruction string) (string, error) {
+func (r *Runtime) resumeNativeThread(ctx context.Context, rpc agentadapter.Session, cwd, thread, instruction string, workspaceWrite bool) (string, error) {
 	if thread == "" {
 		// Old installs did not store the native ID. Only adopt a unique,
 		// non-ephemeral thread in this claim's private Router directory.
@@ -232,13 +233,15 @@ func (r *Runtime) resumeNativeThread(ctx context.Context, rpc agentadapter.Sessi
 		}
 		thread = page.Data[0].ID
 	}
-	return r.callNativeThread(ctx, rpc, cwd, true, map[string]any{
-		"threadId": thread, "excludeTurns": true, "developerInstructions": instruction,
-	})
+	params := map[string]any{"threadId": thread, "excludeTurns": true, "developerInstructions": instruction}
+	if workspaceWrite {
+		params["runtimeWorkspaceRoots"] = []string{cwd}
+	}
+	return r.callNativeThread(ctx, rpc, cwd, true, workspaceWrite, params)
 }
 
-func (r *Runtime) callNativeThread(ctx context.Context, rpc agentadapter.Session, cwd string, resume bool, params map[string]any) (string, error) {
-	params["cwd"], params["sandbox"], params["approvalPolicy"] = cwd, r.sandboxMode(), "never"
+func (r *Runtime) callNativeThread(ctx context.Context, rpc agentadapter.Session, cwd string, resume, workspaceWrite bool, params map[string]any) (string, error) {
+	params["cwd"], params["sandbox"], params["approvalPolicy"] = cwd, sandboxMode(workspaceWrite), "never"
 	var response agentadapter.ThreadDetails
 	var err error
 	if resume {
@@ -250,14 +253,14 @@ func (r *Runtime) callNativeThread(ctx context.Context, rpc agentadapter.Session
 		return "", err
 	}
 	if !nativeID.MatchString(response.Thread.ID) || response.CWD != cwd || response.ApprovalPolicy != "never" ||
-		response.Sandbox.NetworkAccess != (r.role == "router") {
+		response.Sandbox.NetworkAccess != workspaceWrite {
 		return "", ErrBinding
 	}
 	if resume && (response.Thread.ID != params["threadId"] || response.Thread.CWD != cwd ||
 		response.Thread.Status.Type != "idle") {
 		return "", ErrBinding
 	}
-	if r.role == "router" {
+	if workspaceWrite {
 		if response.Sandbox.Type != "workspaceWrite" || len(response.Sandbox.WritableRoots) != 0 ||
 			!response.Sandbox.ExcludeTmpdirEnvVar || !response.Sandbox.ExcludeSlashTmp ||
 			!slices.Equal(response.RuntimeWorkspaceRoots, []string{cwd}) {
@@ -364,7 +367,7 @@ func (r *Runtime) startTurn(ctx context.Context, b *binding, text string, input 
 			return Evidence{}, ErrBusy
 		}
 	}
-	rpc, thread := b.rpc, b.proof.Thread
+	rpc, thread, workspace := b.rpc, b.proof.Thread, b.workspace
 	b.startingTurn = true
 	b.replyMessageID, b.inboxItem = input.ReplyMessageID, input.InboxItem
 	b.inboxOffset = 0
@@ -379,7 +382,7 @@ func (r *Runtime) startTurn(ctx context.Context, b *binding, text string, input 
 	b.interrupting = false
 	b.proof.Turn, b.terminalTurn, b.terminalState, b.summary = "", "", "", ""
 	r.mu.Unlock()
-	turn, err := rpc.StartTurn(ctx, thread, text)
+	turn, err := rpc.StartTurn(ctx, thread, text, workspace)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	b.startingTurn = false

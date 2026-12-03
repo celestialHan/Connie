@@ -22,7 +22,7 @@ func (r *Runtime) execCapable() bool {
 	if err != nil || !strings.Contains(resume, "--json") || !strings.Contains(resume, "SESSION_ID") {
 		return false
 	}
-	features, err := r.probeCommand(append([]string{"features", "list"}, workerPolicy...)...)
+	features, err := r.probeCommand(append([]string{"features", "list"}, readOnlyPolicy...)...)
 	if err != nil {
 		return false
 	}
@@ -58,7 +58,7 @@ func (r *Runtime) execTurn(ctx context.Context, b *binding, text string) (Eviden
 	accepted := make(chan Evidence, 1)
 	exited := make(chan error, 1)
 	runCtx, stop := context.WithTimeout(r.ctx, 10*time.Minute)
-	args := append([]string{"exec", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules"}, workerPolicy...)
+	args := append([]string{"exec", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules"}, readOnlyPolicy...)
 	if prior != "" {
 		args = append(args, "resume", "--json", prior)
 	} else {
