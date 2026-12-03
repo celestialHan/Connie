@@ -1840,10 +1840,10 @@ export function startWorkbench({
         })));
     } else if (mode === 'create') {
       const submitting = createForm.state === 'submitting';
-      const field = make('textarea', {
+      const field = make('input', {
+        type: 'text',
         id: 'create-project-name',
         name: 'goal',
-        rows: 3,
         required: true,
         readonly: submitting,
         'data-focus': 'create-name',
@@ -1862,7 +1862,7 @@ export function startWorkbench({
         class: 'stack create-form',
         on: { submit: event => void submitCreateProject(event, field) },
       },
-        make('label', { class: 'stack', for: 'create-project-name' }, '项目名称', field),
+        make('label', { class: 'row', for: 'create-project-name' }, '项目名称', field),
         createForm.message && make('p', { class: 'callout create-status', role: 'alert' }, createForm.message),
         submitting && text('正在提交…', 'muted'),
         make('div', { class: 'row form-actions' }, submit));
