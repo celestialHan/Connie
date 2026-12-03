@@ -106,6 +106,7 @@ sequenceDiagram
 
 - 用户直发与 `worker_message_notice` 在同一事务写入。后者进入 Router 收件箱，带目标 Worker、发送者标识、原消息 `work_id` 和正文，以 `router_only` 排除于用户日志。Daemon 提醒 Router 阅读知会，且不会为该条目设置 PMO 自动回复绑定。
 - 工作台从项目 `/log` 和任务投影按 Worker、提问、任务和投递标识关联事件。Router 会话保留项目提问与结果，并为定向消息提供跳转摘要。Worker 会话仅显示 Connie 协作内容。
+- 工作台引用回复沿用当前会话的发送接口。客户端提交原事件游标 `reply_to_cursor`，Server 从同项目、当前会话可引用的公开事件提取至多 240 个字符的摘录。引用以 `reply_to` 与正文一起写入收件箱和日志，供接收方读取上下文。Worker 消息的分段读取在首段包含引用。
 
 #### 提醒与执行
 

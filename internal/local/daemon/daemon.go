@@ -120,6 +120,7 @@ type work struct {
 	LastSeq      int64           `json:"last_seq"`
 	Text         string          `json:"text"`
 	Origin       json.RawMessage `json:"origin"`
+	ReplyTo      json.RawMessage `json:"reply_to"`
 	Instruction  string          `json:"instruction"`
 
 	InboxWorker string `json:"inbox_worker_id"`

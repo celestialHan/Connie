@@ -2576,6 +2576,128 @@ func TestCollabWorkbenchRouterRename(t *testing.T) {
 	}
 }
 
+func TestWorkbenchConversationQuotes(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	space := l.space
+	pmo := "/workbench" + space + "/messages"
+	worker := space + "/workers/" + l.workerID
+	workerMessages := "/workbench" + worker + "/messages"
+	cursorFor := func(field string, id any) any {
+		t.Helper()
+		log := l.call("GET", "/workbench"+space+"/log", "user-a", nil, 200)
+		for _, raw := range wirejson.List(log, "items") {
+			entry := raw.(Object)
+			if wirejson.Obj(entry, "data")[field] == id {
+				return entry["cursor"]
+			}
+		}
+		t.Fatalf("missing %s %v in conversation log", field, id)
+		return nil
+	}
+
+	original := l.write(pmo, "user-a", "original", Object{"text": "Review the logs"}, 202)
+	answer := l.write(space+"/messages/"+wirejson.Str(original, "message_id")+"/replies", l.router, "router-answer",
+		Object{"text": "这里有两条记录。\n" + strings.Repeat("详", 260)}, 202)
+	answerCursor := cursorFor("reply_id", answer["reply_id"])
+	body := Object{"text": "Please explain the second one", "reply_to_cursor": answerCursor}
+	followup := l.write(pmo, "user-a", "answer-followup", body, 202)
+	if !wirejson.Same(followup, l.write(pmo, "user-a", "answer-followup", body, 202)) {
+		t.Fatal("replay did not return the same quoted message")
+	}
+	quote := wirejson.Obj(followup, "reply_to")
+	if quote["cursor"] != answerCursor || !strings.HasPrefix(wirejson.Str(quote, "text"), "这里有两条记录。 详") ||
+		len([]rune(wirejson.Str(quote, "text"))) != 240 {
+		t.Fatal("invalid persisted Router excerpt", quote)
+	}
+	routerItem := wirejson.Obj(l.call("GET", space+"/inbox/"+wirejson.Str(followup, "delivery_id"), l.router, nil, 200), "data")
+	if !wirejson.Same(quote, wirejson.Obj(routerItem, "reply_to")) || routerItem["text"] != body["text"] {
+		t.Fatal("Router inbox lost the quote or modified the reply body")
+	}
+	l.write(workerMessages, "user-a", "router-source", body, 409)
+	l.write(pmo, "user-a", "unverified-excerpt", Object{"text": "reply", "reply_to": quote}, 400)
+
+	direct := l.write(worker+"/messages", l.router, "worker-original", Object{"text": "Inspect this task"}, 202)
+	workerCursor := cursorFor("work_id", direct["work_id"])
+	workerReply := Object{"text": "Inspect the latest version", "reply_to_cursor": workerCursor}
+	l.write(pmo, "user-a", "worker-source", workerReply, 409)
+	other := l.write(space+"/cooperative-registrations", "daemon-a", "different-quote-target", Object{
+		"session_id": "cs_other_quote", "cwd": "/workspace/project", "display_name": "Other quote target",
+		"registration_hash": service.Digest([]byte("other-quote-proof")),
+	}, 200)
+	l.write("/workbench"+space+"/workers/"+wirejson.Str(other, "worker_id")+"/messages",
+		"user-a", "cross-worker", workerReply, 409)
+	sent := l.write(workerMessages, "user-a", "worker-followup", workerReply, 202)
+	workerQuote := wirejson.Obj(sent, "reply_to")
+	if workerQuote["cursor"] != workerCursor || workerQuote["text"] != "Inspect this task" {
+		t.Fatal("wrong Worker quote", sent)
+	}
+	received := wirejson.Obj(l.call("GET", worker+"/inbox/"+wirejson.Str(sent, "work_id"), l.worker, nil, 200), "data")
+	if !wirejson.Same(workerQuote, wirejson.Obj(received, "reply_to")) {
+		t.Fatal("Worker inbox lost the quote")
+	}
+
+	var privateCursor any
+	for _, raw := range wirejson.List(l.call("GET", space+"/inbox", l.router, nil, 200), "items") {
+		entry := raw.(Object)
+		data := wirejson.Obj(entry, "data")
+		if data["source_work_id"] == sent["work_id"] {
+			privateCursor = entry["cursor"]
+			if !wirejson.Same(workerQuote, wirejson.Obj(data, "reply_to")) {
+				t.Fatal("private Router notification lost the context")
+			}
+		}
+	}
+	if privateCursor == nil {
+		t.Fatal("missing private Router notification")
+	}
+	l.write(pmo, "user-a", "private-source", Object{"text": "reply", "reply_to_cursor": privateCursor}, 409)
+	quotes := map[any]Object{followup["message_id"]: quote, sent["work_id"]: workerQuote}
+	for _, raw := range wirejson.List(l.call("GET", "/workbench"+space+"/log", "user-a", nil, 200), "items") {
+		data := wirejson.Obj(raw.(Object), "data")
+		for _, field := range []string{"message_id", "work_id"} {
+			if expected := quotes[data[field]]; expected != nil {
+				if !wirejson.Same(expected, wirejson.Obj(data, "reply_to")) {
+					t.Fatal("Workbench log lost the quote")
+				}
+				delete(quotes, data[field])
+			}
+		}
+	}
+	if len(quotes) != 0 {
+		t.Fatal("missing quoted Workbench messages")
+	}
+
+	task, work := l.task()
+	taskID := wirejson.Str(task, "task_id")
+	claim := l.write("/claims", "daemon-a", "quote-result-claim", Object{
+		"daemon_id": "daemon-a", "work_id": work["work_id"], "session_id": "terminal", "input_busy": false, "exclusive_turn": true,
+	}, 200)
+	claimID := wirejson.Str(claim, "claim_id")
+	evidence := Object{"task_id": taskID, "claim_id": claimID, "session_id": "terminal", "turn_id": "quote-turn"}
+	l.write("/claims/"+claimID+"/events", "daemon-a", "quote-result-start", Object{"seq": 1, "kind": "started", "evidence": evidence}, 200)
+	taskToken := wirejson.Str(l.write("/tokens", "daemon-a", "quote-result-token", Object{
+		"role": "worker", "session_id": "terminal", "space_id": strings.TrimPrefix(space, "/spaces/"), "task_id": taskID,
+		"claim_id": claimID, "cwd": "/workspace/project", "attach_proof_hash": service.Digest([]byte("proof")),
+	}, 200), "token")
+	evidence["state"] = "succeeded"
+	const summary = "Worker result to quote"
+	l.write(space+"/tasks/"+taskID+"/reports", taskToken, "quote-result-report",
+		Object{"seq": 1, "kind": "result", "summary": summary, "artifact_ids": []string{}, "evidence": evidence}, 200)
+	resultReply := l.write(workerMessages, "user-a", "quote-result-reply",
+		Object{"text": "Review this result again", "reply_to_cursor": cursorFor("summary", summary)}, 202)
+	if wirejson.Str(wirejson.Obj(resultReply, "reply_to"), "text") != summary {
+		t.Fatal("task result could not be quoted in its Worker conversation")
+	}
+
+	if _, err := l.app.db.Exec(`INSERT INTO collab_space(id,data)
+		SELECT 'other-quote-space', json_set(data,'$.space_id','other-quote-space') FROM collab_space WHERE id=?`,
+		strings.TrimPrefix(space, "/spaces/")); err != nil {
+		t.Fatal(err)
+	}
+	l.write("/workbench/spaces/other-quote-space/messages", "user-a", "cross-space-source", body, 409)
+}
+
 func TestWorkbenchDirectWorkerMessages(t *testing.T) {
 	l := newCollabL1(t)
 	l.setup()

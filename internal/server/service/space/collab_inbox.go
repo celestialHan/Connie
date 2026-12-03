@@ -79,7 +79,12 @@ func (c *Request) Inbox() (model.Object, error) {
 }
 
 func (c *Request) SendWorkerMessage() (model.Object, error) {
-	if !wirejson.Shape(c.Body, map[string]wirejson.Rule{"request_id": wirejson.ID, "text": wirejson.Text}, nil) {
+	role := wirejson.Str(c.Auth, "role")
+	var optional map[string]wirejson.Rule
+	if role == "user" {
+		optional = map[string]wirejson.Rule{"reply_to_cursor": replyCursor}
+	}
+	if !wirejson.Shape(c.Body, map[string]wirejson.Rule{"request_id": wirejson.ID, "text": wirejson.Text}, optional) {
 		return nil, model.Invalid
 	}
 	worker, err := dal.CollabGet(c.Tx, dal.Workers, c.Params["worker"])
@@ -96,8 +101,10 @@ func (c *Request) SendWorkerMessage() (model.Object, error) {
 	if worker["state"] != "attached" || state != "unknown" && !collab.DispatchableSpace(state) {
 		return nil, model.NotReady
 	}
-	role := wirejson.Str(c.Auth, "role")
 	data := model.Object{"text": c.Body["text"], "sender_role": role}
+	if err := c.addConversationQuote(data, c.Params["worker"]); err != nil {
+		return nil, err
+	}
 	if role == "user" && len(wirejson.JSONBytes(data)) > collab.MaxCooperativeInboxItem-4096 {
 		// Reserve space for both inbox envelopes, including their scoped IDs.
 		return nil, model.TooLarge
@@ -108,16 +115,20 @@ func (c *Request) SendWorkerMessage() (model.Object, error) {
 	}
 	fields := []string{"work_id", "space_id", "worker_id", "kind", "created_at", "delivery_id", "delivery_state"}
 	if role == "user" {
-		_, err = c.Notice("worker_message_notice", model.Object{
+		notice := model.Object{
 			"target_role": "router", "router_only": true, "notification_only": true,
 			"delivery_state": "queued", "worker_id": worker["worker_id"],
 			"sender_role": role, "sender_id": c.Auth["subject"], "source_work_id": work["work_id"],
 			"text": c.Body["text"],
-		})
+		}
+		if quote := wirejson.Obj(data, "reply_to"); quote != nil {
+			notice["reply_to"] = quote
+		}
+		_, err = c.Notice("worker_message_notice", notice)
 		if err != nil {
 			return nil, err
 		}
-		fields = append(fields, "text", "sender_role")
+		fields = append(fields, "text", "sender_role", "reply_to")
 	}
 	return collab.PublicFields(work, fields...), nil
 }

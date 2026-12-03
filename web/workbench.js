@@ -10,7 +10,8 @@ import {
 } from './workbench/domain.js';
 import {
   clipboardImages, configureAPI, createAPI, emptyImageSelection, imageSelectionError,
-  isRouterWelcome, listState, loadView, messageImageAccept, messageImagePath, requestGate,
+  isMessageCursor, isRouterWelcome, listState, loadView, messageImageAccept, messageImagePath,
+  messageSignature, requestGate,
 } from './workbench/api.js';
 import {
   createSpaceErrorMessage, eventNames, iconPaths, notices, routerReplyOutcomeLabels, stateLabels, themeOptions,
@@ -488,6 +489,7 @@ export function startWorkbench({
   let renderedTaskDrawer, drawerItem, drawerReturnFocus, handledHash = location.hash;
   const imageDrafts = new Map();
   const drafts = new Map(), positions = new Map(), expanded = new Map(), deliveries = new Map();
+  const replyTargets = new Map();
   const imDrafts = new Map();
   const messageOwners = new Map(), spaceLogBaselines = new Map();
   const mentionControllers = new WeakMap();
@@ -559,22 +561,22 @@ export function startWorkbench({
     }
 
     // Pass 2: reconcile `unknown` sends against realistic /log projections (no request_id)
-    // using message_id ownership, space_id, cursor/known-message baseline, and text.
-    const submittingTexts = new Set(
+    // using message identity, the prior log baseline, and the submitted text and quote.
+    const submittingMessages = new Set(
       pmoDeliveries
         .filter(([, record]) => record.state === 'submitting')
-        .map(([, record]) => record.body?.text)
-        .filter(value => typeof value === 'string'),
+        .map(([, record]) => messageSignature(record.body.text, record.body.reply_to_cursor)),
     );
-    const unknownsByText = new Map();
+    const unknownsByMessage = new Map();
     for (const [deliveryKey, record] of pmoDeliveries) {
       // Captions alone cannot identify a multipart submission.
       if (matches.has(deliveryKey) || record.state !== 'unknown' || record.body.images?.length) continue;
       const text = record.body?.text;
-      if (typeof text !== 'string' || submittingTexts.has(text)) continue;
-      const bucket = unknownsByText.get(text);
+      const signature = messageSignature(text, record.body?.reply_to_cursor);
+      if (typeof text !== 'string' || submittingMessages.has(signature)) continue;
+      const bucket = unknownsByMessage.get(signature);
       if (bucket) bucket.push([deliveryKey, record]);
-      else unknownsByText.set(text, [[deliveryKey, record]]);
+      else unknownsByMessage.set(signature, [[deliveryKey, record]]);
     }
 
     const isEligibleCandidate = (entry, deliveryKey, record) => {
@@ -582,7 +584,7 @@ export function startWorkbench({
       const msgId = entry.data.message_id;
       if (!validID(msgId)) return false;
       if (entry.data.space_id !== undefined && entry.data.space_id !== record.spaceId) return false;
-      if (entry.data.text !== record.body?.text || entry.data.images?.length) return false;
+      if (entry.data.text !== record.body?.text || entry.data.images?.length || entry.data.reply_to?.cursor !== record.body?.reply_to_cursor) return false;
       const mentionIDs = value => JSON.stringify((value?.mentions ?? []).map(mention => mention.worker_id));
       if (mentionIDs(entry.data) !== mentionIDs(record.body)) return false;
       const owner = messageOwners.get(messageOwnerKey(spaceId, msgId));
@@ -593,14 +595,14 @@ export function startWorkbench({
       return true;
     };
 
-    for (const [text, unknownRecords] of unknownsByText) {
+    for (const [signature, unknownRecords] of unknownsByMessage) {
       const remainingRecords = [...unknownRecords];
       const remainingCandidates = messages
         .filter(entry =>
           !claimedEntries.has(entry) &&
           validID(entry.data.message_id) &&
           (entry.data.space_id === undefined || entry.data.space_id === spaceId) &&
-          entry.data.text === text &&
+          messageSignature(entry.data.text, entry.data.reply_to?.cursor) === signature &&
           remainingRecords.some(([deliveryKey, record]) => isEligibleCandidate(entry, deliveryKey, record)),
         )
         .sort((a, b) => (Number.isFinite(a.cursor) ? a.cursor : Infinity) - (Number.isFinite(b.cursor) ? b.cursor : Infinity));
@@ -1681,7 +1683,7 @@ export function startWorkbench({
     return { reconciledUnknown };
   }
 
-  async function submitPmoMessage({ scope, spaceId, deliveryKey, body, selection }) {
+  async function submitPmoMessage({ scope, spaceId, deliveryKey, body, selection, quote }) {
     const recordKey = deliveryKey ?? pmoDeliveryKey(scope, body.request_id);
     const prior = deliveries.get(recordKey);
     if (prior?.state === 'submitting') return;
@@ -1697,6 +1699,7 @@ export function startWorkbench({
       state: 'submitting',
       body: payload,
       selection: prior?.selection ?? selection,
+      quote: prior?.quote ?? quote,
       ...baseline,
     };
     deliveries.set(recordKey, record);
@@ -1741,6 +1744,7 @@ export function startWorkbench({
     const key = composerKey(route, item);
     const pendingKey = item ? replyDeliveryKey(id, item) : key;
     const delivery = deliveries.get(pendingKey);
+    const quote = !item && replyTargets.get(key);
     const workerLabel = workerId ? '发给' + nameOf(workerId) : undefined;
     let selected = (item || workerId) ? emptyImageSelection : imageDrafts.get(key) ?? emptyImageSelection;
     const mentionId = 'pmo-mention-listbox';
@@ -2024,6 +2028,7 @@ export function startWorkbench({
           ...(mentions.length && { mentions }) };
         drafts.delete(key);
         imageDrafts.delete(key);
+        replyTargets.delete(key);
         selected = emptyImageSelection;
         mentionDrafts.delete(key);
         tokens = [];
@@ -2031,17 +2036,21 @@ export function startWorkbench({
         renderImages();
         showImageError('');
         updateSend();
-        void submitPmoMessage({ scope, spaceId: id, body, selection });
+        void submitPmoMessage({
+          scope, spaceId: id, selection, quote,
+          body: { ...body, ...(quote && { reply_to_cursor: quote.cursor }) },
+        });
         return;
       }
       const prior = deliveries.get(pendingKey);
       if (!content || composing?.area === area || prior?.state === 'submitting' || item && prior?.state === 'ready') return;
-      if (prior?.state === 'unknown' && prior.body.text !== content) {
+      const sameBody = prior?.body.text === content && prior.body.reply_to_cursor === quote?.cursor;
+      if (prior?.state === 'unknown' && !sameBody) {
         announce('请先核对提交结果。');
         return;
       }
-      const body = prior?.state !== 'ready' && prior?.body.text === content
-        ? prior.body : { request_id: crypto.randomUUID(), text: content };
+      const body = prior?.state !== 'ready' && sameBody
+        ? prior.body : { request_id: crypto.randomUUID(), text: content, ...(quote && { reply_to_cursor: quote.cursor }) };
       deliveries.set(pendingKey, { state: 'submitting', body });
       render();
       const result = await whileWriting(() => item ? api.reply(id, item, body) : api.workerMessage(id, workerId, body));
@@ -2050,6 +2059,7 @@ export function startWorkbench({
         const record = { state: 'ready', body, response: result.value };
         if (item) deliveries.set(pendingKey, record);
         else {
+          if (replyTargets.get(key) === quote) replyTargets.delete(key);
           deliveries.delete(pendingKey);
           deliveries.set(pmoDeliveryKey(scope, body.request_id), { ...record, kind: 'worker-message', spaceId: id, workerId });
         }
@@ -2068,7 +2078,10 @@ export function startWorkbench({
       ? [make('label', { class: 'stack' }, '回复待确认项', area),
         !area.readOnly && text(shortcuts, 'meta'), status,
         make('div', { class: 'row form-actions' }, send)]
-      : [imageStatus, mentionMenu, status, make('div', { class: 'composer-bar' }, preview, area, picker, choose, send),
+      : [imageStatus, mentionMenu, status, quote && make('div', { class: 'composer-quote', 'aria-label': '回复引用' },
+        quoteExcerpt(quote),
+        button('取消引用', () => setComposerQuote(key), { disabled: area.readOnly, 'data-focus': key + ':clear-reply' })),
+        make('div', { class: 'composer-bar' }, preview, area, picker, choose, send),
         make('span', { class: 'sr-only', id: 'pmo-composer-shortcuts' }, shortcuts)]);
     if (!item && !workerId) {
       area.addEventListener('paste', event => {
@@ -2256,6 +2269,17 @@ export function startWorkbench({
     }));
   }
 
+  function setComposerQuote(key, quote) {
+    if (key !== composerKey(route) || ['submitting', 'unknown'].includes(deliveries.get(key)?.state)) return;
+    if (quote) replyTargets.set(key, quote);
+    else replyTargets.delete(key);
+    render();
+    const input = [...(renderedPmoView?.editor.querySelectorAll('[data-focus]') ?? [])].find(node => node.dataset.focus === key);
+    input?.focus({ preventScroll: true });
+  }
+
+  const quoteExcerpt = quote => quote && make('blockquote', { class: 'message-quote' }, quote.text);
+
   function eventCard(event, allowReply, replied, chatRole, { summary = false } = {}) {
     const data = event.data;
     const body = data.text ?? data.question ?? data.summary ?? data.instruction ?? data.reason ?? data.task?.instruction;
@@ -2277,7 +2301,11 @@ export function startWorkbench({
       '/v1/collab/workbench' + messageImagePath(route.projectId, data.message_id, image.image_id));
     const workerStatus = route.workerId && userDirect &&
       ({ queued: '已入箱', delivered: '已提醒', read: '已读' })[data.delivery_state];
+    const canQuote = allowReply && !summary && isMessageCursor(event.cursor) && typeof body === 'string' && body.trim() &&
+      ['message', 'reply', 'result', 'blocked', 'failed'].includes(event.kind);
+    const composerId = composerKey(route);
     const content = [
+      !summary && quoteExcerpt(data.reply_to),
       summary
         ? routeLink('查看 ' + nameOf(workerId) + ' 的会话', { ...base(), workerId },
           { class: 'action', 'data-focus': 'worker-message:' + event.cursor })
@@ -2292,6 +2320,15 @@ export function startWorkbench({
       references?.length ? make('div', { class: 'row' }, references) : null,
       taskID && routeLink('查看任务', { ...base(), tab: 'tasks', item: taskID, from: 'pmo', fromWorkerId: route.workerId },
         { class: 'action', 'data-focus': 'event-task:' + event.cursor }),
+      canQuote && button('回复', () => {
+        const excerpt = [...body.trim().replace(/\s+/gu, ' ')];
+        setComposerQuote(composerId, {
+          cursor: event.cursor, text: excerpt.length > 240 ? excerpt.slice(0, 239).join('') + '…' : excerpt.join(''),
+        });
+      }, {
+        class: 'message-reply', 'data-focus': 'quote-message:' + event.cursor,
+        disabled: ['submitting', 'unknown'].includes(deliveries.get(composerId)?.state),
+      }),
     ];
     return make('article', {
       class: 'stack entry chat-bubble chat-' + chatRole,
@@ -2316,7 +2353,7 @@ export function startWorkbench({
         'aria-label': '用户消息',
         'data-request-id': record.body.request_id,
         'data-delivery-state': 'submitting',
-      }, messageImages(localImages), body);
+      }, quoteExcerpt(record.quote), messageImages(localImages), body);
     }
     if (record.state === 'ready') {
       const receipt = record.response?.delivery_id && receipts.get(record.response.delivery_id);
@@ -2328,6 +2365,7 @@ export function startWorkbench({
         data: {
           ...record.response,
           text: record.response?.text ?? record.body.text,
+          reply_to: record.response?.reply_to ?? record.quote,
           delivery_state: effectiveState,
           delivery_reason: answered ? undefined : receipt?.delivery_reason,
         },
@@ -2359,7 +2397,7 @@ export function startWorkbench({
       'data-request-id': record.body.request_id,
       'data-delivery-state': record.state,
     },
-      messageImages(localImages), body,
+      quoteExcerpt(record.quote), messageImages(localImages), body,
       record.message && text(record.message, 'muted'),
       unknown && badge('unknown', '投递结果待核实'));
     return make('div', {
@@ -2922,10 +2960,11 @@ export function startWorkbench({
     composing = undefined;
     const mainActive = main.contains(active) ? active : null;
     const imDraft = route?.tab === 'settings' ? imDrafts.get(route.projectId) : undefined;
+    const replyCursor = route?.tab === 'pmo' ? replyTargets.get(composerKey(route))?.cursor : undefined;
     const snapshot = JSON.stringify([route, isProject ? activeProject()?.name : projectList(), view, staleView, workerReadFailed, invalidWorkerHash, previousConversationWorker,
       approvals.forSpace(route?.projectId), [...commandApprovalForms], [...deliveries], welcomePending(), savingSpawnAutoApproval.get(route?.projectId),
       imDraft?.provider ?? view?.im?.value?.binding?.provider ?? 'none', imDraft?.state, imDraft?.message,
-      projectEdit && [projectEdit.pending, projectEdit.message]]);
+      projectEdit && [projectEdit.pending, projectEdit.message], replyCursor]);
     if (renderedView === snapshot) return;
     renderedView = snapshot;
     hideMessageTime();
@@ -2992,7 +3031,7 @@ export function startWorkbench({
       renderedPmoView.header.replaceChildren(...heading);
       renderedPmoView.events.replaceChildren(...[summary, stream].filter(Boolean));
       const editorKey = JSON.stringify([writable, route.workerId && nameOf(route.workerId),
-        route.workerId && deliveries.get(composerKey(route))?.state]);
+        route.workerId && deliveries.get(composerKey(route))?.state, replyCursor]);
       if (renderedPmoView.editorKey !== editorKey) {
         const nextComposer = writable ? composer() : undefined;
         renderedPmoView.editor.replaceChildren(...(nextComposer ? [nextComposer] : []));

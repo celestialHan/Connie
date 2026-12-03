@@ -113,6 +113,11 @@ func NoticeSource(tx *sql.Tx, stream string) *sql.Row {
 	return tx.QueryRow("SELECT space_id,kind,data FROM collab_event WHERE stream=? AND seq=1", stream)
 }
 
+func ConversationQuoteSource(tx *sql.Tx, space string, cursor int64) *sql.Row {
+	return tx.QueryRow(`SELECT kind,stream,data FROM collab_event
+		WHERE space_id=? AND cursor=? AND COALESCE(json_extract(data,'$.router_only'),0)=0`, space, cursor)
+}
+
 func HasEvent(tx *sql.Tx, stream string) *sql.Row {
 	return tx.QueryRow("SELECT EXISTS(SELECT 1 FROM collab_event WHERE stream=?)", stream)
 }

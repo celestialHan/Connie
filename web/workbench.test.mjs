@@ -856,7 +856,7 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
       documentElement.clientHeight = 800;
       for (const [body, time] of [['请检查结果', messageTime], ['检查完毕', messageTime + 19000]]) {
         const entry = entryWith(body);
-        assert.equal(entry.textContent, body);
+        assert.deepEqual(entry.children.filter(element => element.tag === 'p').map(element => element.textContent), [body]);
         assert.ok(entry.children.every(element => element.tag !== 'details'));
         const timestamp = new Date(time).toLocaleString('zh-CN');
         assert.ok(entry.attributes['aria-label'].includes(timestamp));
@@ -1860,7 +1860,7 @@ test('terminal Feishu Router outcomes stop waiting only for their original messa
   assert.equal(waiting(), true);
   assert.match(messages()[0].textContent, /Router 回合失败/);
   assert.match(messages()[1].textContent, /Router 回合已取消/);
-  assert.equal(messages()[2].textContent, '第三条');
+  assert.deepEqual(messages()[2].querySelectorAll('p').map(node => node.textContent), ['第三条']);
 
   events.push({ cursor: 10, kind: 'router_reply_closed', data: { item_id: 'feishu-2', outcome: 'no_answer' } });
   await wb.tick();
@@ -4241,6 +4241,54 @@ test('non-interactive layout containers omit tabindex and avoid focus outlines w
   ]));
 });
 
+test('PMO quotes a message in the composer and persists the quote with the reply', async t => {
+  const events = [
+    { cursor: 1, kind: 'message', data: { message_id: 'original', text: '核对日志' } },
+    { cursor: 2, kind: 'reply', data: { item_id: 'original', reply_id: 'router-reply', text: '找到两条记录。' } },
+  ];
+  const posting = deferred();
+  let sent;
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: (path, options) => {
+      if (path.startsWith('/spaces/space-a/log')) return response({ items: events });
+      if (path === '/spaces/space-a/messages' && options.method === 'POST') {
+        sent = JSON.parse(options.body);
+        return posting.promise;
+      }
+    },
+  });
+  const form = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
+  const area = () => form().querySelectorAll('textarea')[0];
+  const quote = () => form().querySelectorAll('blockquote')[0];
+  const reply = () => wb.ids.main.querySelectorAll('button').find(button => button.dataset.focus === 'quote-message:2');
+  area().value = '再解释一下第二条';
+  area().dispatchEvent(new Event('input'));
+  reply().dispatchEvent(new Event('click'));
+  assert.equal(quote().textContent, '找到两条记录。');
+  assert.equal(area().value, '再解释一下第二条');
+  assert.equal(wb.doc.activeElement, area());
+  form().querySelectorAll('button').find(button => button.textContent === '取消引用').dispatchEvent(new Event('click'));
+  assert.equal(quote(), undefined);
+  assert.equal(area().value, '再解释一下第二条');
+  reply().dispatchEvent(new Event('click'));
+  form().dispatchEvent(new Event('submit', { cancelable: true }));
+  assert.deepEqual(sent, { request_id: sent.request_id, text: '再解释一下第二条', reply_to_cursor: 2 });
+  assert.equal(quote(), undefined);
+  assert.equal(wb.ids.main.querySelectorAll('blockquote').length, 1);
+
+  const data = {
+    message_id: 'quoted-message', text: sent.text, reply_to: { cursor: 2, text: '找到两条记录。' },
+    space_id: 'space-a', kind: 'message', delivery_state: 'queued',
+  };
+  events.push({ cursor: 3, kind: 'message', data });
+  posting.resolve(response(data, 202));
+  await flush();
+  const cards = wb.ids.main.querySelectorAll('article').filter(card => card.textContent.includes(sent.text));
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].querySelectorAll('blockquote')[0].textContent, '找到两条记录。');
+});
+
 test('PMO send renders user bubble and waiting dots optimistically, transitions smoothly through delivered to Router reply, and deduplicates log sync', async t => {
   const events = [];
   let pendingPost;
@@ -5498,33 +5546,45 @@ test('Worker drafts and uncertain sends stay scoped when responses arrive after 
     { worker_id: 'worker-b', session_name: 'B 会话', state: 'attached' },
   ];
   const first = deferred();
+  const entries = [
+    { cursor: 11, kind: 'message', data: { worker_id: 'worker-a', sender_role: 'router', text: 'A 的引用来源' } },
+    { cursor: 12, kind: 'message', data: { worker_id: 'worker-b', sender_role: 'router', text: 'B 的引用来源' } },
+  ];
   const requests = [];
   const hash = workerId => routeHash({ ...base, workerId });
   const wb = await workbench(t, {
     hash: hash('worker-a'),
     fetch: (path, options) => {
       if (path === '/spaces/space-a/workers') return response({ workers });
+      if (path.startsWith('/spaces/space-a/log')) return response({ items: entries });
       if (path.endsWith('/workers/worker-a/messages')) {
         const body = JSON.parse(options.body);
         requests.push(body);
         return requests.length === 1 ? first.promise : response({
           work_id: 'saved', worker_id: 'worker-a', space_id: 'space-a', kind: 'message', sender_role: 'user',
-          text: body.text, delivery_state: 'queued',
+          text: body.text, delivery_state: 'queued', reply_to: { cursor: 11, text: 'A 的引用来源' },
         }, 202);
       }
     },
   });
   const form = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
   const area = () => form().querySelectorAll('textarea')[0];
+  const quote = () => form().querySelectorAll('blockquote')[0]?.textContent;
+  const selectQuote = cursor => wb.ids.main.querySelectorAll('button').find(button => button.dataset.focus === 'quote-message:' + cursor)
+    .dispatchEvent(new Event('click'));
   const type = value => { area().value = value; area().dispatchEvent(new Event('input')); };
   const send = () => form().dispatchEvent(new Event('submit', { cancelable: true }));
   assert.equal(area().attributes.get('placeholder'), '发给A 会话');
   assert.equal(area().attributes.get('role'), undefined);
   type('@B 会话');
+  selectQuote(11);
+  assert.equal(quote(), 'A 的引用来源');
   assert.equal(form().querySelectorAll('div').some(node => hasClass(node, 'mention-menu')), false);
   send();
   await wb.goto(hash('worker-b'));
   assert.equal(area().value, '');
+  assert.equal(quote(), undefined);
+  selectQuote(12);
   type('B 的草稿');
   first.reject(new Error('network timeout'));
   await flush();
@@ -5532,14 +5592,18 @@ test('Worker drafts and uncertain sends stay scoped when responses arrive after 
   assert.doesNotMatch(wb.ids.main.textContent, /提交结果未知|@B 会话/);
   await wb.goto(hash('worker-a'));
   assert.equal(area().value, '@B 会话');
+  assert.equal(quote(), 'A 的引用来源');
   assert.match(wb.ids.main.textContent, /提交结果未知/);
   send();
   await flush();
   assert.deepEqual(requests[1], requests[0]);
+  assert.equal(requests[0].reply_to_cursor, 11);
   assert.match(wb.ids.main.textContent, /@B 会话.*已入箱/s);
   assert.equal(area().value, '');
+  assert.equal(quote(), undefined);
   await wb.goto(hash('worker-b'));
   assert.equal(area().value, 'B 的草稿');
+  assert.equal(quote(), 'B 的引用来源');
   workers[1].state = 'detached';
   await wb.tick();
   assert.equal(form(), undefined);
@@ -5634,8 +5698,11 @@ test('PMO selects and pastes image previews, removes individual images, and send
   const png = new File([Uint8Array.of(137, 80, 78, 71)], 'sample.png', { type: 'image/png' });
   const gif = new File(['GIF89a'], 'sample.gif', { type: 'image/gif' });
   const messages = [];
+  const source = { cursor: 1, kind: 'reply', data: { reply_id: 'source', text: '请补充截图' } };
+  const wbLog = [];
   const wb = await workbench(t, {
     fetch: async (path, options) => {
+      if (path.startsWith('/spaces/space-a/log')) return response({ items: [source, ...wbLog] });
       if (!path.endsWith('/messages') || options.method !== 'POST') return undefined;
       assert.ok(options.body instanceof FormData);
       assert.equal(options.headers, undefined);
@@ -5645,7 +5712,8 @@ test('PMO selects and pastes image previews, removes individual images, and send
       if (messages.length === 2) throw new Error('response lost');
       const data = { space_id: 'space-a', message_id: 'message-image-' + messages.length, text: draft.text,
         images: files.map((file, index) => ({ image_id: 'image-' + index, media_type: file.type, size: file.size })) };
-      wb.log.push({ cursor: wb.log.length + 1, kind: 'message', data });
+      if (draft.reply_to_cursor) data.reply_to = { cursor: draft.reply_to_cursor, text: source.data.text };
+      wbLog.push({ cursor: wbLog.length + 2, kind: 'message', data });
       return response(data, 202);
     },
   });
@@ -5685,6 +5753,9 @@ test('PMO selects and pastes image previews, removes individual images, and send
     '/v1/collab/workbench/spaces/space-a/messages/message-image-1/images/image-0');
 
   paste([png]);
+  wb.ids.main.querySelectorAll('button').find(button => button.dataset.focus === 'quote-message:1')
+    .dispatchEvent(new Event('click'));
+  assert.equal(previews().length, 1);
   field().value = '说明';
   field().dispatchEvent(new Event('input'));
   enter();
@@ -5694,10 +5765,12 @@ test('PMO selects and pastes image previews, removes individual images, and send
   const retry = [...wb.ids.main.walk()].find(node => hasClass(node, 'chat-retry'));
   assert.match(retry.attributes.get('aria-label'), /结果待核实/);
   assert.match(retry.parentNode.querySelectorAll('img')[0].attributes.get('src'), /^blob:/);
+  assert.equal(retry.parentNode.querySelectorAll('blockquote')[0].textContent, source.data.text);
   retry.dispatchEvent(new Event('click'));
   await flush();
   assert.deepEqual(messages[2].draft, messages[1].draft);
   assert.equal(messages[2].draft.text, '说明');
+  assert.equal(messages[2].draft.reply_to_cursor, source.cursor);
   assert.deepEqual(messages[2].files.map(file => file.name), ['sample.png']);
   assert.equal(previews().length, 0);
   assert.equal(field().value, '');
