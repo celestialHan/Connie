@@ -82,17 +82,17 @@ func TestCooperativeInboxDeliversToOriginalCodexThread(t *testing.T) {
 	_, cancelled := dispatch("dispatch"), dispatch("cancelled")
 	fixture.post(routerToken, collabclient.Route("spaces", space, "tasks", cancelled, "cancel"), "cancel", object{"reason": "No longer needed"})
 	var prompts []string
-	queue := func(_ context.Context, target, prompt string) error {
+	queue := func(ctx context.Context, target, prompt string) error {
 		if target != thread {
 			t.Fatalf("delivery targeted %s", target)
 		}
 		prompts = append(prompts, prompt)
 		return nil
 	}
-	flush := func(queue func(context.Context, string, string) error) error {
+	flush := func(queue func(ctx context.Context, thread, prompt string) error) error {
 		return d.deliverCooperativePage(ctx, queue, func() { t.Error("unexpected ambiguous delivery") })
 	}
-	if err := flush(func(context.Context, string, string) error { return host.ErrUnavailable }); !errors.Is(err, host.ErrUnavailable) {
+	if err := flush(func(ctx context.Context, thread, prompt string) error { return host.ErrUnavailable }); !errors.Is(err, host.ErrUnavailable) {
 		t.Fatalf("unstarted delivery returned %v", err)
 	}
 	for range 2 {

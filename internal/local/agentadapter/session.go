@@ -8,15 +8,15 @@ import (
 // Session is the host's connection to a local agent. Host policy checks use
 // the reported identity and configuration before allowing a turn to run.
 type Session interface {
-	Initialize(context.Context) (Identity, error)
-	Initialized(context.Context) error
-	ReadConfig(context.Context, string) (Config, error)
-	ListThreads(context.Context, string) (ThreadPage, error)
-	StartThread(context.Context, map[string]any) (ThreadDetails, error)
-	ResumeThread(context.Context, map[string]any) (ThreadDetails, error)
-	StartTurn(context.Context, string, string, string) (string, error)
-	SteerTurn(context.Context, string, string, string) (string, error)
-	InterruptTurn(context.Context, string, string) error
+	Initialize(ctx context.Context) (Identity, error)
+	Initialized(ctx context.Context) error
+	ReadConfig(ctx context.Context, cwd string) (Config, error)
+	ListThreads(ctx context.Context, cwd string) (ThreadPage, error)
+	StartThread(ctx context.Context, params map[string]any) (ThreadDetails, error)
+	ResumeThread(ctx context.Context, params map[string]any) (ThreadDetails, error)
+	StartTurn(ctx context.Context, thread, text, localWorkspace string) (string, error)
+	SteerTurn(ctx context.Context, thread, turn, text string) (string, error)
+	InterruptTurn(ctx context.Context, thread, turn string) error
 	Done() <-chan struct{}
 	Close()
 }

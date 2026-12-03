@@ -16,7 +16,7 @@ func TestReverseRequestCanIssueNestedCall(t *testing.T) {
 	defer peer.Close()
 	_ = peer.SetDeadline(time.Now().Add(4 * time.Second))
 	var client *Client
-	client = New(t.Context(), clientSide, clientSide, func(ctx context.Context, method string, _ json.RawMessage) (any, error) {
+	client = New(t.Context(), clientSide, clientSide, func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 		var reply string
 		err := client.Call(ctx, "nested", nil, &reply)
 		return reply, err

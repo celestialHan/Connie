@@ -75,16 +75,16 @@ type Evidence struct {
 
 type Host interface {
 	Probe() Capabilities
-	StartRouter(context.Context, Spec) (Evidence, error)
-	Launch(context.Context, Spec) (Evidence, error)
-	Inspect(context.Context, string) (Evidence, error)
-	Reserve(context.Context, Spec) error
-	Start(context.Context, Spec) (Evidence, error)
-	Input(context.Context, Spec, string) (Evidence, error)
-	Steer(context.Context, Spec, string) (Evidence, error)
-	Interrupt(context.Context, Spec, string) error
-	Reconcile(context.Context, Spec) (Evidence, error)
-	Refresh(context.Context, Spec, string) error
+	StartRouter(ctx context.Context, spec Spec) (Evidence, error)
+	Launch(ctx context.Context, spec Spec) (Evidence, error)
+	Inspect(ctx context.Context, claim string) (Evidence, error)
+	Reserve(ctx context.Context, spec Spec) error
+	Start(ctx context.Context, spec Spec) (Evidence, error)
+	Input(ctx context.Context, spec Spec, text string) (Evidence, error)
+	Steer(ctx context.Context, spec Spec, text string) (Evidence, error)
+	Interrupt(ctx context.Context, spec Spec, expectedTurn string) error
+	Reconcile(ctx context.Context, spec Spec) (Evidence, error)
+	Refresh(ctx context.Context, spec Spec, token string) error
 	Close()
 }
 
@@ -93,7 +93,7 @@ type Runtime struct {
 	routerReplies              RouterReplyRecorder
 	pendingRouterReplies       []pendingRouterReply
 
-	bootstrap         func(context.Context, string, string) error
+	bootstrap         func(ctx context.Context, session, goal string) error
 	workspace         string
 	worker            *Runtime
 	tools             ToolHandler

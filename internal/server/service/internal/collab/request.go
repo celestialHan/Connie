@@ -24,8 +24,8 @@ type State struct {
 	Routes       []model.Route
 	Epoch        string
 	Registry     map[string]Object
-	Activity     func(string) (string, string)
-	QueryContext func(context.Context, string, ...any) (*sql.Rows, error)
+	Activity     func(daemon string) (string, string)
+	QueryContext func(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 
 	Tx *sql.Tx
 	*model.CollabInput

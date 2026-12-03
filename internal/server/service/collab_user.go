@@ -17,7 +17,7 @@ func (c *Request) RedactUserResponse(ctx context.Context, result model.Object) e
 	return c.RedactUserText(ctx, result, c.QueryContext)
 }
 
-func (c *Request) RedactUserText(ctx context.Context, result model.Object, query func(context.Context, string, ...any) (*sql.Rows, error)) error {
+func (c *Request) RedactUserText(ctx context.Context, result model.Object, query func(ctx context.Context, query string, args ...any) (*sql.Rows, error)) error {
 	registry := c.Registry
 	var lengths []int
 	legacy := false
@@ -42,7 +42,7 @@ func (c *Request) RedactUserText(ctx context.Context, result model.Object, query
 		}
 		return value
 	}
-	var visit func(any)
+	var visit func(value any)
 	visit = func(value any) {
 		switch value := value.(type) {
 		case model.Object:

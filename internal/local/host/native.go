@@ -16,11 +16,11 @@ import (
 var ErrBusy = errors.New("host input is busy")
 var nativeID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}$`)
 
-type ToolHandler func(context.Context, Evidence, string, string, string, map[string]string) (any, error)
+type ToolHandler func(ctx context.Context, proof Evidence, token, callID, name string, args map[string]string) (any, error)
 
 type Facts interface {
-	Save(Evidence) error
-	Load(string) (Evidence, error)
+	Save(proof Evidence) error
+	Load(claim string) (Evidence, error)
 }
 
 var toolKeys = map[string][]string{
@@ -67,7 +67,7 @@ type RouterReply struct {
 }
 
 type RouterReplyRecorder interface {
-	SaveRouterReply(RouterReply) error
+	SaveRouterReply(reply RouterReply) error
 }
 
 func (r *Runtime) ConfigureRouterReplies(recorder RouterReplyRecorder) {
@@ -90,7 +90,7 @@ func (r *Runtime) RetryRouterReplies() {
 	defer r.mu.Unlock()
 	pending := r.pendingRouterReplies
 	remaining := pending[:0]
-	diagnostics, _ := r.routerReplies.(interface{ DiagnoseRouterReplyFailure(string) error })
+	diagnostics, _ := r.routerReplies.(interface{ DiagnoseRouterReplyFailure(messageID string) error })
 	for _, entry := range pending {
 		if entry.attempts < maxRouterReplySaveAttempts || diagnostics == nil {
 			if r.routerReplies.SaveRouterReply(entry.reply) == nil {

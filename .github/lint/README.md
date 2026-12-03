@@ -10,7 +10,9 @@
 
 根目录只允许 `contracts/`、`docs/`、`scripts/`、`cmd/`、`internal/`、`skills/`、`tests/`、`web/` 和 `.github/`。根上能放哪些文件也写死了。符号链接不能冒充这些目录或文件。本地缓存和数据库可以存在，但不能被 git 跟踪。
 
-本地：`sh scripts/lint.sh structure`
+Go 参数命名也由 `scripts/lint/` 检查。函数、方法、接口方法、函数类型和函数字面量的参数必须具名，`_` 不算名字，返回值可匿名。检查直接解析仓库中的 Go 源文件，覆盖测试和带构建标签的文件，跳过 Git 元数据及本地专用目录。
+
+本地：`sh scripts/lint.sh structure`，也是 `sh scripts/lint.sh all` 的第一项。
 
 ## Go
 

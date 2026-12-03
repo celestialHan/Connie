@@ -31,9 +31,9 @@ type Signature struct{ Timestamp, Nonce, Digest []string }
 type Service struct {
 	Apps          map[string]model.FeishuApp
 	Confirmations model.FeishuConfirmationResolver
-	Registered    func(string, string) bool
+	Registered    func(executor, agent string) bool
 	Now           func() time.Time
-	Transact      func(context.Context, func(*sql.Tx) error) error
+	Transact      func(ctx context.Context, fn func(tx *sql.Tx) error) error
 }
 
 func (s Service) App(id string) (model.FeishuApp, bool) {
@@ -57,7 +57,7 @@ func CopyApps(input map[string]model.FeishuApp) (map[string]model.FeishuApp, err
 	return apps, nil
 }
 
-func (s Service) Verify(ctx context.Context, appID string, app model.FeishuApp, headers Signature, raw []byte, trace func(model.FeishuDelivery) context.Context) (model.FeishuDelivery, error) {
+func (s Service) Verify(ctx context.Context, appID string, app model.FeishuApp, headers Signature, raw []byte, trace func(delivery model.FeishuDelivery) context.Context) (model.FeishuDelivery, error) {
 	now := s.Now()
 	if len(headers.Timestamp) == 0 &&
 		len(headers.Nonce) == 0 && len(headers.Digest) == 0 {

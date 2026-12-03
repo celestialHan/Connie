@@ -153,7 +153,7 @@ func (c *collabCall) connectDaemon(w http.ResponseWriter, r *http.Request, start
 	var rejected bool
 	upgrader := websocket.Upgrader{
 		HandshakeTimeout: daemonWriteTimeout,
-		Error: func(http.ResponseWriter, *http.Request, int, error) {
+		Error: func(writer http.ResponseWriter, request *http.Request, status int, reason error) {
 			rejected = true
 		},
 	}
@@ -193,7 +193,7 @@ func (p *collabPeer) serve(expires int64, now func() time.Time) (lost, expired b
 		expiry = timer.C
 	}
 	p.conn.SetReadLimit(1024)
-	extend := func(string) error {
+	extend := func(payload string) error {
 		return p.conn.SetReadDeadline(time.Now().Add(daemonPongTimeout))
 	}
 	_ = extend("")

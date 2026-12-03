@@ -20,7 +20,7 @@ func TestAuthenticationAndPrivateSocket(t *testing.T) {
 	}
 	defer os.RemoveAll(dir)
 	path := filepath.Join(dir, "c.sock")
-	server, listener, err := Listen(path, "private-token", func(_ context.Context, body json.RawMessage) (any, int) { return body, 200 })
+	server, listener, err := Listen(path, "private-token", func(ctx context.Context, body json.RawMessage) (any, int) { return body, 200 })
 	if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
 		t.Skipf("Unix socket unavailable: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestRejectsSymlinkParent(t *testing.T) {
 
 func TestBearerValidationWithoutListening(t *testing.T) {
 	calls := 0
-	handler := authenticatedHandler("control-token", func(_ context.Context, _ json.RawMessage) (any, int) {
+	handler := authenticatedHandler("control-token", func(ctx context.Context, raw json.RawMessage) (any, int) {
 		calls++
 		return map[string]bool{"ok": true}, 200
 	})

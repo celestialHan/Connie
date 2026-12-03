@@ -40,7 +40,7 @@ func (l daemonTestListener) Close() error {
 
 func (l daemonTestListener) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)} }
 
-func (l daemonTestListener) dial(ctx context.Context, _, _ string) (net.Conn, error) {
+func (l daemonTestListener) dial(ctx context.Context, network, address string) (net.Conn, error) {
 	client, server := net.Pipe()
 	select {
 	case l.incoming <- server:

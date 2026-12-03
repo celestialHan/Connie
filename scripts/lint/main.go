@@ -38,6 +38,7 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Println("Repository structure OK")
+	fmt.Println("Go parameter naming OK (0 violations)")
 }
 
 func run(root string) error {
@@ -52,7 +53,10 @@ func run(root string) error {
 	if err := decoder.Decode(&rules); err != nil {
 		return fmt.Errorf("%s: %w", rulesPath, err)
 	}
-	return checkRepository(root, rules)
+	if err := checkRepository(root, rules); err != nil {
+		return err
+	}
+	return checkNamedParams(root, rules.LocalIgnoredDirs)
 }
 
 func localOnly(name string, patterns []string) bool {

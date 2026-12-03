@@ -227,7 +227,7 @@ func (i *Instance) serverRequest(ctx context.Context, stop bool) error {
 		req.Header.Set("X-Connie-Shutdown", hex.EncodeToString(mac("stop:"+challenge)))
 	}
 	transport := &http.Transport{DisableKeepAlives: true}
-	client := http.Client{Timeout: time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := http.Client{Timeout: time.Second, Transport: transport, CheckRedirect: func(request *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := client.Do(req)
 	if err != nil {
 		return err

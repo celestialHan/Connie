@@ -48,7 +48,7 @@ func TestCheckRepository(t *testing.T) {
 	}
 	cases := []struct {
 		name string
-		edit func(*testing.T, string)
+		edit func(t *testing.T, root string)
 		want string
 	}{
 		{name: "main checkout"},

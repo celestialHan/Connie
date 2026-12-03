@@ -33,7 +33,7 @@ func TestAttachReplacesBindingAfterConfirmedDetach(t *testing.T) {
 	i := homectl.Instance{Home: home, Port: 8080, Daemon: &homectl.Component{Generation: "0123456789abcdef"}}
 	var oldRegistration string
 	state := "attached"
-	call := func(_ context.Context, _ string, _ string, payload, out any) error {
+	call := func(ctx context.Context, socket, token string, payload, out any) error {
 		req := payload.(map[string]string)
 		switch req["op"] {
 		case "cooperative_status":
@@ -154,7 +154,7 @@ func TestCooperativeClaimRejectionAllowsNextClaimAndDetach(t *testing.T) {
 	}
 	i := homectl.Instance{Home: home, Port: 8080,
 		Daemon: &homectl.Component{Generation: "0123456789abcdef"}}
-	serverCall := func(_ context.Context, _ *collabclient.HTTP, method, path, token string, _ any) (map[string]any, error) {
+	serverCall := func(ctx context.Context, client *collabclient.HTTP, method, path, token string, body any) (map[string]any, error) {
 		if token != "scoped-token" || method != http.MethodPost {
 			t.Fatalf("unexpected HTTP request: %s %s", method, path)
 		}
@@ -171,7 +171,7 @@ func TestCooperativeClaimRejectionAllowsNextClaimAndDetach(t *testing.T) {
 	var firstRequest string
 	var proxyDenied bool
 	var removedCWD bool
-	controlCall := func(_ context.Context, socket, token string, payload, out any) error {
+	controlCall := func(ctx context.Context, socket, token string, payload, out any) error {
 		if socket != i.Socket() || token != identity.User {
 			t.Fatal("incorrect control binding")
 		}
@@ -319,7 +319,7 @@ func TestCooperativeAttachUsesCodexThreadName(t *testing.T) {
 			if tc.command == "attach" {
 				options["space"] = "space"
 			}
-			call := func(_ context.Context, _, _ string, payload, out any) error {
+			call := func(ctx context.Context, socket, token string, payload, out any) error {
 				req := payload.(map[string]string)
 				session := req["session_id"]
 				want := first(tc.want, session)
