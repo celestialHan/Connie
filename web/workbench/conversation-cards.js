@@ -109,9 +109,10 @@ export function eventCard(workbench, event, allowReply, replied, chatRole, { sum
   const message = chatRole === 'user' || routerReply;
   const workerMessage = workbench.isWorkerMessage(event);
   const userDirect = workerMessage && data.sender_role === 'user';
-  const workerId = workerMessage ? directWorker(data) : undefined;
+  const workerId = workerMessage ? event.workerId ?? directWorker(data) : undefined;
   const label = routerReply ? 'Router 回复' : userDirect ? '用户发给 Worker 的消息' :
-    workerMessage ? 'Router 给 Worker 的消息' : eventNames[event.kind];
+    workerMessage ? (data.sender_role === 'worker' ? 'Worker 给 Router 的消息' : 'Router 给 Worker 的消息') :
+      eventNames[event.kind];
   const timestamp = Number.isFinite(data.created_at) ? workbench.date(data.created_at) : undefined;
   const references = data.artifact_ids?.filter(validID).map(id => workbench.make('span', { class: 'badge mono' }, '产物 ' + id));
   const taskID = data.task_id ?? data.task?.task_id;

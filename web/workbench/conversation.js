@@ -106,7 +106,12 @@ export function commandApprovalControls(workbench, kind, approval) {
 
 export function conversation(workbench) {
   const waitingForWelcome = workbench.welcomePending() && workbench.welcomeTimer !== undefined;
-  const events = waitingForWelcome ? workbench.list('log').filter(event => !isRouterWelcome(event)) : workbench.list('log');
+  const log = workbench.list('log');
+  const messageWorkers = new Map(associateConversationEvents(log, workbench.view.overview.value?.tasks)
+    .filter(entry => entry.kind === 'message' && entry.workerId)
+    .map(entry => [entry.cursor, entry.workerId]));
+  const events = (waitingForWelcome ? log.filter(event => !isRouterWelcome(event)) : log).map(entry =>
+    messageWorkers.has(entry.cursor) ? { ...entry, workerId: messageWorkers.get(entry.cursor) } : entry);
   const project = workbench.activeProject();
   const pmoDeliveries = workbench.pmoDeliveriesForSpace(workbench.route.projectId);
   const messageIDs = new Set(events.filter(workbench.isUserMessage).map(e => e.data.message_id).filter(validID));

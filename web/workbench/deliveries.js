@@ -15,8 +15,8 @@ export function initializeDeliveryKeys(workbench) {
   workbench.pmoDeliveryKey = (scope, requestId) => JSON.stringify([workbench.serverId, scope, 'message', requestId]);
   workbench.messageOwnerKey = (spaceId, messageId) => JSON.stringify([spaceId, messageId]);
   workbench.terminalDeliveryStates = new Set(['answered', 'failed', 'unsupported', 'unknown']);
-  workbench.isWorkerMessage = entry => entry.kind === 'message' && Boolean(directWorker(entry.data));
-  workbench.isUserMessage = entry => entry.kind === 'message' && !directWorker(entry.data);
+  workbench.isWorkerMessage = entry => entry.kind === 'message' && Boolean(entry.workerId ?? directWorker(entry.data));
+  workbench.isUserMessage = entry => entry.kind === 'message' && !workbench.isWorkerMessage(entry);
   workbench.pmoDeliveriesForSpace = spaceId => [...workbench.deliveries.entries()]
     .filter(([, record]) => record.kind === 'pmo-message' && record.spaceId === spaceId);
   workbench.pmoFailureAnnouncement = state => state === 'unknown'

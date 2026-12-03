@@ -62,7 +62,7 @@ export const completionNote = task => {
 export function associateConversationEvents(events, tasks = []) {
   const timeline = [...new Map(events.map(entry => [entry.cursor, entry])).values()].sort((a, b) => a.cursor - b.cursor);
   const taskWorkers = new Map();
-  const questionWorkers = new Map();
+  const conversationWorkers = new Map();
   const workItems = new Map();
   const deliveryItems = new Map();
   const receipts = new Map();
@@ -73,20 +73,27 @@ export function associateConversationEvents(events, tasks = []) {
     if (validID(task) && directWorker(data)) taskWorkers.set(task, directWorker(data));
   }
   const taskWorker = data => taskWorkers.get(data.task_id ?? data.task?.task_id);
-  for (const { kind, data } of timeline) {
-    if (kind === 'question') {
-      const worker = directWorker(data) ?? taskWorker(data);
-      if (worker) {
-        for (const id of [data.work_id, data.item_id].filter(validID)) questionWorkers.set(id, worker);
-      }
-    }
-  }
-  const ownerOf = ({ kind, data }) => directWorker(data) ??
-    (kind === 'reply' ? questionWorkers.get(data.item_id) : undefined) ??
+  const conversationItem = ({ kind, data }) => kind === 'question' || kind === 'reply' ||
+    (kind === 'message' && !data.message_id && ['router', 'worker'].includes(data.sender_role));
+  const directOwner = ({ kind, data }) => directWorker(data) ??
     (kind !== 'delivery_receipt' ? taskWorker(data) : undefined);
   for (const entry of timeline) {
+    if (!conversationItem(entry)) continue;
+    const { work_id, item_id } = entry.data;
+    const worker = directOwner(entry);
+    if (!worker) continue;
+    if (validID(work_id)) conversationWorkers.set(work_id, worker);
+    if (entry.kind === 'question' && validID(item_id)) conversationWorkers.set(item_id, worker);
+  }
+  const ownerOf = entry => directOwner(entry) ??
+    (conversationItem(entry) ? conversationWorkers.get(entry.data.item_id) : undefined);
+  for (const entry of timeline) {
     if (entry.kind === 'delivery_receipt') continue;
-    if (validID(entry.data.work_id)) workItems.set(entry.data.work_id, entry);
+    if (validID(entry.data.work_id)) {
+      workItems.set(entry.data.work_id, entry);
+      const worker = ownerOf(entry);
+      if (worker && conversationItem(entry)) conversationWorkers.set(entry.data.work_id, worker);
+    }
     if (validID(entry.data.delivery_id)) deliveryItems.set(entry.data.delivery_id, entry);
   }
   const receiptSource = data => deliveryItems.get(data.delivery_id) ?? workItems.get(data.work_id);
