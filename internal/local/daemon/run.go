@@ -62,13 +62,13 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 	runtime.Configure(d.hostTool, facts)
 	runtime.ConfigureServerOrigin(origin)
 	runtime.ConfigureRouterReplies(facts)
-	runtime.ConfigureBootstrap(func(ctx context.Context, session, goal string) error {
+	runtime.ConfigureBootstrap(func(ctx context.Context, session, projectName string) error {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		if !d.ready.Load() {
 			return host.ErrUnavailable
 		}
-		_, err := d.startControlled(ctx, sessionCommand{Session: session, Goal: goal, Request: session + ":create"})
+		_, err := d.startControlled(ctx, sessionCommand{Session: session, ProjectName: projectName, Request: session + ":create"})
 		return err
 	})
 	runtime.ConfigureWorkerApproval(d.requestWorkerApproval)

@@ -93,7 +93,7 @@ func testLifecycle(t *testing.T, mock bool) {
 		t.Fatal(got)
 	}
 	workspace := filepath.Join(home, "data", "workspace")
-	created := run("collab", "start", "--session", "cs_test-session", "--cwd", workspace, "--goal", "integration test")
+	created := run("collab", "start", "--session", "cs_test-session", "--cwd", workspace, "--project-name", "integration test")
 	if created["state"] != "attached" || created["attach_mode"] != "cooperative" {
 		t.Fatal(created)
 	}

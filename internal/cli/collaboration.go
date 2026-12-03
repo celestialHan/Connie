@@ -30,7 +30,7 @@ var collaborationCommands = map[string]collaborationCommand{
 	"login": {"user", "", 0}, "session open": {"user", "cwd tool", 0},
 	"approvals list": {"user", "", 0}, "approvals approve": {"user", "binding-hash request-id", 1},
 	"approvals reject": {"user", "binding-hash request-id", 1},
-	"collab start":     {"worker", "goal session request-id mode cwd name tool", 0}, "attach": {"worker", "space mode session name cwd request-id tool", 0},
+	"collab start":     {"worker", "project-name session request-id mode cwd name tool", 0}, "attach": {"worker", "space mode session name cwd request-id tool", 0},
 	"inbox": {"worker", "space session ack after item", 0}, "claim": {"worker", "session request-id", 1},
 	"detach": {"worker", "session", 0}, "context": {"worker", "session", 0}, "ask-router": {"worker", "session", 1},
 	"report": {"worker", "session task seq summary evidence request-id state outcome", 1}, "artifact add": {"worker", "session request-id", 1},

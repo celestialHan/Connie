@@ -165,10 +165,17 @@ func CollabRecord(tx *sql.Tx, table CollabTable, key string) (wirejson.Object, e
 	if err != nil {
 		return nil, err
 	}
-	return CollabObject(raw)
+	value, err := CollabObject(raw)
+	if err == nil && table == Spaces {
+		NormalizeSpaceRecord(value)
+	}
+	return value, err
 }
 
 func CollabSave(tx *sql.Tx, table CollabTable, key string, value wirejson.Object) error {
+	if table == Spaces {
+		NormalizeSpaceRecord(value)
+	}
 	_, err := tx.Exec("INSERT INTO "+string(table)+"(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data", key, wirejson.JSONBytes(value))
 	return err
 }

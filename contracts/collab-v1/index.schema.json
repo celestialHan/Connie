@@ -198,6 +198,20 @@
     },
     {
       "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/rename",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/rename_space"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_space"
+      }
+    },
+    {
+      "method": "POST",
       "path": "/v1/collab/spaces/{space_id}/router/rename",
       "roles": [
         "user"
@@ -769,6 +783,20 @@
       "status": 200,
       "request": { "$ref": "urn:connie:collab:v1:workbench#/$defs/attach_local_session" },
       "response": { "$ref": "urn:connie:collab:v1:workbench#/$defs/attached_local_session" }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/workbench/spaces/{space_id}/rename",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/rename_space"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_space"
+      }
     },
     {
       "method": "POST",

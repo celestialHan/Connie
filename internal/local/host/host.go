@@ -478,7 +478,7 @@ func (r *Runtime) StartRouter(ctx context.Context, s Spec) (Evidence, error) {
 		return proof, nil
 	}
 	if r.caps.Backend == "exec" {
-		return r.execTurn(ctx, b, "Read the Connie space goal and coordinate the requested work.")
+		return r.execTurn(ctx, b, "Read the Connie project name and coordinate the requested work.")
 	}
 	proof, err := r.openBinding(ctx, b, s.CWD, "router", nil)
 	if err != nil {

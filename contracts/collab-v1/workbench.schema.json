@@ -80,7 +80,7 @@
           "description": "Router member name, synchronized with session_name.",
           "$ref": "urn:connie:collab:v1:common#/$defs/display_name"
         },
-        "goal": {
+        "name": {
           "$ref": "urn:connie:collab:v1:common#/$defs/text"
         },
         "state": {
@@ -99,7 +99,7 @@
       },
       "required": [
         "space_id",
-        "goal",
+        "name",
         "state",
         "project_id"
       ],
@@ -178,6 +178,22 @@
         "execution_eligible": { "type": "boolean" }
       },
       "required": ["session_id", "worker_id", "state", "execution_eligible"],
+      "additionalProperties": false
+    },
+    "rename_space": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "name": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/text"
+        }
+      },
+      "required": [
+        "request_id",
+        "name"
+      ],
       "additionalProperties": false
     },
     "rename_member": {

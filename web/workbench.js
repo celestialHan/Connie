@@ -189,7 +189,7 @@ export function requestGate() {
   };
 }
 
-const spaceFields = ['space_id', 'project_id', 'goal', 'state', 'summary', 'session_name', 'display_name', 'auto_approve_spawn'];
+const spaceFields = ['space_id', 'project_id', 'name', 'state', 'summary', 'session_name', 'display_name', 'auto_approve_spawn'];
 const taskFields = ['task_id', 'space_id', 'worker_id', 'title', 'instruction', 'state', 'queued', 'cancel_requested',
   'result_received', 'execution_stopped', 'result_conflict', 'execution_mode', 'completion_basis', 'self_reported_finished',
   'created_at', 'started_at', 'finished_at', 'result_at'];
@@ -362,11 +362,15 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
   });
   return Object.freeze({
     spaces: signal => request('/spaces', listOf('items', spaceFields), { signal }),
-    createSpace: ({ request_id, goal }) => request('/spaces', value => {
+    createSpace: ({ request_id, name }) => request('/spaces', value => {
       const created = pick(value, spaceFields);
-      if (!validID(created.project_id)) throw new Error();
+      if (!validID(created.project_id) || typeof created.name !== 'string' || !created.name.trim()) throw new Error();
       return created;
-    }, { body: { request_id, goal }, readError: true }),
+    }, { body: { request_id, name }, readError: true }),
+    renameSpace: (id, { request_id, name }) => request(space(id) + '/rename', value => {
+      if (value?.project_id !== id || typeof value.name !== 'string' || !value.name.trim()) throw new Error();
+      return pick(value, ['project_id', 'name']);
+    }, { body: { request_id, name }, detail: true, readError: true }),
     deleteSpace: (id, { request_id }) => request(space(id) + '/delete', value => {
       if (value?.space_id !== id || value.deleted !== true) throw new Error();
       return value.deleted;
@@ -671,6 +675,7 @@ const notices = {
 };
 export function createSpaceErrorMessage(result) {
   if (!result || result.state === 'ready' || result.state === 'submitting') return '';
+  if (result.code === 'invalid_display_name') return '此名称不可用，请修改后重试。';
   if (result.state === 'not_ready') {
     const base = '无法创建项目：本机 Daemon 未就绪，或当前用户存在多台 Daemon 无法自动绑定。请检查本机 Daemon 状态后重试。';
     return result.message ? base + '（' + result.message + '）' : base;
@@ -1039,7 +1044,7 @@ export function startWorkbench({
   const mentionControllers = new WeakMap();
   const memberGroupRefs = { rail: new Map(), drawer: new Map() };
   const createForm = { draft: '', state: 'idle', message: '', body: undefined };
-  let deletion, memberEdit, previousConversationWorker, invalidWorkerHash, workerReadFailed;
+  let deletion, memberEdit, projectEdit, previousConversationWorker, invalidWorkerHash, workerReadFailed;
   const approvalDrafts = new Set();
   const disablingSpawnAutoApproval = new Set();
   let sessionPicker;
@@ -1408,7 +1413,7 @@ export function startWorkbench({
       const destination = { serverId, projectId: project.project_id, tab: 'pmo' };
       const current = project.project_id === route?.projectId;
       return routeLink([
-        make('span', { class: 'project-option-label', title: project.goal }, project.goal),
+        make('span', { class: 'project-option-label', title: project.name }, project.name),
         current && icon('check', 16),
       ], destination, {
         class: 'action list-link', 'aria-current': current ? 'page' : undefined,
@@ -1609,8 +1614,8 @@ export function startWorkbench({
   async function submitCreateProject(event, field) {
     event.preventDefault();
     if (createForm.state === 'submitting') return;
-    const goal = field.value.trim();
-    if (!goal) {
+    const name = field.value.trim();
+    if (!name) {
       createForm.state = 'invalid';
       createForm.message = '请输入项目名称。';
       if (layer.open && layer.dataset.mode === 'create') {
@@ -1621,9 +1626,9 @@ export function startWorkbench({
       announce(createForm.message);
       return;
     }
-    const body = createForm.body && createForm.state === 'unknown' && createForm.body.goal === goal
+    const body = createForm.body && createForm.state === 'unknown' && createForm.body.name === name
       ? createForm.body
-      : { request_id: crypto.randomUUID(), goal };
+      : { request_id: crypto.randomUUID(), name };
     createForm.state = 'submitting';
     createForm.message = '';
     createForm.body = body;
@@ -1843,7 +1848,7 @@ export function startWorkbench({
       const field = make('input', {
         type: 'text',
         id: 'create-project-name',
-        name: 'goal',
+        name: 'name',
         required: true,
         readonly: submitting,
         'data-focus': 'create-name',
@@ -1873,7 +1878,7 @@ export function startWorkbench({
       const pending = deletion.state === 'submitting';
       $('close').disabled = pending;
       content.replaceChildren(...[
-        make('p', { class: 'prose' }, `确定删除「${deletion.goal}」？项目及其会话和任务记录将无法再访问。`),
+        make('p', { class: 'prose' }, `确定删除「${projectList().find(project => project.project_id === deletion.id)?.name ?? deletion.id}」？项目及其会话和任务记录将无法再访问。`),
         deletion.message && make('p', { class: 'callout create-status', role: 'alert' }, deletion.message),
         pending && text('正在删除…', 'muted'),
         make('div', { class: 'row form-actions' },
@@ -2081,6 +2086,7 @@ export function startWorkbench({
     const previousFrom = route?.from;
     if (!sameProject) previousConversationWorker = undefined;
     else if (route.tab === 'pmo' && next.tab !== 'pmo') previousConversationWorker = route.workerId;
+    if (projectEdit && (next.projectId !== projectEdit.id || next.tab !== 'settings')) projectEdit = undefined;
     route = next;
     if (sameView && route.from !== previousFrom) renderTaskDrawer();
     if (!sameProject) {
@@ -3028,9 +3034,74 @@ export function startWorkbench({
     }
   }
 
+  async function submitProjectName(event, current) {
+    event.preventDefault();
+    if (projectEdit !== current || current.pending) return;
+    const name = current.draft.trim();
+    if (!name) {
+      current.message = '请输入项目名称。';
+      render();
+      announce(current.message);
+      return;
+    }
+    if (current.body?.name !== name) current.body = { request_id: crypto.randomUUID(), name };
+    current.pending = true;
+    current.message = '';
+    render();
+    const result = await whileWriting(() => api.renameSpace(current.id, current.body));
+    current.pending = false;
+    if (result.state === 'ready') {
+      projects = { ...projects, value: projectList().map(project => project.project_id === current.id
+        ? { ...project, name: result.value.name } : project) };
+      if (route?.projectId === current.id && view?.overview?.state === 'ready') {
+        view.overview.value.space.name = result.value.name;
+      }
+      current.draft = result.value.name;
+      current.body = undefined;
+      if (layer.open && layer.dataset.mode === 'delete' && deletion?.id === current.id && deletion.state !== 'submitting') {
+        fillLayer('delete');
+      }
+      announce('项目已改名。');
+    } else {
+      if (result.state !== 'unknown') current.body = undefined;
+      current.message = result.code === 'invalid_display_name' ? '此名称不可用，请修改后重试。'
+        : result.state === 'unknown' ? notices.unknown : '改名失败，请重试。';
+      announce(current.message);
+    }
+    render();
+  }
+
+  function projectNameForm(projectTitle) {
+    const current = projectEdit;
+    if (!current) {
+      const edit = button('修改项目名称', () => {
+        projectEdit = { id: route.projectId, draft: projectTitle };
+        render();
+        main.querySelectorAll('input')[0]?.focus();
+      }, { 'data-focus': 'edit-project-name' });
+      return make('div', { class: 'row' }, edit);
+    }
+    const field = make('input', {
+      id: 'settings-project-name', name: 'name', readonly: current.pending,
+      value: current.draft, 'data-focus': 'settings-project-name',
+    });
+    field.addEventListener('input', () => { current.draft = field.value; });
+    const cancel = button('取消', () => {
+      projectEdit = undefined;
+      render();
+      [...main.querySelectorAll('[data-focus]')].find(node => node.dataset.focus === 'edit-project-name')?.focus();
+    }, { disabled: current.pending, 'data-focus': 'cancel-project-name' });
+    return make('form', { class: 'stack create-form', on: { submit: event => void submitProjectName(event, current) } },
+      make('label', { class: 'stack', for: 'settings-project-name' }, '项目名称', field),
+      current.message && make('p', { class: 'callout create-status', role: 'alert' }, current.message),
+      current.pending && text('正在提交…', 'muted'),
+      make('div', { class: 'row form-actions' }, cancel,
+        make('button', { type: 'submit', class: 'primary', disabled: current.pending, 'data-focus': 'save-project-name' }, '保存')));
+  }
+
   function settingsView(projectTitle) {
     const remove = button('删除项目', () => {
-      if (deletion?.id !== route.projectId) deletion = { id: route.projectId, goal: projectTitle };
+      if (deletion?.id !== route.projectId) deletion = { id: route.projectId };
       showLayer('delete', remove);
     }, { class: 'danger', 'data-focus': 'delete-project', 'aria-haspopup': 'dialog',
       'aria-expanded': String(Boolean(layer.open && layer.dataset.mode === 'delete')) });
@@ -3050,6 +3121,7 @@ export function startWorkbench({
       render();
     };
     return make('div', { class: 'reading stack' },
+      projectNameForm(projectTitle),
       make('div', { class: 'row' }, text(enabled ? 'Worker 启动审批：始终确认' : 'Worker 启动审批：每次确认'),
         enabled && button('恢复每次确认', disable, {
           disabled: disablingSpawnAutoApproval.has(id), 'data-focus': 'disable-spawn-auto-approval',
@@ -3171,10 +3243,10 @@ export function startWorkbench({
     const [x, y] = [projectScroller?.scrollLeft ?? 0, projectScroller?.scrollTop ?? 0];
     const isProject = route?.state === 'ready';
     renderTaskDrawer();
-    const goal = isProject ? (activeProject()?.goal ?? '选择项目') : '选择项目';
+    const name = isProject ? (activeProject()?.name ?? '选择项目') : '选择项目';
     const projectName = $('project-name');
-    if (projectName.textContent !== goal) projectName.textContent = goal;
-    if (isProject) projectName.setAttribute('title', goal);
+    if (projectName.textContent !== name) projectName.textContent = name;
+    if (isProject) projectName.setAttribute('title', name);
     else projectName.removeAttribute?.('title');
     renderProjectMenu();
     const workspace = $('workspace');
@@ -3208,9 +3280,10 @@ export function startWorkbench({
     composing = undefined;
     const mainActive = main.contains(active) ? active : null;
     const imDraft = route?.tab === 'settings' ? imDrafts.get(route.projectId) : undefined;
-    const snapshot = JSON.stringify([route, isProject ? activeProject()?.goal : projectList(), view, staleView, workerReadFailed, invalidWorkerHash, previousConversationWorker,
+    const snapshot = JSON.stringify([route, isProject ? activeProject()?.name : projectList(), view, staleView, workerReadFailed, invalidWorkerHash, previousConversationWorker,
       approvals.forSpace(route?.projectId), [...commandApprovalForms], [...deliveries], welcomePending(), disablingSpawnAutoApproval.has(route?.projectId),
-      imDraft?.provider ?? view?.im?.value?.binding?.provider ?? 'none', imDraft?.state, imDraft?.message]);
+      imDraft?.provider ?? view?.im?.value?.binding?.provider ?? 'none', imDraft?.state, imDraft?.message,
+      projectEdit && [projectEdit.pending, projectEdit.message]]);
     if (renderedView === snapshot) return;
     renderedView = snapshot;
     hideMessageTime();
@@ -3236,7 +3309,7 @@ export function startWorkbench({
         description,
         available.length > 0 && make('nav', { class: 'workbench-projects stack', 'aria-label': '项目列表' },
           available.map(project => routeLink([
-            make('span', { class: 'list-label' }, project.goal),
+            make('span', { class: 'list-label' }, project.name),
             icon('chevron', 16),
           ], { serverId, projectId: project.project_id }, { class: 'action list-link' })))));
       restoreFocus(main, mainActive);
@@ -3244,7 +3317,7 @@ export function startWorkbench({
     }
     const overview = view?.overview;
     const space = overview?.value?.space;
-    const projectTitle = activeProject()?.goal ?? space?.goal ?? route.projectId;
+    const projectTitle = activeProject()?.name ?? space?.name ?? route.projectId;
     const summary = space?.summary && text(space.summary, 'project-summary prose');
     const showingPmo = Boolean(route.tab === 'pmo' && visibleView() && overview.state !== 'forbidden');
     const currentViewKey = viewKey(route);

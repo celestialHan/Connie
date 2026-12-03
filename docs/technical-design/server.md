@@ -99,7 +99,8 @@ flowchart LR
   - `router` 凭据绑定空间最新活跃 `wake` 认领（`claimed`/`started` 且 `rewake_required != true`）、`router_epoch` 与已绑定的 `session_id`。
 - **回环工作台免密用户态（`/v1/collab/workbench/*`）**：仅当监听套接字本身绑定 `127.0.0.1` 或 `::1`（由 `WorkbenchListenerContext` 记录）、`Host` 为回环主机名且未带 `Authorization` 头时，注入 `{"role":"user","subject":"local-user"}`；`POST` 请求另须携带唯一同源 `Origin` 且无 `Sec-Fetch-Site: cross-site`。
 - **项目删除**由所有者提交 `POST /v1/collab/workbench/spaces/{space_id}/delete`。服务端在同一事务记录删除时间、退役认领、解除成员绑定并撤销尚未消费的审批。已认领的任务或尚未完成挂载的 Worker 启动会暂时阻止删除，所有者可重试同一请求。删除后，同一 Daemon 可通过 `cooperative-membership` 查询已解除的旧绑定。查询仍校验原控制端授权、会话、登记摘要和成员代次。
-- **Router 改名**由项目所有者通过 `POST /v1/collab/workbench/spaces/{space_id}/router/rename` 或用户态镜像 `POST /v1/collab/spaces/{space_id}/router/rename` 提交 `request_id` 和 `session_name`。沿用 Worker 改名的名称归一化、脱敏校验和幂等规则，名称不可用时返回 `400 invalid_display_name`。成功返回 `200` 和更新后的 `user_space`。两个空间详情接口的用户投影均可读取 `space.session_name` 和 `space.display_name`，两者在空间记录中同步存储，表示成员列表里的 Router 名称。项目名仍取 `goal`。旧空间的名称字段可缺省，工作台默认显示「Codex」，模拟模式显示「模拟 Agent」。
+- **项目改名**由项目所有者通过 `POST /v1/collab/workbench/spaces/{space_id}/rename` 或用户态镜像 `POST /v1/collab/spaces/{space_id}/rename` 提交 `request_id` 和 `name`。创建项目与改名均沿用成员展示名的 NFC 归一化、首尾空格处理与脱敏校验。请求形状不正确时返回 `400 invalid_request`，名称不可用时返回 `400 invalid_display_name`。成功返回 `200` 和更新后的 `user_space`。相同请求重放返回原结果，同一请求 ID 携带不同正文返回 `409`。非所有者返回 `403`，项目不存在返回 `404`。Router 的会话名称和展示名保持原值。读取只有旧 `goal` 字段的记录时将其映射为 `name`，保存记录时移除旧字段。对外仅提供 `name`。
+- **Router 改名**由项目所有者通过 `POST /v1/collab/workbench/spaces/{space_id}/router/rename` 或用户态镜像 `POST /v1/collab/spaces/{space_id}/router/rename` 提交 `request_id` 和 `session_name`。沿用 Worker 改名的名称归一化、脱敏校验和幂等规则，名称不可用时返回 `400 invalid_display_name`。成功返回 `200` 和更新后的 `user_space`。两个空间详情接口的用户投影均可读取 `space.session_name` 和 `space.display_name`，两者在空间记录中同步存储，表示成员列表里的 Router 名称。项目名称取 `name`。旧记录的 Router 名称字段可缺省，工作台默认显示「Codex」，模拟模式显示「模拟 Agent」。
 - **Worker 改名与删除**由项目所有者提交 `POST /v1/collab/workbench/spaces/{space_id}/workers/{worker_id}/rename` 或 `POST /v1/collab/workbench/spaces/{space_id}/workers/{worker_id}/delete`。带用户凭据的调用方可使用去掉 `/workbench` 的对应接口。两条接口都要求 `request_id`，同一接口及目标的相同请求重放返回缓存的 `200` 响应。只有项目内的 Worker 可作为目标。调用方无权访问项目或 Worker 属于其他项目时返回 `403`，目标不存在时返回 `404`。
   - 改名请求额外携带 `session_name`。服务端复用 `NormalizeDisplayName` 执行 NFC 归一化、去首尾空格和字符校验，限制为 64 个码点、256 个 UTF-8 字节，再经 `safeCollabName` 脱敏校验。名称无效或无法安全展示时返回 `400 invalid_display_name`。成功时将名称同时写入 `session_name` 和 `display_name`，返回更新后的公开成员投影。对已移除成员提交新的改名请求时返回 `404`。
   - 删除请求只需 `request_id`，成功返回 `{worker_id, deleted: true}`。目标仍有已认领未结任务，或项目存在尚未完成挂载的启动时，返回 `409 not_ready`，结束后可用同一请求重试。事务内将成员置为 `detached`、递增成员代次并记录 `removed_at`，撤销该成员可取消的队列和关联的未消费审批，随后按现有规则收敛项目状态。成员列表过滤 `removed_at`，成员主动 `detach` 后仍可作为离线成员显示。已移除成员再次删除直接返回成功。
@@ -116,7 +117,7 @@ flowchart LR
 
 ### 空间、成员与唤醒状态机
 
-- 用户创建入口为 `POST /v1/collab/workbench/spaces` 和 `POST /v1/collab/spaces`。请求只接受 `request_id`、`goal`，携带 `scope` 返回 `400 invalid_request`。Server 从配置中按 `owner_id = auth.subject` 选择未过期 Daemon 凭据，以 `(daemon_id, scope)` 去重。无绑定或有多个绑定时返回 `409 not_ready`。唯一绑定提供内部 `daemon_id` 和 `scope`，`owner_id` 与 `initiator` 均取 `auth.subject`，状态为 `awaiting_attach`。
+- 用户创建入口为 `POST /v1/collab/workbench/spaces` 和 `POST /v1/collab/spaces`。请求只接受 `request_id`、`name`，携带 `scope` 返回 `400 invalid_request`。Server 从配置中按 `owner_id = auth.subject` 选择未过期 Daemon 凭据，以 `(daemon_id, scope)` 去重。无绑定或有多个绑定时返回 `409 not_ready`。唯一绑定提供内部 `daemon_id` 和 `scope`，`owner_id` 与 `initiator` 均取 `auth.subject`，状态为 `awaiting_attach`。
 - 用户创建返回 `201` 和公开 `user_space`（`project_id = space_id`）。两个入口共享幂等记录，同主体、同 `request_id`、同请求体返回原结果，修改请求体返回 `409 conflict`。Worker 继续使用基础入口，必须提供授权范围内的 `scope` 并匹配凭据绑定的 `create_request`，成功返回内部 `space`。
 
 ```mermaid

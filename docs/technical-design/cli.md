@@ -102,7 +102,7 @@ Server 或 Daemon 返回下列错误时，CLI 会显示具体原因，退出码�
 
 | 命令和选项 | 行为 |
 | --- | --- |
-| `collab start --goal <text> [--session <id>] [--request-id <id>] [--mode controlled\|cooperative] [--cwd <abs>] [--name <display>]` | 为本机会话发起协作。受控模式接受创建请求后返回 `wake_accepted`，默认请求 ID 为 `<session>:create`。 |
+| `collab start --project-name <text> [--session <id>] [--request-id <id>] [--mode controlled\|cooperative] [--cwd <abs>] [--name <display>]` | 为本机会话发起协作。受控模式接受创建请求后返回 `wake_accepted`，默认请求 ID 为 `<session>:create`。 |
 | `attach --space <id> [--mode controlled\|cooperative] [--session <id>] [--name <display>] [--cwd <abs>] [--request-id <id>]` | 把本机会话加入已有空间。受控模式默认请求 ID 为 `<session>:attach:<space>`。自主模式下，已经加入且参数一致时直接返回当前绑定。 |
 | `inbox [--session <id>] [--item <item_id>] [--ack <item_id>] [--after <cursor>]` | 查看 Worker 收件箱、读取单条或确认已读。游标默认 `0`，必须非负。指定 `--ack` 时优先执行确认，确认请求 ID 为 `inbox:<id>`。 |
 | `claim [--session <id>] [--request-id <id>] <task_id>` | 自主会话加入空间后可以认领任务，同一时间只能认领一个。认领结果不明时须用同一任务重试。 |
@@ -157,7 +157,7 @@ Router 命令全部直连 Server，需要目标地址、`CONNIE_ROUTER_TOKEN` �
 
 CLI 优先使用 `--session` 指定的会话 ID，其次读取 `CONNIE_SESSION_ID`。两者都未指定时，CLI 会尝试从原 Agent 会话提供的环境信息识别会话。也可以从其他终端用工作台给出的 ID 指定会话，例如 `connie inbox --session <id> --json`。
 
-用 `connie attach --space <id>` 可以把当前会话接入已有项目，用 `connie collab start --goal <text>` 可以从当前会话发起协作。这两个命令均可通过 `--tool` 指定 Agent 类型。CLI 在本机加锁保存会话与项目的绑定，由 Daemon 向 Server 提交登记。详见 [本机私有文件](storage.md#本机私有文件与磁盘制品实体)和[本地存量会话的接入与协作](daemon.md#本地存量会话的接入与协作)。
+用 `connie attach --space <id>` 可以把当前会话接入已有项目，用 `connie collab start --project-name <text>` 可以从当前会话发起协作。这两个命令均可通过 `--tool` 指定 Agent 类型。CLI 在本机加锁保存会话与项目的绑定，由 Daemon 向 Server 提交登记。详见 [本机私有文件](storage.md#本机私有文件与磁盘制品实体)和[本地存量会话的接入与协作](daemon.md#本地存量会话的接入与协作)。
 
 ### 在会话中协作
 

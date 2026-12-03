@@ -25,6 +25,7 @@ const WorkerMessageRoute = "spaces/:space/workers/:worker/messages"
 const SpaceIMRoute = "spaces/:space/im"
 
 const (
+	RenameSpaceRoute    = "spaces/:space/rename"
 	RenameRouterRoute   = "spaces/:space/router/rename"
 	RenameWorkerRoute   = "spaces/:space/workers/:worker/rename"
 	DeleteWorkerRoute   = "spaces/:space/workers/:worker/delete"

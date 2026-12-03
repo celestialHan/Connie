@@ -19,7 +19,7 @@ func (c *Request) AuthorizeUserSpace(space string) error {
 	} else {
 		c.Space, err = dal.CollabGet(c.Tx, dal.Spaces, space)
 	}
-	if err == model.NotFound || err == nil && wirejson.Str(c.Space, "owner_id") != wirejson.Str(c.Auth, "subject") {
+	if err == model.NotFound && c.Route.Path != model.RenameSpaceRoute || err == nil && wirejson.Str(c.Space, "owner_id") != wirejson.Str(c.Auth, "subject") {
 		return model.Forbidden
 	}
 	if err != nil {
@@ -61,6 +61,16 @@ func (c *Request) UserSpaceOperation() (model.Object, error) {
 		return model.Object{"space_id": space, "auto_approve_spawn": false}, nil
 	case model.DeleteSpaceRoute:
 		return c.DeleteSpace()
+	case model.RenameSpaceRoute:
+		name, err := c.requestedProjectName(nil)
+		if err != nil {
+			return nil, err
+		}
+		c.Space["name"] = name
+		if err := dal.CollabSave(c.Tx, dal.Spaces, space, c.Space); err != nil {
+			return nil, err
+		}
+		return collab.PublicSpace(c.Space), nil
 	case model.RenameRouterRoute:
 		name, err := c.Dependencies.RequestedMemberName()
 		if err != nil {

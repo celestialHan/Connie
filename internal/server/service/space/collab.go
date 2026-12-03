@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"connie/internal/pkg/textnorm"
 	"connie/internal/pkg/wirejson"
 	"connie/internal/server/dal"
 	"connie/internal/server/model"
@@ -11,12 +12,17 @@ import (
 )
 
 func (c *Request) CreateSpace() (model.Object, error) {
-	if !wirejson.Text(c.Body["goal"]) {
-		return nil, model.Invalid
+	createdByUser := wirejson.Str(c.Auth, "role") == "user"
+	var extra map[string]wirejson.Rule
+	if !createdByUser {
+		extra = map[string]wirejson.Rule{"scope": collab.CollabScope}
+	}
+	name, err := c.requestedProjectName(extra)
+	if err != nil {
+		return nil, err
 	}
 	owner, daemon, scope := wirejson.Str(c.Auth, "owner_id"), wirejson.Str(c.Auth, "daemon_id"), wirejson.Obj(c.Body, "scope")
 	state := "awaiting_attach"
-	createdByUser := wirejson.Str(c.Auth, "role") == "user"
 	if createdByUser {
 		owner = wirejson.Str(c.Auth, "subject")
 		binding, err := c.Dependencies.UserDaemonBinding(owner)
@@ -36,7 +42,7 @@ func (c *Request) CreateSpace() (model.Object, error) {
 		}
 	}
 	key := collab.RandomCollabID()
-	value := model.Object{"space_id": key, "goal": c.Body["goal"], "scope": scope, "owner_id": owner,
+	value := model.Object{"space_id": key, "name": name, "scope": scope, "owner_id": owner,
 		"daemon_id": daemon, "state": state, "initiator": c.Auth["subject"]}
 	if err := dal.CollabSave(c.Tx, dal.Spaces, key, value); err != nil {
 		return nil, err
@@ -56,6 +62,21 @@ func (c *Request) CreateSpace() (model.Object, error) {
 		return nil, err
 	}
 	return value, nil
+}
+
+func (c *Request) requestedProjectName(extra map[string]wirejson.Rule) (string, error) {
+	if !wirejson.Shape(c.Body, map[string]wirejson.Rule{"request_id": wirejson.ID, "name": wirejson.Text}, extra) {
+		return "", model.Invalid
+	}
+	name, ok := textnorm.NormalizeDisplayName(c.Body["name"])
+	if !ok {
+		return "", model.InvalidDisplayName
+	}
+	name, err := c.Dependencies.SafeCollabName(name)
+	if err == nil && name == "" {
+		return "", model.InvalidDisplayName
+	}
+	return name, err
 }
 
 func (c *Request) UserCreatedSpace() bool {

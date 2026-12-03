@@ -297,8 +297,8 @@ test('a late response from the previous project cannot replace the selected view
 test('workbench loads genuine view data and submits only the user API shapes', async () => {
   const calls = [];
   const data = {
-    '/v1/collab/workbench/spaces': { items: [{ space_id: 'space-a', project_id: 'space-a', goal: 'project' }] },
-    '/v1/collab/workbench/spaces/space-a': { space: { space_id: 'space-a', goal: 'project' }, tasks: [{ task_id: 'task-a' }] },
+    '/v1/collab/workbench/spaces': { items: [{ space_id: 'space-a', project_id: 'space-a', name: 'project' }] },
+    '/v1/collab/workbench/spaces/space-a': { space: { space_id: 'space-a', name: 'project' }, tasks: [{ task_id: 'task-a' }] },
     '/v1/collab/workbench/spaces/space-a/log?after=0': { items: [{ cursor: 1, kind: 'message', seq: 1, data: { text: '<script>plain</script>' } }] },
     '/v1/collab/workbench/spaces/space-a/tasks': { items: [{ task_id: 'task-a', state: 'running' }] },
     '/v1/collab/workbench/spaces/space-a/tasks/task-a': { task: { task_id: 'task-a' }, artifacts: [{ artifact_id: 'file', published: true }], result: { summary: 'done' } },
@@ -544,7 +544,7 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
     completion_basis: 'self_report', self_reported_finished: true, result_received: true };
   const worker = { worker_id: workerID, session_name: name, display_name: userName, tool: 'codex',
     activity_state: 'offline', attach_mode: 'cooperative', state: 'attached', last_seen_at: 5 };
-  const space = { space_id: 'space-a', project_id: 'space-a', goal: 'project' };
+  const space = { space_id: 'space-a', project_id: 'space-a', name: 'project' };
   const messageTime = Date.UTC(2026, 11, 1, 8, 44, 8);
   const paths = {
     '/spaces': { items: [space] },
@@ -1109,7 +1109,7 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
     });
 
     await t.test('the project dropdown links to each project default PMO tab and dismisses outside', async () => {
-      paths['/spaces'].items.push({ space_id: 'space-b', project_id: 'space-b', goal: '另一个项目' });
+      paths['/spaces'].items.push({ space_id: 'space-b', project_id: 'space-b', name: '另一个项目' });
       await poll();
       get('projects').listeners.click();
       const content = get('project-menu');
@@ -1382,9 +1382,9 @@ async function workbench(t, {
       const path = url.replace('/v1/collab/workbench', '');
       calls.push({ path, options });
       const items = {
-        '/spaces': { items: [{ project_id: 'space-a', goal: '项目 A', state: 'running' }, { project_id: 'space-b', goal: '项目 B', state: 'ready' }] },
-        '/spaces/space-a': { space: { space_id: 'space-a', goal: '项目 A', state: 'running' }, tasks: [{ task_id: 'task-a', instruction: '任务 A', state: 'running' }] },
-        '/spaces/space-b': { space: { space_id: 'space-b', goal: '项目 B', state: 'ready' }, tasks: [] },
+        '/spaces': { items: [{ project_id: 'space-a', name: '项目 A', state: 'running' }, { project_id: 'space-b', name: '项目 B', state: 'ready' }] },
+        '/spaces/space-a': { space: { space_id: 'space-a', name: '项目 A', state: 'running' }, tasks: [{ task_id: 'task-a', instruction: '任务 A', state: 'running' }] },
+        '/spaces/space-b': { space: { space_id: 'space-b', name: '项目 B', state: 'ready' }, tasks: [] },
         '/spaces/space-a/log?after=0': { items: log },
         '/spaces/space-a/im': { binding: null, channels: [], bots: [] },
         '/spaces/space-b/im': { binding: null, channels: [], bots: [] },
@@ -1602,7 +1602,7 @@ test('empty project list lands on the workbench fallback page without fake proje
   }
 
   // Once a real project appears, polling enters its project detail page in default 会话.
-  spaces = [{ project_id: 'space-a', goal: '项目 A', state: 'running' }];
+  spaces = [{ project_id: 'space-a', name: '项目 A', state: 'running' }];
   await wb.tick();
   assert.equal(wb.location.hash, routeHash({ ...base, tab: 'pmo' }));
   assert.equal(wb.ids.workspace.dataset.page, 'project');
@@ -1647,7 +1647,7 @@ test('entering a project renders the single-user member list and project tabs', 
 });
 
 test('workbench home lists accessible projects, refreshes changes, and links to their conversations', async t => {
-  const spaces = [{ project_id: 'space-a', goal: '项目 A' }];
+  const spaces = [{ project_id: 'space-a', name: '项目 A' }];
   const wb = await workbench(t, {
     hash: '#/workbench',
     fetch: path => path === '/spaces' ? response({ items: spaces }) : undefined,
@@ -1656,7 +1656,7 @@ test('workbench home lists accessible projects, refreshes changes, and links to 
   assert.deepEqual(links().map(link => link.textContent), ['项目 A']);
   const [initial] = links();
   initial.focus();
-  spaces.push({ project_id: 'space-b', goal: '项目 B' });
+  spaces.push({ project_id: 'space-b', name: '项目 B' });
   await wb.tick();
   assert.equal(wb.location.hash, '#/workbench');
   assert.deepEqual(links().map(link => link.textContent), ['项目 A', '项目 B']);
@@ -2097,7 +2097,7 @@ test('single modal layer hosts narrow-screen members, live updates, switches mod
     hash: routeHash({ ...base, tab: 'pmo' }),
     fetch: path => {
       if (path === '/workbench/host.json') return host.promise;
-      if (path === '/spaces') return response({ items: available ? [{ project_id: 'space-a', goal: '项目 A', state: 'running' }] : [] });
+      if (path === '/spaces') return response({ items: available ? [{ project_id: 'space-a', name: '项目 A', state: 'running' }] : [] });
       if (path === '/spaces/space-a/workers') return response({ workers });
     },
   });
@@ -2495,7 +2495,7 @@ test('PMO conversation opens scrolled to the bottom without breaking reading pos
     fetch: path => path === '/spaces' ? response({ items: spaces }) : undefined,
   });
   assert.equal(delayed.scroll.scrollTop, 0);
-  spaces = [{ project_id: 'space-a', goal: '项目 A', state: 'running' }];
+  spaces = [{ project_id: 'space-a', name: '项目 A', state: 'running' }];
   await delayed.tick();
   assert.equal(delayed.location.hash, routeHash({ ...base, tab: 'pmo' }));
   assert.equal(delayed.scroll.scrollTop, 900);
@@ -2572,26 +2572,26 @@ test('PMO conversation stays pinned to bottom within 48px threshold on poll with
 });
 
 test('long project titles ellipsize in top bar and switcher while keeping an accessible page heading', async t => {
-  const longGoal = '这是一个非常长的项目标题用于验证顶栏与项目切换列表仅做纯展示截断且不修改原始数据'.repeat(3);
+  const longName = '这是一个非常长的项目标题用于验证顶栏与项目切换列表仅做纯展示截断且不修改原始数据'.repeat(3);
   const wb = await workbench(t, {
     hash: routeHash({ ...base, tab: 'pmo' }),
     fetch: path => {
-      if (path === '/spaces') return response({ items: [{ project_id: 'space-a', goal: longGoal, state: 'running' }] });
-      if (path === '/spaces/space-a') return response({ space: { space_id: 'space-a', goal: longGoal, state: 'running' }, tasks: [] });
+      if (path === '/spaces') return response({ items: [{ project_id: 'space-a', name: longName, state: 'running' }] });
+      if (path === '/spaces/space-a') return response({ space: { space_id: 'space-a', name: longName, state: 'running' }, tasks: [] });
     },
   });
-  assert.equal(wb.ids['project-name'].textContent, longGoal);
-  assert.equal(wb.ids['project-name'].attributes.get('title'), longGoal);
+  assert.equal(wb.ids['project-name'].textContent, longName);
+  assert.equal(wb.ids['project-name'].attributes.get('title'), longName);
   const [heading] = wb.ids.main.querySelectorAll('h1');
-  assert.equal(heading.textContent, longGoal);
+  assert.equal(heading.textContent, longName);
   assert.equal(heading.attributes.get('class'), 'sr-only');
   assert.equal(heading.parentNode.textContent.includes('运行中'), false);
 
   wb.ids.projects.dispatchEvent(new Event('click'));
   const [option] = wb.ids['project-menu'].querySelectorAll('span');
-  assert.equal(option.textContent, longGoal);
+  assert.equal(option.textContent, longName);
   assert.equal(option.attributes.get('class'), 'project-option-label');
-  assert.equal(option.attributes.get('title'), longGoal);
+  assert.equal(option.attributes.get('title'), longName);
   wb.ids.projects.dispatchEvent(new Event('click'));
 
   // Empty fallback omits title on the default "选择项目" button label.
@@ -2883,11 +2883,11 @@ test('appearance switcher resolves light/dark/system, reacts to OS changes, and 
   assert.doesNotMatch(css, /prefers-color-scheme/);
 });
 
-test('createSpace API submits only request_id and goal, parses 409 not_ready distinctly, and keeps existing API errors intact', async () => {
+test('createSpace API submits only request_id and name, parses 409 not_ready distinctly, and keeps existing API errors intact', async () => {
   const calls = [];
   const queue = [
     response({
-      space_id: 'space-new', project_id: 'space-new', goal: '搭建工作台', state: 'awaiting_attach',
+      space_id: 'space-new', project_id: 'space-new', name: '搭建工作台', state: 'awaiting_attach',
       daemon_id: 'secret-daemon', owner_id: 'local-user', scope: { directories: ['/private'], actions: ['edit'] },
     }, 201),
     response({ code: 'not_ready', message: 'prerequisite is missing', daemon_id: 'hidden' }, 409),
@@ -2895,7 +2895,7 @@ test('createSpace API submits only request_id and goal, parses 409 not_ready dis
     response({ code: 'unauthorized', message: 'forbidden' }, 403),
     response({ code: 'method_not_allowed', message: 'not enabled' }, 405),
     response({ code: 'internal_error', message: 'boom' }, 503),
-    response({ space_id: 'missing-project-id', goal: 'bad' }, 201),
+    response({ space_id: 'missing-project-id', name: 'bad' }, 201),
     response({ code: 'not_ready', message: 'ignored for approvals' }, 409),
   ];
   const api = createAPI(async (url, options) => {
@@ -2906,10 +2906,9 @@ test('createSpace API submits only request_id and goal, parses 409 not_ready dis
 
   const created = await api.createSpace({
     request_id: 'req-1',
-    goal: '搭建工作台',
+    name: '搭建工作台',
     scope: { directories: ['/tmp'], actions: ['edit'] },
     daemon_id: 'daemon-1',
-    name: '不应发送的项目名',
     project_name: '也不应发送',
   });
   assert.deepEqual(calls[0], {
@@ -2917,33 +2916,33 @@ test('createSpace API submits only request_id and goal, parses 409 not_ready dis
     method: 'POST',
     credentials: 'omit',
     headers: { 'Content-Type': 'application/json' },
-    body: { request_id: 'req-1', goal: '搭建工作台' },
+    body: { request_id: 'req-1', name: '搭建工作台' },
   });
   assert.deepEqual(created, {
     state: 'ready',
-    value: { space_id: 'space-new', project_id: 'space-new', goal: '搭建工作台', state: 'awaiting_attach' },
+    value: { space_id: 'space-new', project_id: 'space-new', name: '搭建工作台', state: 'awaiting_attach' },
   });
 
-  const notReady = await api.createSpace({ request_id: 'req-2', goal: '搭建工作台' });
+  const notReady = await api.createSpace({ request_id: 'req-2', name: '搭建工作台' });
   assert.deepEqual(notReady, { state: 'not_ready', code: 'not_ready', message: 'prerequisite is missing' });
   const notReadyText = createSpaceErrorMessage(notReady);
   assert.match(notReadyText, /Daemon/);
   assert.match(notReadyText, /prerequisite is missing/);
   assert.doesNotMatch(notReadyText, /请确认 Server 监听本机回环地址|工作台访问被拒绝/);
 
-  assert.deepEqual(await api.createSpace({ request_id: 'req-3', goal: '搭建工作台' }), {
+  assert.deepEqual(await api.createSpace({ request_id: 'req-3', name: '搭建工作台' }), {
     state: 'conflict', code: 'conflict', message: 'request body differs',
   });
-  assert.equal((await api.createSpace({ request_id: 'req-4', goal: '搭建工作台' })).state, 'forbidden');
-  assert.equal((await api.createSpace({ request_id: 'req-5', goal: '搭建工作台' })).state, 'unconnected');
-  assert.equal((await api.createSpace({ request_id: 'req-6', goal: '搭建工作台' })).state, 'failed');
-  assert.deepEqual(await api.createSpace({ request_id: 'req-7', goal: '搭建工作台' }), { state: 'unknown' });
+  assert.equal((await api.createSpace({ request_id: 'req-4', name: '搭建工作台' })).state, 'forbidden');
+  assert.equal((await api.createSpace({ request_id: 'req-5', name: '搭建工作台' })).state, 'unconnected');
+  assert.equal((await api.createSpace({ request_id: 'req-6', name: '搭建工作台' })).state, 'failed');
+  assert.deepEqual(await api.createSpace({ request_id: 'req-7', name: '搭建工作台' }), { state: 'unknown' });
 
   // Existing approval 409 path keeps exact { state: 'conflict' } semantics without leaking error body.
   assert.deepEqual(await api.decision('spawn-a', { request_id: 'req-8', decision: 'approve', binding_hash: 'bind' }), { state: 'conflict' });
 
   // Network failure on POST maps to unknown.
-  assert.deepEqual(await api.createSpace({ request_id: 'req-9', goal: '搭建工作台' }), { state: 'unknown' });
+  assert.deepEqual(await api.createSpace({ request_id: 'req-9', name: '搭建工作台' }), { state: 'unknown' });
   assert.match(createSpaceErrorMessage({ state: 'unknown' }), /提交结果未知/);
   assert.match(createSpaceErrorMessage({ state: 'failed' }), /读取失败/);
 });
@@ -2952,7 +2951,7 @@ function createProjectNameField(content) {
   return content.querySelectorAll('input').find(input => input.attributes.get('id') === 'create-project-name');
 }
 
-test('create project flow from empty fallback validates input, posts only request_id and goal, and navigates to PMO', async t => {
+test('create project flow from empty fallback validates input, posts only request_id and name, and navigates to PMO', async t => {
   const spaces = [];
   const spaceDetails = {};
   const wb = await workbench(t, {
@@ -2961,7 +2960,7 @@ test('create project flow from empty fallback validates input, posts only reques
       if (path === '/spaces' && options.method === 'GET') return response({ items: spaces });
       if (path === '/spaces' && options.method === 'POST') {
         const body = JSON.parse(options.body);
-        const created = { space_id: 'space-new', project_id: 'space-new', goal: body.goal, state: 'ready' };
+        const created = { space_id: 'space-new', project_id: 'space-new', name: body.name, state: 'ready' };
         spaces.push(created);
         spaceDetails[created.project_id] = created;
         return response(created, 201);
@@ -2988,24 +2987,22 @@ test('create project flow from empty fallback validates input, posts only reques
   assert.equal(labels.length, 1);
   assert.equal(labels[0].textContent, '项目名称');
   assert.equal(content.querySelectorAll('textarea').length, 0);
-  const goalField = createProjectNameField(content);
-  assert.ok(goalField);
-  assert.equal(goalField.attributes.get('type'), 'text');
-  assert.equal(goalField.attributes.get('name'), 'goal');
-  assert.equal(goalField.attributes.has('rows'), false);
-  const label = goalField.parentNode;
-  assert.equal(label.localName, 'label');
-  assert.equal(label.attributes.get('for'), 'create-project-name');
-  assert.equal(label.attributes.get('class'), 'row');
-  assert.equal(label.textContent, '项目名称');
-  assert.equal(goalField.attributes.has('required'), true);
-  assert.equal(wb.doc.activeElement, goalField);
+  const nameField = createProjectNameField(content);
+  assert.ok(nameField);
+  assert.equal(nameField.attributes.get('type'), 'text');
+  assert.equal(nameField.attributes.has('rows'), false);
+  assert.equal(nameField.parentNode, labels[0]);
+  assert.equal(labels[0].attributes.get('for'), 'create-project-name');
+  assert.equal(labels[0].attributes.get('class'), 'row');
+  assert.equal(nameField.attributes.has('required'), true);
+  assert.equal(nameField.attributes.get('name'), 'name');
+  assert.equal(wb.doc.activeElement, nameField);
   const submitBtn = content.querySelectorAll('button').find(btn => btn.textContent === '创建项目');
   assert.ok(submitBtn);
   assert.ok(hasClass(submitBtn.parentNode, 'form-actions'));
   assert.doesNotMatch(content.textContent, /项目目标|daemon_id|scope/i);
 
-  // Empty and whitespace-only goals do not send any POST request.
+  // Empty and whitespace-only names do not send any POST request.
   const [form] = content.querySelectorAll('form');
   form.dispatchEvent(new Event('submit', { cancelable: true }));
   await flush();
@@ -3019,7 +3016,7 @@ test('create project flow from empty fallback validates input, posts only reques
   await flush();
   assert.equal(wb.calls.some(call => call.options.method === 'POST'), false);
 
-  // Typing a valid goal survives polling without losing draft or focus.
+  // Typing a valid name survives polling without losing draft or focus.
   const activeField = createProjectNameField(wb.ids['layer-content']);
   activeField.focus();
   activeField.value = '  构建多 Agent 协同工作台  ';
@@ -3029,14 +3026,14 @@ test('create project flow from empty fallback validates input, posts only reques
   assert.equal(activeField.value, '  构建多 Agent 协同工作台  ');
   assert.equal(wb.doc.activeElement, activeField);
 
-  // Submitting sends only {request_id, goal} and lands on #/p/{project_id}.
+  // Submitting sends only {request_id, name} and lands on #/p/{project_id}.
   wb.ids['layer-content'].querySelectorAll('form')[0].dispatchEvent(new Event('submit', { cancelable: true }));
   await flush();
   const postCalls = wb.calls.filter(call => call.path === '/spaces' && call.options.method === 'POST');
   assert.equal(postCalls.length, 1);
   const posted = JSON.parse(postCalls[0].options.body);
-  assert.deepEqual(Object.keys(posted).sort(), ['goal', 'request_id']);
-  assert.equal(posted.goal, '构建多 Agent 协同工作台');
+  assert.deepEqual(Object.keys(posted).sort(), ['name', 'request_id']);
+  assert.equal(posted.name, '构建多 Agent 协同工作台');
   assert.ok(typeof posted.request_id === 'string' && posted.request_id.length > 0);
 
   assert.equal(wb.ids.layer.open, false);
@@ -3171,8 +3168,8 @@ test('project settings binds registered IM channels and scopes each draft', asyn
 
 test('project dropdown supports keyboard navigation and opens the create project form', async t => {
   const spaces = [
-    { space_id: 'space-a', project_id: 'space-a', goal: '项目 A', state: 'running' },
-    { space_id: 'space-b', project_id: 'space-b', goal: '项目 B', state: 'ready' },
+    { space_id: 'space-a', project_id: 'space-a', name: '项目 A', state: 'running' },
+    { space_id: 'space-b', project_id: 'space-b', name: '项目 B', state: 'ready' },
   ];
   const wb = await workbench(t, {
     hash: routeHash({ ...base, tab: 'pmo' }),
@@ -3180,7 +3177,7 @@ test('project dropdown supports keyboard navigation and opens the create project
       if (path === '/spaces' && options.method === 'GET') return response({ items: spaces });
       if (path === '/spaces' && options.method === 'POST') {
         const body = JSON.parse(options.body);
-        const created = { space_id: 'space-c', project_id: 'space-c', goal: body.goal, state: 'awaiting_attach' };
+        const created = { space_id: 'space-c', project_id: 'space-c', name: body.name, state: 'awaiting_attach' };
         spaces.push(created);
         return response(created, 201);
       }
@@ -3232,9 +3229,9 @@ test('project dropdown supports keyboard navigation and opens the create project
   // Reopen from projects switcher and create a third project.
   wb.ids.projects.dispatchEvent(new Event('click'));
   menu.querySelectorAll('button').find(btn => btn.textContent === '创建项目').dispatchEvent(new Event('click'));
-  const goalField = createProjectNameField(wb.ids['layer-content']);
-  goalField.value = '第三个项目';
-  goalField.dispatchEvent(new Event('input'));
+  const nameField = createProjectNameField(wb.ids['layer-content']);
+  nameField.value = '第三个项目';
+  nameField.dispatchEvent(new Event('input'));
   wb.ids['layer-content'].querySelectorAll('form')[0].dispatchEvent(new Event('submit', { cancelable: true }));
   await flush();
 
@@ -3269,7 +3266,7 @@ test('create layer handles 409 not_ready without misrouting, protects submission
   assert.equal(createBtn.attributes.get('aria-expanded'), 'false');
   assert.equal(wb.doc.activeElement, createBtn);
 
-  // Reopen, fill goal, start an in-flight poll, then submit: whileWriting aborts the poll and blocks foreground polling.
+  // Reopen, fill name, start an in-flight poll, then submit: whileWriting aborts the poll and blocks foreground polling.
   createBtn.dispatchEvent(new Event('click'));
   const initialField = createProjectNameField(wb.ids['layer-content']);
   initialField.value = '待就绪项目';
@@ -3329,7 +3326,7 @@ test('create layer handles 409 not_ready without misrouting, protects submission
   assert.equal(wb.doc.activeElement, retryField);
   assert.match(wb.ids['layer-content'].textContent, /prerequisite is missing/);
 
-  // Network error produces unknown notice and reuses the same request_id on retry for the same goal.
+  // Network error produces unknown notice and reuses the same request_id on retry for the same name.
   pendingPost = deferred();
   wb.ids['layer-content'].querySelectorAll('form')[0].dispatchEvent(new Event('submit', { cancelable: true }));
   pendingPost.reject(new Error('network timeout'));
@@ -3343,9 +3340,9 @@ test('create layer handles 409 not_ready without misrouting, protects submission
   wb.ids['layer-content'].querySelectorAll('form')[0].dispatchEvent(new Event('submit', { cancelable: true }));
   const retriedBody = JSON.parse(wb.calls.findLast(call => call.options.method === 'POST').options.body);
   assert.equal(retriedBody.request_id, unknownRequestId);
-  assert.deepEqual(Object.keys(retriedBody).sort(), ['goal', 'request_id']);
+  assert.deepEqual(Object.keys(retriedBody).sort(), ['name', 'request_id']);
 
-  const created = { space_id: 'space-retry', project_id: 'space-retry', goal: '待就绪项目', state: 'awaiting_attach' };
+  const created = { space_id: 'space-retry', project_id: 'space-retry', name: '待就绪项目', state: 'awaiting_attach' };
   spaces.push(created);
   pendingPost.resolve(response(created, 201));
   await flush();
@@ -5122,7 +5119,7 @@ test('conversation bubbles omit informational delivery and reply badges while ke
 test('Router rename and Worker actions share the layer and restore narrow member navigation', async t => {
   let workers = [{ worker_id: 'worker-a', session_name: '旧名称', display_name: '旧名称' }];
   let finishDelete;
-  const space = { space_id: 'space-a', project_id: 'space-a', goal: '项目 A', state: 'running' };
+  const space = { space_id: 'space-a', project_id: 'space-a', name: '项目 A', state: 'running' };
   let rejectDelete = true;
   const workerPath = '/spaces/space-a/workers';
   const wb = await workbench(t, {
@@ -5442,4 +5439,88 @@ test('Worker drafts and uncertain sends stay scoped when responses arrive after 
   await wb.tick();
   assert.equal(form(), undefined);
   assert.match(wb.ids.main.textContent, /已退出，仍可查看协作记录/);
+});
+
+test('project settings renames the project and keeps the Router name', async t => {
+  const space = {
+    space_id: 'space-a', project_id: 'space-a', name: '项目 A', state: 'ready',
+    session_name: '项目协调员', display_name: '项目协调员',
+  };
+  const bodies = [];
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'settings' }),
+    fetch: (path, options) => {
+      if (path === '/spaces') return response({ items: [space] });
+      if (path === '/spaces/space-a') return response({ space, tasks: [] });
+      if (path !== '/spaces/space-a/rename') return;
+      assert.equal(options.method, 'POST');
+      const body = JSON.parse(options.body);
+      bodies.push(body);
+      if (bodies.length === 1) return response({ code: 'invalid_display_name' }, 400);
+      if (bodies.length === 2) throw new Error('network down');
+      space.name = body.name;
+      return response({ ...space, session_name: '意外的会话名', display_name: '意外的展示名' });
+    },
+  });
+  const { main, layer, members, announcement, projects } = wb.ids;
+  const click = (container, label) => container.querySelectorAll('button')
+    .find(node => node.textContent === label).dispatchEvent(new Event('click'));
+  const form = () => main.querySelectorAll('form')[0];
+  const field = () => form().querySelectorAll('input')[0];
+  const change = value => {
+    field().value = value;
+    field().dispatchEvent(new Event('input'));
+  };
+  const submit = async () => {
+    form().requestSubmit();
+    await flush();
+  };
+
+  click(main, '修改项目名称');
+  assert.equal(Boolean(layer.open), false);
+  assert.equal(field().value, '项目 A');
+  assert.equal(field().attributes.get('name'), 'name');
+  assert.equal(form().querySelectorAll('label')[0].textContent, '项目名称');
+  assert.ok(hasClass(form().querySelectorAll('button')[1].parentNode, 'form-actions'));
+  change(' ');
+  await submit();
+  assert.match(form().textContent, /请输入项目名称。/);
+  assert.equal(bodies.length, 0);
+
+  change('不可用/名称');
+  await submit();
+  assert.match(form().textContent, /此名称不可用，请修改后重试。/);
+  change('  新项目名称  ');
+  await submit();
+  assert.match(form().textContent, /提交结果未知/);
+  await submit();
+  assert.ok(bodies[2].request_id);
+  assert.deepEqual(Object.keys(bodies[2]).sort(), ['name', 'request_id']);
+  assert.deepEqual(bodies[2], bodies[1]);
+  assert.equal(bodies[2].name, '新项目名称');
+  assert.equal(wb.ids['project-name'].textContent, '新项目名称');
+  assert.equal(field().value, '新项目名称');
+  assert.equal(announcement.textContent, '项目已改名。');
+  assert.match(members.textContent, /项目协调员/);
+  assert.doesNotMatch(members.textContent, /意外的/);
+  click(main, '取消');
+  click(main, '修改项目名称');
+  assert.equal(field().value, '新项目名称');
+
+  projects.dispatchEvent(new Event('click'));
+  assert.match(wb.ids['project-menu'].textContent, /新项目名称/);
+  click(main, '删除项目');
+  assert.match(wb.ids['layer-content'].textContent, /删除「新项目名称」/);
+});
+
+test('renameSpace treats a mismatched project or missing name as an unknown result', async () => {
+  const replies = [
+    { project_id: 'space-b', name: '新项目名称' },
+    { project_id: 'space-a' },
+  ];
+  const api = createAPI(async () => response(replies.shift()));
+  for (let i = 0; i < 2; i++) {
+    const result = await api.renameSpace('space-a', { request_id: 'rename', name: '新项目名称' });
+    assert.deepEqual(result, { state: 'unknown' });
+  }
 });

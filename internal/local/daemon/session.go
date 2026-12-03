@@ -26,6 +26,7 @@ type sessionCommand struct {
 	Session      string `json:"session_id"`
 	Request      string `json:"request_id"`
 	Registration string `json:"registration"`
+	ProjectName  string `json:"project_name"`
 	Goal         string `json:"goal"`
 	Name         string `json:"display_name"`
 	Task         string `json:"task_id"`
@@ -115,7 +116,7 @@ func (d *Daemon) coop(ctx context.Context, c sessionCommand) (value any, resultE
 		}
 		space := c.Space
 		if c.Op == "start_cooperative" {
-			if c.Goal == "" {
+			if c.ProjectName == "" {
 				return nil, host.ErrBinding
 			}
 			if found {
@@ -128,7 +129,7 @@ func (d *Daemon) coop(ctx context.Context, c sessionCommand) (value any, resultE
 				var created struct {
 					Space string `json:"space_id"`
 				}
-				if err = d.asRole(ctx, token, http.MethodPost, collabclient.Route("spaces"), c.Request, object{"goal": c.Goal, "scope": scope}, &created); err != nil {
+				if err = d.asRole(ctx, token, http.MethodPost, collabclient.Route("spaces"), c.Request, object{"name": c.ProjectName, "scope": scope}, &created); err != nil {
 					return nil, err
 				}
 				space = created.Space
@@ -243,7 +244,7 @@ func (d *Daemon) coopRole(ctx context.Context, w membership, task, claim string,
 }
 
 func (d *Daemon) startControlled(ctx context.Context, c sessionCommand) (any, error) {
-	if !sessionID.MatchString(c.Session) || c.Goal == "" || c.Request == "" {
+	if !sessionID.MatchString(c.Session) || c.ProjectName == "" || c.Request == "" {
 		return nil, host.ErrBinding
 	}
 	wh, ok := d.Host.(workerHost)
@@ -265,7 +266,7 @@ func (d *Daemon) startControlled(ctx context.Context, c sessionCommand) (any, er
 		var created struct {
 			Space string `json:"space_id"`
 		}
-		if err = d.asRole(ctx, token, http.MethodPost, collabclient.Route("spaces"), c.Request, object{"goal": c.Goal, "scope": scope}, &created); err != nil {
+		if err = d.asRole(ctx, token, http.MethodPost, collabclient.Route("spaces"), c.Request, object{"name": c.ProjectName, "scope": scope}, &created); err != nil {
 			return nil, err
 		}
 		space = created.Space

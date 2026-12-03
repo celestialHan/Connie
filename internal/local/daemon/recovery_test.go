@@ -108,7 +108,7 @@ func TestCooperativeSessionCanReregisterAfterProjectDeletion(t *testing.T) {
 	f := newRecoveryFixture(t, host.New(t.Context(), "", "", "app-server", true))
 	start := sessionCommand{
 		Op: "start_cooperative", Session: "cs_reuse", CWD: f.d.Workspace, Name: "Reused Worker",
-		Goal: "old project", Request: "old-project", Registration: strings.Repeat("a", 64),
+		ProjectName: "old project", Request: "old-project", Registration: strings.Repeat("a", 64),
 	}
 	value, err := f.d.coop(t.Context(), start)
 	if err != nil {
@@ -139,7 +139,7 @@ func TestCooperativeSessionCanReregisterAfterProjectDeletion(t *testing.T) {
 	if err := f.d.asRole(t.Context(), "daemon-test", http.MethodPost, path, "wrong-epoch", status, nil); !errors.As(err, &fault) || fault.Status != 403 {
 		t.Fatalf("incorrect epoch could look up the deleted membership: %v", err)
 	}
-	start.Goal, start.Request, start.Registration = "new project", "new-project", strings.Repeat("b", 64)
+	start.ProjectName, start.Request, start.Registration = "new project", "new-project", strings.Repeat("b", 64)
 	replacement, err := f.d.coop(t.Context(), start)
 	if err != nil || replacement.(membership).Space == old.Space || replacement.(membership).State != "attached" {
 		t.Fatalf("replacement membership: %+v, %v", replacement, err)
@@ -154,7 +154,7 @@ func TestRouterCapacityAfterFinish(t *testing.T) {
 		session := "cs_router_" + strconv.Itoa(n)
 		out, err := d.coop(t.Context(), sessionCommand{
 			Op: "start_cooperative", Session: session, CWD: d.Workspace, Registration: strings.Repeat("a", 64),
-			Name: "Router test", Request: session + ":start", Goal: "finish sequential spaces",
+			Name: "Router test", Request: session + ":start", ProjectName: "finish sequential spaces",
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -305,7 +305,7 @@ func newWorkerFixture(t *testing.T) (recoveryFixture, *recoveryWorker, func(requ
 	if err != nil {
 		t.Fatal(err)
 	}
-	space := f.post(token, collabclient.Route("spaces"), "create", object{"goal": "test Worker", "scope": f.scope})["space_id"].(string)
+	space := f.post(token, collabclient.Route("spaces"), "create", object{"name": "test Worker", "scope": f.scope})["space_id"].(string)
 	token, err = d.role(t.Context(), object{"role": "worker", "space_id": space, "session_id": session, "cwd": d.Workspace,
 		"attach_proof_hash": digest([]byte("attachment-proof"))})
 	if err != nil {
@@ -663,7 +663,7 @@ func TestRouterAbsenceUnderDifferentControllerGrant(t *testing.T) {
 	f := newRecoveryFixture(t, host.New(t.Context(), "", "", "app-server", true))
 	d := f.d
 	out, err := d.coop(t.Context(), sessionCommand{Op: "start_cooperative", Session: "cs_grant",
-		CWD: d.Workspace, Name: "Grant test", Goal: "check grant", Request: "create-space", Registration: strings.Repeat("a", 64)})
+		CWD: d.Workspace, Name: "Grant test", ProjectName: "check grant", Request: "create-space", Registration: strings.Repeat("a", 64)})
 	if err != nil {
 		t.Fatal(err)
 	}

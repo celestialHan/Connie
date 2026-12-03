@@ -95,10 +95,6 @@ func (c *Request) Execute() (model.Object, error) {
 		}
 		c.Body["display_name"] = name
 	}
-	if c.Route.Path == "spaces" && wirejson.Str(c.Auth, "role") == "user" &&
-		!wirejson.Shape(c.Body, map[string]wirejson.Rule{"request_id": wirejson.ID, "goal": wirejson.Text}, nil) {
-		return nil, model.Invalid
-	}
 	req := wirejson.Str(c.Body, "request_id")
 	if c.Route.Path == "spawns/:spawn/consume" {
 		sp, err := dal.CollabGet(c.Tx, dal.Spawns, c.Params["spawn"])
@@ -199,6 +195,10 @@ func (c *Request) Execute() (model.Object, error) {
 			if err := c.CheckTaskClaimStart(out); err != nil {
 				return nil, err
 			}
+		}
+		switch c.Route.Path {
+		case model.RenameRouterRoute, "spaces/:space/finish":
+			dal.NormalizeSpaceRecord(out)
 		}
 		return out, nil
 	}

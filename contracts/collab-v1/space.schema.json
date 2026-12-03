@@ -17,7 +17,7 @@
           "description": "Router member name, synchronized with session_name.",
           "$ref": "urn:connie:collab:v1:common#/$defs/display_name"
         },
-        "goal": {
+        "name": {
           "$ref": "urn:connie:collab:v1:common#/$defs/text"
         },
         "owner_id": {
@@ -45,7 +45,7 @@
       },
       "required": [
         "space_id",
-        "goal",
+        "name",
         "owner_id",
         "daemon_id",
         "scope",
@@ -167,7 +167,7 @@
         "request_id": {
           "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },
-        "goal": {
+        "name": {
           "$ref": "urn:connie:collab:v1:common#/$defs/text"
         },
         "scope": {
@@ -176,7 +176,7 @@
       },
       "required": [
         "request_id",
-        "goal"
+        "name"
       ],
       "additionalProperties": false
     },

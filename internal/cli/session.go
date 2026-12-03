@@ -77,7 +77,7 @@ func localSession(ctx context.Context, i home.Instance, name string, v values, p
 			return nil, errors.New("session binding mode mismatch")
 		}
 		var result map[string]any
-		err := call(map[string]string{"op": op, "session_id": session, "space_id": v["space"], "request_id": request, "goal": v["goal"], "display_name": v["name"]}, &result)
+		err := call(map[string]string{"op": op, "session_id": session, "space_id": v["space"], "request_id": request, "project_name": v["project-name"], "display_name": v["name"]}, &result)
 		if err != nil {
 			return nil, err
 		}
@@ -165,7 +165,7 @@ func localSession(ctx context.Context, i home.Instance, name string, v values, p
 			op = "start_cooperative"
 		}
 		if err = call(map[string]string{"op": op, "session_id": session, "space_id": b.Space, "cwd": b.CWD,
-			"request_id": b.Request, "registration": b.Registration, "display_name": b.Name, "goal": v["goal"], "tool": b.Tool}, &result); err != nil {
+			"request_id": b.Request, "registration": b.Registration, "display_name": b.Name, "project_name": v["project-name"], "tool": b.Tool}, &result); err != nil {
 			return nil, err
 		}
 		if result.Session != session || result.Mode != "cooperative" || result.Space == "" || result.Worker == "" || result.Epoch < 1 {
