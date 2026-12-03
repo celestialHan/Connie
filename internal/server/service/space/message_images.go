@@ -19,6 +19,7 @@ func (c *Request) saveMessageImages(message string) ([]model.Object, error) {
 		if err := dal.InsertMessageImage(c.Tx, c.Params["space"], message, id, image); err != nil {
 			return nil, err
 		}
+		c.MessageImagesReferenced = true
 		images = append(images, image.Metadata)
 	}
 	return images, nil

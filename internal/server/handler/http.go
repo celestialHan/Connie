@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 
-	"connie/internal/server/dal"
 	mockhttp "connie/internal/server/handler/mock"
 	"connie/internal/server/httpx"
 	"connie/internal/server/model"
@@ -58,7 +57,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, trace *httpx.Trac
 		if err := s.db.PingContext(r.Context()); err != nil {
 			return model.ClassifiedFailure{Err: err, Reason: "sqlite_ping"}
 		}
-		if err := dal.ProbeArtifacts(s.dir); err != nil {
+		if err := s.probeStorage(); err != nil {
 			return err
 		}
 		httpx.WriteJSON(w, 200, map[string]bool{"ok": true})

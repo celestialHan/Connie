@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS collab_event(
 );
 CREATE TABLE IF NOT EXISTS collab_daemon(id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS collab_message_image(
- space_id TEXT NOT NULL, message_id TEXT NOT NULL, id TEXT NOT NULL, metadata TEXT NOT NULL, bytes BLOB NOT NULL,
+ space_id TEXT NOT NULL, message_id TEXT NOT NULL, id TEXT NOT NULL, metadata TEXT NOT NULL, storage_key TEXT NOT NULL,
  PRIMARY KEY(space_id,message_id,id)
 );
 CREATE TABLE IF NOT EXISTS collab_artifact(
@@ -248,16 +248,16 @@ func AppendEvent(tx *sql.Tx, stream, kind, space string, seq int64, data wirejso
 }
 
 func InsertMessageImage(tx *sql.Tx, space, message, id string, image model.MessageImage) error {
-	_, err := tx.Exec(`INSERT INTO collab_message_image(space_id,message_id,id,metadata,bytes)
-		VALUES(?,?,?,?,?)`, space, message, id, wirejson.JSONBytes(image.Metadata), image.Bytes)
+	_, err := tx.Exec(`INSERT INTO collab_message_image(space_id,message_id,id,metadata,storage_key)
+		VALUES(?,?,?,?,?)`, space, message, id, wirejson.JSONBytes(image.Metadata), image.StorageKey)
 	return err
 }
 
 func ReadMessageImage(tx *sql.Tx, space, message, id string) (model.MessageImage, error) {
 	var image model.MessageImage
 	var metadata []byte
-	err := tx.QueryRow(`SELECT metadata,bytes FROM collab_message_image
-		WHERE space_id=? AND message_id=? AND id=?`, space, message, id).Scan(&metadata, &image.Bytes)
+	err := tx.QueryRow(`SELECT metadata,storage_key FROM collab_message_image
+		WHERE space_id=? AND message_id=? AND id=?`, space, message, id).Scan(&metadata, &image.StorageKey)
 	if err != nil {
 		return model.MessageImage{}, err
 	}

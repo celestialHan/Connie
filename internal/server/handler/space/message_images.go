@@ -2,6 +2,7 @@ package space
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -16,7 +17,6 @@ import (
 
 const (
 	maxMessageImages      = 4
-	maxMessageImage       = 4 << 20
 	maxMessageImagesBytes = 8 << 20
 	maxMessageMultipart   = model.MaxEnvelope + maxMessageImagesBytes + (64 << 10)
 )
@@ -64,12 +64,12 @@ func DecodeMessageMultipart(r *http.Request, c *model.CollabInput) error {
 			if len(c.MessageImages) == maxMessageImages {
 				return model.TooLarge
 			}
-			payload, err := io.ReadAll(io.LimitReader(part, maxMessageImage+1))
+			payload, err := io.ReadAll(io.LimitReader(part, model.MaxMessageImage+1))
 			if err != nil {
 				return model.Invalid
 			}
 			total += len(payload)
-			if len(payload) > maxMessageImage || total > maxMessageImagesBytes {
+			if len(payload) > model.MaxMessageImage || total > maxMessageImagesBytes {
 				return model.TooLarge
 			}
 			mediaType := http.DetectContentType(payload)
@@ -77,7 +77,7 @@ func DecodeMessageMultipart(r *http.Request, c *model.CollabInput) error {
 				return model.Invalid
 			}
 			c.MessageImages = append(c.MessageImages, model.MessageImage{
-				Metadata: model.Object{"media_type": mediaType, "size": len(payload), "hash": service.Digest(payload)},
+				Metadata: model.Object{"media_type": mediaType, "size": json.Number(strconv.Itoa(len(payload))), "hash": service.Digest(payload)},
 				Bytes:    payload,
 			})
 		default:
@@ -90,12 +90,12 @@ func DecodeMessageMultipart(r *http.Request, c *model.CollabInput) error {
 	return nil
 }
 
-func WriteMessageImage(w http.ResponseWriter, status int, mediaType string, payload []byte) error {
+func WriteMessageImage(w http.ResponseWriter, status int, mediaType string, size int64, file io.Reader) error {
 	w.Header().Set("Content-Type", mediaType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-	w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	w.WriteHeader(status)
-	_, err := w.Write(payload)
+	_, err := io.CopyN(w, file, size)
 	return err
 }

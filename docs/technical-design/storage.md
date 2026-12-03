@@ -18,7 +18,7 @@ Server 与本机端各自维护独立的 SQLite 数据库与受限目录，两�
    - `collab_claim`：Daemon 或自主成员对工作项的认领记录（`wake`、`task`、`spawn`），维护 `claim_id`、`work_id`、认领 `state`、控制端身份摘要 `controller_grant`、`router_epoch` 与 `rewake_required` 标记。
    - `collab_spawn`：Router 发起的受控 Worker 新建审批记录，维护审批 `state`（`pending` | `approved` | `rejected` | `expired`）、`expires_at`、`binding_hash`、关联 `work_id`、`launch_state`（`not_started` | `claimed` | `started` | `unknown` | `failed`）、`launch_id` 与最终绑定的 `worker_id`。
    - `collab_event`：按全局自增 `cursor` 与流内连续 `(stream, seq)` 组织的追加事件表，统一承载工作通知（`notice:<work_id>`）、任务报告（`task:<task_id>`）、认领事件（`claim:<claim_id>`）、用户消息与各方回复（`message:<id>`、`reply:<id>`、`router-reply:<id>`、`cooperative-reply:<id>`）、投递回执（`delivery:<work_id>`）及收件箱已读确认（`cooperative-ack:<stream>`）。
-   - `collab_message_image`：PMO 会话配图表，保存消息及图片标识、元数据与原始图片字节。
+   - `collab_message_image`：PMO 会话配图表，保存消息及图片标识、元数据与原图相对文件名。
    - `collab_artifact`：协同任务制品表，同时保存制品元数据 JSON 与上传后的原始字节 `bytes`（`BLOB`）。
    - `collab_token`：Daemon 签发的短时角色凭据表，以凭据明文的 SHA-256 摘要为主键，保存角色、`server_epoch`、`membership_epoch`/`router_epoch`、`expires_at`、授权 `scope` 与允许的路由命令列表。
    - `collab_request`：协作 `POST` 写请求持久幂等表，按请求主体摘要、路由操作与 `request_id` 保存请求体哈希、HTTP 状态码与原始响应 JSON（签发凭据时响应仅存 `nonce`）。
@@ -49,6 +49,7 @@ Server 与本机端各自维护独立的 SQLite 数据库与受限目录，两�
 
 ### 磁盘文件与内存态实体
 
+- **Server 会话配图文件（`--message-images` 目录）**：由 `internal/server/dal/message_images.go` 管理的 `image-*` 只读（`0400`）普通文件，对应 `collab_message_image.storage_key`。
 - **Server F1 制品文件（`--artifacts` 目录）**：由 `internal/server/dal/mock/artifacts.go` 管理的 `blob-*` 只读（`0400`）普通文件，对应 `artifact.storage_key`。
 - **Server 内存态 Daemon 连接表（`collabHub`）**：按 `daemon_id` 保存当前 WebSocket 句柄。进程重启后从空表开始。
 - **Server 内存态观察快照（`observerState`）**：观察页登录会话、`t_<sha256>` 任务快照与 HMAC 续页句柄仅保存在 Server 进程内存中，不落盘。
@@ -76,6 +77,8 @@ erDiagram
   COLLAB_SPACE ||..o{ COLLAB_CLAIM : "data.space_id"
   COLLAB_SPACE ||..o{ COLLAB_SPAWN : "data.space_id"
   COLLAB_SPACE ||..o{ COLLAB_EVENT : "space_id"
+  COLLAB_EVENT ||..o{ COLLAB_MESSAGE_IMAGE : "消息事件的 space_id 与 data.message_id"
+  COLLAB_MESSAGE_IMAGE ||..|| MESSAGE_IMAGE_FILE : "storage_key"
   COLLAB_SPACE ||..o{ COLLAB_TOKEN : "data.space_id"
   COLLAB_WORKER ||..o{ COLLAB_TASK : "data.worker_id"
   COLLAB_WORKER |o..o{ COLLAB_EVENT : "收件人 ID 与成员代次"
@@ -117,6 +120,16 @@ erDiagram
     INTEGER seq "UNIQUE(stream, seq)"
     TEXT kind
     TEXT data "JSON: work_id, inbox_worker_id, membership_epoch"
+  }
+  COLLAB_MESSAGE_IMAGE {
+    TEXT space_id PK
+    TEXT message_id PK
+    TEXT id PK
+    TEXT metadata "JSON: image_id, media_type, size, hash"
+    TEXT storage_key "relative filename"
+  }
+  MESSAGE_IMAGE_FILE {
+    STRING filename PK "message-images/image-* (0400)"
   }
   COLLAB_ARTIFACT {
     TEXT task_id PK
@@ -258,6 +271,7 @@ erDiagram
 3. **双轨制品存储（SQLite `BLOB` vs 受限目录 `os.OpenRoot`）**：
    - **Collab v1 制品**直接保存在 `collab_artifact.bytes BLOB` 列内（单制品上限 `32 MiB`，单任务上限 `64 MiB` 且最多 `256` 个），元数据与字节在同一 SQLite 库内保持事务一致性。
    - **F1 任务制品**采用「SQLite 清单 + 独立制品目录只读文件」两阶段提交：字节先写入 `--artifacts` 目录下的 `blob-*` 临时文件，完成长度与 SHA-256 校验、`chmod 0400`、文件与目录 `fsync` 后，再在事务内更新 `artifact.storage_key`；读取时通过 Go `os.OpenRoot` 封闭目录边界并重验文件长度与 SHA-256，防止符号链接穿越或底层文件静默损坏。
+   - **会话配图**先将原图写入独立的 `--message-images/image-*`，校验长度和 SHA-256，设为 `0400` 并同步文件与目录。随后在消息事务中插入图片元数据和相对文件名。读取经 `os.OpenRoot` 重验文件。明确失败时清理本次暂存文件。提交结果含糊或进程崩溃可能留下未引用文件。
 4. **私有文件系统原子持久化（`privatefs`）与内存隔离**：
    - 本机配置、实例清单、CLI 会话绑定均通过 `privatefs` 强制 `0700` 无符号链接目录、`0600` 单硬链接普通文件、临时文件 `fsync` + `rename` + 父目录 `fsync` 原子落盘，并用 `flock` 保护并发访问。
    - 观察页登录态与分页快照、Daemon 缓存的短时角色凭据及宿主原生输入输出流仅保留在进程内存中，进程重启即自动失效重验。
@@ -487,7 +501,7 @@ erDiagram
 
 | 实体表 | 字段与存储类型 | 索引与唯一约束 | JSON 复合字段数据结构 |
 | --- | --- | --- | --- |
-| `collab_message_image` | `space_id TEXT NOT NULL`<br>`message_id TEXT NOT NULL`<br>`id TEXT NOT NULL`<br>`metadata TEXT NOT NULL`<br>`bytes BLOB NOT NULL` | `PRIMARY KEY(space_id, message_id, id)` | `metadata` 与消息事件的单张图片元数据一致。图片、消息事件和幂等响应同事务提交，事件及响应只包含元数据。 |
+| `collab_message_image` | `space_id TEXT NOT NULL`<br>`message_id TEXT NOT NULL`<br>`id TEXT NOT NULL`<br>`metadata TEXT NOT NULL`<br>`storage_key TEXT NOT NULL` | `PRIMARY KEY(space_id, message_id, id)` | `metadata` 保存 `image_id`、`media_type`、`size`、`hash`。图片行、消息事件、投递与幂等响应同事务提交。事件、响应和工作项只携带图片元数据。 |
 | `collab_artifact` | `task_id TEXT NOT NULL`<br>`id TEXT NOT NULL`<br>`metadata TEXT NOT NULL`<br>`bytes BLOB` | `PRIMARY KEY(task_id, id)` | `metadata`：`{"artifact_id": "string", "task_id": "string", "hash": "64-hex", "size": 1024, "type": "text/plain"}`（`bytes` 未上传前为 `NULL`） |
 | `collab_token` | `id TEXT PRIMARY KEY NOT NULL`（Bearer 明文 SHA-256）<br>`data TEXT NOT NULL` | `PRIMARY KEY(id)` | `data`：`{"role": "router\|worker", "subject", "daemon_id", "owner_id", "space_id", "grant_id", "controller", "expires_at", "scope", "commands": [...], "server_epoch"?, "create_request"?, "attach_mode"?, "membership_epoch"?, "session_id"?, "session_name"?, "cwd"?, "attach_proof_hash"?, "task_id"?, "claim_id"?, "router_epoch"?}` |
 | `collab_request` | `subject TEXT NOT NULL`<br>`operation TEXT NOT NULL`<br>`request_id TEXT NOT NULL`<br>`hash TEXT NOT NULL`<br>`status INTEGER NOT NULL`<br>`response TEXT NOT NULL` | `PRIMARY KEY(subject, operation, request_id)` | `operation`：`["<route_path>", {"<param>": "<val>"}]`；`response`：接口原始响应 JSON（`tokens` 路由仅存 `{"nonce", "expires_at", "server_epoch"?}`） |
@@ -638,6 +652,7 @@ erDiagram
 | `$CONNIE_HOME/user.json` | JSON（`0600`） | `{"server": "http://...", "token": "string"}` |
 | `$CONNIE_HOME/sessions/<daemon_id>/<session_id>/binding.json` | JSON（`0600`） | `{"membership_epoch"?, "session_id", "space_id"?, "worker_id"?, "server", "registration", "cwd", "display_name"?, "attach_mode": "controlled\|cooperative", "state", "request_id", "task_id"?, "claim_id"?, "seq": 0, "pending_report"?, "pending_claim"?, "claim_request"?}` |
 | `--artifacts/blob-*` | 二进制文件（`0400`） | F1 已发布制品字节（由 `artifact.storage_key` 引用，读取经 `os.OpenRoot` 重验长度与 SHA-256） |
+| `--message-images/image-*` | 二进制文件（`0400`） | 会话配图原始字节，由 `collab_message_image.storage_key` 引用。受管目录为 `$CONNIE_HOME/data/message-images/`。 |
 | `$CONNIE_HOME/logs/{server,daemon}.log[.1]` | 行分隔 JSON（`0600`） | 本机结构化日志（单文件 `1 MiB` 轮转，保留 `.1` 一代历史） |
 | `$CONNIE_HOME/run/{lifecycle,go-daemon}.lock`、`sessions/.../lock` | 锁文件（`0600`） | `flock` 独占互斥锁文件 |
 | `$CONNIE_HOME/skills/collab/SKILL.md` | Markdown（`0600`） | 同步至本机的外部 Agent 协作技能说明 |

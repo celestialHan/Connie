@@ -102,7 +102,8 @@
         "managed.go",
         "managed_test.go",
         "im.go",
-        "server.go"
+        "server.go",
+        "server_test.go"
       ]
     },
     "internal/server/handler": {
@@ -169,6 +170,7 @@
         "collab_store.go",
         "collab_task.go",
         "feishu.go",
+        "message_images.go",
         "observer.go",
         "redaction.go",
         "sqlite.go"

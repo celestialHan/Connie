@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	"connie/internal/pkg/slogx"
 	"connie/internal/pkg/wirejson"
+	"connie/internal/server/dal"
 	"connie/internal/server/handler/member"
 	"connie/internal/server/handler/space"
 	"connie/internal/server/handler/task"
@@ -131,6 +133,30 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 	if decodeErr == nil {
 		decodeErr = c.decodeRequest(r)
 	}
+	keepImages := false
+	if decodeErr == nil && len(c.MessageImages) != 0 {
+		defer func() {
+			if !keepImages {
+				for _, image := range c.MessageImages {
+					if image.StorageKey != "" {
+						if err := s.messageImages.Remove(image.StorageKey); err != nil {
+							httpx.Log(s.logger, slog.LevelError, "message_image.cleanup_failed", httpx.Link{})
+						}
+					}
+				}
+			}
+		}()
+		stage = "stage_images"
+		for i := range c.MessageImages {
+			image := &c.MessageImages[i]
+			key, err := s.messageImages.Stage(*image)
+			if err != nil {
+				return err
+			}
+			image.StorageKey, image.Bytes = key, nil
+		}
+		stage = "authenticate"
+	}
 	var rejection error
 	err := s.transact(r.Context(), func(tx *sql.Tx) error {
 		c.Begin(tx, s.now().UnixMilli())
@@ -197,9 +223,22 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 			return err
 		}
 		c.Result = result
-		return c.RefreshWorkerPresence()
+		if err := c.RefreshWorkerPresence(); err != nil {
+			return err
+		}
+		if c.MessageImagesReferenced {
+			if err := r.Context().Err(); err != nil {
+				return err
+			}
+		}
+		// The callback succeeded. A commit error may still leave these references durable.
+		keepImages = c.MessageImagesReferenced
+		return nil
 	})
 	if err != nil {
+		if keepImages && (errors.Is(err, sql.ErrTxDone) || dal.CommitRejected(err)) {
+			keepImages = false
+		}
 		if err == service.StaleCooperativeCredential {
 			w.Header().Set("X-Connie-Credential-Stale", "true")
 		}
@@ -238,7 +277,13 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 		return nil
 	}
 	if c.Route.Path == model.MessageImageRoute {
-		return space.WriteMessageImage(w, status, wirejson.Str(c.MessageImage.Metadata, "media_type"), c.MessageImage.Bytes)
+		file, err := s.messageImages.OpenVerified(c.MessageImage)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		return space.WriteMessageImage(w, status, wirejson.Str(c.MessageImage.Metadata, "media_type"),
+			wirejson.Num(c.MessageImage.Metadata, "size"), file)
 	}
 	if status == 204 {
 		w.WriteHeader(status)

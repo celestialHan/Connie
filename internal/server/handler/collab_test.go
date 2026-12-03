@@ -13,6 +13,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -2982,9 +2984,36 @@ func TestCollabMessageImages(t *testing.T) {
 	path := l.space + "/messages"
 	const metadata = `{"request_id":"image-message"}`
 	message := send("/workbench"+path, "user-a", metadata, 202, png)
+	var key string
+	if err := l.app.db.QueryRow("SELECT storage_key FROM collab_message_image").Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(key, "image-") || filepath.Base(key) != key {
+		t.Fatalf("invalid key %q", key)
+	}
+	if err := l.app.db.QueryRow("SELECT bytes FROM collab_message_image").Scan(new([]byte)); err == nil {
+		t.Fatal("legacy bytes column is present")
+	}
+	imagePath := filepath.Join(l.messageImages, key)
+	info, err := os.Stat(imagePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0400 {
+		t.Fatalf("image file permissions = %o", info.Mode().Perm())
+	}
+	assertOnlyImage := func() {
+		t.Helper()
+		entries, err := os.ReadDir(l.messageImages)
+		if err != nil || len(entries) != 1 || entries[0].Name() != key {
+			t.Fatalf("unexpected staged files %v: %v", entries, err)
+		}
+	}
+	assertOnlyImage()
 	if replay := send(path, "user-a", metadata, 202, png); !wirejson.Same(replay, message) {
 		t.Fatal("retry changed message or image IDs")
 	}
+	assertOnlyImage()
 	image := wirejson.List(message, "images")[0].(Object)
 	if wirejson.Str(message, "text") != "" || wirejson.Str(image, "media_type") != "image/png" ||
 		wirejson.Num(image, "size") != int64(len(png)) || wirejson.Str(image, "hash") != service.Digest(png) || len(image) != 4 {
@@ -2992,6 +3021,24 @@ func TestCollabMessageImages(t *testing.T) {
 	}
 	updatedPNG := append(bytes.Clone(png), 0)
 	send(path, "user-a", metadata, 409, updatedPNG)
+	assertOnlyImage()
+
+	// Fail after image rows were inserted, once before COMMIT and once at COMMIT.
+	if _, err := l.app.db.Exec(`
+CREATE TABLE test_image_parent (id INTEGER PRIMARY KEY);
+CREATE TABLE test_image_child (id INTEGER REFERENCES test_image_parent(id) DEFERRABLE INITIALLY DEFERRED);
+CREATE TRIGGER fail_image_request BEFORE INSERT ON collab_request
+WHEN NEW.request_id = 'image-rollback'
+BEGIN SELECT RAISE(ABORT, 'test rollback'); END;
+CREATE TRIGGER fail_image_commit BEFORE INSERT ON collab_request
+WHEN NEW.request_id = 'image-commit-failure'
+BEGIN INSERT INTO test_image_child VALUES (1); END;`); err != nil {
+		t.Fatal(err)
+	}
+	for _, requestID := range []string{"image-rollback", "image-commit-failure"} {
+		send(path, "user-a", fmt.Sprintf(`{"request_id":%q}`, requestID), 503, png, png)
+		assertOnlyImage()
+	}
 	send(path, "user-a", `{"request_id":"invalid-image","text":"caption"}`, 400, []byte("<svg></svg>"))
 	send(path, "user-a", `{"request_id":"count"}`, 413, png, png, png, png, png)
 	large := make([]byte, 4<<20)
@@ -3032,5 +3079,15 @@ func TestCollabMessageImages(t *testing.T) {
 	var rows int
 	if err := l.app.db.QueryRow("SELECT count(*) FROM collab_message_image").Scan(&rows); err != nil || rows != 1 {
 		t.Fatalf("unexpected stored image count %d: %v", rows, err)
+	}
+	if err := os.Remove(imagePath); err != nil {
+		t.Fatal(err)
+	}
+	l.expect(l.request("GET", collabURL+path+suffix, "user-a", "", nil), 503)
+	for _, damaged := range [][]byte{updatedPNG, bytes.Repeat([]byte{'x'}, len(png))} {
+		if err := os.WriteFile(imagePath, damaged, 0600); err != nil {
+			t.Fatal(err)
+		}
+		l.expect(l.request("GET", collabURL+path+suffix, "user-a", "", nil), 503)
 	}
 }

@@ -75,7 +75,7 @@ func (i *Instance) prepare() error {
 	if err := createDir(i.Home); err != nil {
 		return err
 	}
-	for _, subdir := range []string{"run", "config", "data", "logs", "router-home", "router-work", "worker-home", "data/artifacts", "data/workspace"} {
+	for _, subdir := range []string{"run", "config", "data", "logs", "router-home", "router-work", "worker-home", "data/artifacts", "data/message-images", "data/workspace"} {
 		if err := createDir(filepath.Join(i.Home, subdir)); err != nil {
 			return err
 		}
@@ -323,7 +323,8 @@ func (i *Instance) start(ctx context.Context, which string, user string) error {
 		}
 		i.Server = entry
 		args = []string{"server", "--managed-generation", entry.Generation, "--listen", "127.0.0.1:" + strconv.Itoa(i.Port),
-			"--db", filepath.Join(i.Home, "data", "server.db"), "--artifacts", filepath.Join(i.Home, "data", "artifacts"), "--config", filepath.Join(i.Home, "config", "server.json")}
+			"--db", filepath.Join(i.Home, "data", "server.db"), "--artifacts", filepath.Join(i.Home, "data", "artifacts"),
+			"--message-images", filepath.Join(i.Home, "data", "message-images"), "--config", filepath.Join(i.Home, "config", "server.json")}
 		extra = append(extra, "CONNIE_MANAGED_INSTANCE="+entry.Key, "CONNIE_MANAGED_LOG="+filepath.Join(i.Home, "logs", "server.log"))
 	} else {
 		i.Daemon = entry

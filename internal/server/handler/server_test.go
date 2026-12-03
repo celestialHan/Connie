@@ -22,11 +22,11 @@ import (
 )
 
 type testServer struct {
-	t       *testing.T
-	app     *Server
-	config  Config
-	opts    Options
-	db, dir string
+	t                      *testing.T
+	app                    *Server
+	config                 Config
+	opts                   Options
+	db, dir, messageImages string
 }
 
 func newTestServer(t *testing.T, d Envelope, gate bool, options Options) *testServer {
@@ -49,7 +49,7 @@ func newTestServer(t *testing.T, d Envelope, gate bool, options Options) *testSe
 		t.Fatal(err)
 	}
 	work := t.TempDir()
-	r := &testServer{t: t, config: cfg, opts: options, db: filepath.Join(work, "server.db"), dir: filepath.Join(work, "artifacts")}
+	r := &testServer{t: t, config: cfg, opts: options, db: filepath.Join(work, "server.db"), dir: filepath.Join(work, "artifacts"), messageImages: filepath.Join(work, "message-images")}
 	r.reopen()
 	t.Cleanup(func() { r.app.Close() })
 	return r
@@ -62,7 +62,7 @@ func (r *testServer) reopen() {
 			r.t.Fatal(err)
 		}
 	}
-	app, err := Open(r.config, r.db, r.dir, r.opts)
+	app, err := Open(r.config, r.db, r.dir, r.messageImages, r.opts)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -499,4 +499,17 @@ func TestProductionModeCannotAccessPersistedMockTask(t *testing.T) {
 	r.config.mock = true
 	r.reopen()
 	r.poll("dispatch")
+}
+
+func TestHealthChecksMessageImagesDirectory(t *testing.T) {
+	r := newTestServer(t, fixtureEnvelope(t, "msg-dispatch-2"), false, Options{})
+	r.expect(r.request("GET", "/healthz", "", "", nil), 200)
+	// A regular file at the directory path prevents a probe even when run as root.
+	if err := os.Remove(r.app.messageImages.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(r.app.messageImages.Dir, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	r.expect(r.request("GET", "/healthz", "", "", nil), 503)
 }

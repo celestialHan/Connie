@@ -23,6 +23,7 @@ flowchart TB
     WH["静态资源包装层 (web.Handler)"]
     API["HTTP 路由 (handler: /v1/collab, /observe/v1, /healthz)"]
     SDB[("Server SQLite (server.db)")]
+    SIMG[("会话配图目录 (--message-images/image-*)")]
     SART[("F1 制品目录 (artifacts/blob-*)")]
     DOMAIN["业务层 (service)"]
     DATA["数据访问层 (dal)"]
@@ -34,6 +35,7 @@ flowchart TB
     MH --> WH --> API --> DOMAIN --> DATA --> SDB
     API --> MOCK --> DOMAIN
     DATA --> SART
+    DATA --> SIMG
     FSH -. "幂等消费 feishu_nonce" .-> SDB
   end
 
@@ -199,7 +201,10 @@ sequenceDiagram
   participant L as 本机存储
 
   W->>S: 用户发送消息，POST /v1/collab/workbench/spaces/{space}/messages
-  S->>S: 同事务写入 Router 收件箱消息和可选原始图片，绑定 message_id
+  opt 消息带配图
+    S->>S: 将原图写入独立的 --message-images 目录
+  end
+  S->>S: 同事务写入消息事件、配图元数据和文件引用、投递及幂等记录
   D->>S: GET /v1/collab/daemons/{id}/work
   S-->>D: 返回工作项
   alt deliver 收到 kind=message、target_role=router 且非通知

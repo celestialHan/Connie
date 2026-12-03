@@ -295,7 +295,7 @@ func TestLoggingInternalFailuresAndUnsafeIDs(t *testing.T) {
 	if err := os.Mkdir(badPath, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if app, err := Open(r.config, badPath, r.dir, opts); err == nil {
+	if app, err := Open(r.config, badPath, r.dir, r.messageImages, opts); err == nil {
 		app.Close()
 		t.Fatal("expected SQLite initialization to fail")
 	}

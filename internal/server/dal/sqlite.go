@@ -9,36 +9,52 @@ import (
 	"path/filepath"
 
 	mockdal "connie/internal/server/dal/mock"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
-func Open(dbPath, artifacts string) (*sql.DB, string, string, error) {
+func Open(dbPath, artifacts, messageImages string) (*sql.DB, string, MessageImages, string, error) {
 	stage := "storage_paths"
 
 	path, err := filepath.Abs(dbPath)
 	if err != nil {
-		return nil, "", stage, err
+		return nil, "", MessageImages{}, stage, err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return nil, "", stage, err
+		return nil, "", MessageImages{}, stage, err
 	}
-	if err := os.MkdirAll(artifacts, 0700); err != nil {
-		return nil, "", stage, err
-	}
-	dir, err := filepath.Abs(artifacts)
+	dir, err := prepareStorageDir(artifacts)
 	if err != nil {
-		return nil, "", stage, err
+		return nil, "", MessageImages{}, stage, err
+	}
+	imageDir, err := prepareStorageDir(messageImages)
+	if err != nil {
+		return nil, "", MessageImages{}, stage, err
+	}
+	if dir == imageDir {
+		return nil, "", MessageImages{}, stage, errors.New("artifacts and message-images directories must differ")
 	}
 	dsn := url.URL{Scheme: "file", Path: path}
 	dsn.RawQuery = "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)&_txlock=immediate"
 	stage = "sqlite_open"
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
-		return nil, "", stage, err
+		return nil, "", MessageImages{}, stage, err
 	}
 	db.SetMaxOpenConns(1)
 
-	return db, dir, "", nil
+	return db, dir, MessageImages{Dir: imageDir}, "", nil
+}
+
+func prepareStorageDir(path string) (string, error) {
+	dir, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(dir)
 }
 
 func Initialize(tx *sql.Tx, registry map[string][]string) (existing bool, err error) {
@@ -79,10 +95,24 @@ func Transact(ctx context.Context, db *sql.DB, fn func(tx *sql.Tx) error, failed
 	return nil
 }
 
-func ProbeArtifacts(dir string) error {
+func ProbeWritable(dir string) error {
 	file, err := os.CreateTemp(dir, ".probe-")
 	if err != nil {
 		return err
 	}
 	return errors.Join(file.Close(), os.Remove(file.Name()))
+}
+
+// CommitRejected identifies SQLite errors for which COMMIT could not complete.
+// I/O and cancellation failures can leave the outcome uncertain.
+func CommitRejected(err error) bool {
+	var failure *sqlite.Error
+	if !errors.As(err, &failure) {
+		return false
+	}
+	switch failure.Code() & 0xff {
+	case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_CONSTRAINT:
+		return true
+	}
+	return false
 }
