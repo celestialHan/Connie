@@ -22,7 +22,7 @@ import (
 
 func TestLifecycleWithoutNode(t *testing.T) { testLifecycle(t, true) }
 
-func TestWorkerQuestionThroughRouterCLI(t *testing.T) { testLifecycle(t, false) }
+func TestWorkerMessageThroughRouterCLI(t *testing.T) { testLifecycle(t, false) }
 
 func testLifecycle(t *testing.T, mock bool) {
 	t.Helper()
@@ -108,7 +108,7 @@ func testLifecycle(t *testing.T, mock bool) {
 		t.Fatal(inbox)
 	}
 	if !mock {
-		verifyWorkerQuestion(t, run)
+		verifyWorkerMessage(t, run)
 		if got := run("stop"); got["state"] != "stopped" {
 			t.Fatal(got)
 		}
@@ -150,13 +150,13 @@ func logLifecycleDiagnostics(t *testing.T, home string) {
 	}
 }
 
-func verifyWorkerQuestion(t *testing.T, run func(args ...string) map[string]any) {
+func verifyWorkerMessage(t *testing.T, run func(args ...string) map[string]any) {
 	t.Helper()
 	const session = "cs_test-session"
-	question := run("ask-router", "Which directory?", "--session", session)
-	questionID, ok := question["work_id"].(string)
-	if !ok || questionID == "" {
-		t.Fatal(question)
+	letter := run("send", "--text", "Which directory?", "--session", session)
+	letterID, ok := letter["work_id"].(string)
+	if !ok || letterID == "" || letter["kind"] != "message" || letter["sender_role"] != "worker" {
+		t.Fatal(letter)
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
@@ -164,11 +164,11 @@ func verifyWorkerQuestion(t *testing.T, run func(args ...string) map[string]any)
 		for _, row := range inbox["items"].([]any) {
 			item := row.(map[string]any)
 			data := item["data"].(map[string]any)
-			if item["kind"] != "reply" || data["item_id"] != questionID {
+			if item["kind"] != "message" || data["item_id"] != letterID {
 				continue
 			}
-			if data["text"] != "Use the workspace." {
-				t.Fatalf("unexpected answer: %v", data["text"])
+			if data["text"] != "Use the workspace." || data["sender_role"] != "router" || data["from"] != letter["space_id"] {
+				t.Fatalf("unexpected answer: %v", data)
 			}
 			ack := run("inbox", "--session", session, "--ack", data["work_id"].(string))
 			if ack["state"] != "read" {
@@ -269,33 +269,36 @@ func TestSyntheticRouterCLIProcess(t *testing.T) {
 			turns++
 			turnID := "fixture-turn-" + strconv.Itoa(turns)
 			text := frame.Params.Input[0].Text
-			if _, instructions, found := strings.Cut(text, "Read the question item with connie inbox"); found {
+			if _, instructions, found := strings.Cut(text, "Read the message item with connie inbox"); found {
 				_, rest, _ := strings.Cut(instructions, " --item ")
-				question, _, _ := strings.Cut(rest, " ")
-				if !shell || question == "" || os.Getenv("CONNIE_SPACE_ID") == "" || os.Getenv("CONNIE_HOME") != "" ||
+				letter, _, _ := strings.Cut(rest, " ")
+				if !shell || letter == "" || os.Getenv("CONNIE_SPACE_ID") == "" || os.Getenv("CONNIE_HOME") != "" ||
 					os.Getenv("CONNIE_USER_TOKEN") != "" || os.Getenv("CONNIE_ROUTER_TOKEN") != "" ||
 					!filepath.IsAbs(os.Getenv("CONNIE_ROUTER_SOCKET")) || len(os.Getenv("CONNIE_ROUTER_SESSION")) != 32 {
 					os.Exit(3)
 				}
 				space := os.Getenv("CONNIE_SPACE_ID")
 				if !strings.HasPrefix(text, "This is a Connie collaboration message from space "+space+". ") ||
-					!strings.Contains(instructions, "connie inbox --space "+space+" --ack "+question+" --json") ||
-					!strings.Contains(instructions, "connie reply --space "+space+" --message "+question+" --text ") {
+					!strings.Contains(instructions, "connie inbox --space "+space+" --ack "+letter+" --json") {
 					os.Exit(4)
 				}
-				raw, err := exec.Command("connie", "inbox", "--item", question, "--json").Output()
+				raw, err := exec.Command("connie", "inbox", "--item", letter, "--json").Output()
 				var item struct {
 					Kind string
-					Data struct{ Text string }
+					Data struct {
+						Text       string
+						Worker     string `json:"worker_id"`
+						SenderRole string `json:"sender_role"`
+					}
 				}
-				if err != nil || json.Unmarshal(raw, &item) != nil || item.Kind != "question" ||
+				if err != nil || json.Unmarshal(raw, &item) != nil || item.Kind != "message" || item.Data.Worker == "" || item.Data.SenderRole != "worker" ||
 					item.Data.Text == "" || !strings.Contains(text, item.Data.Text) {
 					os.Exit(4)
 				}
-				if err := exec.Command("connie", "inbox", "--ack", question, "--json").Run(); err != nil {
+				if err := exec.Command("connie", "inbox", "--ack", letter, "--json").Run(); err != nil {
 					os.Exit(4)
 				}
-				if err := exec.Command("connie", "reply", "--message", question, "--text", "Use the workspace.", "--json").Run(); err != nil {
+				if err := exec.Command("connie", "send", "--worker", item.Data.Worker, "--reply-to", letter, "--text", "Use the workspace.", "--json").Run(); err != nil {
 					os.Exit(4)
 				}
 			}

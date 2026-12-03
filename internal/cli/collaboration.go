@@ -39,7 +39,7 @@ var collaborationCommands = map[string]collaborationCommand{
 	"artifacts list": {"router", "space", 0}, "dispatch": {"router", "space worker instruction request-id", 0},
 	"steer": {"router", "space task instruction request-id", 0}, "cancel": {"router", "space task reason request-id", 0},
 	"decision request": {"router", "space question request-id", 0}, "reply": {"router", "space message text request-id", 0},
-	"send":          {"router", "space worker text request-id", 0},
+	"send":          {"worker", "space worker text reply-to from session request-id", -1},
 	"collab finish": {"router", "space summary request-id", 0}, "worker spawn": {"router", "space role cwd tool reason request-id", 0},
 }
 
@@ -62,7 +62,18 @@ type roleSession struct {
 	Artifacts []string        `json:"artifact_ids"`
 }
 
-func collaboration(ctx context.Context, home, name string, args []string) (map[string]any, error) {
+func messagePayload(v values) map[string]any {
+	payload := map[string]any{"text": v["text"]}
+	if v["reply-to"] != "" {
+		payload["item_id"] = v["reply-to"]
+	}
+	if v["from"] != "" {
+		payload["from"] = v["from"]
+	}
+	return payload
+}
+
+func collaboration(ctx context.Context, home, name string, args []string, newClient func(origin string) (*collabclient.HTTP, error)) (map[string]any, error) {
 	spec, ok := collaborationCommands[name]
 	if !ok {
 		return nil, flag.ErrHelp
@@ -70,6 +81,28 @@ func collaboration(ctx context.Context, home, name string, args []string) (map[s
 	v, pos, err := options(args, "", spec.fields, spec.positional)
 	if err != nil {
 		return nil, err
+	}
+	if name == "ask-router" {
+		name, v["text"], pos = "send", pos[0], nil
+	} else if name == "send" {
+		if len(pos) != 0 {
+			if v["text"] != "" || v["worker"] != "" {
+				return nil, flag.ErrHelp
+			}
+			v["text"], pos = pos[0], nil
+		}
+		if v["text"] == "" || v["reply-to"] != "" && !localSessionID.MatchString(v["reply-to"]) {
+			return nil, flag.ErrHelp
+		}
+		if v["worker"] != "" {
+			if !localSessionID.MatchString(v["worker"]) || v["session"] != "" {
+				return nil, flag.ErrHelp
+			}
+			spec.role = "router"
+		} else if v["from"] != "" || v["session"] == "" && os.Getenv("CONNIE_SESSION_ID") == "" &&
+			os.Getenv("CONNIE_WORKER_TOKEN") == "" && os.Getenv("CONNIE_ROUTER_TOKEN") != "" {
+			return nil, flag.ErrHelp
+		}
 	}
 	routerSocket, routerKey := os.Getenv(ipc.RouterSocketEnv), os.Getenv(ipc.RouterKeyEnv)
 	if name == "inbox" && v["session"] == "" && (routerSocket != "" || routerKey != "" || os.Getenv("CONNIE_ROUTER_TOKEN") != "") {
@@ -147,7 +180,7 @@ func collaboration(ctx context.Context, home, name string, args []string) (map[s
 		if origin == "" || token == "" {
 			return nil, errors.New("session credential required")
 		}
-		client, err = collabclient.New(origin)
+		client, err = newClient(origin)
 		if err != nil {
 			return nil, err
 		}
@@ -281,12 +314,11 @@ func collaboration(ctx context.Context, home, name string, args []string) (map[s
 		}
 		return post(collabclient.Route("spaces", space, "messages", v["message"], "replies"), map[string]any{"text": v["text"]})
 	case "send":
-		if !localSessionID.MatchString(v["worker"]) || v["text"] == "" {
-			return nil, flag.ErrHelp
+		path := base + "/router/messages"
+		if spec.role == "router" {
+			path = collabclient.Route("spaces", space, "workers", v["worker"], "messages")
 		}
-		return post(collabclient.Route("spaces", space, "workers", v["worker"], "messages"), map[string]any{"text": v["text"]})
-	case "ask-router":
-		return post(base+"/questions", map[string]any{"text": pos[0]})
+		return post(path, messagePayload(v))
 	case "detach":
 		worker := first(session.Worker, os.Getenv("CONNIE_WORKER_ID"))
 		if worker == "" {

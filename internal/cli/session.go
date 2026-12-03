@@ -175,7 +175,7 @@ func localSession(ctx context.Context, i home.Instance, name string, v values, p
 		return bindingView(b), save()
 	}
 	if b.Session != session || b.Origin != i.Origin() || b.Space == "" || b.Worker == "" ||
-		name == "inbox" && v["space"] != "" && v["space"] != b.Space {
+		(name == "inbox" || name == "send") && v["space"] != "" && v["space"] != b.Space {
 		return nil, errors.New("session binding mismatch")
 	}
 	if b.Mode == "controlled" {
@@ -201,8 +201,11 @@ func localSession(ctx context.Context, i home.Instance, name string, v values, p
 			payload["op"], payload["request_id"] = "detach_controlled", b.Request+":detach"
 		case "context":
 			payload["op"] = "controlled_context"
-		case "ask-router":
-			payload["op"], payload["goal"], payload["request_id"] = "controlled_question", pos[0], identity.ID()
+		case "send":
+			payload["op"], payload["text"], payload["request_id"] = "controlled_send", v["text"], first(v["request-id"], identity.ID())
+			if v["reply-to"] != "" {
+				payload["item_id"] = v["reply-to"]
+			}
 		default:
 			return nil, errors.New("controlled reports and inputs require native host evidence")
 		}
@@ -386,8 +389,10 @@ func localSession(ctx context.Context, i home.Instance, name string, v values, p
 		})
 	case "context":
 		return send(false, http.MethodGet, base, nil)
-	case "ask-router":
-		return send(false, http.MethodPost, base+"/questions", map[string]any{"request_id": identity.ID(), "text": pos[0]})
+	case "send":
+		payload := messagePayload(v)
+		payload["request_id"] = first(v["request-id"], identity.ID())
+		return send(false, http.MethodPost, base+"/router/messages", payload)
 	case "detach":
 		if b.State == "detached" {
 			return bindingView(b), nil

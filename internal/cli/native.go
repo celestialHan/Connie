@@ -64,7 +64,7 @@ func options(args []string, bools, stringsAllowed string, positional int) (value
 		}
 		v[name] = value
 	}
-	if len(rest) != positional {
+	if len(rest) != positional && !(positional == -1 && len(rest) <= 1) {
 		return nil, nil, flag.ErrHelp
 	}
 	return v, rest, nil
@@ -234,7 +234,7 @@ func native(command string, args []string) int {
 		}
 	case "context":
 		if !slices.Contains(args, "--watch") {
-			out, err = collaboration(ctx, home, name, args)
+			out, err = collaboration(ctx, home, name, args, collabclient.New)
 			break
 		}
 		watchArgs := slices.DeleteFunc(slices.Clone(args), func(arg string) bool { return arg == "--watch" })
@@ -245,7 +245,7 @@ func native(command string, args []string) int {
 		tick := time.NewTicker(time.Second)
 		defer tick.Stop()
 		for {
-			out, err = collaboration(ctx, home, name, watchArgs)
+			out, err = collaboration(ctx, home, name, watchArgs, collabclient.New)
 			if err != nil {
 				break
 			}
@@ -265,7 +265,7 @@ func native(command string, args []string) int {
 		err = homectl.InstallSkill(home, v["force"] != "")
 		out = map[string]any{"state": "installed", "skill": "collab"}
 	default:
-		out, err = collaboration(ctx, home, name, args)
+		out, err = collaboration(ctx, home, name, args, collabclient.New)
 	}
 	if err != nil {
 		reason := "unavailable"

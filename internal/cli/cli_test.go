@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"connie/internal/local/collabclient"
 	"connie/internal/local/ipc"
 )
 
@@ -132,7 +134,7 @@ func TestCollabLogPagination(t *testing.T) {
 		{[]string{"--after", "42", "--limit", "1"}, "?after=42&limit=1"},
 		{[]string{"--limit", "7"}, "?limit=7"},
 	} {
-		if _, err := collaboration(t.Context(), home, "collab log", tc.args); err != nil {
+		if _, err := collaboration(t.Context(), home, "collab log", tc.args, collabclient.New); err != nil {
 			t.Fatal(err)
 		}
 		if got, want := <-requested, "/v1/collab/spaces/test-space/log"+tc.query; got != want {
@@ -140,7 +142,7 @@ func TestCollabLogPagination(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{{"--after", "-1"}, {"--limit", "0"}, {"--limit", "101"}} {
-		if _, err := collaboration(t.Context(), home, "collab log", args); !errors.Is(err, flag.ErrHelp) {
+		if _, err := collaboration(t.Context(), home, "collab log", args, collabclient.New); !errors.Is(err, flag.ErrHelp) {
 			t.Fatalf("invalid options accepted: %v, %v", args, err)
 		}
 	}
@@ -192,7 +194,7 @@ func TestManagedRouterCLIOverPrivateSocket(t *testing.T) {
 		{"inbox", []string{"--item", "msg"}, base + "/inbox/msg"},
 		{"send", []string{"--worker", "member", "--text", "hello", "--request-id", "send-once"}, base + "/workers/member/messages"},
 	} {
-		got, err := collaboration(t.Context(), dir, tc.name, tc.args)
+		got, err := collaboration(t.Context(), dir, tc.name, tc.args, collabclient.New)
 		if err != nil || got["state"] != "ok" {
 			t.Fatalf("%s did not use the managed socket: %v, %v", tc.name, got, err)
 		}
@@ -215,4 +217,61 @@ func TestManagedRouterCLIOverPrivateSocket(t *testing.T) {
 	if err := ipc.CallRouter(t.Context(), socket, user, ipc.RouterRequest{Method: http.MethodGet, Path: base}, nil); !errors.As(err, &fault) || fault.Status != http.StatusForbidden {
 		t.Fatalf("user token could use the Router endpoint: %v", err)
 	}
+}
+
+func TestSendCLISelectsConversationRoute(t *testing.T) {
+	type exchange struct {
+		path, token string
+		body        map[string]any
+	}
+	var calls []exchange
+	newClient := func(origin string) (*collabclient.HTTP, error) {
+		return collabclient.NewWithClient(origin, &http.Client{Transport: sendTestTransport(func(r *http.Request) (*http.Response, error) {
+			var body map[string]any
+			if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&body) != nil {
+				t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+			}
+			calls = append(calls, exchange{r.URL.Path, r.Header.Get("Authorization"), body})
+			return &http.Response{StatusCode: http.StatusAccepted, Body: io.NopCloser(strings.NewReader(`{"work_id":"sent"}`))}, nil
+		})}), nil
+	}
+	t.Setenv("CONNIE_SERVER", "http://connie.test")
+	t.Setenv("CONNIE_SPACE_ID", "space")
+	t.Setenv("CONNIE_SESSION", "")
+	t.Setenv("CONNIE_SESSION_ID", "")
+	t.Setenv("CONNIE_WORKER_TOKEN", "worker-token")
+	t.Setenv("CONNIE_ROUTER_TOKEN", "router-token")
+	home := t.TempDir()
+	for _, tc := range []struct {
+		name                            string
+		args                            []string
+		path, token, from, ref, request string
+	}{
+		{"send", []string{"--text", "hello", "--reply-to", "upstream", "--request-id", "provided"}, "router/messages", "worker-token", "", "upstream", "provided"},
+		{"send", []string{"hello"}, "router/messages", "worker-token", "", "", ""},
+		{"ask-router", []string{"hello"}, "router/messages", "worker-token", "", "", ""},
+		{"send", []string{"--worker", "member", "--text", "hello", "--from", "space", "--reply-to", "upstream"}, "workers/member/messages", "router-token", "space", "upstream", ""},
+	} {
+		out, err := collaboration(t.Context(), home, tc.name, tc.args, newClient)
+		if err != nil || out["work_id"] != "sent" {
+			t.Fatalf("%s %v: %v, %v", tc.name, tc.args, out, err)
+		}
+		got := calls[len(calls)-1]
+		from, _ := got.body["from"].(string)
+		ref, _ := got.body["item_id"].(string)
+		request, _ := got.body["request_id"].(string)
+		if got.path != "/v1/collab/spaces/space/"+tc.path || got.token != "Bearer "+tc.token || got.body["text"] != "hello" ||
+			from != tc.from || ref != tc.ref || request == "" || tc.request != "" && got.body["request_id"] != tc.request {
+			t.Fatal(got)
+		}
+	}
+	if _, err := collaboration(t.Context(), home, "send", []string{"--text", "hello", "--from", "space"}, newClient); !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("Worker send accepted --from: %v", err)
+	}
+}
+
+type sendTestTransport func(r *http.Request) (*http.Response, error)
+
+func (f sendTestTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
 }

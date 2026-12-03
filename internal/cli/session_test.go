@@ -159,6 +159,12 @@ func TestCooperativeClaimRejectionAllowsNextClaimAndDetach(t *testing.T) {
 			t.Fatalf("unexpected HTTP request: %s %s", method, path)
 		}
 		switch path {
+		case collabclient.Route("spaces", "space", "router", "messages"):
+			want := map[string]any{"text": "follow-up", "item_id": "original", "request_id": "stable"}
+			if !reflect.DeepEqual(body, want) {
+				t.Fatalf("unexpected message body: %v", body)
+			}
+			return map[string]any{"work_id": "sent"}, nil
 		case collabclient.Route("spaces", "space", "tasks", "valid-task", "reports"):
 			return map[string]any{"last_seq": json.Number("1")}, nil
 		case collabclient.Route("spaces", "space", "workers", "worker", "detach"):
@@ -233,6 +239,10 @@ func TestCooperativeClaimRejectionAllowsNextClaimAndDetach(t *testing.T) {
 	options := values{"session": "cs_test", "space": "space", "cwd": cwd}
 	if _, err := localSession(t.Context(), i, "attach", options, nil, controlCall, serverCall); err != nil {
 		t.Fatal(err)
+	}
+	out, err := localSession(t.Context(), i, "send", values{"session": "cs_test", "text": "follow-up", "reply-to": "original", "request-id": "stable"}, nil, controlCall, serverCall)
+	if err != nil || out["work_id"] != "sent" {
+		t.Fatalf("cooperative send: %v, %v", out, err)
 	}
 	path := filepath.Join(home, "sessions", identity.Daemon, options["session"], "binding.json")
 	_, err = localSession(t.Context(), i, "claim", options, []string{"removed-cwd"}, controlCall, serverCall)
@@ -353,5 +363,36 @@ func TestCollabStartProjectNameFlag(t *testing.T) {
 	}
 	if _, _, err := options([]string{"--goal", "Old project name"}, "", spec.fields, spec.positional); err == nil {
 		t.Fatal("collab start accepted the old project name flag")
+	}
+}
+
+func TestControlledSendUsesDaemonIPC(t *testing.T) {
+	homeDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(homeDir, "config"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	id := identity.Identity{Version: 1, User: "ipc-token", Control: "control-token", Daemon: "daemon"}
+	if err := privatefs.WriteJSON(filepath.Join(homeDir, "config", "identity.json"), id); err != nil {
+		t.Fatal(err)
+	}
+	instance := homectl.Instance{Home: homeDir, Port: 8080, Daemon: &homectl.Component{Generation: "0123456789abcdef"}}
+	call := func(ctx context.Context, socket, token string, payload, out any) error {
+		req := payload.(map[string]string)
+		if req["op"] == "attach" {
+			return json.Unmarshal([]byte(`{"worker_id":"worker","space_id":"space"}`), out)
+		}
+		want := map[string]string{"op": "controlled_send", "space_id": "space", "worker_id": "worker",
+			"session_id": "session", "item_id": "original", "request_id": "stable", "text": "follow-up"}
+		if token != id.User || !reflect.DeepEqual(req, want) {
+			t.Fatalf("unexpected daemon request: %v", req)
+		}
+		return json.Unmarshal([]byte(`{"work_id":"sent"}`), out)
+	}
+	if _, err := localSession(t.Context(), instance, "attach", values{"mode": "controlled", "tool": "codex", "session": "session", "space": "space"}, nil, call, nil); err != nil {
+		t.Fatal(err)
+	}
+	out, err := localSession(t.Context(), instance, "send", values{"session": "session", "text": "follow-up", "reply-to": "original", "request-id": "stable"}, nil, call, nil)
+	if err != nil || out["work_id"] != "sent" {
+		t.Fatalf("controlled send: %v, %v", out, err)
 	}
 }
