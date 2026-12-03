@@ -2948,6 +2948,10 @@ test('createSpace API submits only request_id and goal, parses 409 not_ready dis
   assert.match(createSpaceErrorMessage({ state: 'failed' }), /读取失败/);
 });
 
+function createProjectNameField(content) {
+  return content.querySelectorAll('input').find(input => input.attributes.get('id') === 'create-project-name');
+}
+
 test('create project flow from empty fallback validates input, posts only request_id and goal, and navigates to PMO', async t => {
   const spaces = [];
   const spaceDetails = {};
@@ -2983,10 +2987,17 @@ test('create project flow from empty fallback validates input, posts only reques
   const labels = content.querySelectorAll('label');
   assert.equal(labels.length, 1);
   assert.equal(labels[0].textContent, '项目名称');
-  const textareas = content.querySelectorAll('textarea');
-  assert.equal(textareas.length, 1);
-  assert.equal(content.querySelectorAll('input').length, 0);
-  const [goalField] = textareas;
+  assert.equal(content.querySelectorAll('textarea').length, 0);
+  const goalField = createProjectNameField(content);
+  assert.ok(goalField);
+  assert.equal(goalField.attributes.get('type'), 'text');
+  assert.equal(goalField.attributes.get('name'), 'goal');
+  assert.equal(goalField.attributes.has('rows'), false);
+  const label = goalField.parentNode;
+  assert.equal(label.localName, 'label');
+  assert.equal(label.attributes.get('for'), 'create-project-name');
+  assert.equal(label.attributes.get('class'), 'row');
+  assert.equal(label.textContent, '项目名称');
   assert.equal(goalField.attributes.has('required'), true);
   assert.equal(wb.doc.activeElement, goalField);
   const submitBtn = content.querySelectorAll('button').find(btn => btn.textContent === '创建项目');
@@ -3001,20 +3012,20 @@ test('create project flow from empty fallback validates input, posts only reques
   assert.equal(wb.calls.some(call => call.options.method === 'POST'), false);
   assert.match(wb.ids['layer-content'].textContent, /请输入项目名称/);
 
-  const fieldAfterEmpty = wb.ids['layer-content'].querySelectorAll('textarea')[0];
-  fieldAfterEmpty.value = '   \n\t  ';
+  const fieldAfterEmpty = createProjectNameField(wb.ids['layer-content']);
+  fieldAfterEmpty.value = '   \t  ';
   fieldAfterEmpty.dispatchEvent(new Event('input'));
   wb.ids['layer-content'].querySelectorAll('form')[0].dispatchEvent(new Event('submit', { cancelable: true }));
   await flush();
   assert.equal(wb.calls.some(call => call.options.method === 'POST'), false);
 
   // Typing a valid goal survives polling without losing draft or focus.
-  const activeField = wb.ids['layer-content'].querySelectorAll('textarea')[0];
+  const activeField = createProjectNameField(wb.ids['layer-content']);
   activeField.focus();
   activeField.value = '  构建多 Agent 协同工作台  ';
   activeField.dispatchEvent(new Event('input'));
   await wb.tick();
-  assert.equal(wb.ids['layer-content'].querySelectorAll('textarea')[0], activeField);
+  assert.equal(createProjectNameField(wb.ids['layer-content']), activeField);
   assert.equal(activeField.value, '  构建多 Agent 协同工作台  ');
   assert.equal(wb.doc.activeElement, activeField);
 
@@ -3221,7 +3232,7 @@ test('project dropdown supports keyboard navigation and opens the create project
   // Reopen from projects switcher and create a third project.
   wb.ids.projects.dispatchEvent(new Event('click'));
   menu.querySelectorAll('button').find(btn => btn.textContent === '创建项目').dispatchEvent(new Event('click'));
-  const [goalField] = wb.ids['layer-content'].querySelectorAll('textarea');
+  const goalField = createProjectNameField(wb.ids['layer-content']);
   goalField.value = '第三个项目';
   goalField.dispatchEvent(new Event('input'));
   wb.ids['layer-content'].querySelectorAll('form')[0].dispatchEvent(new Event('submit', { cancelable: true }));
@@ -3260,7 +3271,7 @@ test('create layer handles 409 not_ready without misrouting, protects submission
 
   // Reopen, fill goal, start an in-flight poll, then submit: whileWriting aborts the poll and blocks foreground polling.
   createBtn.dispatchEvent(new Event('click'));
-  const [initialField] = wb.ids['layer-content'].querySelectorAll('textarea');
+  const initialField = createProjectNameField(wb.ids['layer-content']);
   initialField.value = '待就绪项目';
   initialField.dispatchEvent(new Event('input'));
 
@@ -3275,7 +3286,7 @@ test('create layer handles 409 not_ready without misrouting, protects submission
   assert.deepEqual(wb.delays(), []);
 
   // Submitting state makes field readonly, disables submit button, and suppresses duplicate submits and polls.
-  const submittingField = wb.ids['layer-content'].querySelectorAll('textarea')[0];
+  const submittingField = createProjectNameField(wb.ids['layer-content']);
   const submittingBtn = wb.ids['layer-content'].querySelectorAll('button')[0];
   assert.equal(submittingField.readOnly, true);
   assert.equal(submittingBtn.disabled, true);
@@ -3304,7 +3315,7 @@ test('create layer handles 409 not_ready without misrouting, protects submission
   assert.match(errorText, /prerequisite is missing/);
   assert.doesNotMatch(errorText, /请确认 Server 监听本机回环地址|工作台访问被拒绝/);
 
-  const retryField = wb.ids['layer-content'].querySelectorAll('textarea')[0];
+  const retryField = createProjectNameField(wb.ids['layer-content']);
   const retryBtn = wb.ids['layer-content'].querySelectorAll('button')[0];
   assert.equal(retryField.value, '待就绪项目');
   assert.equal(retryField.readOnly, false);
@@ -3313,7 +3324,7 @@ test('create layer handles 409 not_ready without misrouting, protects submission
   // Polling after 409 not_ready keeps the draft, error message, and focus intact.
   retryField.focus();
   await wb.tick();
-  assert.equal(wb.ids['layer-content'].querySelectorAll('textarea')[0], retryField);
+  assert.equal(createProjectNameField(wb.ids['layer-content']), retryField);
   assert.equal(retryField.value, '待就绪项目');
   assert.equal(wb.doc.activeElement, retryField);
   assert.match(wb.ids['layer-content'].textContent, /prerequisite is missing/);
