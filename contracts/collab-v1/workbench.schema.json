@@ -83,7 +83,11 @@
               "tool": { "$ref": "urn:connie:collab:v1:common#/$defs/tool" },
               "title": { "$ref": "urn:connie:collab:v1:space#/$defs/member_label" },
               "directory": { "$ref": "urn:connie:collab:v1:space#/$defs/member_label" },
-              "updated_at": { "$ref": "urn:connie:collab:v1:common#/$defs/millis" }
+              "updated_at": { "$ref": "urn:connie:collab:v1:common#/$defs/millis" },
+              "availability": {
+                "description": "Availability for the requesting project. Omission means available.",
+                "enum": ["available", "attached_to_current", "bound_to_other"]
+              }
             },
             "required": ["id", "tool", "title", "updated_at"],
             "additionalProperties": false

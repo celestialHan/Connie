@@ -13,6 +13,11 @@ import (
 	"connie/internal/pkg/privatefs"
 )
 
+type localSessionItem struct {
+	agentadapter.Candidate
+	Availability string `json:"availability"`
+}
+
 func (d *Daemon) localSessions(ctx context.Context, home string, c sessionCommand) (any, int) {
 	if !d.Ready() {
 		return object{"code": "not_ready"}, 409
@@ -23,7 +28,12 @@ func (d *Daemon) localSessions(ctx context.Context, home string, c sessionComman
 	}
 	items := agentadapter.Discover(ctx, userHome, os.Getenv("CODEX_HOME"), os.Getenv("CLAUDE_CONFIG_DIR"), os.Getenv("TRAECLI_HOME"))
 	if c.Op == "list_local_sessions" {
-		return object{"items": items}, 200
+		list := make([]localSessionItem, 0, len(items))
+		for _, candidate := range items {
+			list = append(list, localSessionItem{Candidate: candidate,
+				Availability: d.localSessionAvailability(home, c.Space, candidate.ID)})
+		}
+		return object{"items": list}, 200
 	}
 	for _, candidate := range items {
 		if candidate.ID != c.Session {
@@ -40,6 +50,22 @@ func (d *Daemon) localSessions(ctx context.Context, home string, c sessionComman
 			"state": member.State, "execution_eligible": member.Eligible}, 200
 	}
 	return object{"code": "session_not_found"}, 404
+}
+
+func (d *Daemon) localSessionAvailability(home, space, session string) string {
+	path, lock, err := localstore.LockBinding(home, d.ID, session, false)
+	if err != nil {
+		return "available"
+	}
+	defer lock.Close()
+	var binding localstore.Binding
+	if err := privatefs.ReadJSON(path, &binding); err != nil || binding.Session == "" || binding.State == "detached" {
+		return "available"
+	}
+	if binding.Space == space {
+		return "attached_to_current"
+	}
+	return "bound_to_other"
 }
 
 func (d *Daemon) attachLocalSession(ctx context.Context, home, space string, candidate agentadapter.Candidate) (membership, error) {

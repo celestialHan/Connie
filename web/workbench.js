@@ -348,7 +348,7 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
       return value.deleted;
     }, { body: { request_id }, readError: true }),
     localSessions: (id, requestId, signal) => request(space(id) + '/local-sessions',
-      listOf('items', ['id', 'tool', 'title', 'directory', 'updated_at']), { body: { request_id: requestId }, signal, readError: true }),
+      listOf('items', ['id', 'tool', 'title', 'directory', 'updated_at', 'availability']), { body: { request_id: requestId }, signal, readError: true }),
     attachLocalSession: (id, { request_id, session_id }) => request(space(id) + '/local-sessions/attach', value => {
       if (value?.session_id !== session_id || value.state !== 'attached' || !validID(value.worker_id)) throw new Error();
       return pick(value, ['session_id', 'worker_id', 'execution_eligible']);
@@ -1340,8 +1340,10 @@ export function startWorkbench({
   async function attachSessions(event) {
     event.preventDefault();
     const current = sessionPicker;
-    if (current?.state !== 'ready' || route?.projectId !== current.id || !current.selected.size) return;
-    const selected = current.items.filter(item => item.tool === current.tool && current.selected.has(item.id));
+    if (current?.state !== 'ready' || route?.projectId !== current.id) return;
+    const selected = current.items.filter(item => item.tool === current.tool &&
+      current.selected.has(item.id) && !pickerUnavailableReason(item));
+    if (!selected.length) return;
     current.state = 'submitting';
     current.failures = [];
     fillLayer('attach');
@@ -1380,6 +1382,8 @@ export function startWorkbench({
   }
 
   const pickerSessionTitle = item => item.title || '未命名会话';
+  const pickerUnavailableReason = item => item.availability === 'attached_to_current'
+    ? '已接入当前项目' : item.availability === 'bound_to_other' ? '已绑定到其他项目' : '';
 
   function sessionAgentPicker(current, pending) {
     const label = [
@@ -1423,6 +1427,9 @@ export function startWorkbench({
         : '无法读取本机会话。请在启动 Connie 的电脑上打开工作台。', 'muted');
     }
     const pending = current.state === 'submitting';
+    for (const item of current.items) {
+      if (pickerUnavailableReason(item)) current.selected.delete(item.id);
+    }
     const selectionLabel = () => current.selected.size ? `已选 ${current.selected.size} 个会话` : '请选择会话';
     const selection = make('span', {}, selectionLabel());
     const submit = make('button', { type: 'submit', class: 'primary', 'data-focus': 'attach-confirm',
@@ -1432,24 +1439,29 @@ export function startWorkbench({
         make('span', { class: 'sr-only' }, '会话：'), selection, icon('chevron', 16)),
       make('fieldset', { class: 'session-options stack' },
         make('legend', { class: 'sr-only' }, '选择会话'),
-        current.items.filter(item => item.tool === current.tool).map(item => make('label', { class: 'session-option' },
-          make('input', { type: 'checkbox', name: 'local-session', value: item.id,
-            'data-focus': 'session:' + item.id, checked: current.selected.has(item.id), disabled: pending,
-            on: { change: event => {
-              if (event.target.checked) current.selected.add(item.id);
-              else current.selected.delete(item.id);
-              selection.textContent = selectionLabel();
-              submit.disabled = !current.selected.size;
-            } } }),
-          agentAvatar(item.tool),
-          make('span', { class: 'stack session-option-label' },
-            make('strong', { class: 'session-title' }, pickerSessionTitle(item)),
-            make('small', { class: 'muted session-meta' }, [item.directory, date(item.updated_at)].filter(Boolean).join(' · ')))))));
+        current.items.filter(item => item.tool === current.tool).map(item => {
+          const reason = pickerUnavailableReason(item);
+          return make('label', { class: reason ? 'session-option session-option-unavailable' : 'session-option' },
+            make('input', { type: 'checkbox', name: 'local-session', value: item.id,
+              'data-focus': 'session:' + item.id, checked: current.selected.has(item.id), disabled: pending || Boolean(reason),
+              on: { change: event => {
+                if (current.state !== 'ready' || reason) return;
+                if (event.target.checked) current.selected.add(item.id);
+                else current.selected.delete(item.id);
+                selection.textContent = selectionLabel();
+                submit.disabled = !current.selected.size;
+              } } }),
+            agentAvatar(item.tool),
+            make('span', { class: 'stack session-option-label' },
+              make('strong', { class: 'session-title' }, pickerSessionTitle(item)),
+              make('small', { class: 'muted session-meta' }, [item.directory, date(item.updated_at)].filter(Boolean).join(' · ')),
+              reason && make('small', { class: 'muted' }, reason)));
+        })));
     return make('form', { class: 'stack', on: { submit: event => void attachSessions(event) } },
       make('div', { class: 'session-field' }, make('span', {}, 'Agent'), sessionAgentPicker(current, pending)),
       sessions && make('div', { class: 'session-field' }, make('span', {}, '会话'), sessions),
       current.failures.length > 0 && make('ul', { class: 'callout session-failures', role: 'alert' },
-        current.failures.map(({ item, reason }) => make('li', {}, pickerSessionTitle(item) + ' · ' + reason))),
+        current.failures.map(({ item, reason }) => make('li', {}, `未能接入「${pickerSessionTitle(item)}」。${reason}`))),
       make('div', { class: 'row form-actions' },
         button('取消', () => layer.close(), { disabled: pending }), submit));
   }

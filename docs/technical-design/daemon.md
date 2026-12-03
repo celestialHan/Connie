@@ -186,6 +186,8 @@ flowchart TD
 
 ## 本地存量会话的接入与协作
 
+Daemon 依据本机 `binding.json` 为候选会话返回 `availability`。无绑定、已退出绑定（`detached`）或无法读取绑定时返回 `available`。其余有会话标识的绑定按所属项目返回 `attached_to_current` 或 `bound_to_other`。工作台将缺省值视为 `available`，并在勾选前禁用两种已绑定会话。接入时仍会重新校验绑定。
+
 ```mermaid
 sequenceDiagram
   actor U as 工作台用户
@@ -197,8 +199,9 @@ sequenceDiagram
   S->>S: 校验项目所有权
   S->>D: 通过私有 Unix Socket 查询本机会话
   D->>D: 解析 Agent 数据根目录并校验会话文件
-  D-->>S: 返回各 Agent 的候选会话
-  S-->>U: 显示会话标题或首条消息预览
+  D->>D: 加锁读取 binding.json，按当前项目判断可用性
+  D-->>S: 返回各 Agent 的候选会话及 availability
+  S-->>U: 显示会话及绑定状态，禁用已绑定项
   U->>S: 选中会话并确认接入
   S->>D: 校验项目所有权后转发接入请求
   D->>D: 加锁读写 CLI 共用的 binding.json
