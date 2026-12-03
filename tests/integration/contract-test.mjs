@@ -368,6 +368,17 @@ test('spawn approval contract preserves manual decisions and supports space auto
   assert.equal(matches({ ...space, auto_approve_spawn: 'true' }, ...userSpace), false);
 });
 
+test('the Workbench local session inventory accepts optional binding availability', () => {
+  const route = contract['x-http'].find(item => item.path.endsWith('/local-sessions'));
+  const item = { id: 'cs_' + 'a'.repeat(64), tool: 'codex', title: 'Review plan', updated_at: 1 };
+  assert.ok(matches({ items: [item] }, route.response, contract));
+  for (const availability of ['available', 'attached_to_current', 'bound_to_other']) {
+    assert.ok(matches({ items: [{ ...item, availability }] }, route.response, contract));
+  }
+  assert.equal(matches({ items: [{ ...item, availability: 'unknown' }] }, route.response, contract), false);
+  assert.equal(matches({ items: [{ ...item, space_id: 'other' }] }, route.response, contract), false);
+});
+
 test('the Workbench only accepts a local session handle for attaching', () => {
   const route = contract['x-http'].find(item => item.path.endsWith('/local-sessions/attach'));
   const session = 'cs_' + 'a'.repeat(64);

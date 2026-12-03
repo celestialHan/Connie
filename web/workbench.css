@@ -302,12 +302,13 @@ main { min-width: 0; padding: 20px 32px 40px; overflow-wrap: anywhere; }
 .agent-options .list-link[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
 .agent-options .list-link:focus-visible { outline-offset: -2px; }
 .session-option { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; min-width: 0; gap: 0.65rem; padding: 0.55rem; border-radius: 0.5rem; cursor: pointer; }
-.session-option:hover, .session-option:focus-within, .session-option:has(:checked) { background: var(--bg-accent-soft); }
+.session-option:not(.session-option-unavailable):is(:hover, :focus-within, :has(:checked)) { background: var(--bg-accent-soft); }
+.session-option-unavailable { color: var(--ink-3); background: var(--bg-inset); cursor: default; }
 .session-option input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .session-option-label { min-width: 0; gap: 0.1rem; }
 .session-title { overflow-wrap: anywhere; line-height: 1.4; }
 .session-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.session-failures { margin: 0; padding-inline-start: 28px; }
+.session-failures { margin: 0; padding: 8px 12px 8px 28px; border-radius: var(--radius-md); color: var(--ink-2); overflow-wrap: anywhere; }
 .spread { justify-content: space-between; }
 
 .page-head { gap: 12px; padding-bottom: 0; border-bottom: 1px solid var(--border-hairline-strong); }

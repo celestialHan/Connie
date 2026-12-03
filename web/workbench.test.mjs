@@ -1437,6 +1437,8 @@ test('session picker selects an Agent, attaches multiple sessions and retries on
     { id: 'cs_' + 'a'.repeat(64), tool: 'codex', title: '整理会话：接入' },
     { id: 'cs_' + 'b'.repeat(64), tool: 'codex', title: '更新 README' },
     { id: 'cs_' + 'c'.repeat(64), tool: 'claude_code', title: '设计评审' },
+    { id: 'cs_' + 'd'.repeat(64), tool: 'codex', title: '当前项目会话', availability: 'attached_to_current' },
+    { id: 'cs_' + 'e'.repeat(64), tool: 'codex', title: '其他项目会话', availability: 'bound_to_other' },
   ];
   const requests = [];
   const wb = await workbench(t, {
@@ -1474,8 +1476,15 @@ test('session picker selects an Agent, attaches multiple sessions and retries on
   assert.equal(agentOptions()[0].attributes.get('aria-pressed'), 'true');
   assert.equal(wb.doc.activeElement.dataset.focus, 'session-agent');
   assert.match(sessionDropdown().textContent, /请选择会话/);
-  assert.deepEqual(inputs().map(input => input.value), items.slice(0, 2).map(item => item.id));
+  assert.deepEqual(inputs().map(input => input.value), [items[0], items[1], items[3], items[4]].map(item => item.id));
   assert.ok(inputs().every(input => input.attributes.get('type') === 'checkbox'));
+  assert.ok(inputs().slice(2).every(input => input.attributes.has('disabled') && !input.attributes.has('checked')));
+  const rows = modal.querySelectorAll('label');
+  assert.match(rows[2].textContent, /当前项目会话.*已接入当前项目/);
+  assert.match(rows[3].textContent, /其他项目会话.*已绑定到其他项目/);
+  inputs().slice(2).forEach(select);
+  assert.match(sessionDropdown().textContent, /请选择会话/);
+  assert.ok(submit().attributes.has('disabled'));
   select(inputs()[0]);
   changeAgent('Claude Code');
   assert.deepEqual(inputs().map(input => input.value), [items[2].id]);
@@ -1484,14 +1493,16 @@ test('session picker selects an Agent, attaches multiple sessions and retries on
   inputs().forEach(select);
   assert.match(sessionDropdown().textContent, /已选 2 个会话/);
   submitForm();
+  assert.ok(inputs().every(input => input.attributes.has('disabled')));
   await flush();
   assert.deepEqual(requests.map(request => request.session_id), items.slice(0, 2).map(item => item.id));
   assert.notEqual(requests[0].request_id, requests[1].request_id);
-  assert.deepEqual(inputs().map(input => input.value), [items[1].id]);
+  assert.deepEqual(inputs().map(input => input.value), [items[1], items[3], items[4]].map(item => item.id));
   assert.ok(inputs()[0].attributes.has('checked'));
+  assert.ok(inputs().slice(1).every(input => input.attributes.has('disabled') && !input.attributes.has('checked')));
   assert.ok(wb.ids.layer.open);
   assert.match(wb.ids.announcement.textContent, /已接入 1 个会话。.*超出项目授权范围/);
-  assert.match(modal.textContent, /更新 README · 接入失败/);
+  assert.match(modal.textContent, /未能接入「更新 README」。接入失败，请确认本机 Daemon 与原会话可用。/);
   assert.equal(modal.querySelectorAll('pre').length, 0);
   submitForm();
   await flush();

@@ -13,6 +13,11 @@ import (
 	"connie/internal/pkg/privatefs"
 )
 
+type localSessionItem struct {
+	agentadapter.Candidate
+	Availability string `json:"availability"`
+}
+
 func (d *Daemon) localSessions(ctx context.Context, home string, c sessionCommand) (any, int) {
 	if !d.Ready() {
 		return object{"code": "not_ready"}, 409
@@ -23,7 +28,12 @@ func (d *Daemon) localSessions(ctx context.Context, home string, c sessionComman
 	}
 	items := agentadapter.Discover(ctx, userHome, os.Getenv("CODEX_HOME"), os.Getenv("CLAUDE_CONFIG_DIR"), os.Getenv("TRAECLI_HOME"))
 	if c.Op == "list_local_sessions" {
-		return object{"items": items}, 200
+		list := make([]localSessionItem, 0, len(items))
+		for _, candidate := range items {
+			list = append(list, localSessionItem{Candidate: candidate,
+				Availability: d.localSessionAvailability(ctx, home, c.Space, candidate.ID)})
+		}
+		return object{"items": list}, 200
 	}
 	for _, candidate := range items {
 		if candidate.ID != c.Session {
@@ -42,6 +52,38 @@ func (d *Daemon) localSessions(ctx context.Context, home string, c sessionComman
 	return object{"code": "session_not_found"}, 404
 }
 
+func (d *Daemon) localSessionAvailability(ctx context.Context, home, space, session string) string {
+	binding, err := localstore.ReadBinding(home, d.ID, session)
+	if err != nil || binding.Session == "" || binding.State == "detached" {
+		return "available"
+	}
+	if (binding.State == "attached" || binding.State == "detaching") && binding.Session == session {
+		member, err := d.localBindingMembership(ctx, binding)
+		if err == nil && member.State == "detached" {
+			return "available"
+		}
+	}
+	if binding.Space == space {
+		if binding.State == "pending_attach" {
+			return "available"
+		}
+		return "attached_to_current"
+	}
+	return "bound_to_other"
+}
+
+func (d *Daemon) localBindingMembership(ctx context.Context, binding localstore.Binding) (membership, error) {
+	if d.Store == nil || d.HTTP == nil || binding.Origin != d.HTTP.Origin() || binding.Mode != "cooperative" {
+		return membership{}, host.ErrBinding
+	}
+	value, err := d.coop(ctx, sessionCommand{Op: "cooperative_status", Space: binding.Space, Session: binding.Session,
+		Registration: binding.Registration, Epoch: strconv.FormatInt(binding.Epoch, 10)})
+	if err != nil {
+		return membership{}, err
+	}
+	return value.(membership), nil
+}
+
 func (d *Daemon) attachLocalSession(ctx context.Context, home, space string, candidate agentadapter.Candidate) (membership, error) {
 	path, lock, err := localstore.LockBinding(home, d.ID, candidate.ID, true)
 	if err != nil {
@@ -58,12 +100,10 @@ func (d *Daemon) attachLocalSession(ctx context.Context, home, space string, can
 		return membership{}, host.ErrBinding
 	}
 	if binding.State == "attached" || binding.State == "detaching" {
-		value, err := d.coop(ctx, sessionCommand{Op: "cooperative_status", Space: binding.Space, Session: binding.Session,
-			Registration: binding.Registration, Epoch: strconv.FormatInt(binding.Epoch, 10)})
+		member, err := d.localBindingMembership(ctx, binding)
 		if err != nil {
 			return membership{}, err
 		}
-		member := value.(membership)
 		switch {
 		case member.State == "attached" && member.Space == space && binding.CWD == candidate.CWD:
 			if candidate.Title == "" {
