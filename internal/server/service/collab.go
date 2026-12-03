@@ -73,6 +73,10 @@ func (c *Request) AuthorizePath() error {
 	if !slices.Contains(commands, any(c.Route.Path)) {
 		return model.Forbidden
 	}
+	if role == "router" && c.Space["state"] == "unknown" && c.Route.Method != "GET" &&
+		c.Route.Path != model.RouterInboxAckRoute && c.Route.Path != model.RouterReplyRoute {
+		return model.NotReady
+	}
 	return nil
 }
 

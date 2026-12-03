@@ -200,7 +200,7 @@ flowchart TD
 ### 重启降级与状态对账
 
 - **启动时保守降级（`dal.InitializeCollab`）**：打开数据库时在同一事务内将非 `cooperative` 的在途 `task`/`wake`/`spawn` 认领、已认领在途任务、`launch_state='claimed'` 启动及 `running`/`waiting_user` 空间统一置为 `unknown`（`wake` 认领递增 `router_epoch`），并从 `collab_event` 回填缺失的 `result_received` 与 `execution_stopped`。
-- **恢复顺序约束**：当空间处于 `unknown` 且旧 Router 标记 `rewake_required=true` 时，必须先消除该空间全部 `state='unknown'` 的任务，才允许恢复或结算 Router 认领并收敛空间状态（`settleRouter`）；旧 `server_epoch` 的运行态 `reconcile` 仅推进序号而不恢复运行态。
+- **Router 与 Worker 分别对账**。Worker 认领上报 `unknown` 时，空间暂缓调度，已确认运行的 Router 保留读取、确认收件箱消息和回写回复的权限。Router 自身失联仍会撤销旧凭据。Server 重启后，以当前 `server_epoch`、原认领和会话的已验证宿主证据恢复 Router。旧版本因 Worker 待核实写下的重新唤醒标记在启动时清理，由 Daemon 重新确认原会话。空间在任务对账完成后恢复调度。旧代次的运行证据只推进认领事件序号。
 
 ### 用户态投影与凭证脱敏
 

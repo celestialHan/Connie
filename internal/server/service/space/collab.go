@@ -64,18 +64,6 @@ func (c *Request) UserCreatedSpace() bool {
 }
 
 func (c *Request) SaveSpace(state string) error {
-	if state == "unknown" {
-		claim, err := c.LatestRouterClaim(wirejson.Str(c.Space, "space_id"))
-		if err != nil {
-			return err
-		}
-		if wirejson.Enum("claimed", "started")(claim["state"]) {
-			claim["state"], claim["router_epoch"], claim["rewake_required"] = "unknown", collab.RouterEpoch(claim)+1, true
-			if err := dal.CollabSave(c.Tx, dal.Claims, wirejson.Str(claim, "claim_id"), claim); err != nil {
-				return err
-			}
-		}
-	}
 	c.Space["state"] = state
 	return dal.CollabSave(c.Tx, dal.Spaces, wirejson.Str(c.Space, "space_id"), c.Space)
 }
@@ -148,7 +136,7 @@ func (c *Request) SpaceOperation() (model.Object, error) {
 		return c.Dependencies.Dispatch()
 	case "spaces/:space/tasks/:task/reports":
 		return c.Dependencies.Report()
-	case "spaces/:space/messages/:item/replies":
+	case model.RouterReplyRoute:
 		return c.RouterReply()
 	case "spaces/:space/tasks/:task/artifacts", "spaces/:space/tasks/:task/artifacts/:artifact":
 		return c.Dependencies.Artifact()
@@ -350,10 +338,6 @@ func (c *Request) RouterClaimEvent(cl model.Object, kind string, e model.Object)
 		if wirejson.Str(cl, "state") != "unknown" {
 			cl["state"], cl["router_epoch"] = "unknown", collab.RouterEpoch(cl)+1
 		}
-		// Persist this transition before saveSpace checks for a still-active Router.
-		if err := dal.CollabSave(c.Tx, dal.Claims, wirejson.Str(cl, "claim_id"), cl); err != nil {
-			return err
-		}
 		return c.SaveSpace("unknown")
 	case "resumed", "reconcile":
 		if kind == "resumed" && cl["rewake_required"] == true {
@@ -380,17 +364,13 @@ func (c *Request) RouterClaimEvent(cl model.Object, kind string, e model.Object)
 			if wirejson.Str(latest, "claim_id") != wirejson.Str(cl, "claim_id") {
 				return model.Conflict
 			}
-			var unknown bool
-			if err := dal.HasLiveTasks(c.Tx, c.Space["space_id"]).Scan(&unknown); err != nil {
+			var unknown, active int
+			if err := dal.RouterSettlementCounts(c.Tx, c.Space["space_id"]).Scan(&unknown, &active); err != nil {
 				return err
-			}
-			if unknown {
-				return model.NotReady
 			}
 			cl["state"], cl["session_id"] = "started", e["session_id"]
-			active, err := c.Dependencies.InFlight("")
-			if err != nil {
-				return err
+			if unknown != 0 {
+				return c.SaveSpace("unknown")
 			}
 			if active > 0 {
 				return c.SaveSpace("running")

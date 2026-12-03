@@ -36,11 +36,6 @@ func LatestRouterClaim(tx *sql.Tx, space string) ([]wirejson.Object, error) {
 		WHERE e.space_id=? AND e.kind='wake' ORDER BY e.cursor DESC LIMIT 1`, space)
 }
 
-func HasLiveTasks(tx *sql.Tx, space any) *sql.Row {
-	return tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM collab_task WHERE
-				json_extract(data,'$.space_id')=? AND json_extract(data,'$.state')='unknown')`, space)
-}
-
 func HasUnresolvedTasks(tx *sql.Tx, space any) *sql.Row {
 	return tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM collab_task
 				WHERE json_extract(data,'$.space_id')=? AND json_extract(data,'$.state')='unknown')`, space)

@@ -956,9 +956,13 @@ func TestCollabL1OperationalLogRedaction(t *testing.T) {
 	}
 }
 
-func TestCollabL1TaskUnknownRevokesRouterUntilExplicitRewake(t *testing.T) {
+func TestCollabL1TaskUnknownKeepsRouterAvailable(t *testing.T) {
 	l := newCollabL1(t)
 	l.setup()
+	_, listener := startDaemonTestServer(t, l.app, 0)
+	dialDaemonTest(t, listener, "daemon-a", "/daemons/daemon-a/connect", nil, 101)
+	waitDaemonActivity(t, l.app, "online")
+
 	task, work := l.task()
 	claim := l.write("/claims", "daemon-a", "claim-task", Object{
 		"daemon_id": "daemon-a", "work_id": work["work_id"], "session_id": "terminal", "input_busy": false, "exclusive_turn": true,
@@ -968,45 +972,33 @@ func TestCollabL1TaskUnknownRevokesRouterUntilExplicitRewake(t *testing.T) {
 	l.write(events, "daemon-a", "start-task", Object{"seq": 1, "kind": "started", "evidence": evidence}, 200)
 	l.write(events, "daemon-a", "lose-task", Object{"seq": 2, "kind": "unknown", "evidence": evidence}, 200)
 	l.write(events, "daemon-a", "lose-task-again", Object{"seq": 3, "kind": "unknown", "evidence": evidence}, 200)
-	if l.state() != "unknown" {
-		t.Fatal(l.state())
+
+	overview := l.call("GET", "/workbench"+l.space, "user-a", nil, 200)
+	if wirejson.Obj(overview, "space")["state"] != "unknown" || overview["router_activity_state"] != "online" {
+		t.Fatal(overview)
 	}
-	var epoch int64
-	if err := l.app.db.QueryRow("SELECT json_extract(data,'$.router_epoch') FROM collab_claim WHERE id=?", l.wakeClaim).Scan(&epoch); err != nil || epoch != 1 {
-		t.Fatal(epoch, err)
-	}
+	l.call("GET", l.space+"/log", l.router, nil, 200)
+	refreshed := wirejson.Str(l.write("/tokens", "daemon-a", "refresh-router-during-task-unknown", Object{
+		"role": "router", "space_id": strings.TrimPrefix(l.space, "/spaces/"), "claim_id": l.wakeClaim,
+	}, 200), "token")
+	message := l.write(l.space+"/messages", "user-a", "ask-while-unknown", Object{"text": "what happened?"}, 202)
+	item := wirejson.Str(message, "message_id")
+	l.call("GET", l.space+"/inbox/"+item, refreshed, nil, 200)
+	l.write(l.space+"/inbox/"+item+"/ack", refreshed, "ack-while-unknown", Object{}, 200)
+	l.write(l.space+"/messages/"+item+"/replies", refreshed, "reply-while-unknown", Object{"text": "Worker execution is being verified."}, 202)
+	dispatch := Object{"worker_id": l.workerID, "instruction": "new task", "scope": l.scope}
+	l.write(l.space+"/tasks", refreshed, "blocked-dispatch", dispatch, 409)
+	l.write(l.space+"/spawns", refreshed, "blocked-spawn", Object{
+		"role": "reviewer", "cwd": "/workspace/project", "tool": "codex", "reason": "blocked",
+	}, 409)
 
 	evidence["state"], evidence["verified"] = "succeeded", true
 	l.write(events, "daemon-a", "reconcile-task", Object{"seq": 4, "kind": "reconcile", "evidence": evidence}, 200)
 	if l.state() != "ready" {
 		t.Fatal(l.state())
 	}
-	counts := func() [3]int {
-		t.Helper()
-		var count [3]int
-		err := l.app.db.QueryRow("SELECT (SELECT count(*) FROM collab_request), (SELECT count(*) FROM collab_task), (SELECT count(*) FROM collab_event)").Scan(&count[0], &count[1], &count[2])
-		if err != nil {
-			t.Fatal(err)
-		}
-		return count
-	}
-	old := l.router
-	dispatch := Object{"worker_id": l.workerID, "instruction": "new task", "scope": l.scope}
-	before := counts()
-	l.call("GET", l.space+"/log", old, nil, 403)
-	l.write(l.space+"/tasks", old, "blocked-dispatch", dispatch, 403)
-	issue := Object{"role": "router", "space_id": strings.TrimPrefix(l.space, "/spaces/"), "claim_id": l.wakeClaim}
-	l.write("/tokens", "daemon-a", "refresh-revoked", issue, 403)
-	routerEvents := "/claims/" + l.wakeClaim + "/events"
-	proof := Object{"session_id": "router-session", "verified": true, "claim_id": l.wakeClaim}
-	l.write(routerEvents, "daemon-a", "blocked-resume", Object{"seq": 2, "kind": "resumed", "evidence": proof}, 409)
-	if counts() != before {
-		t.Fatal("rejected requests changed business state")
-	}
-	l.write(routerEvents, "daemon-a", "stop-old-router", Object{"seq": 2, "kind": "stopped", "evidence": proof}, 200)
-	fresh := l.rewake("explicit-rewake")
-	l.write(l.space+"/tasks", old, "blocked-dispatch", dispatch, 403)
-	l.write(l.space+"/tasks", fresh, "fresh-dispatch", dispatch, 202)
+	l.call("GET", l.space+"/log", l.router, nil, 200)
+	l.write(l.space+"/tasks", refreshed, "dispatch-after-settlement", dispatch, 202)
 }
 
 type gatedCollabBody struct {
@@ -1695,57 +1687,73 @@ func TestCollabWorkPagesBoundedAndScoped(t *testing.T) {
 }
 
 func TestCollabRestartRecoversRunningClaimsWithNewEpoch(t *testing.T) {
-	l := newCollabL1(t)
-	l.setup()
-	task, work := l.task()
-	taskID := wirejson.Str(task, "task_id")
-	taskPath := l.space + "/tasks/" + taskID
-	cl := l.write("/claims", "daemon-a", "restart-claim", Object{"daemon_id": "daemon-a", "work_id": work["work_id"],
-		"session_id": "terminal", "input_busy": false, "exclusive_turn": true}, 200)
-	claimID := wirejson.Str(cl, "claim_id")
-	events := "/claims/" + claimID + "/events"
-	evidence := Object{"task_id": taskID, "session_id": "terminal", "claim_id": claimID, "turn_id": "running-turn"}
-	l.write(events, "daemon-a", "restart-start", Object{"seq": 1, "kind": "started", "evidence": evidence}, 200)
-	poll := "/daemons/daemon-a/work"
-	oldEpoch := wirejson.Str(l.call("GET", poll, "daemon-a", nil, 200), "server_epoch")
-	l.reopen()
-	page := l.call("GET", poll, "daemon-a", nil, 200)
-	epoch := wirejson.Str(page, "server_epoch")
-	if epoch == "" || epoch == oldEpoch || l.state() != "unknown" {
-		t.Fatal("boot did not invalidate active state", page)
-	}
-	route := "/claims/" + l.wakeClaim + "/events"
-	routerProof := Object{"claim_id": l.wakeClaim, "session_id": "router-session", "state": "running", "verified": true, "server_epoch": epoch}
-	l.write(route, "daemon-a", "premature-router-reconcile", Object{"seq": 2, "kind": "reconcile", "evidence": routerProof}, 409)
-	evidence["state"], evidence["verified"], evidence["server_epoch"] = "running", true, oldEpoch
-	l.write(events, "daemon-a", "stale-worker-reconcile", Object{"seq": 2, "kind": "reconcile", "evidence": evidence}, 200)
-	if got := wirejson.Obj(l.call("GET", taskPath, "user-a", nil, 200), "task"); got["state"] != "unknown" {
-		t.Fatal("stale proof changed execution state", got)
-	}
-	evidence["server_epoch"] = epoch
-	l.write(events, "daemon-a", "current-worker-reconcile", Object{"seq": 3, "kind": "reconcile", "evidence": evidence}, 200)
-	l.write(route, "daemon-a", "current-router-reconcile", Object{"seq": 2, "kind": "reconcile", "evidence": routerProof}, 200)
-	l.call("GET", l.space+"/workers", l.router, nil, 403)
-	fresh := wirejson.Str(l.write("/tokens", "daemon-a", "restart-router", Object{"role": "router",
-		"space_id": strings.TrimPrefix(l.space, "/spaces/"), "claim_id": l.wakeClaim}, 200), "token")
-	if fresh == l.router || l.state() != "running" {
-		t.Fatal("Router was not recovered")
-	}
-	l.call("GET", l.space+"/workers", fresh, nil, 200)
-	l.call("GET", l.space, l.worker, nil, 403)
-	l.write("/tokens", "daemon-a", "issue-worker", Object{
-		"role": "worker", "space_id": strings.TrimPrefix(l.space, "/spaces/"), "session_id": "terminal",
-		"cwd": "/workspace/project", "attach_proof_hash": service.Digest([]byte("proof")),
-	}, 403)
-	worker := l.resignWorker("restart-worker")
-	if worker == l.worker {
-		t.Fatal("worker credential was reused")
-	}
-	l.call("GET", l.space, worker, nil, 200)
-	for _, entry := range wirejson.List(l.call("GET", poll, "daemon-a", nil, 200), "claims") {
-		if entry.(Object)["state"] != "started" {
-			t.Fatal("claim was not recovered", entry)
-		}
+	for _, tc := range []struct {
+		name   string
+		legacy bool
+	}{{"normal restart", false}, {"legacy Worker-driven revocation", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newCollabL1(t)
+			l.setup()
+			task, work := l.task()
+			taskID := wirejson.Str(task, "task_id")
+			taskPath := l.space + "/tasks/" + taskID
+			cl := l.write("/claims", "daemon-a", "restart-claim", Object{"daemon_id": "daemon-a", "work_id": work["work_id"],
+				"session_id": "terminal", "input_busy": false, "exclusive_turn": true}, 200)
+			claimID := wirejson.Str(cl, "claim_id")
+			events := "/claims/" + claimID + "/events"
+			evidence := Object{"task_id": taskID, "session_id": "terminal", "claim_id": claimID, "turn_id": "running-turn"}
+			l.write(events, "daemon-a", "restart-start", Object{"seq": 1, "kind": "started", "evidence": evidence}, 200)
+			poll := "/daemons/daemon-a/work"
+			oldEpoch := wirejson.Str(l.call("GET", poll, "daemon-a", nil, 200), "server_epoch")
+			if tc.legacy {
+				if _, err := l.app.db.Exec(`UPDATE collab_claim SET data=json_set(data,'$.state','unknown','$.rewake_required',json('true'),'$.router_epoch',1)
+ WHERE id=?`, l.wakeClaim); err != nil {
+					t.Fatal(err)
+				}
+			}
+			l.reopen()
+			page := l.call("GET", poll, "daemon-a", nil, 200)
+			epoch := wirejson.Str(page, "server_epoch")
+			if epoch == "" || epoch == oldEpoch || l.state() != "unknown" {
+				t.Fatal("boot did not invalidate active state", page)
+			}
+			route := "/claims/" + l.wakeClaim + "/events"
+			routerProof := Object{"claim_id": l.wakeClaim, "session_id": "router-session", "state": "running", "verified": true, "server_epoch": epoch}
+			l.call("GET", l.space+"/workers", l.router, nil, 403)
+			l.write(route, "daemon-a", "current-router-reconcile", Object{"seq": 2, "kind": "reconcile", "evidence": routerProof}, 200)
+			fresh := wirejson.Str(l.write("/tokens", "daemon-a", "restart-router", Object{"role": "router",
+				"space_id": strings.TrimPrefix(l.space, "/spaces/"), "claim_id": l.wakeClaim}, 200), "token")
+			if fresh == l.router || l.state() != "unknown" {
+				t.Fatal("Router did not recover independently of the Worker")
+			}
+			l.call("GET", l.space+"/inbox", fresh, nil, 200)
+			evidence["state"], evidence["verified"], evidence["server_epoch"] = "running", true, oldEpoch
+			l.write(events, "daemon-a", "stale-worker-reconcile", Object{"seq": 2, "kind": "reconcile", "evidence": evidence}, 200)
+			if got := wirejson.Obj(l.call("GET", taskPath, "user-a", nil, 200), "task"); got["state"] != "unknown" {
+				t.Fatal("stale proof changed execution state", got)
+			}
+			evidence["server_epoch"] = epoch
+			l.write(events, "daemon-a", "current-worker-reconcile", Object{"seq": 3, "kind": "reconcile", "evidence": evidence}, 200)
+			if l.state() != "running" {
+				t.Fatal("Space did not recover after the Worker reconciliation")
+			}
+			l.call("GET", l.space+"/workers", fresh, nil, 200)
+			l.call("GET", l.space, l.worker, nil, 403)
+			l.write("/tokens", "daemon-a", "issue-worker", Object{
+				"role": "worker", "space_id": strings.TrimPrefix(l.space, "/spaces/"), "session_id": "terminal",
+				"cwd": "/workspace/project", "attach_proof_hash": service.Digest([]byte("proof")),
+			}, 403)
+			worker := l.resignWorker("restart-worker")
+			if worker == l.worker {
+				t.Fatal("worker credential was reused")
+			}
+			l.call("GET", l.space, worker, nil, 200)
+			for _, entry := range wirejson.List(l.call("GET", poll, "daemon-a", nil, 200), "claims") {
+				if entry.(Object)["state"] != "started" {
+					t.Fatal("claim was not recovered", entry)
+				}
+			}
+		})
 	}
 }
 
