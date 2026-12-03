@@ -58,7 +58,7 @@ flowchart TB
 
 ### `$CONNIE_HOME` 目录与私有文件约束
 
-`CONNIE_HOME` 未设置时默认为 `~/.connie`。`cli/home` 初始化创建 `0700` 子目录：`run/`、`config/`、`data/`、`data/artifacts/`、`data/message-images/`、`data/workspace/`、`logs/`、`router-home/`、`router-work/`、`worker-home/`，按需创建 `skills/collab/`、`router-home/skills/collab/` 与 `sessions/<daemon_id>/<session_id>/`。
+`CONNIE_HOME` 未设置时默认为 `~/.connie`。`cli/home` 初始化创建 `0700` 子目录：`run/`、`config/`、`data/`、`data/artifacts/`、`data/message-attachments/`、`data/workspace/`、`logs/`、`router-home/`、`router-work/`、`worker-home/`，按需创建 `skills/collab/`、`router-home/skills/collab/` 与 `sessions/<daemon_id>/<session_id>/`。
 
 `privatefs` 对所有本机私有路径强制执行三项校验：
 - **目录（`CheckDirectory`）**：归属当前 UID、权限精确 `0700`、无特殊权限位，且 `EvalSymlinks` 与原路径一致（禁止符号链接）。
@@ -179,7 +179,7 @@ flowchart TD
 | **`spawn`** | 校验 `BackgroundSpawn`、目录归属 `Workspace` 且复算 `binding_hash` 一致 -> 认领并调 `/spawns/{id}/consume` -> 落盘 `CollabLaunch(starting)` -> `Host.Launch` 无窗拉起（若 `visible` 或 `intervenable` 为 `true` 则置 `unknown`）-> 入队 `started`、凭 `attach_proof` 挂载空间并入队 `bound`。 |
 | **`task`** | `Host.Reserve` 独占预留 Worker 会话 -> 落盘 `CollabQueue(claiming)` -> `POST /claims` 并签发任务凭据 -> **先落盘 `CollabQueue(starting)` 再调 `Host.Start`** -> 拿到 `turn_id` 后入队 `started`（失败入队 `unknown`）。 |
 | **`cancel`** | 锁存 `CollabQueue.cancel_requested=true`；若正处于 `running` 且有 `turn_id`，调 `Host.Interrupt` 发送 `turn/interrupt` 并入队一次 `cancel_ack`。 |
-| **PMO 会话配图** | Daemon 凭现有连接凭据读取消息原图，核对媒体类型、字节长度和 SHA-256 后，将图片字节随文字交给 `Host.Input`。取图在落盘 `dispatching` 前进行。宿主的 `turn-images-*` 是随回合清理的临时目录，Server 原图持久存储使用独立的 `--message-images`。 |
+| **PMO 会话配图** | Daemon 凭现有连接凭据读取消息原图，核对媒体类型、字节长度和 SHA-256 后，将图片字节随文字交给 `Host.Input`。取图在落盘 `dispatching` 前进行。宿主的 `turn-images-*` 是随回合清理的临时目录，Server 将原图持久化到独立的聊天附件目录（`--message-attachments`）。 |
 | **投递类（`steer` / `message` / `reply` / `result_available` / `question` / `worker_ready` / 通知型 `wake`）** | 调用 `Host.Steer` 或 `Host.Input` 前**先将 `CollabInbox.delivery_state` 落盘为 `"dispatching"`**（崩溃重启后见到 `"dispatching"` 直接回执 `unknown` + `host_unconfirmed`，不重复注入；宿主返回 `ErrBusy` 则退回 `"queued"` 下轮重试）。 |
 
 <a id="工作台接入本机会话"></a>

@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestRunRequiresSeparateMessageImagesDirectory(t *testing.T) {
+func TestRunRequiresSeparateMessageAttachmentsDirectory(t *testing.T) {
 	t.Setenv("CONNIE_MANAGED_INSTANCE", "")
 	root := t.TempDir()
 	artifacts := filepath.Join(root, "artifacts")
@@ -24,10 +24,10 @@ func TestRunRequiresSeparateMessageImagesDirectory(t *testing.T) {
 	args := []string{"--listen", "missing-port", "--db", filepath.Join(root, "server.db"),
 		"--artifacts", artifacts, "--config", config}
 	if reason := run(args, logger, nil, nil); reason != "arguments" {
-		t.Fatalf("missing message-images: %q", reason)
+		t.Fatalf("missing message-attachments: %q", reason)
 	}
 	aliased := root + "/./artifacts"
-	if reason := run(append(args, "--message-images", aliased), logger, nil, nil); reason != "server_open" {
+	if reason := run(append(args, "--message-attachments", aliased), logger, nil, nil); reason != "server_open" {
 		t.Fatalf("identical storage directories: %q", reason)
 	}
 }

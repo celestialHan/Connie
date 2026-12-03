@@ -14,12 +14,12 @@ import (
 	"connie/internal/server/model"
 )
 
-type MessageImages struct{ Dir string }
+type MessageAttachments struct{ Dir string }
 
-var errInvalidMessageImage = errors.New("message image storage integrity check failed")
+var errInvalidMessageAttachment = errors.New("message attachment storage integrity check failed")
 
-func (s MessageImages) Stage(image model.MessageImage) (_ string, err error) {
-	f, err := os.CreateTemp(s.Dir, "image-")
+func (s MessageAttachments) Stage(image model.MessageImage) (_ string, err error) {
+	f, err := os.CreateTemp(s.Dir, "attachment-")
 	if err != nil {
 		return "", err
 	}
@@ -35,7 +35,7 @@ func (s MessageImages) Stage(image model.MessageImage) (_ string, err error) {
 		return "", err
 	}
 	if n != wirejson.Num(image.Metadata, "size") || hex.EncodeToString(h.Sum(nil)) != wirejson.Str(image.Metadata, "hash") {
-		return "", errInvalidMessageImage
+		return "", errInvalidMessageAttachment
 	}
 	if err := f.Chmod(0400); err != nil {
 		return "", err
@@ -57,12 +57,12 @@ func (s MessageImages) Stage(image model.MessageImage) (_ string, err error) {
 	return filepath.Base(f.Name()), nil
 }
 
-func (s MessageImages) OpenVerified(image model.MessageImage) (_ *os.File, err error) {
+func (s MessageAttachments) OpenVerified(image model.MessageImage) (_ *os.File, err error) {
 	key := image.StorageKey
 	size := wirejson.Num(image.Metadata, "size")
-	if !strings.HasPrefix(key, "image-") || filepath.Base(key) != key || strings.ContainsAny(key, `/\`) ||
+	if !strings.HasPrefix(key, "attachment-") || filepath.Base(key) != key || strings.ContainsAny(key, `/\`) ||
 		size <= 0 || size > model.MaxMessageImage {
-		return nil, errInvalidMessageImage
+		return nil, errInvalidMessageAttachment
 	}
 	root, err := os.OpenRoot(s.Dir)
 	if err != nil {
@@ -74,7 +74,7 @@ func (s MessageImages) OpenVerified(image model.MessageImage) (_ *os.File, err e
 		return nil, err
 	}
 	if !info.Mode().IsRegular() || info.Size() != size {
-		return nil, errInvalidMessageImage
+		return nil, errInvalidMessageAttachment
 	}
 	f, err := root.Open(key)
 	if err != nil {
@@ -91,7 +91,7 @@ func (s MessageImages) OpenVerified(image model.MessageImage) (_ *os.File, err e
 		return nil, err
 	}
 	if n != size || hex.EncodeToString(h.Sum(nil)) != wirejson.Str(image.Metadata, "hash") {
-		return nil, errInvalidMessageImage
+		return nil, errInvalidMessageAttachment
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return nil, err
@@ -100,6 +100,6 @@ func (s MessageImages) OpenVerified(image model.MessageImage) (_ *os.File, err e
 }
 
 // Remove releases a file owned by a request. The key comes from Stage.
-func (s MessageImages) Remove(key string) error {
+func (s MessageAttachments) Remove(key string) error {
 	return os.Remove(filepath.Join(s.Dir, key))
 }

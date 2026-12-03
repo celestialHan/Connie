@@ -2985,16 +2985,16 @@ func TestCollabMessageImages(t *testing.T) {
 	const metadata = `{"request_id":"image-message"}`
 	message := send("/workbench"+path, "user-a", metadata, 202, png)
 	var key string
-	if err := l.app.db.QueryRow("SELECT storage_key FROM collab_message_image").Scan(&key); err != nil {
+	if err := l.app.db.QueryRow("SELECT storage_key FROM collab_message_attachment").Scan(&key); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(key, "image-") || filepath.Base(key) != key {
+	if !strings.HasPrefix(key, "attachment-") || filepath.Base(key) != key {
 		t.Fatalf("invalid key %q", key)
 	}
-	if err := l.app.db.QueryRow("SELECT bytes FROM collab_message_image").Scan(new([]byte)); err == nil {
+	if err := l.app.db.QueryRow("SELECT bytes FROM collab_message_attachment").Scan(new([]byte)); err == nil {
 		t.Fatal("legacy bytes column is present")
 	}
-	imagePath := filepath.Join(l.messageImages, key)
+	imagePath := filepath.Join(l.messageAttachments, key)
 	info, err := os.Stat(imagePath)
 	if err != nil {
 		t.Fatal(err)
@@ -3004,7 +3004,7 @@ func TestCollabMessageImages(t *testing.T) {
 	}
 	assertOnlyImage := func() {
 		t.Helper()
-		entries, err := os.ReadDir(l.messageImages)
+		entries, err := os.ReadDir(l.messageAttachments)
 		if err != nil || len(entries) != 1 || entries[0].Name() != key {
 			t.Fatalf("unexpected staged files %v: %v", entries, err)
 		}
@@ -3077,7 +3077,7 @@ BEGIN INSERT INTO test_image_child VALUES (1); END;`); err != nil {
 		t.Fatal("message image metadata missing from log")
 	}
 	var rows int
-	if err := l.app.db.QueryRow("SELECT count(*) FROM collab_message_image").Scan(&rows); err != nil || rows != 1 {
+	if err := l.app.db.QueryRow("SELECT count(*) FROM collab_message_attachment").Scan(&rows); err != nil || rows != 1 {
 		t.Fatalf("unexpected stored image count %d: %v", rows, err)
 	}
 	if err := os.Remove(imagePath); err != nil {

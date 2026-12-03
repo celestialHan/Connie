@@ -101,7 +101,7 @@ func TestLoggingWorkbenchInvalidRename(t *testing.T) {
 	}
 }
 
-func TestLoggingMessageImageCleanupFailed(t *testing.T) {
+func TestLoggingMessageAttachmentCleanupFailed(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("requires directory permissions to restrict file removal")
 	}
@@ -137,7 +137,7 @@ func TestLoggingMessageImageCleanupFailed(t *testing.T) {
 	}
 	readImages := func() []os.DirEntry {
 		t.Helper()
-		entries, err := os.ReadDir(l.messageImages)
+		entries, err := os.ReadDir(l.messageAttachments)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -145,14 +145,14 @@ func TestLoggingMessageImageCleanupFailed(t *testing.T) {
 	}
 
 	send(png, http.StatusAccepted)
-	forbidLog(t, &logs, "message_image.cleanup_failed")
+	forbidLog(t, &logs, "message_attachment.cleanup_failed")
 	entries := readImages()
-	if len(entries) != 1 || !strings.HasPrefix(entries[0].Name(), "image-") {
+	if len(entries) != 1 || !strings.HasPrefix(entries[0].Name(), "attachment-") {
 		t.Fatalf("expected one retained image, got %v", entries)
 	}
 	retained := entries[0].Name()
 	t.Cleanup(func() {
-		if err := os.Chmod(l.messageImages, 0700); err != nil {
+		if err := os.Chmod(l.messageAttachments, 0700); err != nil {
 			t.Error(err)
 		}
 	})
@@ -164,7 +164,7 @@ func TestLoggingMessageImageCleanupFailed(t *testing.T) {
 			// The authentication record is written synchronously after staging.
 			if len(groups) == 0 && attr.Key == "stage" && attr.Value.String() == "authenticate" && staged == "" {
 				for _, entry := range readImages() {
-					if entry.Name() == retained || !strings.HasPrefix(entry.Name(), "image-") {
+					if entry.Name() == retained || !strings.HasPrefix(entry.Name(), "attachment-") {
 						continue
 					}
 					info, err := entry.Info()
@@ -174,7 +174,7 @@ func TestLoggingMessageImageCleanupFailed(t *testing.T) {
 					if !info.Mode().IsRegular() || info.Mode().Perm() != 0400 {
 						t.Fatalf("unexpected staged image mode %v", info.Mode())
 					}
-					if err := os.Chmod(l.messageImages, 0555); err != nil {
+					if err := os.Chmod(l.messageAttachments, 0555); err != nil {
 						t.Fatal(err)
 					}
 					staged = entry.Name()
@@ -189,14 +189,14 @@ func TestLoggingMessageImageCleanupFailed(t *testing.T) {
 	if staged == "" {
 		t.Fatal("conflicting request did not stage a new image")
 	}
-	if _, err := os.Stat(filepath.Join(l.messageImages, staged)); err != nil {
+	if _, err := os.Stat(filepath.Join(l.messageAttachments, staged)); err != nil {
 		t.Fatalf("staged image did not survive cleanup: %v", err)
 	}
 	requireLog(t, &logs, Object{
-		"event": "message_image.cleanup_failed", "msg": "message_image.cleanup_failed",
+		"event": "message_attachment.cleanup_failed", "msg": "message_attachment.cleanup_failed",
 		"level": "ERROR", "component": "server",
 	})
-	forbidLog(t, &logs, l.messageImages, staged, "image-", "permission denied", token, "private.png",
+	forbidLog(t, &logs, l.messageAttachments, staged, "attachment-", "permission denied", token, "private.png",
 		string(png), string(updatedPNG), pngBase64, base64.StdEncoding.EncodeToString(updatedPNG))
 }
 
@@ -396,7 +396,7 @@ func TestLoggingInternalFailuresAndUnsafeIDs(t *testing.T) {
 	if err := os.Mkdir(badPath, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if app, err := Open(r.config, badPath, r.dir, r.messageImages, opts); err == nil {
+	if app, err := Open(r.config, badPath, r.dir, r.messageAttachments, opts); err == nil {
 		app.Close()
 		t.Fatal("expected SQLite initialization to fail")
 	}

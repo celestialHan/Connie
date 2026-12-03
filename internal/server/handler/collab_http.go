@@ -139,8 +139,8 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 			if !keepImages {
 				for _, image := range c.MessageImages {
 					if image.StorageKey != "" {
-						if err := s.messageImages.Remove(image.StorageKey); err != nil {
-							httpx.Log(s.logger, slog.LevelError, "message_image.cleanup_failed", httpx.Link{})
+						if err := s.messageAttachments.Remove(image.StorageKey); err != nil {
+							httpx.Log(s.logger, slog.LevelError, "message_attachment.cleanup_failed", httpx.Link{})
 						}
 					}
 				}
@@ -149,7 +149,7 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 		stage = "stage_images"
 		for i := range c.MessageImages {
 			image := &c.MessageImages[i]
-			key, err := s.messageImages.Stage(*image)
+			key, err := s.messageAttachments.Stage(*image)
 			if err != nil {
 				return err
 			}
@@ -277,7 +277,7 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 		return nil
 	}
 	if c.Route.Path == model.MessageImageRoute {
-		file, err := s.messageImages.OpenVerified(c.MessageImage)
+		file, err := s.messageAttachments.OpenVerified(c.MessageImage)
 		if err != nil {
 			return err
 		}

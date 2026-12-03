@@ -45,7 +45,7 @@ func run(args []string, logger *slog.Logger, sessions func(generation string) Wo
 	listen := flags.String("listen", "", "HTTP listen address")
 	db := flags.String("db", "", "SQLite database path")
 	artifacts := flags.String("artifacts", "", "artifact storage directory")
-	messageImages := flags.String("message-images", "", "message image storage directory (required)")
+	messageAttachments := flags.String("message-attachments", "", "message attachment storage directory (required)")
 	config := flags.String("config", "", "server config JSON path")
 	imConfigDir := flags.String("im-config-dir", "", "directory containing private IM adapter configuration")
 	generation := flags.String("managed-generation", "", "managed startup identifier")
@@ -57,7 +57,7 @@ func run(args []string, logger *slog.Logger, sessions func(generation string) Wo
 		}
 		return "arguments"
 	}
-	if flags.NArg() != 0 || *listen == "" || *db == "" || *artifacts == "" || *messageImages == "" || *config == "" {
+	if flags.NArg() != 0 || *listen == "" || *db == "" || *artifacts == "" || *messageAttachments == "" || *config == "" {
 		return "arguments"
 	}
 	instanceKey := os.Getenv("CONNIE_MANAGED_INSTANCE")
@@ -86,7 +86,7 @@ func run(args []string, logger *slog.Logger, sessions func(generation string) Wo
 	if instanceKey != "" && approvals != nil {
 		opts.WorkbenchRouterApproval = approvals(*generation)
 	}
-	app, err := handler.Open(cfg, *db, *artifacts, *messageImages, opts)
+	app, err := handler.Open(cfg, *db, *artifacts, *messageAttachments, opts)
 	if err != nil {
 		return "server_open"
 	}

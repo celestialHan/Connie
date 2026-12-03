@@ -170,7 +170,7 @@
         "collab_store.go",
         "collab_task.go",
         "feishu.go",
-        "message_images.go",
+        "message_attachments.go",
         "observer.go",
         "redaction.go",
         "sqlite.go"

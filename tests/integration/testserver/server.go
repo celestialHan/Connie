@@ -19,5 +19,5 @@ func Open(config []byte, root string) (Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	return handler.Open(cfg, filepath.Join(root, "server.db"), filepath.Join(root, "artifacts"), filepath.Join(root, "message-images"), handler.Options{})
+	return handler.Open(cfg, filepath.Join(root, "server.db"), filepath.Join(root, "artifacts"), filepath.Join(root, "message-attachments"), handler.Options{})
 }

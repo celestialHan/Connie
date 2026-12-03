@@ -16,7 +16,7 @@ func (c *Request) saveMessageImages(message string) ([]model.Object, error) {
 		id := collab.RandomCollabID()
 		image.Metadata = collab.PublicFields(image.Metadata, "media_type", "size", "hash")
 		image.Metadata["image_id"] = id
-		if err := dal.InsertMessageImage(c.Tx, c.Params["space"], message, id, image); err != nil {
+		if err := dal.InsertMessageAttachment(c.Tx, c.Params["space"], message, id, image); err != nil {
 			return nil, err
 		}
 		c.MessageImagesReferenced = true
@@ -30,7 +30,7 @@ func (c *Request) ReadMessageImage() error {
 	if !wirejson.ID(message) || !wirejson.ID(id) {
 		return model.Invalid
 	}
-	image, err := dal.ReadMessageImage(c.Tx, c.Params["space"], message, id)
+	image, err := dal.ReadMessageAttachment(c.Tx, c.Params["space"], message, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.NotFound
 	}

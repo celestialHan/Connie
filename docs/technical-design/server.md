@@ -33,7 +33,7 @@ flowchart TB
 
   subgraph Infra["持久化与日志基础设施"]
     SDB[("Server SQLite (server.db: MaxOpenConns(1) · collab_* 表组 | task / agent / artifact / feishu_nonce)")]
-    IMAGES[("会话配图目录 (--message-images: image-* 0400 + os.OpenRoot 校验)")]
+    ATTACHMENTS[("聊天附件目录 (--message-attachments: attachment-* 0400 + os.OpenRoot 校验)")]
     BLOB[("F1 制品目录 (--artifacts: blob-* 0400 + os.OpenRoot 校验)")]
     SLOG["结构化脱敏日志 (internal/pkg/slogx 与 Server 领域日志适配)"]
   end
@@ -43,7 +43,7 @@ flowchart TB
   L3 --> F1
   L3 --> OBS
   COLLAB --> SDB
-  COLLAB --> IMAGES
+  COLLAB --> ATTACHMENTS
   F1 --> SDB
   F1 --> BLOB
   OBS -. "ReadOnly Tx (source_kind=production)" .-> SDB
@@ -56,11 +56,11 @@ flowchart TB
 
 ### 启动参数与受管门禁
 
-`connie server`（或 `connie server run`）的命令行标志清单与解析约定以 [cli.md](cli.md#元命令与进程入口) 为准。`--artifacts` 和 `--message-images` 均为必填，解析后须指向不同目录。服务端进程内部启动门禁与初始化流程如下：
+`connie server`（或 `connie server run`）的命令行标志清单与解析约定以 [cli.md](cli.md#元命令与进程入口) 为准。`--artifacts` 和 `--message-attachments` 均为必填，解析后须指向不同目录。服务端进程内部启动门禁与初始化流程如下：
 
 - **受管模式门禁**：当 `CONNIE_MANAGED_INSTANCE` 非空时，校验该变量与 `--managed-generation` 均为 64 位小写十六进制串，设 `umask(0077)` 并阻塞读取标准输入单字节门禁 `0x01`（失败以 `startup_cancelled` 退出）。若同时设置 `CONNIE_MANAGED_LOG`，日志写入受管轮转文件（见 [daemon.md](daemon.md#状态查询健康诊断与日志白名单)），否则默认输出到 `stderr`。
 - **配置全量预校验（`ParseConfig`）**：打开存储前先严格校验 `mock`、`fixture_bearer`、`executors`、`mock_sources`、`artifact_media_types` 必填项及 `collab_credentials`、`confirmation_ttl_seconds`（默认 `600`，范围 `1..1800`）、`input_seeds` 可选项，拒绝重复执行端/Agent、重叠凭据摘要及超限（`> 32 MiB`）或非白名单类型的输入种子。
-- **单实例初始化（`handler.Open`）**：生成随机 `serverEpoch`，以 `0700` 创建 `--artifacts` 和 `--message-images` 目录并执行写删探针，以单连接（`MaxOpenConns(1)`）打开 SQLite 并在单事务内完成 F1 建表、`task.source_kind` 迁移、`agent` 注册同步、`collab_*` 建表及在途状态恢复降级（见 [storage.md](storage.md#存储字段设计)）。`server.Run` 另承载 `--check-pidfd` 等六个隐藏的内部诊断辅助入口，见 [cli.md](cli.md#隐藏内部诊断仅测试覆盖与兼容入口)。
+- **单实例初始化（`handler.Open`）**：生成随机 `serverEpoch`，以 `0700` 创建 `--artifacts` 和 `--message-attachments` 目录并执行写删探针，以单连接（`MaxOpenConns(1)`）打开 SQLite 并在单事务内完成 F1 建表、`task.source_kind` 迁移、`agent` 注册同步、`collab_*` 建表及在途状态恢复降级（见 [storage.md](storage.md#存储字段设计)）。`server.Run` 另承载 `--check-pidfd` 等六个隐藏的内部诊断辅助入口，见 [cli.md](cli.md#隐藏内部诊断仅测试覆盖与兼容入口)。
 
 ### HTTP 处理器分层与连接级防护
 

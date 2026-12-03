@@ -13,37 +13,37 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
-func Open(dbPath, artifacts, messageImages string) (*sql.DB, string, MessageImages, string, error) {
+func Open(dbPath, artifacts, messageAttachments string) (*sql.DB, string, MessageAttachments, string, error) {
 	stage := "storage_paths"
 
 	path, err := filepath.Abs(dbPath)
 	if err != nil {
-		return nil, "", MessageImages{}, stage, err
+		return nil, "", MessageAttachments{}, stage, err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return nil, "", MessageImages{}, stage, err
+		return nil, "", MessageAttachments{}, stage, err
 	}
 	dir, err := prepareStorageDir(artifacts)
 	if err != nil {
-		return nil, "", MessageImages{}, stage, err
+		return nil, "", MessageAttachments{}, stage, err
 	}
-	imageDir, err := prepareStorageDir(messageImages)
+	attachmentDir, err := prepareStorageDir(messageAttachments)
 	if err != nil {
-		return nil, "", MessageImages{}, stage, err
+		return nil, "", MessageAttachments{}, stage, err
 	}
-	if dir == imageDir {
-		return nil, "", MessageImages{}, stage, errors.New("artifacts and message-images directories must differ")
+	if dir == attachmentDir {
+		return nil, "", MessageAttachments{}, stage, errors.New("artifacts and message-attachments directories must differ")
 	}
 	dsn := url.URL{Scheme: "file", Path: path}
 	dsn.RawQuery = "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)&_txlock=immediate"
 	stage = "sqlite_open"
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
-		return nil, "", MessageImages{}, stage, err
+		return nil, "", MessageAttachments{}, stage, err
 	}
 	db.SetMaxOpenConns(1)
 
-	return db, dir, MessageImages{Dir: imageDir}, "", nil
+	return db, dir, MessageAttachments{Dir: attachmentDir}, "", nil
 }
 
 func prepareStorageDir(path string) (string, error) {
