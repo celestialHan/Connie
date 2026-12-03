@@ -195,7 +195,7 @@ func PublicFields(value Object, fields ...string) Object {
 }
 
 func PublicSpace(space Object) Object {
-	out := PublicFields(space, "space_id", "goal", "state", "summary", "session_name", "display_name")
+	out := PublicFields(space, "space_id", "goal", "state", "summary", "session_name", "display_name", "auto_approve_spawn")
 	out["project_id"] = space["space_id"]
 	return out
 }

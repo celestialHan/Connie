@@ -2122,6 +2122,76 @@ test('PMO anchors the approval card in the conversation through pending and appr
   assert.deepEqual(ordered(), ['发起检查', '审批卡', '审批后开始', '继续协作', 'Worker 已启动 · 验收会话']);
 });
 
+test('Worker approval remembers the space and settings restore manual confirmation', async t => {
+  const first = { spawn_id: 'spawn-first', space_id: 'space-a', state: 'pending', binding_hash: 'first-binding' };
+  let enabled = false;
+  let pending = [first];
+  const decisions = [];
+  const wb = await workbench(t, { fetch: (path, options) => {
+    if (path === '/spaces/space-a') {
+      return response({ space: { space_id: 'space-a', state: 'running', auto_approve_spawn: enabled }, tasks: [] });
+    }
+    if (path === '/approvals') return response({ items: pending });
+    if (path === '/spaces/space-a/spawns/spawn-first') return response({ ...first, state: 'approved' });
+    if (path.startsWith('/approvals/')) {
+      const body = JSON.parse(options.body);
+      decisions.push(body);
+      enabled = body.auto_approve_spawn ?? enabled;
+      const spawn = pending.shift();
+      return response({ ...spawn, state: body.decision === 'approve' ? 'approved' : 'rejected' });
+    }
+    if (path === '/spaces/space-a/spawn-auto-approval/disable') {
+      assert.equal(options.method, 'POST');
+      assert.deepEqual(Object.keys(JSON.parse(options.body)), ['request_id']);
+      enabled = false;
+      return response({ space_id: 'space-a', auto_approve_spawn: false });
+    }
+  } });
+  const cards = () => [...wb.ids.main.walk()].filter(node => hasClass(node, 'approval'));
+  const click = (container, name) => {
+    const button = container.querySelectorAll('button').find(node => node.textContent === name);
+    assert.ok(button, name);
+    button.dispatchEvent(new Event('click'));
+  };
+  const check = () => cards().at(-1).querySelectorAll('input')[0];
+  assert.match(cards()[0].textContent, /始终确认/);
+  assert.equal(check().attributes.get('type'), 'checkbox');
+  assert.equal(check().attributes.has('checked'), false);
+  check().checked = true;
+  check().dispatchEvent(new Event('change'));
+  wb.log.push({ cursor: 2, kind: 'message', data: { text: '轮询刷新' } });
+  await wb.tick();
+  assert.equal(check().attributes.has('checked'), true);
+  click(cards()[0], '批准');
+  await flush();
+  assert.equal(decisions[0].auto_approve_spawn, true);
+
+  wb.log.push(
+    { cursor: 3, kind: 'spawn_requested', data: { spawn_id: 'spawn-auto', auto_approved: true } },
+    { cursor: 4, kind: 'spawn', data: { spawn_id: 'spawn-auto', auto_approved: true } },
+    { cursor: 5, kind: 'started', data: { spawn_id: 'spawn-auto', session_name: '自动创建' } },
+    { cursor: 6, kind: 'spawn', data: { spawn_id: 'notice-only', auto_approved: true } });
+  await wb.tick();
+  assert.equal(cards().length, 1);
+  assert.match(wb.ids.main.textContent, /Worker 已启动 · 自动创建/);
+  assert.equal(wb.calls.some(call => /\/spawns\/(spawn-auto|notice-only)$/.test(call.path)), false);
+
+  await wb.goto(routeHash({ ...base, tab: 'settings' }));
+  assert.match(wb.ids.main.textContent, /Worker 启动审批：始终确认/);
+  click(wb.ids.main, '恢复每次确认');
+  await flush();
+  assert.match(wb.ids.main.textContent, /Worker 启动审批：每次确认/);
+  pending = [{ ...first, spawn_id: 'spawn-manual' }];
+  await wb.goto(routeHash(base));
+  assert.equal(cards().length, 2);
+  check().checked = true;
+  check().dispatchEvent(new Event('change'));
+  click(cards().at(-1), '拒绝');
+  await flush();
+  assert.equal(decisions[1].decision, 'reject');
+  assert.equal(Object.hasOwn(decisions[1], 'auto_approve_spawn'), false);
+});
+
 test('poll rereads historical approvals and displays ticket expiry before launch status', async t => {
   let ticket_state = 'consumed';
   const wb = await workbench(t, { fetch: path => {

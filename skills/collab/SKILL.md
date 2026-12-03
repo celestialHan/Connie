@@ -29,7 +29,7 @@ When running as the background Connie Router (`app-server` backend), the followi
 - `space` (no arguments): read the current space `goal`, `state`, `summary`, and task list.
 - `workers` (no arguments): list space members, their `worker_id`, `attach_mode` (`controlled` or `cooperative`), `state`, `execution_eligible`, and `capabilities`.
 - `log` (no arguments): read the space `collab_event` stream (`message`, `question`, `reply`, `decision`, `task`, `result`, `blocked`, `cancel`, `delivery_receipt`, etc.).
-- `spawn` (`role`, `cwd`, `tool`, `reason`): request a new background controlled Worker (`tool` must be `"codex"`; `cwd` must be an existing canonical absolute directory inside the space `scope`). Creates a `pending` spawn approval card for the user.
+- `spawn` (`role`, `cwd`, `tool`, `reason`): request a new background controlled Worker (`tool` must be `"codex"`; `cwd` must be an existing canonical absolute directory inside the space `scope`). Returns `pending` when the user needs to approve the launch, or `approved` when the space automatically approves Worker launches.
 - `dispatch` (`worker`, `instruction`): assign a task to an `attached` Worker (`worker` is `worker_id`). Controlled Workers are claimed and started automatically by the Daemon; cooperative Workers receive the task in their inbox (`delivery_state="waiting_for_claim"`) and must run `connie claim`.
 - `steer` (`task`, `instruction`): send in-turn guidance to a `running` controlled Worker task (`409 capability_unavailable` on cooperative tasks).
 - `cancel` (`task`, `reason`): request cancellation of a non-terminal controlled or cooperative task.

@@ -243,7 +243,7 @@ test('collab-v1 modules are valid JSON and every $ref resolves', () => {
       seen.add(name);
     }
   }
-  assert.equal(seen.size, 98);
+  assert.equal(seen.size, 99);
 });
 
 test('collab-v1 rejects a relative file $ref under a URN $id', () => {
@@ -266,7 +266,7 @@ test('collab-v1 fixture, role routes and HTTP fallback', () => {
   assert.equal(fixture.spawn.state, 'pending');
   assert.equal(fixture.spawn.launch_state, 'not_started');
   const paths = contract['x-http'].map(operation => operation.method + ' ' + operation.path);
-  assert.equal(paths.length, 70);
+  assert.equal(paths.length, 72);
   assert.equal(new Set(paths).size, paths.length);
   for (const operation of contract['x-http']) {
     assert.ok(operation.path.startsWith('/v1/collab/'));
@@ -320,6 +320,7 @@ test('collab-v1 declares all workbench routes with user-only roles', () => {
     'GET ' + space + '/artifacts', 'GET ' + space + '/tasks', 'GET ' + space + '/tasks/{task_id}',
     'GET ' + space + '/spawns/{spawn_id}', 'POST ' + space + '/messages', 'POST ' + space + '/delete',
     'POST ' + space + '/local-sessions', 'POST ' + space + '/local-sessions/attach',
+    'POST ' + space + '/spawn-auto-approval/disable',
     'POST ' + space + '/inbox/{item_id}/replies', 'GET /approvals', 'POST /approvals/{spawn_id}',
   ];
   assert.deepEqual(routes.map(route => route.method + ' ' + route.path.slice(prefix.length)).sort(), expected.sort());
@@ -336,6 +337,35 @@ test('collab-v1 declares all workbench routes with user-only roles', () => {
     assert.deepEqual(route.response, legacy.responseByRole?.user ?? legacy.response);
     assert.equal(route.status, legacy.status);
   }
+});
+
+test('spawn approval contract preserves manual decisions and supports space auto-approval', () => {
+  const route = suffix => contract['x-http'].find(item => item.method === 'POST' &&
+    item.path === '/v1/collab' + suffix);
+  const approval = route('/approvals/{spawn_id}');
+  const decision = { request_id: 'decision', decision: 'approve', binding_hash: 'a'.repeat(64) };
+  assert.ok(matches(decision, approval.request, contract));
+  assert.ok(matches({ ...decision, auto_approve_spawn: true }, approval.request, contract));
+  assert.ok(matches({ ...decision, decision: 'reject' }, approval.request, contract));
+  assert.equal(matches({ ...decision, decision: 'reject', auto_approve_spawn: true }, approval.request, contract), false);
+  assert.equal(matches({ ...decision, auto_approve_spawn: 'true' }, approval.request, contract), false);
+
+  const spawn = route('/spaces/{space_id}/spawns');
+  const result = { spawn_id: 'spawn-a', state: 'pending', expires_at: 1700000000000 };
+  assert.ok(matches(result, spawn.response, contract));
+  assert.ok(matches({ ...result, state: 'approved' }, spawn.response, contract));
+  assert.equal(matches({ ...result, state: 'rejected' }, spawn.response, contract), false);
+
+  const disable = route('/spaces/{space_id}/spawn-auto-approval/disable');
+  assert.deepEqual(disable.roles, ['user']);
+  assert.ok(matches({ request_id: 'disable' }, disable.request, contract));
+  assert.ok(matches({ space_id: 'space-a', auto_approve_spawn: false }, disable.response, contract));
+  assert.equal(matches({ space_id: 'space-a', auto_approve_spawn: true }, disable.response, contract), false);
+  const userSpace = resolveRef('urn:connie:collab:v1:workbench#/$defs/user_space', contract);
+  const space = { space_id: 'space-a', project_id: 'space-a', goal: 'goal', state: 'ready' };
+  assert.ok(matches(space, ...userSpace));
+  assert.ok(matches({ ...space, auto_approve_spawn: true }, ...userSpace));
+  assert.equal(matches({ ...space, auto_approve_spawn: 'true' }, ...userSpace), false);
 });
 
 test('the Workbench only accepts a local session handle for attaching', () => {

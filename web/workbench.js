@@ -6,7 +6,8 @@ const validID = value => typeof value === 'string' && value !== '.' && value !==
   // biome-ignore lint/suspicious/noControlCharactersInRegex: Reject literal control characters in IDs.
   value.length > 0 && new TextEncoder().encode(value).length <= 1024 && !/[\u0000-\u001f\u007f]/u.test(value);
 const esc = encodeURIComponent;
-const approvalEntry = entry => (entry.kind === 'spawn_requested' || entry.kind === 'spawn') && validID(entry.data.spawn_id);
+const approvalEntry = entry => (entry.kind === 'spawn_requested' || entry.kind === 'spawn') &&
+  entry.data.auto_approved !== true && validID(entry.data.spawn_id);
 
 export function routeHash({ projectId, tab = 'pmo', item }) {
   const targetTab = tabs.includes(tab) ? tab : 'pmo';
@@ -173,7 +174,7 @@ export function requestGate() {
   };
 }
 
-const spaceFields = ['space_id', 'project_id', 'goal', 'state', 'summary', 'session_name', 'display_name'];
+const spaceFields = ['space_id', 'project_id', 'goal', 'state', 'summary', 'session_name', 'display_name', 'auto_approve_spawn'];
 const taskFields = ['task_id', 'space_id', 'worker_id', 'title', 'instruction', 'state', 'queued', 'cancel_requested',
   'result_received', 'execution_stopped', 'result_conflict', 'execution_mode', 'completion_basis', 'self_reported_finished',
   'created_at', 'started_at', 'finished_at', 'result_at'];
@@ -267,7 +268,7 @@ export const completionNote = task => {
 
 const artifactFields = ['artifact_id', 'task_id', 'hash', 'size', 'type', 'published'];
 const spawnFields = ['spawn_id', 'space_id', 'daemon_id', 'role', 'cwd', 'tool', 'reason', 'state', 'expires_at', 'binding_hash', 'launch_state', 'worker_id', 'ticket_state'];
-const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'space_id', 'created_at', 'text', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id', 'session_name', 'delivery_id', 'delivery_state', 'delivery_reason', 'router_intro'];
+const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'space_id', 'created_at', 'text', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id', 'session_name', 'delivery_id', 'delivery_state', 'delivery_reason', 'router_intro', 'auto_approved'];
 const isRouterWelcome = event => event.kind === 'reply' && event.data.router_intro === true;
 const writes = ['message_id', 'reply_id', 'item_id', 'space_id', 'kind', 'text', 'created_at', 'delivery_id', 'delivery_state'];
 
@@ -378,8 +379,12 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
     artifacts: (id, signal) => request(space(id) + '/artifacts', listOf('artifacts', artifactFields), { signal }),
     approvals: signal => request('/approvals', listOf('items', spawnFields), { signal }),
     spawn: (id, spawn, signal) => request(space(id) + '/spawns/' + esc(spawn), project(spawnFields), { signal, detail: true }),
-    decision: (spawn, { request_id, decision, binding_hash }) => request('/approvals/' + esc(spawn), project(spawnFields),
-      { body: { request_id, decision, binding_hash }, detail: true }),
+    decision: (spawn, body) => request('/approvals/' + esc(spawn), project(spawnFields),
+      { body: pick(body, ['request_id', 'decision', 'binding_hash', 'auto_approve_spawn']), detail: true }),
+    disableSpawnAutoApproval: (id, request_id) => request(space(id) + '/spawn-auto-approval/disable', value => {
+      if (value?.space_id !== id || value.auto_approve_spawn !== false) throw new Error();
+      return pick(value, ['space_id', 'auto_approve_spawn']);
+    }, { body: { request_id } }),
     message: (id, { request_id, text }) => request(space(id) + '/messages', project(writes), { body: { request_id, text } }),
     reply: (id, item, { request_id, text }) => request(space(id) + '/inbox/' + esc(item) + '/replies', project(writes),
       { body: { request_id, text }, detail: true }),
@@ -471,13 +476,14 @@ export function approvalMachine(api, id = () => globalThis.crypto.randomUUID()) 
   let sequence = 0;
   const key = spawn => JSON.stringify([spawn.space_id, spawn.spawn_id]);
   const read = spawn => records.get(key(spawn));
-  async function submit(spawn, decision) {
+  async function submit(spawn, decision, remember = false) {
     if (!['approve', 'reject'].includes(decision) || spawn.state !== 'pending' || spawn.ticket_state === 'expired') return;
     const record = read(spawn);
     if (['submitting', 'expired'].includes(record?.state) || record?.spawn.ticket_state === 'expired' || record?.spawn.state && record.spawn.state !== 'pending') return;
     if (record?.body && (!['unknown', 'failed'].includes(record.state) || record.body.decision !== decision ||
       record.body.binding_hash !== spawn.binding_hash)) return;
-    const body = record?.body ?? { request_id: id(), decision, binding_hash: spawn.binding_hash };
+    const body = record?.body ?? { request_id: id(), decision, binding_hash: spawn.binding_hash,
+      ...(decision === 'approve' && remember ? { auto_approve_spawn: true } : {}) };
     const pending = { body, spawn, state: 'submitting' };
     records.set(key(spawn), pending);
     const result = await api.decision(spawn.spawn_id, body);
@@ -929,6 +935,8 @@ export function startWorkbench({
   const memberGroupRefs = { rail: new Map(), drawer: new Map() };
   const createForm = { draft: '', state: 'idle', message: '', body: undefined };
   let deletion, memberEdit;
+  const approvalDrafts = new Set();
+  const disablingSpawnAutoApproval = new Set();
   let sessionPicker;
   let pendingWelcomeProject, welcomeTimer;
   const welcomePending = () => pendingWelcomeProject !== undefined && route?.projectId === pendingWelcomeProject;
@@ -2335,9 +2343,11 @@ export function startWorkbench({
     const worker = current.worker_id && workerList().find(item => item.worker_id === current.worker_id);
     const sessionName = (worker && memberName(worker)) || safeLabel(current.role) || 'Worker';
     const focusKey = 'approval:' + spawn.spawn_id;
+    const draftKey = JSON.stringify([spawn.space_id, spawn.spawn_id]);
     const update = async decision => {
       const machine = approvals, context = viewKey(route);
-      const pending = whileWriting(() => machine.submit(current, decision));
+      const pending = whileWriting(() => machine.submit(current, decision, approvalDrafts.has(draftKey)));
+      approvalDrafts.delete(draftKey);
       render();
       const outcome = await pending;
       if (route?.state !== 'ready' || viewKey(route) !== context) return;
@@ -2356,6 +2366,12 @@ export function startWorkbench({
       record && !['ready', 'submitting'].includes(record.state) && text(notices[record.state] ?? notices.failed, 'muted'),
       record?.state === 'submitting' && text('正在提交…', 'muted'),
       record?.check && record.check !== record.state && text(notices[record.check] ?? notices.failed, 'muted'),
+      canDecide && make('label', { class: 'row' },
+        make('input', { type: 'checkbox', checked: retry ? record.body.auto_approve_spawn === true : approvalDrafts.has(draftKey),
+          disabled: Boolean(retry), 'data-focus': focusKey + ':remember', on: { change: event => {
+            if (event.target.checked) approvalDrafts.add(draftKey);
+            else approvalDrafts.delete(draftKey);
+          } } }), '始终确认'),
       canDecide && make('div', { class: 'row form-actions' },
         (!retry || record.body?.decision === 'approve') && button(retry ? '重试批准' : '批准', () => update('approve'), { class: 'primary', 'data-focus': focusKey + ':approve' }),
         (!retry || record.body?.decision === 'reject') && button(retry ? '重试拒绝' : '拒绝', () => update('reject'), { 'data-focus': focusKey + ':reject' })));
@@ -2652,7 +2668,7 @@ export function startWorkbench({
     const next = candidates.find(node => node.dataset.focus === key && !node.disabled) ??
       candidates.find(node => key.startsWith(node.dataset.focus + ':'));
     next?.focus({ preventScroll: true });
-    if (typeof active.setSelectionRange === 'function') {
+    if (typeof active.setSelectionRange === 'function' && active.selectionStart !== null) {
       next?.setSelectionRange?.(active.selectionStart, active.selectionEnd, active.selectionDirection);
       if (next) [next.scrollLeft, next.scrollTop] = [active.scrollLeft, active.scrollTop];
     }
@@ -2664,7 +2680,27 @@ export function startWorkbench({
       showLayer('delete', remove);
     }, { class: 'danger', 'data-focus': 'delete-project', 'aria-haspopup': 'dialog',
       'aria-expanded': String(Boolean(layer.open && layer.dataset.mode === 'delete')) });
-    return make('div', { class: 'reading' }, remove);
+    const id = route.projectId;
+    const enabled = view.overview.value.space.auto_approve_spawn === true;
+    const disable = async () => {
+      if (disablingSpawnAutoApproval.has(id)) return;
+      disablingSpawnAutoApproval.add(id);
+      render();
+      const result = await whileWriting(() => api.disableSpawnAutoApproval(id, crypto.randomUUID()));
+      disablingSpawnAutoApproval.delete(id);
+      if (route?.projectId !== id) return;
+      if (result.state === 'ready' && view?.overview?.state === 'ready') {
+        view.overview.value.space.auto_approve_spawn = false;
+      }
+      announce(result.state === 'ready' ? '已恢复每次确认 Worker 启动。' : notices[result.state] ?? notices.failed);
+      render();
+    };
+    return make('div', { class: 'reading stack' },
+      make('div', { class: 'row' }, text(enabled ? 'Worker 启动审批：始终确认' : 'Worker 启动审批：每次确认'),
+        enabled && button('恢复每次确认', disable, {
+          disabled: disablingSpawnAutoApproval.has(id), 'data-focus': 'disable-spawn-auto-approval',
+        })),
+      make('div', {}, remove));
   }
 
   function render() {
@@ -2709,7 +2745,7 @@ export function startWorkbench({
     composing = undefined;
     const mainActive = main.contains(active) ? active : null;
     const snapshot = JSON.stringify([route, isProject ? activeProject()?.goal : projectList(), view, staleView,
-      approvals.forSpace(route?.projectId), [...deliveries], welcomePending()]);
+      approvals.forSpace(route?.projectId), [...deliveries], welcomePending(), disablingSpawnAutoApproval.has(route?.projectId)]);
     if (renderedView === snapshot) return;
     renderedView = snapshot;
     hideMessageTime();

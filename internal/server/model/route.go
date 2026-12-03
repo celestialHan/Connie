@@ -26,6 +26,8 @@ const (
 	WorkerRemovedNotice = "worker_removed"
 )
 
+const DisableSpawnAutoApprovalRoute = "spaces/:space/spawn-auto-approval/disable"
+
 const DeleteSpaceRoute = "spaces/:space/delete"
 
 // CollabInput holds decoded collaboration request fields and their response.
