@@ -924,6 +924,8 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 	case w.InboxWorker != "":
 		spec.InboxItem = w.ID
 		text = managedInboxReminder(w.ID)
+	case w.Kind == "worker_ready":
+		spec.InboxItem, text = w.SourceItem, d.workerReadyReminder(ctx, w, target.Claim)
 	case routerInbox:
 		spec.InboxItem = w.ID
 		if w.SourceItem != "" {

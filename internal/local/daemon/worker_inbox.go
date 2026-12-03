@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 	"unicode/utf8"
 
 	"connie/internal/local/collabclient"
@@ -27,10 +28,39 @@ func routerInboxReminder(w work) string {
 		prompt += " The user already sent this message directly to the Worker. This is for your awareness only. Do not forward it or reply to it."
 	case "result_available":
 		prompt += " Inspect the task and its result in the space log."
-	case "worker_ready":
-		prompt += " The approved Worker is attached. Read the original request from source_item_id if present and use the spawn reason for context. Check workers and space for matching tasks. If the request is still pending and the work was not already assigned, dispatch it to the worker_id in the inbox item."
 	}
 	return prompt
+}
+
+func (d *Daemon) workerReadyReminder(ctx context.Context, w work, routerClaim string) string {
+	data := object{
+		"inbox_item_id": w.ID, "worker_id": w.Worker, "spawn_id": w.Spawn, "reason": w.Reason,
+	}
+	if w.SourceItem != "" {
+		data["source_item_id"] = w.SourceItem
+		deadline, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		token, err := d.role(deadline, object{"role": "router", "space_id": w.Space, "claim_id": routerClaim})
+		if err == nil {
+			var entry struct {
+				Data struct{ Text, Question, Instruction string }
+			}
+			path := collabclient.Route("spaces", w.Space, "inbox", w.SourceItem)
+			if d.asRole(deadline, token, http.MethodGet, path, "", nil, &entry) == nil {
+				for _, original := range []string{entry.Data.Text, entry.Data.Question, entry.Data.Instruction} {
+					if original != "" {
+						data["original_request"] = original
+						break
+					}
+				}
+			}
+		}
+	}
+	body, _ := json.Marshal(data)
+	return "Connie inbox update: the approved Worker is attached and available for work. " +
+		"The JSON includes any original request fetched for this notice. Check workers and space to verify the Worker and avoid duplicate tasks. " +
+		"If the original request included work for the Worker and it is still pending, dispatch it to the worker_id now. " +
+		"If the user only requested starting the Worker, leave it available for a future task.\n" + string(body)
 }
 
 func managedInboxReminder(item string) string {

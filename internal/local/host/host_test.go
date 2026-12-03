@@ -167,7 +167,12 @@ func TestSyntheticCodexProcess(t *testing.T) {
 				}
 			}
 			if inputs, _ := frame.Params["input"].([]any); approval == "on-request" && len(inputs) == 1 {
-				if input, _ := inputs[0].(map[string]any); input["text"] == "synthetic approved command" {
+				input, _ := inputs[0].(map[string]any)
+				text, _ := input["text"].(string)
+				if strings.HasPrefix(text, "synthetic approved command") {
+					if !router && !strings.Contains(text, "sandbox_permissions set to require_escalated") {
+						os.Exit(24)
+					}
 					ask := map[string]any{"id": "approval", "method": "item/commandExecution/requestApproval", "params": map[string]string{
 						"threadId": "native-thread", "turnId": "native-turn", "itemId": "command-item",
 						"command": "touch /approved/demo", "cwd": "/approved",

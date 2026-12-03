@@ -785,8 +785,9 @@ func TestApprovedBackgroundSpawnRegistersAndAcceptsWork(t *testing.T) {
 		t.Fatalf("new Worker status: %d %+v", code, status)
 	}
 	if capture.lastInput.InboxItem != original || capture.lastInput.ReplyMessageID != "" ||
-		!strings.Contains(capture.prompt, "Read the worker_ready item") ||
-		!strings.Contains(capture.prompt, "--item "+capture.lastInput.Work) {
+		!strings.Contains(capture.prompt, "dispatch it to the worker_id now") ||
+		!strings.Contains(capture.prompt, capture.lastInput.Work) ||
+		!strings.Contains(capture.prompt, "Review the project") {
 		t.Fatalf("expected a Router-only continuation: %q, %+v", capture.prompt, capture.lastInput)
 	}
 	var notice struct {

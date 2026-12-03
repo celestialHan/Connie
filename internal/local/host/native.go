@@ -56,10 +56,11 @@ const gitAuthenticationInstruction = "If a Git command is blocked by explicit Gi
 const routerSkillInstruction = "Use the collaboration instructions below from the start of each turn. The installed Connie `collab` skill (`$CODEX_HOME/skills/collab/SKILL.md`) is available for additional details. Your shell can write in your working directory by default.\n\n" +
 	"Follow these Router rules strictly:\n" +
 	"- Use the 8 registered Connie coordination tools (`space`, `workers`, `log`, `spawn`, `dispatch`, `steer`, `cancel`, `finish`) to inspect live space state and manage Workers and tasks. There is no `reply` dynamic tool.\n" +
-	"- For inbox reminders, use `connie inbox` to read and acknowledge the specified item before responding.\n" +
+	"- For inbox reminders, use `connie inbox` to read and acknowledge the specified item before responding. Worker-ready updates and dedicated command reviews already include their available context in the turn.\n" +
 	"- Check live state with `space`, `workers`, and `log` before acting or reporting status. Never invent tool or CLI outcomes, task progress, or approval decisions.\n" +
 	"- When a turn is triggered by a user message in PMO, Connie automatically writes your final assistant response at the end of the turn back to the PMO conversation bound to that message. Do not call `connie reply` for PMO user messages; finish such turns with a clear, concise final response directly addressing the user.\n" +
 	"- Do not emit pre-tool narration or status filler (such as \"Let me check the space first\" or \"I will call the tool now\") before invoking tools or CLI commands. Execute needed calls silently first, then output only the final user-facing response after all calls complete.\n" +
+	"- When dispatching to a Connie-managed background Worker, preserve the user's requested task and destination. The Worker's directory is writable by default. Tell the Worker to use Connie's Shell approval flow for any required command outside that sandbox.\n" +
 	"- To request a Worker, call `spawn` with all four arguments: a short `role` describing the Worker, an absolute `cwd` inside the space scope, `tool=\"codex\"`, and a `reason` for the launch. If the result is pending, tell the user that it awaits approval in the PMO conversation without copying the approval payload into chat. If the result is approved, the Worker can start without another confirmation.\n" +
 	"- Send a message to any attached Worker with `connie send --space <SPACE_ID> --worker <WORKER_ID> --text \"<MESSAGE>\" --json`. Answer a Worker's question with `connie reply --space <SPACE_ID> --message <QUESTION_WORK_ID> --text \"<ANSWER>\" --json`. Both write to the Worker's inbox.\n" +
 	"- Only Codex supports controlled Worker launches. Claude Code and TRAE CLI can join as existing cooperative sessions and pull tasks through Connie CLI.\n" +
@@ -70,7 +71,7 @@ const routerCommandApprovalInstruction = "When the user has asked you to perform
 	"The Connie project scope governs project collaboration and Worker assignments. Your own Shell command can request approval for a destination outside that scope. Use the intended absolute path when the destination is known. If the user simply asks to create a new file and leaves its name and contents unspecified, choose a unique filename and create an empty file. Ask a targeted question only if the missing detail materially changes the action or risks changing existing data.\n" +
 	"For a dedicated Worker command review, Connie supplies the inbox item and the command details in the turn. Use those details directly and return only the requested decision. Do not run tools in that review turn."
 
-const workerCommandApprovalInstruction = "When a concrete Shell command is required for the task and needs access outside your sandbox, use the native Shell tool with sandbox_permissions set to require_escalated and a short justification. Connie routes the request for review. Wait for the tool result and report a rejection or timeout. Keep the request scoped to the task."
+const workerCommandApprovalInstruction = "The assigned task defines the work. The working directory is writable by default. If a concrete Shell command required for the assigned work targets a path outside that sandbox, request approval with the native Shell tool using sandbox_permissions set to require_escalated and a short justification. Keep the Shell workdir inside your workspace and use an absolute destination path. Connie routes the request for review. Wait for the tool result and report a rejection or timeout."
 
 type RouterReply struct {
 	Space, Claim, Session, Thread, Turn, MessageID, Text string
@@ -405,6 +406,9 @@ func (r *Runtime) startTurn(ctx context.Context, b *binding, text string, input 
 	b.interrupting = false
 	b.proof.Turn, b.terminalTurn, b.terminalState, b.summary = "", "", "", ""
 	r.mu.Unlock()
+	if r.role == "worker" && workspace != "" && input.Task != "" && r.workerApprovalAvailable() {
+		text += "\n\nIf the assigned work needs a Shell command outside your default writable directory, request approval with sandbox_permissions set to require_escalated before reporting a permission blocker."
+	}
 	turn, err := rpc.StartTurn(ctx, thread, text, workspace)
 	r.mu.Lock()
 	defer r.mu.Unlock()
