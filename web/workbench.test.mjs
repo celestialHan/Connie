@@ -3374,6 +3374,65 @@ test('member rail resizes via pointer drag, clamps to bounds, prevents text sele
   assert.equal(reloaded.ids.workspace.style.getPropertyValue('--rail-user-width'), '340px');
 });
 
+test('member rail zero-delta pointerup after mid-drag viewport shrink keeps stored wide preference while genuine drags still persist', async t => {
+  const pointer = (type, clientX, extra = {}) => Object.assign(new Event(type, { cancelable: true }), {
+    pointerId: 1, button: 0, clientX, ...extra,
+  });
+
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    viewportWidth: 1440,
+    storage: { [railWidthStorageKey]: '560' },
+  });
+  const handle = wb.ids['rail-resize'];
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '560px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '560');
+
+  // Press without moving, shrink viewport to 800px (display clamps to 400px), then release at the original clientX.
+  handle.dispatchEvent(pointer('pointerdown', 560));
+  wb.setViewportWidth(800);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '400px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '560');
+  wb.window.dispatchEvent(pointer('pointerup', 560));
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '400px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '560');
+  assert.equal(wb.doc.documentElement.dataset.railResizing, undefined);
+
+  // Returning to 1440px restores the stored 560px preference intact.
+  wb.setViewportWidth(1440);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '560px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '560');
+
+  // A zero-delta pointermove during mid-drag viewport shrink also must not overwrite storage.
+  handle.dispatchEvent(pointer('pointerdown', 560));
+  wb.setViewportWidth(800);
+  wb.window.dispatchEvent(pointer('pointermove', 560));
+  wb.window.dispatchEvent(pointer('pointerup', 560));
+  assert.equal(wb.storage.get(railWidthStorageKey), '560');
+  wb.setViewportWidth(1440);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '560px');
+
+  // Genuinely dragging the handle after viewport shrink persists the new clamped width.
+  handle.dispatchEvent(pointer('pointerdown', 560));
+  wb.setViewportWidth(800);
+  wb.window.dispatchEvent(pointer('pointermove', 340));
+  wb.window.dispatchEvent(pointer('pointerup', 340));
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '340px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '340');
+  wb.setViewportWidth(1440);
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '340px');
+
+  // Moving away and then dragging back to startX (delta = 0) still restores the visual width to startWidth.
+  handle.dispatchEvent(pointer('pointerdown', 340));
+  wb.window.dispatchEvent(pointer('pointermove', 420));
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '420px');
+  wb.window.dispatchEvent(pointer('pointermove', 340));
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '340px');
+  wb.window.dispatchEvent(pointer('pointerup', 340));
+  assert.equal(wb.ids.workspace.style.getPropertyValue('--rail-user-width'), '340px');
+  assert.equal(wb.storage.get(railWidthStorageKey), '340');
+});
+
 test('member rail ignores invalid storage, tolerates unavailable localStorage, and keeps expanded width across collapse', async t => {
   for (const invalid of ['abc', '', '0', '-100', '52', '179', '561', '9999', '300px']) {
     const wb = await workbench(t, {

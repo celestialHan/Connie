@@ -755,6 +755,10 @@ export function startWorkbench({
     lastRailPointerEvent = event;
     const delta = event.clientX - railDrag.startX;
     if (!Number.isFinite(delta)) return;
+    if (!railDrag.moved) {
+      if (delta === 0) return;
+      railDrag.moved = true;
+    }
     const nextWidth = clampRailWidth(railDrag.startWidth + delta, currentViewportWidth());
     if (nextWidth !== railDrag.width) {
       railDrag.width = nextWidth;
@@ -823,6 +827,7 @@ export function startWorkbench({
       startWidth,
       width: startWidth,
       previousExpandedWidth: railExpandedWidth,
+      moved: false,
       changed: false,
     };
     setRailResizing(true);
