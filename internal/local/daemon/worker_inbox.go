@@ -27,6 +27,8 @@ func routerInboxReminder(w work) string {
 		prompt += " The user already sent this message directly to the Worker. This is for your awareness only. Do not forward it or reply to it."
 	case "result_available":
 		prompt += " Inspect the task and its result in the space log."
+	case "worker_ready":
+		prompt += " The approved Worker is attached. Read the original request from source_item_id if present and use the spawn reason for context. Check workers and space for matching tasks. If the request is still pending and the work was not already assigned, dispatch it to the worker_id in the inbox item."
 	}
 	return prompt
 }

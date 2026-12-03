@@ -720,9 +720,22 @@ func TestBackgroundWorkerStatusAndIntervene(t *testing.T) {
 	}
 }
 
+type workerReadyTestHost struct {
+	*recoveryWorker
+	lastInput host.Spec
+	prompt    string
+}
+
+func (h *workerReadyTestHost) Input(ctx context.Context, spec host.Spec, text string) (host.Evidence, error) {
+	h.lastInput, h.prompt = spec, text
+	return h.recoveryWorker.Input(ctx, spec, text)
+}
+
 func TestApprovedBackgroundSpawnRegistersAndAcceptsWork(t *testing.T) {
 	f, h, _, space := newWorkerFixture(t)
 	d := f.d
+	capture := &workerReadyTestHost{recoveryWorker: h}
+	d.Host = capture
 	d.Instance = "test-instance"
 	router, _, err := d.get(localstore.Router, space)
 	if err != nil {
@@ -732,9 +745,21 @@ func TestApprovedBackgroundSpawnRegistersAndAcceptsWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spawn := f.post(token, collabclient.Route("spaces", space, "spawns"), "request-background-worker", object{
+	message := f.post("user-test", collabclient.Route("spaces", space, "messages"), "ask-for-review", object{"text": "Review the project"})
+	original := message["message_id"].(string)
+	if err := d.Cycle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	spawnRaw, err := d.hostTool(t.Context(), host.Evidence{Spec: capture.lastInput}, token, "request-background-worker", "spawn", map[string]string{
 		"role": "reviewer", "cwd": d.Workspace, "tool": "codex", "reason": "review",
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spawn object
+	if err := json.Unmarshal(spawnRaw.(json.RawMessage), &spawn); err != nil {
+		t.Fatal(err)
+	}
 	id := spawn["spawn_id"].(string)
 	if err := d.Cycle(t.Context()); err != nil || h.launches != 0 {
 		t.Fatalf("pending spawn: %d launches, %v", h.launches, err)
@@ -759,9 +784,28 @@ func TestApprovedBackgroundSpawnRegistersAndAcceptsWork(t *testing.T) {
 		status["state"] != "attached" || status["visible"] != false || status["intervenable"] != false {
 		t.Fatalf("new Worker status: %d %+v", code, status)
 	}
-	f.post(token, collabclient.Route("spaces", space, "tasks"), "dispatch-background-worker", object{
-		"worker_id": launch.Worker, "instruction": "review", "scope": f.scope,
-	})
+	if capture.lastInput.InboxItem != original || capture.lastInput.ReplyMessageID != "" ||
+		!strings.Contains(capture.prompt, "Read the worker_ready item") ||
+		!strings.Contains(capture.prompt, "--item "+capture.lastInput.Work) {
+		t.Fatalf("expected a Router-only continuation: %q, %+v", capture.prompt, capture.lastInput)
+	}
+	var notice struct {
+		Kind string
+		Data object
+	}
+	path := collabclient.Route("spaces", space, "inbox", capture.lastInput.Work)
+	if err := d.asRole(t.Context(), token, http.MethodGet, path, "", nil, &notice); err != nil {
+		t.Fatal(err)
+	}
+	if notice.Kind != "worker_ready" || notice.Data["source_item_id"] != original ||
+		notice.Data["spawn_id"] != id || notice.Data["worker_id"] != launch.Worker {
+		t.Fatalf("missing continuation context: %+v", notice)
+	}
+	if _, err := d.hostTool(t.Context(), host.Evidence{Spec: capture.lastInput}, token, "dispatch-background-worker", "dispatch", map[string]string{
+		"worker": launch.Worker, "instruction": "review",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := d.Cycle(t.Context()); err != nil || h.starts != 1 {
 		t.Fatalf("background dispatch: %d starts, %v", h.starts, err)
 	}

@@ -207,6 +207,9 @@ func (d *Daemon) hostTool(ctx context.Context, proof host.Evidence, token, callI
 	case "spawn":
 		path += "/spawns"
 		body = object{"role": args["role"], "cwd": args["cwd"], "tool": args["tool"], "reason": args["reason"]}
+		if proof.InboxItem != "" {
+			body["source_item_id"] = proof.InboxItem
+		}
 	case "dispatch":
 		path += "/tasks"
 		body = object{"worker_id": args["worker"], "instruction": args["instruction"], "scope": proof.Scope}

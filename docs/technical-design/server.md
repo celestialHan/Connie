@@ -160,6 +160,7 @@ Daemon 传 `after` 与可选 `limit`（默认 `50`，`1..100`）或 HMAC 签名�
 - 用户经 `GET /approvals` 查看待批项（惰性过期超时项），经 `POST /approvals/:spawn` 校验 `binding_hash` 提交 `approve`/`reject`（超时先落盘 `expired` 再返回 `410`）。批准后写入 `notice:<work_id>`，可同时提交 `auto_approve_spawn: true` 保存空间偏好。空间所有者可经 `POST /spaces/:space/spawn-auto-approval/disable` 或其工作台镜像关闭偏好，之后的新申请恢复待审批。已有待批项继续由用户处理，已批准票据按原有规则消费和过期。
 - Daemon（须具备 `background_spawn` 与 `orphan_reconcile`）认领 `spawn` 后调 `POST /spawns/:spawn/consume` 校验 `approval_ticket`、`binding_hash` 与 `daemon_instance_id`，首次消费置 `launch_state='claimed'` 并返回 `launch_id`（`granted`）；随后依次上报 `started`（记录 `session_id`）与 `bound`（核验已挂载 `worker_id` 后结案）。
 - 工作台日志在每个 Worker 启动认领的首条有效 `started` 或 `bound` 事件中透出 `spawn_id` 和可展示的 `session_name`。工作台据此展示一次启动通知。
+- 受控 Worker 的 `bound` 回执通过验证后，同一事务写入一条 `worker_ready`。Router 从收件箱读取 `spawn_id`、`worker_id` 和可用的 `source_item_id`，核对原请求和已有派单。回执重放沿用认领事件的幂等处理。
 
 #### 认领事件与受控任务结算
 
@@ -172,7 +173,7 @@ Daemon 传 `after` 与可选 `limit`（默认 `50`，`1..100`）或 HMAC 签名�
 
 ```mermaid
 flowchart TD
-  R["Router<br/>Worker 提问、用户消息、决策回复、任务结果通知"]
+  R["Router<br/>Worker 提问、用户消息、决策回复、Worker 就绪、任务结果通知"]
   W["Worker<br/>任务、消息、回复、引导、取消"]
   R -->|"GET /spaces/:space/inbox"| RA["核验当前项目的 Router 凭据和认领"]
   W -->|"GET /spaces/:space/workers/:worker/inbox"| WA["核验项目、成员身份和代次<br/>任务凭据限于当前任务"]

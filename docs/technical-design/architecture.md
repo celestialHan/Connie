@@ -91,7 +91,7 @@ sequenceDiagram
 
 #### 存储与权限
 
-- `collab_event` 保存正文和收件人。Router 收件箱按 `space_id` 绑定当前 Router 角色，包含 Worker 提问、用户消息、用户对决策的回复及任务结果通知。Router 换绑后可凭当前项目授权读取已有条目。
+- `collab_event` 保存正文和收件人。Router 收件箱按 `space_id` 绑定当前 Router 角色，包含 Worker 提问、用户消息、用户对决策的回复、受控 Worker 就绪通知及任务结果通知。Router 换绑后可凭当前项目授权读取已有条目。
 - Worker 收件箱按 `space_id`、`inbox_worker_id` 和 `membership_epoch` 绑定，包含定向消息、问题回复、任务、引导和取消。缺少收件人或成员代次的历史记录保留在事件表中。受管任务凭据限于当前任务绑定的条目。
 - `connie inbox --space SPACE --json` 以 Router 凭据读取项目的 Router 收件箱。`connie inbox --session SESSION --json` 以成员凭据读取 Worker 收件箱。两者均支持 `--after` 分页、`--item WORK_ID` 查看详情和 `--ack WORK_ID` 确认已读。超出列表预算的条目可单独读取。每次确认都校验权限，并按条目去重。
 - Router 通过 `connie send` 给 Worker 发送普通消息，通过 `connie reply` 将答复写到提问成员的收件箱。项目所有者可在工作台的 Worker 会话中查看定向消息正文，并通过 `POST /v1/collab/workbench/spaces/:space/workers/:worker/messages` 向仍挂载的成员发送普通消息。工作台沿用同源及项目所有者校验。请求按调用者、项目、目标 Worker 和 `request_id` 去重，发送者由服务端填写。
@@ -236,7 +236,7 @@ sequenceDiagram
 
 ### 受控 Worker 审批启动（Spawn）流程
 
-Router 申请新建受控 Worker 后，默认等待用户校验 `binding_hash` 并批准，开启空间自动批准后直接签发启动工作。Daemon 认领并消费一次性批准票据，在后台拉起无终端窗口的隔离会话并自动完成空间挂载。审批契约与票据校验见 [server.md](server.md#受控-worker-审批与票据消费)，后台拉起细节见 [daemon.md](daemon.md#工作处理与消息投递)。
+Router 申请新建受控 Worker 后，默认等待用户校验 `binding_hash` 并批准，开启空间自动批准后直接签发启动工作。Daemon 认领并消费一次性批准票据，在后台拉起无终端窗口的隔离会话并自动完成空间挂载。Server 在确认 `bound` 的同一事务写入 `worker_ready`，把启动申请、可派单的 Worker ID 和已有的原消息 ID 放入 Router 收件箱。审批契约与票据校验见 [server.md](server.md#受控-worker-审批与票据消费)，后台拉起细节见 [daemon.md](daemon.md#工作处理与消息投递)。
 
 ```mermaid
 sequenceDiagram
@@ -270,6 +270,13 @@ sequenceDiagram
   D->>S: POST /v1/collab/tokens + POST /spaces/{space_id}/attachments（凭 attach_proof 挂载）
   S-->>D: worker_id (state=attached)
   D->>S: POST /v1/collab/claims/{claim_id}/events（kind=bound）
+  S->>S: 同一事务写入 Router 收件箱的 worker_ready
+  D->>S: 拉取新的提醒事项
+  D-->>R: 提醒检查已就绪的 Worker
+  R->>S: 从收件箱读取就绪条目和原请求
+  opt 原请求仍待处理且任务尚未派发
+    R->>S: 调用 dispatch，将任务写入 Worker 收件箱
+  end
 ```
 
 ### 后台 Worker 命令审批流程

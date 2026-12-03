@@ -95,6 +95,9 @@
         },
         "reason": {
           "$ref": "urn:connie:collab:v1:common#/$defs/text"
+        },
+        "source_item_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
         }
       },
       "required": [

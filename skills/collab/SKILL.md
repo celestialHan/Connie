@@ -57,6 +57,7 @@ Follow these rules strictly on every Router turn:
 3. **Worker spawn approvals (card-first, no chat duplication)**:
    - Calling `spawn` places a structured approval card in the PMO conversation (also visible via `connie approvals list`).
    - In your final PMO response, state briefly what Worker launch was requested and that it awaits user approval in the approval card—do **not** copy the full approval binding fields (`binding_hash`, raw payload, etc.) into the conversation message.
+   - After approval and attachment, a `worker_ready` inbox reminder starts a follow-up turn. Read the ready item and its `source_item_id` when present. Check the current Worker and existing tasks, then dispatch remaining work to that Worker if it is still needed.
 4. **Answering Worker questions via CLI (Agent Session handoff)**:
    - PMO automatic writeback applies **only** to PMO user messages. Turns triggered by `question`, `result_available`, `reply` (to a `decision`), or initial `wake` are **not** automatically written back to PMO or to Worker inboxes.
    - When a Worker asks a question, use `connie inbox` to read and acknowledge the `question` item identified by the reminder. Write the answer to that Worker's inbox:

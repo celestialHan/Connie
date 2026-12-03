@@ -330,8 +330,12 @@ func TestCollabL1HTTP(t *testing.T) {
 func TestCollabL1Spawn(t *testing.T) {
 	l := newCollabL1(t)
 	l.setup()
+	message := l.write(l.space+"/messages", "user-a", "scope-spawn", Object{"text": "Review the project"}, 202)
+	l.write(l.space+"/spawns", l.router, "foreign-source", Object{
+		"role": "reviewer", "cwd": "/workspace/project", "tool": "codex", "reason": "review", "source_item_id": "missing-item",
+	}, 403)
 	create := func(req string) (string, Object) {
-		b := Object{"role": "reviewer", "cwd": "/workspace/project", "tool": "codex", "reason": "review"}
+		b := Object{"role": "reviewer", "cwd": "/workspace/project", "tool": "codex", "reason": "review", "source_item_id": message["message_id"]}
 		sp := l.write(l.space+"/spawns", l.router, req, b, 202)
 		key := wirejson.Str(sp, "spawn_id")
 		return key, l.call("GET", l.space+"/spawns/"+key, l.router, nil, 200)
@@ -425,9 +429,12 @@ func TestCollabL1Spawn(t *testing.T) {
 		"tool": "codex", "session_id": "spawn-session", "cwd": sp["cwd"], "attach_proof": "spawn-proof",
 		"capabilities": Object{"bind_existing": true, "input_busy": true, "exclusive_turn": true},
 	}, 201)
-	l.write(launchPath, "daemon-a", "spawn-bound", Object{"seq": 2, "kind": "bound", "evidence": Object{
+	bound := Object{"seq": 2, "kind": "bound", "evidence": Object{
 		"launch_id": launch["launch_id"], "session_id": "spawn-session", "worker_id": worker["worker_id"],
-	}}, 200)
+	}}
+	for _, req := range []string{"spawn-bound", "spawn-bound-replay"} {
+		l.write(launchPath, "daemon-a", req, bound, 200)
+	}
 	if starts := workerStarts(); len(starts) != 1 {
 		t.Fatal("worker binding duplicated the start event", starts)
 	}
@@ -443,6 +450,28 @@ func TestCollabL1Spawn(t *testing.T) {
 		t.Fatal("missing bound member with reviewer role")
 	}
 	l.router = l.rewake("spawn-rewake")
+	entries := wirejson.List(l.call("GET", l.space+"/inbox", l.router, nil, 200), "items")
+	ready := 0
+	for _, entry := range entries {
+		item := entry.(Object)
+		if item["kind"] != "worker_ready" {
+			continue
+		}
+		ready++
+		data := wirejson.Obj(item, "data")
+		if data["spawn_id"] != key || data["worker_id"] != worker["worker_id"] ||
+			data["source_item_id"] != message["message_id"] || data["reason"] != "review" {
+			t.Fatal(data)
+		}
+	}
+	if ready != 1 {
+		t.Fatalf("want one Worker ready notice after bound replay, got %d", ready)
+	}
+	for _, entry := range wirejson.List(l.call("GET", "/workbench"+l.space+"/log", "user-a", nil, 200), "items") {
+		if entry.(Object)["kind"] == "worker_ready" {
+			t.Fatal("internal notice appeared in the workbench", entry)
+		}
+	}
 	key2, sp2 := create("reject")
 	l.write("/approvals/"+key2, "user-a", "reject", Object{"decision": "reject", "binding_hash": sp2["binding_hash"]}, 200)
 	l.write("/spawns/"+key2+"/consume", "daemon-a", "rejected-consume", consume, 403)
