@@ -378,6 +378,12 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
     workers: (id, signal) => request(space(id) + '/workers', listOf('workers', workerFields), { signal }),
     artifacts: (id, signal) => request(space(id) + '/artifacts', listOf('artifacts', artifactFields), { signal }),
     approvals: signal => request('/approvals', listOf('items', spawnFields), { signal }),
+    routerApproval: (id, signal) => request(space(id) + '/router/command-approval', value => ({
+      hasPasskey: value.has_passkey === true,
+      pending: value.pending ? pick(value.pending, ['id', 'command', 'cwd', 'expires_at']) : null,
+    }), { signal }),
+    respondToRouterApproval: (id, body) => request(space(id) + '/router/command-approval', value => value,
+      { body, detail: true, readError: true }),
     spawn: (id, spawn, signal) => request(space(id) + '/spawns/' + esc(spawn), project(spawnFields), { signal, detail: true }),
     decision: (spawn, body) => request('/approvals/' + esc(spawn), project(spawnFields),
       { body: pick(body, ['request_id', 'decision', 'binding_hash', 'auto_approve_spawn']), detail: true }),
@@ -391,7 +397,7 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
   });
 }
 
-export async function loadView(api, route, signal) {
+export async function loadView(api, route, signal, routerApprovals = false) {
   const id = route.projectId;
   const jobs = {
     overview: api.overview(id, signal),
@@ -399,6 +405,7 @@ export async function loadView(api, route, signal) {
   };
   if (route.tab === 'pmo') {
     Object.assign(jobs, { log: api.log(id, signal), approvals: api.approvals(signal) });
+    if (routerApprovals) jobs.routerApproval = api.routerApproval(id, signal);
   } else if (route.tab === 'tasks') {
     jobs.tasks = api.tasks(id, signal);
     if (route.item) jobs.task = api.task(id, route.item, signal);
@@ -926,6 +933,7 @@ export function startWorkbench({
   const api = createAPI(fetcher), approvals = approvalMachine(api);
   let approvalScope;
   let mockRouter = false;
+  let routerApprovals = false, routerApprovalForm;
   let projects, route, view, retainedWorkers, opener, timer, composing, paused;
   let renderedView, renderedRail, renderedLayer, renderedProjectMenu, renderedPmoView, projectScroller, staleView;
   let renderedTaskDrawer, drawerItem, drawerReturnFocus, handledHash = location.hash;
@@ -1954,7 +1962,7 @@ export function startWorkbench({
     }
     if (route.state !== 'ready') return projectFailed;
     const scope = route;
-    const loaded = await loadView(api, scope, request.signal);
+    const loaded = await loadView(api, scope, request.signal, routerApprovals);
     if (!request.current()) return;
     const readFailed = Object.entries(loaded).some(([key, result]) =>
       result.state !== 'ready' && !(key === 'task' && result.state === 'missing'));
@@ -2500,6 +2508,89 @@ export function startWorkbench({
     }, retryButton, bubble);
   }
 
+  function routerCommandApproval() {
+    const settings = view.routerApproval?.value;
+    const pending = settings?.pending;
+    if (!validID(pending?.id) || pending.expires_at <= now()) {
+      routerApprovalForm = undefined;
+      return null;
+    }
+    if (routerApprovalForm?.id !== pending.id) routerApprovalForm = { id: pending.id, code: '' };
+    const form = routerApprovalForm, space = route.projectId;
+    const send = (action, fields = {}) => api.respondToRouterApproval(space, {
+      request_id: crypto.randomUUID(), id: pending.id, action, ...fields,
+    });
+    const submit = async action => {
+      if (form.busy) return;
+      form.busy = true;
+      form.error = '';
+      render();
+      try {
+        if (action === 'reject') {
+          if ((await send('reject')).state !== 'ready') throw new Error();
+        } else if (action === 'setup') {
+          const setup = await send('setup_begin', { code: form.code.trim() });
+          form.code = '';
+          if (setup.code === 'invalid_setup_code') {
+            form.error = '绑定码无效或已过期。请在本机终端生成新的绑定码。';
+            return;
+          }
+          if (setup.state !== 'ready') throw new Error();
+          const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(setup.value.publicKey);
+          const credential = await navigator.credentials.create({ publicKey });
+          const result = await send('setup_finish', { registration_id: setup.value.registration_id, credential: credential.toJSON() });
+          if (result.state !== 'ready') throw new Error();
+          form.settingUp = false;
+          announce('通行密钥已绑定。');
+        } else {
+          const options = await send('approve_begin');
+          if (options.state !== 'ready') throw new Error();
+          const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options.value.publicKey);
+          const credential = await navigator.credentials.get({ publicKey });
+          if ((await send('approve_finish', { credential: credential.toJSON() })).state !== 'ready') throw new Error();
+          announce('已批准本次命令。');
+        }
+      } catch {
+        form.error = action === 'reject' ? '无法确认拒绝。' : '通行密钥验证未完成或结果待确认。';
+      } finally {
+        form.busy = false;
+        if (route?.projectId === space) {
+          render();
+          void navigate();
+        }
+      }
+    };
+    let controls;
+    if (location.hostname !== 'localhost') {
+      const address = new URL(location.href);
+      address.hostname = 'localhost';
+      controls = make('a', { href: address.href, class: 'action' }, '在 localhost 工作台确认');
+    } else if (!globalThis.PublicKeyCredential?.parseRequestOptionsFromJSON) {
+      controls = text('此浏览器无法验证通行密钥。', 'muted');
+    } else if (settings.hasPasskey && !form.settingUp) {
+      controls = [
+        button('重新绑定通行密钥', () => { form.settingUp = true; render(); }, { disabled: form.busy }),
+        button('批准本次', () => submit('approve'), { class: 'primary', disabled: form.busy, 'data-focus': 'router-approval:approve' }),
+      ];
+    } else {
+      const field = make('input', { type: 'password', autocomplete: 'off', value: form.code, disabled: form.busy,
+        'data-focus': 'router-approval:setup-code', on: { input: event => { form.code = event.target.value; bind.disabled = !form.code.trim(); } } });
+      const bind = button('绑定通行密钥', () => submit('setup'), { class: 'primary', disabled: form.busy || !form.code.trim() });
+      controls = make('div', { class: 'stack' },
+        text('在本机终端运行 connie approvals setup-passkey，填入一次性绑定码。'),
+        make('label', { class: 'stack' }, '绑定码', field), bind);
+    }
+    return make('article', { class: 'card stack approval' },
+      make('h3', {}, 'Router 命令审批'),
+      text('批准后，这条命令将在沙箱外执行一次。'),
+      facts([['工作目录', pending.cwd, true]]),
+      make('pre', { class: 'prose mono' }, pending.command),
+      form.error && make('p', { role: 'status', class: 'muted' }, form.error),
+      make('div', { class: 'row form-actions' },
+        button('拒绝', () => submit('reject'), { disabled: form.busy, 'data-focus': 'router-approval:reject' }),
+        controls));
+  }
+
   function conversation() {
     const waitingForWelcome = welcomePending() && welcomeTimer !== undefined;
     const events = waitingForWelcome ? list('log').filter(event => !isRouterWelcome(event)) : list('log');
@@ -2578,7 +2669,9 @@ export function startWorkbench({
       return userEvent || agentEvent ? eventCard(e, writable, replied, userEvent ? 'user' : 'agent') : [];
     });
     // Older pending applications may predate the request event.
+    const commandApproval = routerCommandApproval();
     entries.push(...[...spawns.values()].map(spawn => approvalCard(spawn)), ...optimisticEntries);
+    if (commandApproval) entries.push(commandApproval);
     return { writable, stream: make('section', { class: 'stack chat-stream', 'aria-label': '会话记录' },
       entries.length ? entries : !waitingForWelcome && failure(view.log, '暂无会话记录。'),
       awaitingReply && make('div', { class: 'chat-bubble chat-agent reply-wait', role: 'status' },
@@ -2879,6 +2972,11 @@ export function startWorkbench({
   void fetcher('/workbench/host.json', { credentials: 'omit', signal: AbortSignal.timeout(4000) })
     .then(response => response.ok ? response.json() : null)
     .then(host => {
+      if (host?.host_mode === 'real') {
+        routerApprovals = true;
+        if (!paused) void navigate();
+        return;
+      }
       if (host?.host_mode !== 'mock') return;
       mockRouter = true;
       if (paused) return;

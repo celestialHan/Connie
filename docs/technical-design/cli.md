@@ -91,6 +91,7 @@ Server 或 Daemon 返回下列错误时，CLI 会显示具体原因，退出码�
 | `login` | 用 Server 的 `GET /v1/collab/approvals` 验证凭据，再原子写入 `$CONNIE_HOME/user.json`（权限 `0600`），返回 `authenticated`。 |
 | `session open --cwd <绝对路径> --tool codex` | 请本机 Daemon 在后台打开一个无窗的受控会话。 |
 | `approvals list` | 向 Server 查询待审批的受控 Worker 创建请求。 |
+| `approvals setup-passkey` | 在本机终端生成有效期五分钟的一次性绑定码，用于从 localhost 工作台首次绑定或重新绑定 Router 命令审批的通行密钥。 |
 | `approvals approve --binding-hash <64位小写十六进制> [--request-id <id>] <approval_id>` | 向 Server 提交同意决定及绑定哈希。 |
 | `approvals reject --binding-hash <64位小写十六进制> [--request-id <id>] <approval_id>` | 向 Server 提交拒绝决定及绑定哈希。 |
 

@@ -52,6 +52,7 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 		mode = "mock"
 	}
 	d := &Daemon{Store: store, Host: runtime, HTTP: client, ID: managedIdentity.Daemon, Token: managedIdentity.Control, Mode: mode, Workspace: filepath.Join(home, "data", "workspace"), Instance: instance}
+	d.routerApprovals = newRouterApprovals(home, origin, managedIdentity.Daemon)
 	if userHome, err := os.UserHomeDir(); err == nil {
 		d.codexHome = agentadapter.CodexHome(userHome, os.Getenv("CODEX_HOME"))
 	}
@@ -79,6 +80,14 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 			return object{"code": "invalid_request"}, 400
 		}
 		switch command.Op {
+		case "router_command_approval":
+			var payload struct {
+				Approval routerApprovalAction
+			}
+			if json.Unmarshal(raw, &payload) != nil {
+				return object{"code": "invalid_request"}, 400
+			}
+			return d.routerApprovals.control(command.Space, payload.Approval)
 		case "status":
 			return object{"state": "running", "ready": d.Ready(), "runtime": "go", "host_mode": mode,
 				"host": runtime.Probe(), "instance": instance, "pid": os.Getpid()}, 200

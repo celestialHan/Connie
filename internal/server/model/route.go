@@ -6,6 +6,7 @@ type Route struct {
 }
 
 const WorkbenchRoutePrefix = "workbench/"
+const WorkbenchRouterApprovalRoute = WorkbenchRoutePrefix + "spaces/:space/router/command-approval"
 
 const DaemonConnectRoute = "daemons/:daemon/connect"
 const CooperativeMembershipRoute = "spaces/:space/cooperative-membership"

@@ -264,7 +264,9 @@ Daemon 在后台启动 Codex，管理 Router 和受控 Worker 的会话。两者
 
 受管会话关闭网页搜索、MCP、统一执行工具、Hooks、Apps、远程插件和工具推荐。Codex 通过标准输入输出调用原生协作工具，由 Daemon 访问 Server。app-server Router 另通过 shell 中的 Connie CLI 直接访问配置的 Server，收发与确认消息。宿主在启动和恢复线程时校验各会话的沙箱模式、出站网络和可写目录。Worker 的 Connie 工具继续使用成员或任务凭据，通过 Daemon 访问收件箱和报告接口。详见 [主要技术决策](decisions.md#主要技术决策)。
 
-app-server Router 使用 `on-request` 和用户审查，受管 Worker 和 exec Router 继续使用 `never`。匹配当前 Router 线程和回合的 Shell 命令审批由 Daemon 在 macOS 弹出系统对话框，显示命令全文和执行目录。用户可以批准本次或拒绝。审批以当前 Codex 请求为准，两分钟超时，回合结束或中断会取消审批。其他平台以及无法显示对话框的环境拒绝此类请求。文件修改与独立网络授权请求也不会被此流程放行。命令审批直接读取系统对话框结果，项目会话消息和 Worker 审批偏好不提供命令执行授权。
+app-server Router 使用 `on-request` 和用户审查。受管 Worker 和 exec Router 使用 `never`。Daemon 在内存中保留当前 Router 请求的完整命令、目录和一次性审批 ID。工作台经本机控制通道读取该项目的请求。用户通过 `http://localhost:<端口>/workbench/` 的会话流批准或拒绝。批准须用通行密钥对本次审批的挑战签名；Daemon 校验来源、签名和用户验证标志后，消费请求并将结果交给等待中的 Codex。两分钟超时，回合结束或中断会取消审批。
+
+首次绑定通行密钥时，用户在本机终端执行 `connie approvals setup-passkey`，在审批卡输入一次性绑定码。CLI 只把绑定码的哈希写入受保护的运行目录，Daemon 校验并消费绑定码。凭据公钥保存在本地管理目录。项目会话消息、回环身份和 Worker 审批偏好都无法批准沙箱外命令。审批只处理 Shell 命令。
 
 单个 Daemon 最多维护 48 个受控 Worker 绑定。这些会话由 `Runtime.Launch` 在后台创建，供 Router 派发任务（`visible=false`、`intervenable=false`、`delegate=true`）。CLI 请求 `--intervene` 会收到 `409 not_intervenable`。终端发现与接管逻辑目前只用于测试路径，入口见 [CLI 内部诊断](cli.md#隐藏内部诊断仅测试覆盖与兼容入口)。
 

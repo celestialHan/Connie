@@ -42,6 +42,7 @@ type Daemon struct {
 	routerRetryAt   map[string]time.Time
 	workerRetryAt   map[string]time.Time
 	codexHome       string
+	routerApprovals *routerApprovals
 }
 
 type credential struct {

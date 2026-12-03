@@ -3,6 +3,47 @@
   "$id": "urn:connie:collab:v1:workbench",
   "title": "Connie collaboration v1 workbench",
   "$defs": {
+    "router_approval_status": {
+      "type": "object",
+      "required": ["has_passkey", "pending"],
+      "properties": {
+        "has_passkey": { "type": "boolean" },
+        "pending": {
+          "type": ["object", "null"],
+          "required": ["id", "command", "cwd", "expires_at"],
+          "properties": {
+            "id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+            "command": { "type": "string" },
+            "cwd": { "type": "string" },
+            "expires_at": { "$ref": "urn:connie:collab:v1:common#/$defs/millis" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "router_approval_action": {
+      "type": "object",
+      "required": ["request_id", "id", "action"],
+      "properties": {
+        "request_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "action": { "enum": ["setup_begin", "setup_finish", "approve_begin", "approve_finish", "reject"] },
+        "code": { "type": "string" },
+        "registration_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "credential": { "type": "object" }
+      },
+      "additionalProperties": false
+    },
+    "router_approval_response": {
+      "type": "object",
+      "properties": {
+        "registration_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "publicKey": { "type": "object" },
+        "state": { "enum": ["registered", "approved", "rejected"] }
+      },
+      "anyOf": [{ "required": ["publicKey"] }, { "required": ["state"] }]
+    },
     "user_space": {
       "type": "object",
       "properties": {

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"net/http"
 
 	"connie/internal/cli/home"
 	"connie/internal/local/identity"
@@ -13,24 +14,11 @@ import (
 
 func workbenchSessions(generation string) server.WorkbenchSessions {
 	return func(ctx context.Context, space, session string) (wirejson.Object, string) {
-		dir, err := home.Home()
-		if err != nil {
-			return nil, "not_ready"
-		}
-		instance, err := home.Load(dir)
-		if err != nil || instance.Server == nil || instance.Server.Generation != generation || instance.Daemon == nil {
-			return nil, "not_ready"
-		}
-		identity, err := identity.Read(dir)
-		if err != nil {
-			return nil, "not_ready"
-		}
 		op := "list_local_sessions"
 		if session != "" {
 			op = "attach_local_session"
 		}
-		var result wirejson.Object
-		err = ipc.Call(ctx, instance.Socket(), identity.User, map[string]string{"op": op, "space_id": space, "session_id": session}, &result)
+		result, err := workbenchControl(ctx, generation, wirejson.Object{"op": op, "space_id": space, "session_id": session})
 		var rejected *ipc.ResponseError
 		if errors.As(err, &rejected) {
 			return nil, rejected.Code
@@ -40,4 +28,38 @@ func workbenchSessions(generation string) server.WorkbenchSessions {
 		}
 		return result, ""
 	}
+}
+
+func workbenchRouterApproval(generation string) server.WorkbenchRouterApproval {
+	return func(ctx context.Context, space string, body wirejson.Object) (wirejson.Object, int) {
+		result, err := workbenchControl(ctx, generation, wirejson.Object{
+			"op": "router_command_approval", "space_id": space, "approval": body,
+		})
+		var rejected *ipc.ResponseError
+		if errors.As(err, &rejected) {
+			return wirejson.Object{"code": rejected.Code}, rejected.Status
+		}
+		if err != nil {
+			return wirejson.Object{"code": "unavailable"}, http.StatusServiceUnavailable
+		}
+		return result, http.StatusOK
+	}
+}
+
+func workbenchControl(ctx context.Context, generation string, operation wirejson.Object) (wirejson.Object, error) {
+	dir, err := home.Home()
+	if err != nil {
+		return nil, err
+	}
+	instance, err := home.Load(dir)
+	if err != nil || instance.Server == nil || instance.Server.Generation != generation || instance.Daemon == nil {
+		return nil, errors.New("local Daemon is unavailable")
+	}
+	identity, err := identity.Read(dir)
+	if err != nil {
+		return nil, err
+	}
+	var result wirejson.Object
+	err = ipc.Call(ctx, instance.Socket(), identity.User, operation, &result)
+	return result, err
 }

@@ -91,6 +91,16 @@ func native(command string, args []string) int {
 	var out map[string]any
 	code := 0
 	switch name {
+	case "approvals setup-passkey":
+		if _, _, e := options(args, "", "", 0); e != nil {
+			return failure(command, args, "invalid_options", 2)
+		}
+		code, e := daemon.PrepareRouterPasskeySetup(home)
+		if e != nil {
+			return failure(command, args, "setup_unavailable", 3)
+		}
+		fmt.Fprintln(os.Stdout, code)
+		return 0
 	case "up", "daemon start":
 		v, _, e := options(args, "mock no-open foreground force-skill no-skill-sync", "port router-backend", 0)
 		if e != nil || v["mock"] != "" && v["router-backend"] != "" || v["force-skill"] != "" && v["no-skill-sync"] != "" {

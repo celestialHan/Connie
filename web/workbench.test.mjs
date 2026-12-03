@@ -1900,6 +1900,53 @@ test('member rows show confirmed unreachability alongside session details', asyn
   }
 });
 
+test('Router command approval stays in the conversation and submits a passkey assertion', async t => {
+  const host = deferred();
+  const calls = [];
+  let pending = { id: 'approval-a', command: 'touch /approved/test', cwd: '/work', expires_at: Date.now() + 120000 };
+  const credentials = { get: async ({ publicKey }) => {
+    assert.deepEqual(publicKey, { challenge: 'server-challenge' });
+    return { toJSON: () => ({ id: 'credential-a' }) };
+  } };
+  const globals = {
+    PublicKeyCredential: { parseRequestOptionsFromJSON: options => options },
+    navigator: { credentials },
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const prior = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { value, configurable: true });
+    t.after(() => prior ? Object.defineProperty(globalThis, key, prior) : delete globalThis[key]);
+  }
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: (path, options) => {
+      if (path === '/workbench/host.json') return host.promise;
+      if (!path.endsWith('/router/command-approval')) return;
+      if (options.method === 'GET') return response({ has_passkey: true, pending });
+      const body = JSON.parse(options.body);
+      calls.push(body);
+      if (body.action === 'approve_begin') return response({ publicKey: { challenge: 'server-challenge' } });
+      if (body.action === 'approve_finish') {
+        pending = null;
+        return response({ state: 'approved' });
+      }
+    },
+  });
+  wb.location.hostname = 'localhost';
+  host.resolve(response({ host_mode: 'real' }));
+  await flush();
+  const card = () => wb.ids.main.querySelectorAll('article').find(node => node.textContent.includes('Router 命令审批'));
+  assert.match(card().textContent, /touch \/approved\/test/);
+  assert.equal(calls.length, 0);
+  card().querySelectorAll('button').find(node => node.textContent === '批准本次').dispatchEvent(new Event('click'));
+  await flush();
+  assert.deepEqual(calls.map(({ action, id, credential }) => ({ action, id, credential })), [
+    { action: 'approve_begin', id: 'approval-a', credential: undefined },
+    { action: 'approve_finish', id: 'approval-a', credential: { id: 'credential-a' } },
+  ]);
+  assert.equal(card(), undefined);
+});
+
 test('single modal layer hosts narrow-screen members, live updates, switches modes, and closes when unavailable', async t => {
   let available = true;
   const host = deferred();

@@ -190,7 +190,7 @@ func (d *Daemon) hostTool(ctx context.Context, proof host.Evidence, token, callI
 	var body object
 	switch name {
 	case "command_approval":
-		return promptCommandApproval(ctx, args["command"], args["cwd"])
+		return d.routerApprovals.wait(ctx, space, args["command"], args["cwd"])
 	case "inbox":
 		offset, err := strconv.Atoi(args["offset"])
 		if err != nil || offset < 0 {

@@ -1040,6 +1040,27 @@
       "response": {
         "$ref": "urn:connie:collab:v1:task#/$defs/cooperative_claimed"
       }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/workbench/spaces/{space_id}/router/command-approval",
+      "roles": ["user"],
+      "status": 200,
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/router_approval_status"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/workbench/spaces/{space_id}/router/command-approval",
+      "roles": ["user"],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/router_approval_action"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/router_approval_response"
+      }
     }
   ]
 }
