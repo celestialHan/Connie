@@ -238,7 +238,7 @@ func (r *Runtime) ResolveRouterApproval(space, id, action string) (string, error
 	if r.routerApprovalAvailable() {
 		state, err := r.resolveOwnApproval(space, id, action)
 		if err == nil {
-			return state, err
+			return state, nil
 		}
 	}
 	return r.resolveWorkerApproval(space, id, action, false)
