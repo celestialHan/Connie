@@ -301,7 +301,7 @@ func (d *Daemon) finishRouter(space, claim, session string) error {
 		return t.Save(localstore.Router, space, r)
 	})
 	if err == nil && finished.Claim != "" {
-		if runtime, ok := d.Host.(interface{ RetireRouter(host.Spec) }); ok {
+		if runtime, ok := d.Host.(interface{ RetireRouter(spec host.Spec) }); ok {
 			finished.Spec.Space = space
 			runtime.RetireRouter(finished.Spec)
 		}

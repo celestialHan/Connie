@@ -58,7 +58,7 @@ func (d *Daemon) deliverCooperativeInbox(ctx context.Context, logger *slog.Logge
 	}
 }
 
-func (d *Daemon) deliverCooperativePage(ctx context.Context, queue func(context.Context, string, string) error, unconfirmed func()) error {
+func (d *Daemon) deliverCooperativePage(ctx context.Context, queue func(ctx context.Context, thread, prompt string) error, unconfirmed func()) error {
 	rows, err := d.Store.Rows(localstore.Sessions)
 	if err != nil {
 		return err
@@ -94,7 +94,7 @@ func (d *Daemon) deliverCooperativePage(ctx context.Context, queue func(context.
 }
 
 func (d *Daemon) deliverMemberInbox(ctx context.Context, member membership, thread string,
-	queue func(context.Context, string, string) error, unconfirmed func()) error {
+	queue func(ctx context.Context, thread, prompt string) error, unconfirmed func()) error {
 	key := "cooperative-delivery:" + member.ID + ":" + strconv.FormatInt(member.Epoch, 10)
 	var cursor int64
 	if err := d.Store.Transaction(func(tx *localstore.Tx) error {

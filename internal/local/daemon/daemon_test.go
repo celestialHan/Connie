@@ -23,7 +23,7 @@ import (
 	"connie/tests/integration/testserver"
 )
 
-type transportFunc func(*http.Request) (*http.Response, error)
+type transportFunc func(r *http.Request) (*http.Response, error)
 
 func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 

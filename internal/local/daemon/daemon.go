@@ -617,7 +617,7 @@ func (d *Daemon) recover(ctx context.Context, claims []localstore.Record) error 
 
 func (d *Daemon) resumeRouter(ctx context.Context, r row) (host.Evidence, error) {
 	runtime, ok := d.Host.(interface {
-		ResumeRouter(context.Context, host.Spec, string) (host.Evidence, error)
+		ResumeRouter(ctx context.Context, spec host.Spec, thread string) (host.Evidence, error)
 	})
 	if !ok || time.Now().Before(d.routerRetryAt[r.Claim]) {
 		return host.Evidence{}, host.ErrUnavailable
@@ -691,7 +691,7 @@ func (d *Daemon) refreshPending(ctx context.Context) error {
 			if table == localstore.Queue {
 				fields["role"], fields["task_id"], fields["session_id"], fields["cwd"] = "worker", r.Task, r.Session, r.CWD
 				h, ok := d.Host.(interface {
-					ProofHash(host.Spec) (string, error)
+					ProofHash(spec host.Spec) (string, error)
 				})
 				if !ok {
 					continue

@@ -26,7 +26,7 @@ type Options struct {
 	FeishuApps          map[string]FeishuApp
 	FeishuConfirmations FeishuConfirmationResolver
 	Observer            *ObserverConfig
-	WorkbenchSessions   func(context.Context, string, string) (Object, string)
+	WorkbenchSessions   func(ctx context.Context, space, session string) (Object, string)
 }
 type Server struct {
 	serverEpoch       string
@@ -39,7 +39,7 @@ type Server struct {
 	mockRoutes        *mockhttp.Handler
 	now               func() time.Time
 	feishu            imhttp.Handler
-	workbenchSessions func(context.Context, string, string) (Object, string)
+	workbenchSessions func(ctx context.Context, space, session string) (Object, string)
 }
 
 func Open(cfg Config, dbPath, artifacts string, opts Options) (_ *Server, openErr error) {
@@ -132,7 +132,7 @@ func (s *Server) initialize(existing *bool) error {
 	})
 }
 
-func (s *Server) transact(ctx context.Context, fn func(*sql.Tx) error) error {
+func (s *Server) transact(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	return dal.Transact(ctx, s.db, fn, func(stage string) {
 		httpx.Log(s.logger, slog.LevelError, "sqlite.transaction_failed", httpx.RequestLink(ctx), "reason", stage)
 	})

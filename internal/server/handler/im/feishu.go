@@ -12,8 +12,8 @@ import (
 )
 
 type Verifier interface {
-	App(string) (model.FeishuApp, bool)
-	Verify(context.Context, string, model.FeishuApp, im.Signature, []byte, func(model.FeishuDelivery) context.Context) (model.FeishuDelivery, error)
+	App(id string) (model.FeishuApp, bool)
+	Verify(ctx context.Context, appID string, app model.FeishuApp, headers im.Signature, raw []byte, trace func(delivery model.FeishuDelivery) context.Context) (model.FeishuDelivery, error)
 }
 
 type Handler struct {

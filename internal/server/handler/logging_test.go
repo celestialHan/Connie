@@ -278,7 +278,7 @@ func TestLoggingMockRouteRejections(t *testing.T) {
 
 type failingLogRouter struct{}
 
-func (failingLogRouter) Route(Envelope, model.Source) (Envelope, error) {
+func (failingLogRouter) Route(envelope Envelope, source model.Source) (Envelope, error) {
 	return Envelope{}, errors.New("SYNTHETIC-ROUTER-ERROR-PASSWORD")
 }
 
@@ -344,7 +344,7 @@ func TestLoggingFeishuVerification(t *testing.T) {
 
 type sentLogSender struct{}
 
-func (sentLogSender) Outcome(model.Source, Envelope) string { return "sent" }
+func (sentLogSender) Outcome(source model.Source, result Envelope) string { return "sent" }
 
 func TestLoggingReplySent(t *testing.T) {
 	var logs bytes.Buffer

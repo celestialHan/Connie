@@ -5,7 +5,7 @@ import (
 	"database/sql"
 )
 
-type QueryContext func(context.Context, string, ...any) (*sql.Rows, error)
+type QueryContext func(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 
 func MatchingIssuedTokens(ctx context.Context, query QueryContext, candidates []byte) (*sql.Rows, error) {
 	return query(ctx, `SELECT token.id FROM json_each(?) AS candidate

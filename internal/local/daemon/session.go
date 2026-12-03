@@ -296,7 +296,7 @@ func (d *Daemon) controlledSession(ctx context.Context, c sessionCommand) (any, 
 		return nil, host.ErrBinding
 	}
 	runtime, ok := d.Host.(interface {
-		WorkerGrant(string) (host.Evidence, string, error)
+		WorkerGrant(session string) (host.Evidence, string, error)
 	})
 	if !ok {
 		return nil, host.ErrUnavailable

@@ -61,7 +61,7 @@ func openRegular(path string) *os.File {
 	return file
 }
 
-func readJSONLines(input io.Reader, visit func([]byte) bool) {
+func readJSONLines(input io.Reader, visit func(line []byte) bool) {
 	reader := bufio.NewReaderSize(input, bufio.MaxScanTokenSize)
 	skipping := false
 	for {

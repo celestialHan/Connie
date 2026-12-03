@@ -181,8 +181,8 @@ func TestObserverProductionIsolatedFromMockReopen(t *testing.T) {
 
 type observerUnreadBody struct{ read bool }
 
-func (b *observerUnreadBody) Read([]byte) (int, error) { b.read = true; return 0, io.EOF }
-func (b *observerUnreadBody) Close() error             { return nil }
+func (b *observerUnreadBody) Read(buffer []byte) (int, error) { b.read = true; return 0, io.EOF }
+func (b *observerUnreadBody) Close() error                    { return nil }
 
 func TestObserverHTTPSLoginIdentityAndLimits(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

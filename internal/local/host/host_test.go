@@ -507,7 +507,7 @@ func (r *workerResultRecorder) Save(proof Evidence) error {
 	return nil
 }
 
-func (r *workerResultRecorder) Load(string) (Evidence, error) {
+func (r *workerResultRecorder) Load(claim string) (Evidence, error) {
 	return r.proof, nil
 }
 
@@ -588,7 +588,7 @@ func TestRouterReplyCapture(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := &replyRecorder{}
-			r := &Runtime{tools: func(_ context.Context, _ Evidence, _, _, _ string, _ map[string]string) (any, error) {
+			r := &Runtime{tools: func(ctx context.Context, proof Evidence, token, callID, name string, args map[string]string) (any, error) {
 				return "ok", nil
 			}}
 			r.ConfigureRouterReplies(rec)

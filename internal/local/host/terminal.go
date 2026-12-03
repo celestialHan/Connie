@@ -398,7 +398,7 @@ func (r *Runtime) WithinWorkspace(path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
 }
 
-func (r *Runtime) Reserve(_ context.Context, s Spec) error {
+func (r *Runtime) Reserve(ctx context.Context, s Spec) error {
 	if r.worker == nil || s.Task == "" {
 		return ErrUnavailable
 	}
@@ -498,7 +498,7 @@ func (r *Runtime) Takeover(ctx context.Context, session string) error {
 	return nil
 }
 
-func (r *Runtime) ConfigureBootstrap(fn func(context.Context, string, string) error) {
+func (r *Runtime) ConfigureBootstrap(fn func(ctx context.Context, session, goal string) error) {
 	r.bootstrap = fn
 }
 

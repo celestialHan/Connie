@@ -18,7 +18,7 @@ func TestManagedHealthProof(t *testing.T) {
 	mac := hmac.New(sha256.New, []byte(key))
 	mac.Write([]byte(challenge))
 	want := hex.EncodeToString(mac.Sum(nil))
-	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"ok":true}`))
 	})
 	for _, tc := range []struct {

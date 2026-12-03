@@ -37,11 +37,11 @@ type worker struct {
 }
 
 type workerHost interface {
-	Attachment(string) (host.Evidence, string, error)
-	WorkerGrant(string) (host.Evidence, string, error)
-	Release(host.Spec) error
-	Takeover(context.Context, string) error
-	WithinWorkspace(string) bool
+	Attachment(session string) (host.Evidence, string, error)
+	WorkerGrant(session string) (host.Evidence, string, error)
+	Release(spec host.Spec) error
+	Takeover(ctx context.Context, session string) error
+	WithinWorkspace(path string) bool
 }
 
 func digest(value []byte) string { sum := sha256.Sum256(value); return hex.EncodeToString(sum[:]) }
@@ -182,7 +182,7 @@ func (d *Daemon) spawn(ctx context.Context, w work) error {
 
 func (d *Daemon) resumeWorker(ctx context.Context, w worker) error {
 	runtime, ok := d.Host.(interface {
-		ResumeWorker(context.Context, host.Spec, string) (host.Evidence, error)
+		ResumeWorker(ctx context.Context, spec host.Spec, thread string) (host.Evidence, error)
 	})
 	if !ok || time.Now().Before(d.workerRetryAt[w.ID]) {
 		return host.ErrUnavailable

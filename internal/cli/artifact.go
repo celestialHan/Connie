@@ -17,13 +17,13 @@ import (
 )
 
 func publishArtifact(ctx context.Context, client *collabclient.HTTP, path, token, id, home, file string) (map[string]any, error) {
-	return publishArtifactWithCredential(ctx, client, path, id, home, file, func(send func(string) (map[string]any, error)) (map[string]any, error) {
+	return publishArtifactWithCredential(ctx, client, path, id, home, file, func(send func(token string) (map[string]any, error)) (map[string]any, error) {
 		return send(token)
 	})
 }
 
 func publishArtifactWithCredential(ctx context.Context, client *collabclient.HTTP, path, id, home, file string,
-	withCredential func(func(string) (map[string]any, error)) (map[string]any, error),
+	withCredential func(send func(token string) (map[string]any, error)) (map[string]any, error),
 ) (map[string]any, error) {
 	selected, err := os.Lstat(file)
 	const maxArtifact = 32 * 1024 * 1024

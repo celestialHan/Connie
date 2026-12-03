@@ -23,18 +23,18 @@ import (
 )
 
 type Service interface {
-	Registered(string, string) bool
-	Ingress(*sql.Tx, model.Envelope, *bool, func(*mockservice.Task)) (mockservice.TaskView, error)
-	ViewTask(*sql.Tx, string, func(*mockservice.Task)) (mockservice.TaskView, bool, error)
-	Poll(*sql.Tx, string, string) ([]model.Envelope, error)
-	OwnedTask(*sql.Tx, string, string) (*mockservice.Task, error)
-	Manifest(*sql.Tx, *mockservice.Task, model.Envelope) error
-	Event(*sql.Tx, *mockservice.Task, model.Envelope) error
-	Artifact(*sql.Tx, string, string, string, bool, func(*mockservice.Task)) (*model.Artifact, error)
-	OpenArtifact(*model.Artifact) (*os.File, error)
-	StageArtifact(io.Reader, model.Artifact) (string, error)
-	PublishArtifact(*sql.Tx, string, string, *model.Artifact, string) (bool, error)
-	DiscardArtifact(string)
+	Registered(executor, agent string) bool
+	Ingress(tx *sql.Tx, envelope model.Envelope, didExpire *bool, fillLink func(task *mockservice.Task)) (mockservice.TaskView, error)
+	ViewTask(tx *sql.Tx, id string, fillLink func(task *mockservice.Task)) (mockservice.TaskView, bool, error)
+	Poll(tx *sql.Tx, executor, agent string) ([]model.Envelope, error)
+	OwnedTask(tx *sql.Tx, id, executor string) (*mockservice.Task, error)
+	Manifest(tx *sql.Tx, task *mockservice.Task, envelope model.Envelope) error
+	Event(tx *sql.Tx, task *mockservice.Task, envelope model.Envelope) error
+	Artifact(tx *sql.Tx, taskID, artifactID, executor string, forUpload bool, fillLink func(task *mockservice.Task)) (*model.Artifact, error)
+	OpenArtifact(artifact *model.Artifact) (*os.File, error)
+	StageArtifact(reader io.Reader, artifact model.Artifact) (string, error)
+	PublishArtifact(tx *sql.Tx, taskID, artifactID string, artifact *model.Artifact, key string) (bool, error)
+	DiscardArtifact(key string)
 }
 
 type Handler struct {
@@ -42,7 +42,7 @@ type Handler struct {
 	Fixture   string
 	Executors map[string]string
 	Logger    *slog.Logger
-	Transact  func(context.Context, func(*sql.Tx) error) error
+	Transact  func(ctx context.Context, fn func(tx *sql.Tx) error) error
 }
 
 func Match(path string) bool {
@@ -355,7 +355,7 @@ type connectionMessages struct {
 
 // ConnContext scopes transport message IDs to a single authenticated HTTP hop.
 // Durable business replay works independently of connection lifetime.
-func ConnContext(ctx context.Context, _ net.Conn) context.Context {
+func ConnContext(ctx context.Context, conn net.Conn) context.Context {
 	return context.WithValue(ctx, connectionKey{}, &connectionMessages{
 		seen: make(map[hopMessage][sha256.Size]byte),
 	})

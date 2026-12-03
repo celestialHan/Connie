@@ -62,11 +62,11 @@ func matchCollab(method string, segments []string) (collabRoute, map[string]stri
 }
 
 type collaboration interface {
-	Begin(*sql.Tx, int64)
+	Begin(tx *sql.Tx, now int64)
 	Authenticate() error
 	AuthorizePath() error
 	Execute() (model.Object, error)
-	RedactUserResponse(context.Context, model.Object) error
+	RedactUserResponse(ctx context.Context, result model.Object) error
 	RefreshWorkerPresence() error
 }
 

@@ -16,8 +16,8 @@ import (
 const FrameLimit = 1024 * 1024
 const concurrency = 16
 
-type Handler func(context.Context, string, json.RawMessage) (any, error)
-type Notification func(string, json.RawMessage)
+type Handler func(ctx context.Context, method string, raw json.RawMessage) (any, error)
+type Notification func(method string, raw json.RawMessage)
 
 type frame struct {
 	Version string          `json:"jsonrpc,omitempty"`

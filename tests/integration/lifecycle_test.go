@@ -129,7 +129,7 @@ func testLifecycle(t *testing.T, mock bool) {
 	}
 }
 
-func verifyWorkerQuestion(t *testing.T, run func(...string) map[string]any) {
+func verifyWorkerQuestion(t *testing.T, run func(args ...string) map[string]any) {
 	t.Helper()
 	const session = "cs_test-session"
 	question := run("ask-router", "Which directory?", "--session", session)
