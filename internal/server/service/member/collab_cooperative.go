@@ -156,7 +156,7 @@ func (c *Request) CooperativeCredential(auth model.Object) error {
 	}
 	auth["subject"], auth["session_id"], auth["attach_mode"], auth["membership_epoch"] = w["worker_id"], w["session_id"], collab.Cooperative, w["membership_epoch"]
 	auth["commands"] = []string{"spaces/:space", model.WorkerInboxRoute, model.WorkerInboxItemRoute, model.WorkerInboxAckRoute,
-		"spaces/:space/workers/:worker/claims", "spaces/:space/questions", "spaces/:space/workers/:worker/detach"}
+		"spaces/:space/workers/:worker/claims", "spaces/:space/questions", model.RouterMessageRoute, "spaces/:space/workers/:worker/detach"}
 	if tid := wirejson.Str(b, "task_id"); tid != "" {
 		t, err := dal.CollabGet(c.Tx, dal.Tasks, tid)
 		if err != nil {
