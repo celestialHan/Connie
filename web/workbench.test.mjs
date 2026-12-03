@@ -3405,7 +3405,7 @@ test('mention helpers parse @ queries, filter existing workers without hashes, a
   const hashId = 'ab'.repeat(29) + '123456';
   assert.deepEqual(mentionQuery('@', 1), { start: 0, end: 1, query: '' });
   assert.deepEqual(mentionQuery('请 @主会话', 6), { start: 2, end: 6, query: '主会话' });
-  assert.deepEqual(mentionQuery('请问@张工', 5), { start: 2, end: 5, query: '张工' });
+  assert.equal(mentionQuery('请问@张工', 5), null);
   assert.deepEqual(mentionQuery('第一行\n@codex', 10), { start: 4, end: 10, query: 'codex' });
   assert.equal(mentionQuery('user@example.com', 10), null);
   assert.equal(mentionQuery('请＠张工', 4), null);
@@ -3439,6 +3439,8 @@ test('mention helpers parse @ queries, filter existing workers without hashes, a
   });
 
   const workers = [
+    { worker_id: 'router-id', role: 'router', session_name: 'Router' },
+    { worker_id: 'user-id', role: 'user', session_name: '我' },
     { worker_id: hashId, tool: 'codex', activity_state: 'offline' },
     { worker_id: 'w-alice', session_name: '前端会话', display_name: 'alice', tool: 'codex', activity_state: 'online' },
     { worker_id: 'w-bob', session_name: '后端会话', display_name: 'bob', tool: 'claude_code', activity_state: 'offline' },
@@ -3473,6 +3475,8 @@ test('mention helpers parse @ queries, filter existing workers without hashes, a
 test('PMO composer supports accessible @ member mention from existing workers without breaking IME or Enter submit', async t => {
   const hashId = 'cd'.repeat(29) + 'abcdef';
   let workers = [
+    { worker_id: 'router-id', role: 'router', session_name: 'Router' },
+    { worker_id: 'user-id', role: 'user', session_name: '我' },
     { worker_id: hashId, tool: 'codex', state: 'attached', activity_state: 'offline' },
     { worker_id: 'w-alice', session_name: '前端会话', display_name: 'alice', tool: 'codex', state: 'attached', activity_state: 'online' },
     { worker_id: 'w-bob', session_name: '后端会话', display_name: 'bob', tool: 'claude_code', state: 'attached', activity_state: 'offline' },
@@ -3569,6 +3573,21 @@ test('PMO composer supports accessible @ member mention from existing workers wi
   assert.equal(listbox().hidden, true);
   assert.equal(messages().length, 0);
 
+  // Delete inside the token removes it as a unit, then reselect the Worker.
+  field.setSelectionRange(5, 5);
+  assert.equal(keydown(field, 'Delete').defaultPrevented, true);
+  assert.equal(field.value, '请  ');
+  field.value = '请 @bob';
+  field.setSelectionRange(6, 6);
+  field.dispatchEvent(new Event('input'));
+  options()[0].dispatchEvent(new Event('click'));
+  assert.equal(keydown(field, 'Backspace').defaultPrevented, true);
+  assert.equal(field.value, '请 ');
+  field.value += '@bob';
+  field.setSelectionRange(6, 6);
+  field.dispatchEvent(new Event('input'));
+  options()[0].dispatchEvent(new Event('click'));
+
   // Mouse click selects another member and writes readable fallback name (never 64-char hash).
   field.value += '和 @';
   field.setSelectionRange(field.value.length, field.value.length);
@@ -3578,6 +3597,12 @@ test('PMO composer supports accessible @ member mention from existing workers wi
   assert.equal(field.value, '请 @后端会话 和 @成员 #abcdef ');
   assert.ok(!field.value.includes(hashId));
   assert.equal(listbox().hidden, true);
+
+  // Mentioning the same Worker twice preserves both tokens and sends one ID.
+  field.value += '@bob';
+  field.setSelectionRange(field.value.length, field.value.length);
+  field.dispatchEvent(new Event('input'));
+  options()[0].dispatchEvent(new Event('click'));
 
   // Live worker updates from polling immediately reflect in an open mention menu (same workers source).
   field.value += '@';
@@ -3601,12 +3626,15 @@ test('PMO composer supports accessible @ member mention from existing workers wi
 
   // Select the newly polled worker, then press Enter with menu closed to send the message.
   options()[0].dispatchEvent(new Event('click'));
-  assert.equal(field.value, '请 @后端会话 和 @成员 #abcdef @验收会话 ');
+  assert.equal(field.value, '请 @后端会话 和 @成员 #abcdef @后端会话 @验收会话 ');
   assert.equal(listbox().hidden, true);
   const sendEnter = keydown(field, 'Enter');
   assert.equal(sendEnter.defaultPrevented, true);
   await flush();
-  assert.deepEqual(messages().map(call => JSON.parse(call.options.body).text), ['请 @后端会话 和 @成员 #abcdef @验收会话']);
+  assert.deepEqual(messages().map(call => JSON.parse(call.options.body).text), ['请 @后端会话 和 @成员 #abcdef @后端会话 @验收会话']);
+  assert.deepEqual(JSON.parse(messages()[0].options.body).mentions, [
+    { worker_id: 'w-bob' }, { worker_id: hashId }, { worker_id: 'w-new' },
+  ]);
 
   // Editing in the middle of an existing mention filters by prefix before caret and replaces the full token.
   workers = [

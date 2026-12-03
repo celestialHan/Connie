@@ -173,7 +173,7 @@ func (c *Request) UserLog() (model.Object, error) {
 		// Claim and report evidence can contain arbitrary host fields.
 		out := collab.PublicFields(data, "work_id", "item_id", "reply_id", "message_id", "space_id", "created_at",
 			"text", "images", "question", "worker_id", "summary", "instruction", "reason", "task_id", "artifact_ids", "spawn_id", "delivery_id", "delivery_state", "delivery_reason",
-			"outcome", "router_intro", "auto_approved", "sender_role")
+			"outcome", "router_intro", "auto_approved", "sender_role", "mentions")
 		if channel := wirejson.Str(wirejson.Obj(data, "origin"), "channel"); model.ValidIMProvider(channel) {
 			out["origin_channel"] = channel
 		}
@@ -204,7 +204,7 @@ func (c *Request) UserMessage() (model.Object, error) {
 	required := map[string]wirejson.Rule{"request_id": wirejson.ID, "text": wirejson.Text}
 	var optional map[string]wirejson.Rule
 	if item == "" {
-		optional = map[string]wirejson.Rule{"origin": model.ValidIMMessageOrigin}
+		optional = map[string]wirejson.Rule{"origin": model.ValidIMMessageOrigin, "mentions": validWorkerMentions}
 	}
 	if item == "" && len(c.MessageImages) != 0 {
 		delete(required, "text")
@@ -223,6 +223,13 @@ func (c *Request) UserMessage() (model.Object, error) {
 		}
 		if wirejson.Str(c.Space, "state") == "finished" {
 			return nil, model.Conflict
+		}
+		mentions, workers, err := c.messageMentions()
+		if err != nil {
+			return nil, err
+		}
+		if len(mentions) > 0 {
+			data["mentions"] = mentions
 		}
 		if c.UserCreatedSpace() && wirejson.Enum("awaiting_attach", "ready")(c.Space["state"]) {
 			if wirejson.Str(c.Space, "state") == "awaiting_attach" {
@@ -244,8 +251,16 @@ func (c *Request) UserMessage() (model.Object, error) {
 		}
 		data["message_id"], data["kind"] = key, "message"
 		c.PrepareDelivery(data, key, "router")
-		_, err := c.Dependencies.Event("message:"+key, "message", space, 1, data)
-		return collab.PublicFields(data, "space_id", "text", "images", "created_at", "message_id", "reply_id", "item_id", "kind", "delivery_id", "delivery_state"), err
+		if _, err := c.Dependencies.Event("message:"+key, "message", space, 1, data); err != nil {
+			return nil, err
+		}
+		for _, worker := range workers {
+			copy := model.Object{"mention_message_id": key, "text": data["text"], "sender_role": "user"}
+			if _, err := c.WorkerNotice("message", copy, worker); err != nil {
+				return nil, err
+			}
+		}
+		return collab.PublicFields(data, "space_id", "text", "images", "created_at", "message_id", "reply_id", "item_id", "kind", "delivery_id", "delivery_state", "mentions"), nil
 	}
 
 	var ownerSpace, kind, source string
@@ -296,6 +311,40 @@ func (c *Request) UserMessage() (model.Object, error) {
 	}
 	_, err = c.Dependencies.Event(stream, "reply", space, 1, data)
 	return collab.PublicFields(data, "space_id", "text", "created_at", "message_id", "reply_id", "item_id", "kind", "delivery_id", "delivery_state"), err
+}
+
+func validWorkerMentions(value any) bool {
+	items, ok := value.([]any)
+	return ok && len(items) <= 50 && wirejson.Array(func(item any) bool {
+		return wirejson.Shape(item, map[string]wirejson.Rule{"worker_id": wirejson.ID}, nil)
+	})(items)
+}
+
+func (c *Request) messageMentions() ([]model.Object, []model.Object, error) {
+	var mentions, recipients []model.Object
+	seen := map[string]bool{}
+	for _, item := range wirejson.List(c.Body, "mentions") {
+		id := wirejson.Str(item.(model.Object), "worker_id")
+		if seen[id] {
+			continue
+		}
+		worker, err := dal.CollabGet(c.Tx, dal.Workers, id)
+		if err == model.NotFound {
+			return nil, nil, model.Invalid
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		if worker["space_id"] != c.Params["space"] || id == wirejson.Str(c.Auth, "subject") {
+			return nil, nil, model.Invalid
+		}
+		seen[id] = true
+		mentions = append(mentions, model.Object{"worker_id": id})
+		if worker["state"] == "attached" {
+			recipients = append(recipients, worker)
+		}
+	}
+	return mentions, recipients, nil
 }
 
 func (c *Request) PrepareDelivery(data model.Object, key, target string) {

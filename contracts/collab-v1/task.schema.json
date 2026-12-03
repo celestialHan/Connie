@@ -612,7 +612,12 @@
           "properties": {
             "sender_role": { "$ref": "urn:connie:collab:v1:common#/$defs/worker_message_sender" },
             "sender_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
-            "source_work_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" }
+            "source_work_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+            "mention_message_id": {
+              "$ref": "urn:connie:collab:v1:common#/$defs/id",
+              "description": "The originating Router message for a Worker inbox copy."
+            },
+            "mentions": {"$ref": "urn:connie:collab:v1:workbench#/$defs/user_message_request/properties/mentions"}
           }
         }
       },
