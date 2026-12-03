@@ -224,11 +224,17 @@ h2.member-section-head, .member-section-head h2 { font: 600 14px/20px var(--font
   display: grid; gap: 2px; min-width: 0; padding: 2px 0 4px 10px;
   animation: fade-in var(--duration-md) var(--ease-out);
 }
-.member-row {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0; min-width: 0; padding: 2px 6px; border-radius: var(--radius-md);
-  transition: background-color var(--duration-sm) var(--ease-out);
+.member-row, .router-agent {
+  position: relative;
+  --member-row-bg: var(--bg-sidebar);
 }
-.member-row:hover, .member-row:focus-within { background: var(--bg-surface); }
+.member-row {
+  display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; padding: 2px 6px; border-radius: var(--radius-md);
+}
+.member-row:hover, .member-row:focus-within {
+  --member-row-bg: var(--bg-surface);
+  background-color: var(--member-row-bg);
+}
 .member-row-main, .router-agent { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 36px; padding-inline: 2px; }
 .router-agent { padding-inline: 8px; }
 .member-agent-icon {
@@ -244,12 +250,18 @@ h2.member-section-head, .member-section-head h2 { font: 600 14px/20px var(--font
 .status-dot.offline { background: transparent; border: 1.5px solid var(--status-offline); }
 .member-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .router-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.member-actions { display: flex; gap: 2px; opacity: 0; }
+.member-actions {
+  position: absolute; inset-block-start: 4px; inset-inline-end: 8px;
+  display: flex; gap: 2px; padding-inline-start: 16px;
+  background: linear-gradient(90deg, transparent, var(--member-row-bg) 16px);
+  opacity: 0; pointer-events: none;
+}
+.member-row .member-actions { inset-block-start: 6px; }
 .member-actions button { min-height: 28px; padding: 2px 4px; font-size: 12px; }
 .member-row:hover .member-actions, .member-row:focus-within .member-actions,
-.router-agent:hover .member-actions, .router-agent:focus-within .member-actions { opacity: 1; }
+.router-agent:hover .member-actions, .router-agent:focus-within .member-actions { opacity: 1; pointer-events: auto; }
 @media (hover: none) {
-  .member-actions { opacity: 1; }
+  .member-actions { opacity: 1; pointer-events: auto; }
 }
 .member-activity-reason { grid-column: 1 / -1; padding-inline-start: 46px; font-size: 12px; color: var(--ink-3); }
 
