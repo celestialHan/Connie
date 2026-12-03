@@ -574,6 +574,10 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
       { cursor: 15, kind: 'delivery_receipt', data: { delivery_id: 'delivery-b', delivery_state: 'failed',
         delivery_reason: 'host_rejected', instruction: '内部回执' } },
       { cursor: 16, kind: 'result', data: { task_id: task.task_id, summary: '任务结果正文' } },
+      { cursor: 17, kind: 'result', data: { task_id: task.task_id, summary: '克隆失败，Git 无法读取 GitHub 用户名。' } },
+      { cursor: 18, kind: 'reply', data: { reply_id: 'reply-d', item_id: 'message-a',
+        text: 'git@github.com: Permission denied (publickey).' } },
+      { cursor: 19, kind: 'result', data: { task_id: task.task_id, summary: '仓库页面返回 HTTP 404。' } },
     ] },
     '/approvals': { items: [{ spawn_id: 'spawn-a', space_id: space.space_id, worker_id: workerID, state: 'pending',
       binding_hash: 'cd'.repeat(32), cwd: '/fixture/project', tool: 'codex', reason: '检查结果', expires_at: 1000 }] },
@@ -832,6 +836,18 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
       const resultLink = entryWith('任务结果正文').children.find(element => element.tag === 'a');
       assert.equal(resultLink.textContent, '查看任务');
       assert.equal(resultLink.attributes.href, routeHash({ ...base, tab: 'tasks', item: task.task_id, from: 'pmo' }));
+    });
+    await t.test('explicit GitHub authentication errors show matching recovery steps', () => {
+      const https = entryWith('Git 无法读取 GitHub 用户名');
+      assert.match(https.textContent, /需要 GitHub 仓库授权/);
+      assert.match(https.textContent, /gh auth login/);
+      assert.match(https.textContent, /git ls-remote/);
+      const link = [...https.walk()].find(element => element.textContent === 'GitHub 命令行授权指南' && element.tag === 'a');
+      assert.equal(new URL(link.attributes.href).hostname, 'docs.github.com');
+      const ssh = entryWith('Permission denied (publickey)');
+      assert.match(ssh.textContent, /SSH 公钥/);
+      assert.doesNotMatch(ssh.textContent, /gh auth login/);
+      assert.doesNotMatch(entryWith('仓库页面返回 HTTP 404').textContent, /需要 GitHub 仓库授权/);
     });
     await t.test('user and Router bubbles show a timestamp on hover without inline metadata', () => {
       const hint = get('message-time');

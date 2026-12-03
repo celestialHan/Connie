@@ -2578,6 +2578,24 @@ export function startWorkbench({
     messageTime.style.left = Math.max(margin, Math.min(event.clientX - width / 2, clientWidth - width - margin)) + 'px';
   }
 
+  function gitHubAuthHint(body) {
+    if (typeof body !== 'string') return null;
+    const httpsFailure = /(?:could not read username for|authentication failed for) ['"]https:\/\/github\.com(?:[/'"]|$)/i.test(body)
+      || /Git 无法读取 GitHub 用户名|Git 需要 GitHub 登录信息，但当前环境无法提供/.test(body);
+    const sshFailure = /git@github\.com: permission denied \(publickey\)/i.test(body);
+    if (!httpsFailure && !sshFailure) return null;
+    return make('section', { class: 'stack' },
+      make('strong', {}, '需要 GitHub 仓库授权'),
+      text(httpsFailure
+        ? '在运行 Connie 的电脑上打开终端。若已安装 GitHub CLI，运行 gh auth login，选择 GitHub.com 和 HTTPS，并同意为 Git 设置认证。也可以使用系统的 Git 凭据管理器。'
+        : '在运行 Connie 的电脑上打开终端，确认 GitHub 账号已绑定 SSH 公钥，且该账号有权访问这个仓库。'),
+      text('在终端用同一个仓库地址运行 git ls-remote 验证访问权限，然后回到会话请 Connie 重试。请在 GitHub 或终端的认证界面输入凭据。'),
+      make('a', {
+        href: 'https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/about-authentication-to-github#authenticating-with-the-command-line',
+        target: '_blank', rel: 'noopener noreferrer',
+      }, 'GitHub 命令行授权指南'));
+  }
+
   function eventCard(event, allowReply, replied, chatRole, { summary = false } = {}) {
     const data = event.data;
     const body = data.text ?? data.question ?? data.summary ?? data.instruction ?? data.reason ?? data.task?.instruction;
@@ -2601,6 +2619,7 @@ export function startWorkbench({
         ? routeLink('查看 ' + nameOf(workerId) + ' 的会话', { ...base(), workerId },
           { class: 'action', 'data-focus': 'worker-message:' + event.cursor })
         : body && text(body),
+      !summary && (routerReply || ['result', 'blocked', 'failed'].includes(event.kind)) && gitHubAuthHint(body),
       !summary && (!route.workerId || userDirect) && [
         delivery && badge(data.delivery_state, delivery),
         workerStatus && text(workerStatus, 'meta'),
@@ -2942,6 +2961,7 @@ export function startWorkbench({
         detail.result_conflict && text('结果摘要与执行停止证据的终态不一致。', 'muted'),
         note && text(note, 'muted'),
         item.result?.summary && text(item.result.summary),
+        gitHubAuthHint(item.result?.summary),
         make('h3', {}, '关联产物'),
         item.artifacts.length
           ? make('div', { class: 'stack' }, item.artifacts.map(artifactCard))

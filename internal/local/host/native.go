@@ -49,6 +49,10 @@ func (r *Runtime) Configure(tools ToolHandler, facts Facts) { r.tools, r.store =
 
 const routerBaseInstruction = "You are the Connie Router. Use Connie coordination tools to read the space and coordinate work."
 
+const workerBaseInstruction = "You are a Connie Worker. Work within the task scope and call report with a short summary before ending a delegated turn."
+
+const gitAuthenticationInstruction = "If a Git command is blocked by explicit GitHub authentication errors, report that user action is needed. Name the repository and the transport (HTTPS or SSH), give the user a concrete authentication step in their local terminal, and tell them to ask Connie to retry after confirming access with git ls-remote against the same remote. For HTTPS, suggest signing in with a Git credential helper or using gh auth login with HTTPS if GitHub CLI is installed. For SSH, suggest checking the SSH key authorized for the repository. Treat an HTTP 404 alone as an unverified repository address or access issue. Never ask the user to paste credentials into Connie."
+
 const routerSkillInstruction = "Use the collaboration instructions below from the start of each turn. The installed Connie `collab` skill (`$CODEX_HOME/skills/collab/SKILL.md`) is available for additional details. Your shell can write in your working directory by default.\n\n" +
 	"Follow these Router rules strictly:\n" +
 	"- Use the 8 registered Connie coordination tools (`space`, `workers`, `log`, `spawn`, `dispatch`, `steer`, `cancel`, `finish`) to inspect live space state and manage Workers and tasks. There is no `reply` dynamic tool.\n" +
@@ -150,13 +154,14 @@ func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string,
 	instruction := routerBaseInstruction + "\n\n" + routerSkillInstruction
 	if role == "worker" {
 		keys = workerToolKeys
-		instruction = "You are a Connie Worker. Work within the task scope and call report with a short summary before ending a delegated turn."
+		instruction = workerBaseInstruction
 		if b.workspace != "" && r.workerApprovalAvailable() {
 			instruction += "\n\n" + workerCommandApprovalInstruction
 		}
 	} else if r.routerApprovalAvailable() {
 		instruction += "\n\n" + routerCommandApprovalInstruction
 	}
+	instruction += "\n\n" + gitAuthenticationInstruction
 	var extraEnv []string
 	if role == "router" {
 		r.mu.Lock()

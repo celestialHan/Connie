@@ -110,6 +110,7 @@ func TestSyntheticCodexProcess(t *testing.T) {
 			} else if approval == "on-request" {
 				instruction += "\n\n" + workerCommandApprovalInstruction
 			}
+			instruction += "\n\n" + gitAuthenticationInstruction
 			var names []string
 			for _, tool := range frame.Params["dynamicTools"].([]any) {
 				names = append(names, tool.(map[string]any)["name"].(string))
@@ -149,7 +150,7 @@ func TestSyntheticCodexProcess(t *testing.T) {
 			if frame.Params["threadId"] != "native-thread" || frame.Params["cwd"] != cwd ||
 				frame.Params["excludeTurns"] != true || frame.Params["sandbox"] != sandboxMode ||
 				frame.Params["approvalPolicy"] != approval ||
-				router && (os.Getenv("CONNIE_ROUTER_TOKEN") != "test-router-grant" || frame.Params["developerInstructions"] != routerInstruction) ||
+				router && (os.Getenv("CONNIE_ROUTER_TOKEN") != "test-router-grant" || frame.Params["developerInstructions"] != routerInstruction+"\n\n"+gitAuthenticationInstruction) ||
 				shell && !reflect.DeepEqual(frame.Params["runtimeWorkspaceRoots"], []any{cwd}) {
 				os.Exit(17)
 			}
