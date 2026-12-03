@@ -14,7 +14,7 @@ type Session interface {
 	ListThreads(context.Context, string) (ThreadPage, error)
 	StartThread(context.Context, map[string]any) (ThreadDetails, error)
 	ResumeThread(context.Context, map[string]any) (ThreadDetails, error)
-	StartTurn(context.Context, string, string) (string, error)
+	StartTurn(context.Context, string, string, string) (string, error)
 	SteerTurn(context.Context, string, string, string) (string, error)
 	InterruptTurn(context.Context, string, string) error
 	Done() <-chan struct{}

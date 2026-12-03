@@ -334,6 +334,9 @@ func (r *Runtime) bindWorker(ctx context.Context, s Spec, launchTerminal func() 
 		s.Claim = s.Launch
 	}
 	b := &binding{proof: Evidence{Spec: s, State: "starting"}, attachProof: identity.ID() + identity.ID()}
+	if s.ApprovedSpawn && launchTerminal == nil {
+		b.workspace = s.CWD
+	}
 	wr.mu.Lock()
 	if wr.closed || wr.binding[s.Session] != nil || wr.binding[s.Claim] != nil || len(wr.binding) >= 48 {
 		wr.mu.Unlock()
@@ -417,7 +420,8 @@ func (r *Runtime) Start(ctx context.Context, s Spec) (Evidence, error) {
 	wr := r.worker
 	wr.mu.Lock()
 	b := wr.binding[s.Session]
-	if !b.workerBinding(s.Session) || b.reserved != s.Task || !b.delegate || b.active || b.startingTurn || wr.binding[s.Claim] != nil {
+	if !b.workerBinding(s.Session) || b.reserved != s.Task || !b.delegate || b.active || b.startingTurn ||
+		wr.binding[s.Claim] != nil || b.workspace != "" && s.CWD != b.workspace {
 		wr.mu.Unlock()
 		return Evidence{}, ErrBinding
 	}
