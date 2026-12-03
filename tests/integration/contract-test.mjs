@@ -243,7 +243,7 @@ test('collab-v1 modules are valid JSON and every $ref resolves', () => {
       seen.add(name);
     }
   }
-  assert.equal(seen.size, 99);
+  assert.equal(seen.size, 101);
 });
 
 test('collab-v1 rejects a relative file $ref under a URN $id', () => {
@@ -266,7 +266,7 @@ test('collab-v1 fixture, role routes and HTTP fallback', () => {
   assert.equal(fixture.spawn.state, 'pending');
   assert.equal(fixture.spawn.launch_state, 'not_started');
   const paths = contract['x-http'].map(operation => operation.method + ' ' + operation.path);
-  assert.equal(paths.length, 72);
+  assert.equal(paths.length, 73);
   assert.equal(new Set(paths).size, paths.length);
   for (const operation of contract['x-http']) {
     assert.ok(operation.path.startsWith('/v1/collab/'));
@@ -321,7 +321,7 @@ test('collab-v1 declares all workbench routes with user-only roles', () => {
     'GET ' + space + '/spawns/{spawn_id}', 'POST ' + space + '/messages', 'POST ' + space + '/delete',
     'POST ' + space + '/local-sessions', 'POST ' + space + '/local-sessions/attach',
     'POST ' + space + '/spawn-auto-approval/disable',
-    'POST ' + space + '/inbox/{item_id}/replies', 'GET /approvals', 'POST /approvals/{spawn_id}',
+    'POST ' + space + '/inbox/{item_id}/replies', 'POST ' + space + '/workers/{worker_id}/messages', 'GET /approvals', 'POST /approvals/{spawn_id}',
   ];
   assert.deepEqual(routes.map(route => route.method + ' ' + route.path.slice(prefix.length)).sort(), expected.sort());
   for (const route of routes) {
@@ -331,6 +331,21 @@ test('collab-v1 declares all workbench routes with user-only roles', () => {
     if (route.path === prefix + space + '/local-sessions' || route.path === prefix + space + '/local-sessions/attach') {
       assert.equal(legacy, undefined);
       assert.equal(route.status, 200);
+      continue;
+    }
+    if (route.path === prefix + space + '/workers/{worker_id}/messages') {
+      assert.deepEqual(legacy.roles, ['router']);
+      assert.equal(route.status, 202);
+      const request = { request_id: 'send-1', text: 'Please check the logs' };
+      const accepted = { kind: 'message', work_id: 'work-1', space_id: 'space-1', worker_id: 'worker-1',
+        sender_role: 'user', text: request.text, created_at: 123, delivery_state: 'queued' };
+      const body = resolveRef(route.request.$ref, contract);
+      const result = resolveRef(route.response.$ref, contract);
+      assert.ok(matches(request, ...body));
+      assert.equal(matches({ ...request, sender_role: 'router' }, ...body), false);
+      assert.ok(matches(accepted, ...result)); // Cooperative members have no delivery ID.
+      assert.ok(matches({ ...accepted, delivery_id: 'work-1' }, ...result));
+      assert.equal(matches({ ...accepted, sender_role: 'router' }, ...result), false);
       continue;
     }
     assert.deepEqual(route.request, legacy.request);

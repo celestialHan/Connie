@@ -764,7 +764,7 @@ func (d *Daemon) process(ctx context.Context) error {
 				}
 				return err
 			}
-		case w.Notification || slices.Contains([]string{"steer", "message", "reply", "result_available", "question", "worker_joined"}, w.Kind):
+		case w.Notification || slices.Contains([]string{"steer", "message", "reply", "result_available", "question", "worker_joined", "worker_message_notice"}, w.Kind):
 			err = d.deliver(ctx, w, record)
 		}
 		if err != nil {
@@ -849,7 +849,7 @@ func (d *Daemon) wake(ctx context.Context, w work) error {
 
 func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) error {
 	routerInbox := w.Kind == "question" || w.Kind == "result_available" ||
-		w.TargetRole == "router" && (w.Kind == "message" || w.Kind == "reply")
+		w.TargetRole == "router" && (w.Kind == "message" || w.Kind == "reply" || w.Kind == "worker_message_notice")
 	if routerInbox && d.Host.Probe().Backend == "exec" {
 		return d.receipt(w, "unsupported", object{"delivery_reason": "host_unavailable"})
 	}

@@ -2425,12 +2425,12 @@ test('long project titles ellipsize in top bar and switcher while keeping an acc
 
 test('member actions overlay full-width names on hover, focus, and touch', () => {
   const css = readFileSync(new URL('./workbench.css', import.meta.url), 'utf8');
-  assert.match(css, /\.member-row,\s*\.router-agent\s*\{[^}]*position:\s*relative;[^}]*--member-row-bg:\s*var\(--bg-sidebar\);/);
+  assert.match(css, /\.member-row,\s*\.router-row\s*\{[^}]*position:\s*relative;[^}]*--member-row-bg:\s*var\(--bg-sidebar\);/);
   assert.match(css, /\.member-row\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/);
   assert.match(css, /\.member-actions\s*\{[^}]*position:\s*absolute;[^}]*inset-inline-end:[^;}]+;[^}]*opacity:\s*0;\s*pointer-events:\s*none;/);
   assert.match(css, /\.member-actions\s*\{[^}]*background:\s*linear-gradient\(90deg,\s*transparent,\s*var\(--member-row-bg\)\s+16px\);/);
   assert.match(css, /\.member-row:hover,\s*\.member-row:focus-within\s*\{[^}]*--member-row-bg:\s*var\(--bg-surface\);[^}]*background-color:\s*var\(--member-row-bg\);/);
-  assert.match(css, /\.member-row:hover \.member-actions,\s*\.member-row:focus-within \.member-actions,\s*\.router-agent:hover \.member-actions,\s*\.router-agent:focus-within \.member-actions\s*\{\s*opacity:\s*1;\s*pointer-events:\s*auto;\s*\}/);
+  assert.match(css, /\.member-row:hover \.member-actions,\s*\.member-row:focus-within \.member-actions,\s*\.router-row:hover \.member-actions,\s*\.router-row:focus-within \.member-actions\s*\{\s*opacity:\s*1;\s*pointer-events:\s*auto;\s*\}/);
   assert.match(css, /@media\s*\(hover:\s*none\)\s*\{\s*\.member-actions\s*\{\s*opacity:\s*1;\s*pointer-events:\s*auto;\s*\}\s*\}/);
   assert.match(css, /\.member-activity-reason\s*\{[^}]*grid-column:\s*1\s*\/\s*-1;/);
 });
@@ -3808,12 +3808,14 @@ test('non-interactive layout containers omit tabindex and avoid focus outlines w
 
   // Only programmatic focus fallback cards use tabindex="-1" inside main; nothing inside main uses tabindex="0".
   const mainTabindexed = [...wb.ids.main.walk()].filter(node => node !== wb.ids.main && node.attributes.has('tabindex'));
-  assert.equal(mainTabindexed.length, 1);
-  assert.ok(hasClass(mainTabindexed[0], 'approval'));
-  assert.equal(mainTabindexed[0].attributes.get('tabindex'), '-1');
+  assert.equal(mainTabindexed.length, 2);
+  assert.ok(mainTabindexed.some(node => node.dataset.focus === 'conversation-title'));
+  const approvalFocus = mainTabindexed.find(node => hasClass(node, 'approval'));
+  assert.ok(approvalFocus);
+  assert.equal(approvalFocus.attributes.get('tabindex'), '-1');
 
   // Interactive controls inside the approval card remain native focusable buttons, and programmatic restoreFocus still anchors on the card.
-  const approveBtn = [...mainTabindexed[0].walk()].find(node => node.dataset.focus === 'approval:spawn-focus-check:approve');
+  const approveBtn = [...approvalFocus.walk()].find(node => node.dataset.focus === 'approval:spawn-focus-check:approve');
   assert.ok(approveBtn);
   assert.equal(approveBtn.localName, 'button');
   assert.equal(approveBtn.attributes.get('tabindex'), undefined);
@@ -4502,7 +4504,7 @@ test('PMO optimistic reconciliation never merges two independent sends with iden
   assert.equal(retries().length, 1);
 });
 
-test('PMO reconciliation and waiting dots ignore Worker messages (#41) and preserve Worker failure badges beside router-intro replies', async t => {
+test('PMO reconciliation and waiting dots ignore Worker messages (#41) and their summaries omit delivery failures', async t => {
   const events = [
     {
       cursor: 1,
@@ -4555,7 +4557,8 @@ test('PMO reconciliation and waiting dots ignore Worker messages (#41) and prese
   // Unsolicited router-intro reply (no item_id) must not reclassify a Worker message; informational queued badge stays hidden.
   const initialWorkerCards = agentBubbles('Router 给 Worker 的消息');
   assert.equal(initialWorkerCards.length, 1);
-  assert.match(initialWorkerCards[0].textContent, /请检查日志/);
+  assert.match(initialWorkerCards[0].textContent, /查看 主会话 A 的会话/);
+  assert.doesNotMatch(initialWorkerCards[0].textContent, /请检查日志/);
   assert.deepEqual(badgesOf(initialWorkerCards[0]), []);
   assert.doesNotMatch(initialWorkerCards[0].textContent, /等待成员确认|已提醒成员|成员已确认接收/);
   assert.equal(userBubbles('请检查日志').length, 0);
@@ -4610,7 +4613,7 @@ test('PMO reconciliation and waiting dots ignore Worker messages (#41) and prese
   );
   await wb.tick();
 
-  // All 3 Worker messages remain left-side agent cards without informational badges; waiting dots stay hidden;
+  // All three Worker summaries remain left-side cards without informational badges; waiting dots stay hidden;
   // the user's unknown PMO send keeps its retry button and is not falsely reconciled.
   const workerCards = agentBubbles('Router 给 Worker 的消息');
   assert.equal(workerCards.length, 3);
@@ -4623,15 +4626,16 @@ test('PMO reconciliation and waiting dots ignore Worker messages (#41) and prese
   assert.equal(waiting(), undefined);
   assert.match(wb.ids.announcement.textContent, /待核实/);
 
-  // Unsolicited router-intro reply (no item_id) must not mark a Worker message answered or wipe its failure badge/reason.
+  // A failed Worker delivery still renders as a summary without a badge or reason.
   events[3] = {
     ...events[3],
     data: { ...events[3].data, delivery_state: 'failed', delivery_reason: 'host_rejected' },
   };
   await wb.tick();
   const failedWorkerCard = agentBubbles('Router 给 Worker 的消息')[1];
-  assert.deepEqual(badgesOf(failedWorkerCard).map(node => node.textContent), ['投递失败']);
-  assert.match(failedWorkerCard.textContent, /宿主拒绝投递/);
+  assert.deepEqual(badgesOf(failedWorkerCard), []);
+  assert.match(failedWorkerCard.textContent, /查看 主会话 A 的会话/);
+  assert.doesNotMatch(failedWorkerCard.textContent, /投递失败|宿主拒绝投递/);
   assert.equal(retries().length, 1);
 
   // Once the Worker ACKs (read), delivery_state stays 'read' despite the earlier failed receipt without showing an informational badge.
@@ -4684,7 +4688,7 @@ test('conversation bubbles omit informational delivery and reply badges while ke
     { cursor: 14, kind: 'decision', data: { work_id: 'dec-open', question: '是否执行发布？', delivery_state: 'delivered' } },
     { cursor: 15, kind: 'message', data: { message_id: 'msg-failed', delivery_id: 'del-failed', text: '投递失败消息' } },
     { cursor: 16, kind: 'delivery_receipt', data: { delivery_id: 'del-failed', delivery_state: 'failed', delivery_reason: 'host_rejected' } },
-    { cursor: 17, kind: 'message', data: { message_id: 'w-msg-unknown', worker_id: 'worker-a', delivery_id: 'del-unknown', text: '结果待核实消息' } },
+    { cursor: 17, kind: 'message', data: { message_id: 'msg-unknown', delivery_id: 'del-unknown', text: '结果待核实消息' } },
     { cursor: 18, kind: 'delivery_receipt', data: { delivery_id: 'del-unknown', delivery_state: 'unknown', delivery_reason: 'host_unconfirmed' } },
     { cursor: 19, kind: 'reply', data: { reply_id: 'reply-unsupported', delivery_id: 'del-unsupported', text: '不支持操作回复' } },
     { cursor: 20, kind: 'delivery_receipt', data: { delivery_id: 'del-unsupported', delivery_state: 'unsupported', delivery_reason: 'host_unavailable' } },
@@ -4724,7 +4728,6 @@ test('conversation bubbles omit informational delivery and reply badges while ke
     '用户排队消息', '用户已投递消息', '用户已读消息',
     '用户排队回复', '用户提醒回复', '用户已确认回复',
     'Router 普通回复', 'Router 已读回复',
-    'Worker 排队消息', 'Worker 提醒消息', 'Worker 已读消息',
     '旧问题已答复？',
   ]) {
     const bubble = entryOf(text);
@@ -4733,7 +4736,9 @@ test('conversation bubbles omit informational delivery and reply badges while ke
   }
 
   // Worker messages keep #41 left-side agent classification and heading; delivered user message still waits for reply.
-  const workerBubble = entryOf('Worker 提醒消息');
+  const workerBubble = entryOf('Router 给 Worker 的消息');
+  assert.deepEqual(badgesOf(workerBubble), []);
+  assert.doesNotMatch(wb.ids.main.textContent, /Worker (排队|提醒|已读)消息/);
   assert.ok(hasClass(workerBubble, 'chat-agent'));
   assert.ok(workerBubble.textContent.includes('Router 给 Worker 的消息'));
   assert.ok([...wb.ids.main.walk()].some(node => hasClass(node, 'reply-wait')));
@@ -4748,7 +4753,7 @@ test('conversation bubbles omit informational delivery and reply badges while ke
   assert.deepEqual(badgesOf(failedBubble).map(node => node.textContent), ['投递失败']);
   assert.match(failedBubble.textContent, /宿主拒绝投递/);
 
-  const unknownBubble = entryOf('结果待核实消息');
+  const unknownBubble = entryOf('投递结果待核实');
   assert.deepEqual(badgesOf(unknownBubble).map(node => node.textContent), ['投递结果待核实']);
   assert.ok(hasClass(badgesOf(unknownBubble)[0], 'unknown'));
   assert.match(unknownBubble.textContent, /宿主未返回可验证回执/);
@@ -4945,4 +4950,211 @@ test('Router rename and Worker actions share the layer and restore narrow member
   assert.equal(wb.calls.filter(call => call.path === workerPath).length, readsBefore + 1);
   assert.match(content.textContent, /暂无会话/);
   assert.doesNotMatch(wb.ids.main.textContent, /仅发给 Router 的后台通知/);
+});
+
+test('Worker deep links validate against successful member reads and restore through tabs and task details', async t => {
+  const hash = routeHash({ ...base, workerId: 'worker-a' });
+  assert.equal(hash, '#/p/space-a/w/worker-a');
+  let memberFailure = true;
+  let members = [{ worker_id: 'worker-a', state: 'attached', session_name: '排查会话' }];
+  const wb = await workbench(t, {
+    hash,
+    viewportWidth: 480,
+    scrollHeight: 900,
+    clientHeight: 400,
+    fetch: path => {
+      if (path === '/spaces/space-a/workers') return memberFailure ? response({}, 503) : response({ workers: members });
+      if (path.startsWith('/spaces/space-a/log')) return response({ items: [
+        { cursor: 1, kind: 'result', data: { worker_id: 'worker-a', task_id: 'task-a', summary: '已排查' } },
+      ] });
+    },
+  });
+  assert.equal(wb.location.hash, hash);
+  assert.match(wb.ids.main.textContent, /成员读取失败，将自动重试/);
+  memberFailure = false;
+  await wb.tick(wb.delays()[0]);
+  assert.equal(wb.location.hash, hash);
+  assert.equal(wb.ids.main.querySelectorAll('h1')[0].textContent, '排查会话');
+  assert.equal(wb.scroll.scrollTop, 500);
+  const link = (container, href) => container.querySelectorAll('a').find(node => node.attributes.get('href') === href);
+  const tab = () => wb.ids.main.querySelectorAll('a').find(node => hasClass(node, 'tab-link') && node.textContent === '会话');
+  assert.equal(tab().attributes.get('aria-current'), 'page');
+  assert.equal(link(wb.ids.members, hash).attributes.get('aria-current'), 'page');
+  wb.scroll.scrollTop = 93;
+
+  await wb.goto('#/p/space-a/settings');
+  assert.equal(tab().attributes.get('href'), hash);
+  await wb.goto(hash);
+  assert.equal(wb.scroll.scrollTop, 93);
+
+  const task = link(wb.ids.main, '#/p/space-a/tasks/task-a');
+  task.dispatchEvent(new Event('click', { cancelable: true }));
+  await flush();
+  assert.deepEqual(wb.history.state, { from: 'pmo', projectId: 'space-a', item: 'task-a', worker_id: 'worker-a' });
+  wb.ids['task-drawer-close'].dispatchEvent(new Event('click'));
+  await wb.goto(wb.location.hash);
+  assert.equal(wb.location.hash, hash);
+
+  await wb.goto(routeHash(base));
+  wb.ids.menu.dispatchEvent(new Event('click'));
+  const member = link(wb.ids['layer-content'], hash);
+  assert.equal(member.localName, 'a');
+  assert.equal(member.attributes.get('tabindex'), undefined);
+  member.focus();
+  // Native keyboard activation of a link dispatches click, then follows href.
+  member.dispatchEvent(new Event('click', { cancelable: true }));
+  await wb.goto(hash);
+  assert.equal(wb.ids.layer.open, false);
+  assert.equal(wb.doc.activeElement.dataset.focus, 'conversation-title');
+
+  link(wb.ids.main, '#/p/space-a/tasks/task-a').dispatchEvent(new Event('click', { cancelable: true }));
+  await flush();
+  members = [];
+  await wb.tick();
+  wb.ids['task-drawer-close'].dispatchEvent(new Event('click'));
+  assert.equal(wb.location.hash, '#/p/space-a/tasks');
+  const unavailable = /该 Worker 不可用，已返回 Router/;
+  for (const tab of ['tasks', 'settings']) {
+    await wb.goto(hash);
+    assert.equal(wb.location.hash, routeHash(base));
+    assert.match(wb.ids.main.textContent, unavailable);
+    assert.match(wb.ids.announcement.textContent, unavailable);
+    await wb.goto('#/p/space-a/' + tab);
+    assert.doesNotMatch(wb.ids.main.textContent, unavailable);
+    assert.doesNotMatch(wb.ids.announcement.textContent, unavailable);
+  }
+  await wb.goto('#/p/space-b/w/worker-a');
+  assert.equal(wb.location.hash, '#/p/space-b');
+  assert.match(wb.ids.announcement.textContent, unavailable);
+  members = [{ worker_id: 'worker-a', state: 'attached', session_name: '排查会话' }];
+  await wb.goto(hash);
+  assert.equal(wb.location.hash, hash);
+  assert.doesNotMatch(wb.ids.main.textContent, unavailable);
+  assert.doesNotMatch(wb.ids.announcement.textContent, unavailable);
+});
+
+test('Worker timeline associates tasks, replies and receipts before filtering and keeps shared questions', async t => {
+  const item = (cursor, kind, data) => ({ cursor, kind, data });
+  const events = [
+    item(1, 'reply', { item_id: 'question-a', reply_id: 'reply-a', text: '更早的答复' }),
+    item(2, 'result', { task_id: 'later-task', summary: '这个结果属于 A' }),
+    item(3, 'result', { task_id: 'other-task', summary: '这个结果属于 B' }),
+    item(4, 'message', { worker_id: 'worker-a', work_id: 'read-work', sender_role: 'user', text: '用户直发已读', delivery_state: 'read' }),
+    item(5, 'delivery_receipt', { work_id: 'read-work', delivery_state: 'failed', delivery_reason: 'host_rejected' }),
+    item(6, 'message', { worker_id: 'worker-a', work_id: 'pending-work', sender_role: 'user', text: '自主协作排队', delivery_state: 'queued' }),
+    item(7, 'message', { worker_id: 'worker-a', work_id: 'controlled-work', delivery_id: 'delivery', sender_role: 'user', text: '受控已提醒' }),
+    item(8, 'delivery_receipt', { delivery_id: 'delivery', delivery_state: 'delivered' }),
+    item(9, 'question', { work_id: 'question-a', worker_id: 'worker-a', text: '此前提问' }),
+    item(10, 'task', { task: { task_id: 'later-task', worker_id: 'worker-a' } }),
+    item(11, 'message', { worker_id: 'worker-a', work_id: 'legacy', text: 'Router 旧消息', delivery_state: 'unknown', delivery_reason: 'host_unconfirmed' }),
+    item(12, 'question', { work_id: 'open', worker_id: 'worker-a', text: '待答复问题' }),
+    item(13, 'message', { worker_id: 'worker-a', work_id: 'failed-work', sender_role: 'user', text: '被拒绝的投递' }),
+    item(14, 'delivery_receipt', { work_id: 'failed-work', delivery_state: 'failed', delivery_reason: 'host_rejected' }),
+    item(15, 'decision', { work_id: 'decision', text: '无归属确认' }),
+    item(16, 'message', { worker_id: 'worker-a', work_id: 'unsupported-work', sender_role: 'user', text: '宿主无法投递的消息' }),
+    item(17, 'delivery_receipt', { work_id: 'unsupported-work', delivery_state: 'unsupported', delivery_reason: 'host_unavailable' }),
+  ];
+  const hash = routeHash({ ...base, workerId: 'worker-a' });
+  const reply = deferred();
+  let posts = 0;
+  const wb = await workbench(t, {
+    hash,
+    fetch: (path, options) => {
+      if (path.startsWith('/spaces/space-a/log')) return response({ items: [...events].reverse() });
+      if (path === '/spaces/space-a' && options.method === 'GET') return response({
+        space: { state: 'running' }, tasks: [{ task_id: 'other-task', worker_id: 'worker-b' }],
+      });
+      if (path.endsWith('/inbox/open/replies')) { posts++; return reply.promise; }
+    },
+  });
+  const main = wb.ids.main;
+  const entry = label => [...main.walk()].find(node => hasClass(node, 'entry') && node.textContent.includes(label));
+  const replyForm = () => entry('待答复问题').querySelectorAll('form')[0];
+  assert.match(main.textContent, /这个结果属于 A/);
+  assert.doesNotMatch(main.textContent, /这个结果属于 B|无归属确认|正在等待 Router 回复/);
+  assert.match(entry('用户直发已读').textContent, /用户发给 Worker 的消息.*已读/);
+  assert.doesNotMatch(entry('用户直发已读').textContent, /投递失败/);
+  assert.match(entry('自主协作排队').textContent, /已入箱/);
+  assert.match(entry('受控已提醒').textContent, /已提醒/);
+  assert.match(entry('被拒绝的投递').textContent, /投递失败.*宿主拒绝投递/);
+  assert.match(entry('宿主无法投递的消息').textContent, /宿主不支持此操作.*宿主缺少投递能力/);
+  assert.match(entry('Router 旧消息').textContent, /Router 给 Worker 的消息/);
+  assert.doesNotMatch(entry('Router 旧消息').textContent, /已提醒|已入箱|已读|投递结果待核实|宿主未返回可验证回执/);
+  assert.ok(entry('更早的答复'));
+  assert.equal(entry('此前提问').querySelectorAll('form').length, 0);
+  const form = replyForm();
+  form.querySelectorAll('textarea')[0].value = '答复一次';
+  form.dispatchEvent(new Event('submit', { cancelable: true }));
+  await wb.goto(routeHash(base));
+  assert.match(main.textContent, /待答复问题/);
+  assert.match(main.textContent, /这个结果属于 A/);
+  assert.doesNotMatch(main.textContent, /Router 旧消息|用户直发已读|自主协作排队|受控已提醒/);
+  const summaries = [...main.walk()].filter(node => hasClass(node, 'entry') &&
+    node.querySelectorAll('a').some(link => link.textContent.startsWith('查看 ') && link.attributes.get('href') === hash));
+  assert.equal(summaries.length, 6);
+  for (const summary of summaries) {
+    assert.doesNotMatch(summary.textContent, /投递失败|宿主拒绝投递|宿主不支持此操作|宿主缺少投递能力|投递结果待核实|宿主未返回可验证回执|已入箱|已提醒|已读/);
+  }
+  assert.equal(replyForm().querySelectorAll('button')[0].disabled, true);
+  replyForm().dispatchEvent(new Event('submit', { cancelable: true }));
+  assert.equal(posts, 1);
+  reply.resolve(response({ space_id: 'space-a', item_id: 'open', reply_id: 'saved' }));
+  await flush();
+  assert.equal(replyForm(), undefined);
+  await wb.goto(hash);
+  assert.equal(replyForm(), undefined);
+});
+
+test('Worker drafts and uncertain sends stay scoped when responses arrive after a switch', async t => {
+  const workers = [
+    { worker_id: 'worker-a', session_name: 'A 会话', state: 'attached', activity_state: 'offline' },
+    { worker_id: 'worker-b', session_name: 'B 会话', state: 'attached' },
+  ];
+  const first = deferred();
+  const requests = [];
+  const hash = workerId => routeHash({ ...base, workerId });
+  const wb = await workbench(t, {
+    hash: hash('worker-a'),
+    fetch: (path, options) => {
+      if (path === '/spaces/space-a/workers') return response({ workers });
+      if (path.endsWith('/workers/worker-a/messages')) {
+        const body = JSON.parse(options.body);
+        requests.push(body);
+        return requests.length === 1 ? first.promise : response({
+          work_id: 'saved', worker_id: 'worker-a', space_id: 'space-a', kind: 'message', sender_role: 'user',
+          text: body.text, delivery_state: 'queued',
+        }, 202);
+      }
+    },
+  });
+  const form = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
+  const area = () => form().querySelectorAll('textarea')[0];
+  const type = value => { area().value = value; area().dispatchEvent(new Event('input')); };
+  const send = () => form().dispatchEvent(new Event('submit', { cancelable: true }));
+  assert.equal(area().attributes.get('placeholder'), '发给A 会话');
+  assert.equal(area().attributes.get('role'), undefined);
+  type('@B 会话');
+  assert.equal(form().querySelectorAll('div').some(node => hasClass(node, 'mention-menu')), false);
+  send();
+  await wb.goto(hash('worker-b'));
+  assert.equal(area().value, '');
+  type('B 的草稿');
+  first.reject(new Error('network timeout'));
+  await flush();
+  assert.equal(area().value, 'B 的草稿');
+  assert.doesNotMatch(wb.ids.main.textContent, /提交结果未知|@B 会话/);
+  await wb.goto(hash('worker-a'));
+  assert.equal(area().value, '@B 会话');
+  assert.match(wb.ids.main.textContent, /提交结果未知/);
+  send();
+  await flush();
+  assert.deepEqual(requests[1], requests[0]);
+  assert.match(wb.ids.main.textContent, /@B 会话.*已入箱/s);
+  assert.equal(area().value, '');
+  await wb.goto(hash('worker-b'));
+  assert.equal(area().value, 'B 的草稿');
+  workers[1].state = 'detached';
+  await wb.tick();
+  assert.equal(form(), undefined);
+  assert.match(wb.ids.main.textContent, /已退出，仍可查看协作记录/);
 });

@@ -467,6 +467,9 @@
               "const": true,
               "description": "A spawn request or work notice approved by the space preference."
             },
+            "sender_role": {
+              "$ref": "urn:connie:collab:v1:common#/$defs/worker_message_sender"
+            },
             "router_intro": {
               "const": true,
               "description": "A persistent Router welcome that the workbench may reveal shortly after project creation."
@@ -548,6 +551,22 @@
         "text",
         "created_at"
       ],
+      "additionalProperties": false
+    },
+    "user_worker_message": {
+      "type": "object",
+      "properties": {
+        "work_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "space_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "worker_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "delivery_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+        "created_at": { "$ref": "urn:connie:collab:v1:common#/$defs/millis" },
+        "kind": { "const": "message" },
+        "text": { "$ref": "urn:connie:collab:v1:common#/$defs/text" },
+        "sender_role": { "const": "user" },
+        "delivery_state": { "const": "queued" }
+      },
+      "required": ["work_id", "space_id", "worker_id", "created_at", "kind", "text", "sender_role", "delivery_state"],
       "additionalProperties": false
     },
     "user_reply": {

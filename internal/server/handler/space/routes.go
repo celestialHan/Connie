@@ -34,4 +34,6 @@ func Register(routes []model.Route) {
 	routes[65] = model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + model.RenameRouterRoute, Roles: "user", Status: 200}
 	routes[70] = model.Route{Method: "POST", Path: model.DisableSpawnAutoApprovalRoute, Roles: "user", Status: 200}
 	routes[71] = model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + model.DisableSpawnAutoApprovalRoute, Roles: "user", Status: 200}
+	// Slots 72 and 73 are reserved for other changes.
+	routes[74] = model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + model.WorkerMessageRoute, Roles: "user", Status: 202}
 }

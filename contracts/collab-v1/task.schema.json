@@ -599,10 +599,15 @@
           "$ref": "urn:connie:collab:v1:common#/$defs/seq"
         },
         "kind": {
-          "enum": ["message", "task", "reply", "steer", "cancel", "question", "result_available"]
+          "enum": ["message", "task", "reply", "steer", "cancel", "question", "result_available", "worker_message_notice"]
         },
         "data": {
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "sender_role": { "$ref": "urn:connie:collab:v1:common#/$defs/worker_message_sender" },
+            "sender_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
+            "source_work_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" }
+          }
         }
       },
       "required": ["cursor", "kind", "data"],
