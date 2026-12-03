@@ -5,6 +5,7 @@ import (
 	"database/sql"
 
 	"connie/internal/server/model"
+	imservice "connie/internal/server/service/im"
 	"connie/internal/server/service/internal/collab"
 	"connie/internal/server/service/member"
 	"connie/internal/server/service/space"
@@ -16,6 +17,7 @@ type memberOperations = member.Request
 type taskOperations = task.Request
 
 type Request struct {
+	IMProjects imservice.Projects
 	*collab.State
 	spaceOperations
 	memberOperations

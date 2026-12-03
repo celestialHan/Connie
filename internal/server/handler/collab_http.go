@@ -28,7 +28,7 @@ var collabRoutes = registerCollabRoutes()
 
 func registerCollabRoutes() []model.Route {
 	// Preserve route order for the command list issued with role tokens.
-	routes := make([]model.Route, 76)
+	routes := make([]model.Route, 80)
 	space.Register(routes)
 	member.Register(routes)
 	task.Register(routes)
@@ -79,13 +79,19 @@ type collabCall struct {
 	s *Server
 }
 
+func (s *Server) newCollabRequest(input *model.CollabInput) *service.Request {
+	request := service.NewRequest(input, s.config.collab, s.serverEpoch, collabRoutes, func(id string) (string, string) {
+		return s.collabHub.activity(id, s.now)
+	}, s.db.QueryContext)
+	request.IMProjects = s.imProjects
+	return request
+}
+
 func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr error) {
 	w.Header().Set("X-Connie-Server-Epoch", s.serverEpoch)
 	started := time.Now()
 	input := &model.CollabInput{Secret: httpx.BearerToken(r)}
-	request := service.NewRequest(input, s.config.collab, s.serverEpoch, collabRoutes, func(id string) (string, string) {
-		return s.collabHub.activity(id, s.now)
-	}, s.db.QueryContext)
+	request := s.newCollabRequest(input)
 	c := collabCall{s: s, CollabInput: input, collaboration: request}
 	stage := "authenticate"
 	var status int
@@ -263,6 +269,16 @@ func (c *collabCall) decodeRequest(r *http.Request) error {
 		if c.Route.Path == "daemons/:daemon/work" {
 			c.After, c.WorkPage, c.WorkLimit, err = member.WorkQuery(query)
 			return err
+		}
+		if strings.HasSuffix(c.Route.Path, "/log") && query.Has("limit") {
+			if len(query["limit"]) != 1 {
+				return model.Invalid
+			}
+			c.LogLimit, err = strconv.Atoi(query.Get("limit"))
+			if err != nil || c.LogLimit < 1 || c.LogLimit > 100 {
+				return model.Invalid
+			}
+			query.Del("limit")
 		}
 		if len(query) != 0 {
 			if len(query) != 1 || len(query["after"]) != 1 ||

@@ -78,6 +78,12 @@ connie detach --session CS_ID --json
 
 See the [cooperative protocol](docs/technical-design/server.md#已有会话自主协作协议) for selecting a directory, asking questions, and reporting progress.
 
+### 飞书 Router / Feishu Router
+
+Server 注册飞书机器人后，在项目的「设置 → 关联 IM」选择飞书并绑定群。Server 管理长连接、表情回执和 Router 自动回复。见 [IM 流程](docs/technical-design/architecture.md#im-流程)。
+
+Register a bot with the Server and bind a Feishu group in the project's IM settings. The Server manages the connection, reactions, and Router replies. See [IM setup](docs/technical-design/architecture.md#im-流程).
+
 ## 开发检查 / Development checks
 
 在仓库根目录运行 `sh scripts/lint.sh all`。分项命令和工具版本见[研发规范](AGENTS.md#研发规范)。

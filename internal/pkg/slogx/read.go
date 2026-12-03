@@ -18,17 +18,24 @@ import (
 	"connie/internal/pkg/privatefs"
 )
 
+var logProvider = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+
 var logHash = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 
 var logTime = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$`)
 
 var logValues = map[string][]string{
-	"level":     strings.Fields("DEBUG INFO WARN ERROR debug info warn error"),
-	"event":     strings.Fields("http.listening process.failed http.runtime_error daemon.ready daemon.failed daemon.stopped daemon.presence_stopped cooperative.inbox_unavailable cooperative.delivery_unconfirmed"),
+	"level": strings.Fields("DEBUG INFO WARN ERROR debug info warn error"),
+	"event": strings.Fields(`http.listening process.failed http.runtime_error daemon.ready daemon.failed daemon.stopped daemon.presence_stopped cooperative.inbox_unavailable cooperative.delivery_unconfirmed
+		im.start_failed im.connected im.reconnecting im.reconnected im.connection_lost
+		im.inbox_failed im.message_accepted im.message_submitted im.submit_rejected im.work_retry
+		im.reply_failed im.reply_unconfirmed im.reply_posted im.reaction_failed`),
 	"operation": strings.Fields("poll recover report release claim consume start attach router worker"),
-	"stage":     strings.Fields("execute backoff grant"),
+	"stage":     strings.Fields("execute backoff grant reaction submit read_replies post_replies read_bindings"),
 	"result":    strings.Fields("retry failed ok skipped unknown"),
-	"reason":    strings.Fields("unavailable denied conflict expired host_timeout ok argument arguments config_read config_invalid server_open listen serve shutdown startup_cancelled http_server daemon_replaced credential_expired"),
+	"reason": strings.Fields(`unavailable denied conflict expired host_timeout ok argument arguments config_read config_invalid
+		server_open listen serve shutdown startup_cancelled http_server daemon_replaced credential_expired app_secret_unavailable
+		user_credential_unavailable space_unavailable journal_unavailable lock_unavailable logs_unavailable connection_lost request_rejected outcome_unknown rate_limited`),
 }
 
 type LogEntry map[string]any
@@ -54,7 +61,19 @@ func safeLog(component string, line []byte) LogEntry {
 		elapsed >= -(1<<53-1) && elapsed <= 1<<53-1 {
 		out["elapsed_ms"] = elapsed
 	}
-	for _, key := range []string{"task_id_hash", "message_id_hash"} {
+	hashKeys := []string{"task_id_hash", "message_id_hash"}
+	if event, _ := out["event"].(string); component == "server" && strings.HasPrefix(event, "im.") {
+		hashKeys = append(hashKeys, "connie_message_id_hash", "reply_id_hash", "reply_message_id_hash")
+		var provider string
+		if json.Unmarshal(raw["provider"], &provider) == nil && provider != "none" && logProvider.MatchString(provider) {
+			out["provider"] = provider
+		}
+		var status int
+		if json.Unmarshal(raw["http_status"], &status) == nil && status >= 100 && status <= 599 {
+			out["http_status"] = status
+		}
+	}
+	for _, key := range hashKeys {
 		var value string
 		if json.Unmarshal(raw[key], &value) == nil && logHash.MatchString(value) {
 			out[key] = value

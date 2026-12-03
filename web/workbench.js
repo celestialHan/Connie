@@ -283,7 +283,7 @@ export const completionNote = task => {
 
 const artifactFields = ['artifact_id', 'task_id', 'hash', 'size', 'type', 'published'];
 const spawnFields = ['spawn_id', 'space_id', 'daemon_id', 'role', 'cwd', 'tool', 'reason', 'state', 'expires_at', 'binding_hash', 'launch_state', 'worker_id', 'ticket_state'];
-const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'space_id', 'created_at', 'text', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id', 'session_name', 'delivery_id', 'delivery_state', 'delivery_reason', 'router_intro', 'auto_approved', 'sender_role'];
+const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'space_id', 'created_at', 'text', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id', 'session_name', 'delivery_id', 'delivery_state', 'delivery_reason', 'router_intro', 'auto_approved', 'sender_role', 'outcome', 'origin_channel'];
 const isRouterWelcome = event => event.kind === 'reply' && event.data.router_intro === true;
 const writes = ['work_id', 'worker_id', 'sender_role', 'message_id', 'reply_id', 'item_id', 'space_id', 'kind', 'text', 'created_at', 'delivery_id', 'delivery_state'];
 
@@ -352,6 +352,14 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
     if (entry.data.task) data.task = pick(entry.data.task, taskFields);
     return { ...pick(entry, ['cursor', 'kind', 'seq']), data };
   });
+  const im = value => ({
+    channels: listOf('channels', ['id', 'display_name', 'chat_hint', 'sender_hint', 'reactions'])(value),
+    bots: listOf('bots', ['provider', 'id', 'display_name'])(value),
+    binding: value.binding ? {
+      ...pick(value.binding, ['provider', 'bot_id', 'chat_id', 'chat_name', 'disable_reactions']),
+      allowed_senders: pick(value.binding.allowed_senders, Object.keys(value.binding.allowed_senders)),
+    } : null,
+  });
   return Object.freeze({
     spaces: signal => request('/spaces', listOf('items', spaceFields), { signal }),
     createSpace: ({ request_id, goal }) => request('/spaces', value => {
@@ -385,6 +393,10 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
       space: pick(value.space, spaceFields), tasks: listOf('tasks', taskFields)(value),
       router_activity_state: value.router_activity_state === 'online' ? 'online' : 'offline',
     }), { signal, detail: true }),
+    im: (id, signal) => request(space(id) + '/im', im, { signal, detail: true }),
+    saveIM: (id, { request_id, provider, bot_id, chat_id, chat_name, allowed_senders, disable_reactions }) =>
+      request(space(id) + '/im', im, { body: { request_id, provider, bot_id, chat_id, chat_name, allowed_senders, disable_reactions },
+        readError: true, detail: true }),
     log: (id, signal, after = 0) => request(space(id) + '/log?after=' + String(after), log, { signal }),
     tasks: (id, signal) => request(space(id) + '/tasks', listOf('items', taskFields), { signal }),
     task: (id, task, signal) => request(space(id) + '/tasks/' + esc(task), value => ({
@@ -438,6 +450,8 @@ export async function loadView(api, route, signal, routerApprovals = false) {
   } else if (route.tab === 'tasks') {
     jobs.tasks = api.tasks(id, signal);
     if (route.item) jobs.task = api.task(id, route.item, signal);
+  } else if (route.tab === 'settings') {
+    jobs.im = api.im(id, signal);
   }
   const entries = await Promise.all(Object.entries(jobs).map(async ([key, pending]) => [key, await pending]));
   const result = Object.fromEntries(entries);
@@ -643,6 +657,11 @@ const eventNames = {
   message: '用户消息', reply: '用户回复', question: 'Worker 提问', decision: 'Router 待确认项',
   wake: 'Router 唤醒请求', result: '任务结果', blocked: '任务受阻', failed: '失败记录',
 };
+const routerReplyOutcomeLabels = new Map([
+  ['failed', 'Router 回合失败'],
+  ['cancelled', 'Router 回合已取消'],
+  ['no_answer', 'Router 已结束，未生成回复'],
+]);
 const notices = {
   loading: '正在读取…',
   forbidden: '工作台访问被拒绝。请确认 Server 监听本机回环地址，并使用该地址打开工作台。',
@@ -1015,6 +1034,7 @@ export function startWorkbench({
   let renderedView, renderedRail, renderedLayer, renderedProjectMenu, renderedPmoView, projectScroller, staleView;
   let renderedTaskDrawer, drawerItem, drawerReturnFocus, handledHash = location.hash;
   const drafts = new Map(), positions = new Map(), expanded = new Map(), deliveries = new Map();
+  const imDrafts = new Map();
   const messageOwners = new Map(), spaceLogBaselines = new Map();
   const mentionControllers = new WeakMap();
   const memberGroupRefs = { rail: new Map(), drawer: new Map() };
@@ -1064,7 +1084,7 @@ export function startWorkbench({
     };
   }
   function matchPmoDeliveries(spaceId, events, pmoDeliveries) {
-    const messages = events.filter(isUserMessage);
+    const messages = events.filter(entry => isUserMessage(entry) && !validID(entry.data.origin_channel));
     const matches = new Map();
     const claimedEntries = new Set();
 
@@ -1676,6 +1696,7 @@ export function startWorkbench({
     }
 
     projects = { state: 'ready', value: projectList().filter(project => project.project_id !== current.id) };
+    imDrafts.delete(current.id);
     deletion = undefined;
     if (layer.open && layer.dataset.mode === 'delete') layer.close();
     announce('项目已删除。');
@@ -2618,6 +2639,7 @@ export function startWorkbench({
     const delivery = ({ unsupported: '宿主不支持此操作', failed: '投递失败', unknown: '投递结果待核实' })[data.delivery_state];
     const reason = ({ host_unavailable: '宿主缺少投递能力', host_rejected: '宿主拒绝投递',
       host_unconfirmed: '宿主未返回可验证回执', target_stopped: '目标任务已停止' })[data.delivery_reason];
+    const replyOutcome = routerReplyOutcomeLabels.get(data.reply_outcome);
     const workerStatus = route.workerId && userDirect &&
       ({ queued: '已入箱', delivered: '已提醒', read: '已读' })[data.delivery_state];
     const content = [
@@ -2630,6 +2652,7 @@ export function startWorkbench({
         delivery && badge(data.delivery_state, delivery),
         workerStatus && text(workerStatus, 'meta'),
         reason && text(reason, 'muted'),
+        replyOutcome && badge(data.reply_outcome, replyOutcome),
       ],
       references?.length ? make('div', { class: 'row' }, references) : null,
       taskID && routeLink('查看任务', { ...base(), tab: 'tasks', item: taskID, from: 'pmo', fromWorkerId: route.workerId },
@@ -2830,14 +2853,18 @@ export function startWorkbench({
     const receipts = new Map(events
       .filter(e => e.kind === 'delivery_receipt' && validID(e.data.delivery_id))
       .map(e => [e.data.delivery_id, e.data]));
+    const replyOutcomes = new Map(events.filter(e => e.kind === 'router_reply_closed' &&
+      validID(e.data.item_id) && routerReplyOutcomeLabels.has(e.data.outcome)).map(e => [e.data.item_id, e.data.outcome]));
     const requests = new Set(events.filter(entry => entry.kind === 'spawn_requested').map(entry => entry.data.spawn_id));
     const timeline = events.filter(entry => entry.kind !== 'worker_removed' &&
       (entry.kind !== 'spawn' || !requests.has(entry.data.spawn_id))).map(entry => {
       const receipt = entry.kind !== 'delivery_receipt' && validID(entry.data.delivery_id) && receipts.get(entry.data.delivery_id);
       const answered = isUserMessage(entry) && validID(entry.data.message_id) && replied.has(entry.data.message_id);
-      if ((!receipt && !answered) || entry.data.delivery_state === 'read') return entry;
-      return { ...entry, data: { ...entry.data, delivery_state: answered ? 'answered' : receipt.delivery_state,
-        delivery_reason: answered ? undefined : receipt.delivery_reason } };
+      const replyOutcome = isUserMessage(entry) && !answered ? replyOutcomes.get(entry.data.message_id) : undefined;
+      if ((!receipt && !answered && !replyOutcome) || entry.data.delivery_state === 'read') return entry;
+      return { ...entry, data: { ...entry.data, reply_outcome: replyOutcome,
+        delivery_state: answered ? 'answered' : (receipt?.delivery_state ?? entry.data.delivery_state),
+        delivery_reason: answered ? undefined : (receipt ? receipt.delivery_reason : entry.data.delivery_reason) } };
     });
     const spaceState = view.overview.value?.space.state ?? project?.state;
     const writable = view.overview.state === 'ready' && view.log.state === 'ready' && spaceState !== 'finished';
@@ -2848,7 +2875,7 @@ export function startWorkbench({
       const matched = matchedDeliveries.get(deliveryKey);
       if (matched) {
         if ((record.state === 'submitting' || record.state === 'ready') &&
-            !terminalDeliveryStates.has(matched.data.delivery_state) && spaceState !== 'finished') {
+            !matched.data.reply_outcome && !terminalDeliveryStates.has(matched.data.delivery_state) && spaceState !== 'finished') {
           optimisticAwaitingReply = true;
         }
         continue;
@@ -2866,7 +2893,7 @@ export function startWorkbench({
       optimisticEntries.push(optimisticUserEntry(deliveryKey, record, { writable, replied, receipts }));
     }
     const awaitingReply = optimisticAwaitingReply ||
-      timeline.some(e => isUserMessage(e) && e.data.delivery_state === 'delivered' && validID(e.data.message_id));
+      timeline.some(e => isUserMessage(e) && e.data.delivery_state === 'delivered' && validID(e.data.message_id) && !e.data.reply_outcome);
     const entries = timeline.flatMap(e => {
       if (approvalEntry(e)) {
         const { spawn_id, reason } = e.data;
@@ -3029,7 +3056,114 @@ export function startWorkbench({
         })),
       commandApprovalControls('session', { id: view.routerApproval?.value?.sessionApprovalID }),
       ...(view.routerApproval?.value?.workerSessionApprovals ?? []).map(grant => commandApprovalControls('worker-session', grant)),
-      make('div', {}, remove));
+      imSettings(), make('div', {}, remove));
+  }
+
+  function imSettings() {
+    const project = route.projectId;
+    const source = view.im;
+    const heading = make('h2', {}, '关联 IM');
+    if (source?.state !== 'ready') {
+      return make('section', { class: 'card stack' }, heading, notice(source?.state ?? 'loading'));
+    }
+    const { binding, bots, channels } = source.value;
+    const draft = imDrafts.get(project) ?? { provider: binding?.provider ?? 'none', bot_id: binding?.bot_id ?? '',
+      chat_id: binding?.chat_id ?? '', chat_name: binding?.chat_name ?? '', disable_reactions: Boolean(binding?.disable_reactions),
+      senders: Object.entries(binding?.allowed_senders ?? {}).map(([id, name]) => name ? `${id}=${name}` : id).join('\n') };
+    const busy = draft.state === 'submitting';
+    const channel = channels.find(item => item.id === draft.provider);
+    const savedChannel = channels.find(item => item.id === binding?.provider);
+    const availableBots = bots.filter(bot => bot.provider === draft.provider);
+    const set = (key, value) => {
+      imDrafts.set(project, draft);
+      if (key === 'provider' && value !== draft.provider) {
+        Object.assign(draft, { bot_id: '', chat_id: '', chat_name: '', senders: '', disable_reactions: false });
+      }
+      draft[key] = value;
+      draft.message = '';
+    };
+    const select = (key, label, options, refresh = false) => {
+      const field = make('select', { 'data-focus': 'im:' + key, disabled: busy, on: { change: event => {
+        set(key, event.target.value);
+        if (refresh) render();
+      } } }, options.map(([value, label]) => make('option', { value, selected: value === draft[key] }, label)));
+      field.value = draft[key];
+      return make('label', { class: 'stack im-field' }, label, field);
+    };
+    const input = (key, label, tag = 'input', attrs = {}, description) => make('label', { class: 'stack im-field' }, label,
+      make(tag, { value: draft[key], 'data-focus': 'im:' + key, disabled: busy,
+        on: {
+          input: event => set(key, event.target.value),
+          compositionstart: event => { composing = event.target; },
+          compositionend: event => { composing = undefined; set(key, event.target.value); render(); },
+        }, ...attrs }), description);
+    const showError = message => {
+      draft.message = message;
+      if (route?.projectId === project && route.tab === 'settings') {
+        announce(message);
+        render();
+      }
+    };
+    const submit = async event => {
+      event.preventDefault();
+      if (busy || draft.state === 'submitting') return;
+      imDrafts.set(project, draft);
+      let settings = { provider: 'none' };
+      if (draft.provider !== 'none') {
+        const pairs = draft.senders.split('\n').map(line => line.trim()).filter(Boolean).map(line => {
+          const separator = line.indexOf('=');
+          return separator === -1 ? [line, ''] : [line.slice(0, separator).trim(), line.slice(separator + 1).trim()];
+        });
+        const senders = Object.fromEntries(pairs);
+        const chat = draft.chat_id.trim(), name = draft.chat_name.trim();
+        if (!channel || !availableBots.some(bot => bot.id === draft.bot_id) || !validID(chat) || [...name].length > 160 ||
+            !pairs.length || pairs.length > 100 || Object.keys(senders).length !== pairs.length ||
+            pairs.some(([id, label]) => !validID(id) || [...label].length > 160)) {
+          return showError('请选择机器人，填写会话 ID 和至少一位授权成员。成员 ID 不能重复。');
+        }
+        settings = { provider: channel.id, bot_id: draft.bot_id, chat_id: chat, allowed_senders: senders,
+          ...(name && { chat_name: name }), ...(channel.reactions && draft.disable_reactions && { disable_reactions: true }) };
+      }
+      const input = JSON.stringify(settings);
+      if (draft.pending?.input !== input) draft.pending = { input, id: crypto.randomUUID() };
+      draft.state = 'submitting';
+      render();
+      const result = await whileWriting(() => api.saveIM(project, { ...settings, request_id: draft.pending.id }));
+      draft.state = 'idle';
+      if (result.state === 'ready') {
+        imDrafts.delete(project);
+        if (route?.projectId === project && route.tab === 'settings' && view) {
+          view.im = result;
+          announce(result.value.binding ? 'IM 关联已保存。' : '已取消 IM 关联。');
+          render();
+        }
+      } else {
+        showError(result.state === 'conflict' ? '保存发生冲突，请确认该机器人和群是否已关联其他项目，以及当前项目的状态。'
+          : result.state === 'unknown' ? notices.unknown : '保存失败，请检查关联配置后重试。');
+      }
+    };
+    const channelOptions = [['none', '未关联'], ...channels.map(item => [item.id, item.display_name])];
+    if (binding && !savedChannel) channelOptions.push([binding.provider, '原渠道已不可用']);
+    const botOptions = [['', '请选择机器人'], ...availableBots.map(bot => [bot.id, bot.display_name])];
+    if (binding?.provider === draft.provider && !availableBots.some(bot => bot.id === binding.bot_id)) {
+      botOptions.push([binding.bot_id, '原机器人已不可用']);
+    }
+    return make('section', { class: 'card stack im-setting' }, heading,
+      binding && text('已关联 ' + (savedChannel?.display_name ?? binding.provider) + ' · ' + (binding.chat_name || binding.chat_id), 'muted'),
+      make('form', { class: 'stack', on: { submit } }, select('provider', '渠道', channelOptions, true),
+        channel && [
+          select('bot_id', '机器人', botOptions),
+          !availableBots.length && text('请先在 Server 注册该渠道的机器人。', 'muted'),
+          input('chat_id', '会话 ID', 'input', { placeholder: channel.chat_hint, required: true }),
+          input('chat_name', '会话名称（可选）'),
+          input('senders', '授权成员', 'textarea', { rows: 3, required: true },
+            make('small', { class: 'muted' }, channel.sender_hint ?? '每行一个成员 ID，可写成 ID=显示名。')),
+          channel.reactions && make('label', { class: 'row' }, make('input', { type: 'checkbox', checked: !draft.disable_reactions,
+            'data-focus': 'im:reactions', disabled: busy, on: { change: event => set('disable_reactions', !event.target.checked) } }), '发送表情回执'),
+        ],
+        draft.message && make('p', { role: 'alert' }, draft.message),
+        make('div', { class: 'row form-actions' }, make('button', { class: 'primary', type: 'submit', disabled: busy,
+          'data-focus': 'im:save' }, busy ? '正在保存…' : '保存关联'))));
   }
 
   function render() {
@@ -3073,8 +3207,10 @@ export function startWorkbench({
     if (composing && view?.overview?.state !== 'forbidden') return;
     composing = undefined;
     const mainActive = main.contains(active) ? active : null;
+    const imDraft = route?.tab === 'settings' ? imDrafts.get(route.projectId) : undefined;
     const snapshot = JSON.stringify([route, isProject ? activeProject()?.goal : projectList(), view, staleView, workerReadFailed, invalidWorkerHash, previousConversationWorker,
-      approvals.forSpace(route?.projectId), [...commandApprovalForms], [...deliveries], welcomePending(), disablingSpawnAutoApproval.has(route?.projectId)]);
+      approvals.forSpace(route?.projectId), [...commandApprovalForms], [...deliveries], welcomePending(), disablingSpawnAutoApproval.has(route?.projectId),
+      imDraft?.provider ?? view?.im?.value?.binding?.provider ?? 'none', imDraft?.state, imDraft?.message]);
     if (renderedView === snapshot) return;
     renderedView = snapshot;
     hideMessageTime();

@@ -101,6 +101,7 @@
         "AGENTS.md",
         "managed.go",
         "managed_test.go",
+        "im.go",
         "server.go"
       ]
     },
@@ -113,13 +114,15 @@
         "task"
       ],
       "files": [
-        "FEISHU.md",
         "OBSERVER.md",
         "boundaries_test.go",
         "collab_cooperative_test.go",
+        "collab_feishu_test.go",
         "collab_http.go",
         "collab_hub.go",
         "collab_hub_test.go",
+        "collab_im.go",
+        "collab_im_test.go",
         "collab_test.go",
         "config.go",
         "errors.go",
@@ -158,6 +161,7 @@
         "mock"
       ],
       "files": [
+        "collab_im.go",
         "collab_inbox.go",
         "collab_member.go",
         "collab_replay.go",

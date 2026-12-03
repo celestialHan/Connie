@@ -13,6 +13,7 @@ import (
 	imhttp "connie/internal/server/handler/im"
 	mockhttp "connie/internal/server/handler/mock"
 	"connie/internal/server/httpx"
+	"connie/internal/server/model"
 	"connie/internal/server/service"
 	imservice "connie/internal/server/service/im"
 	mockservice "connie/internal/server/service/mock"
@@ -26,6 +27,7 @@ type Options struct {
 	FeishuApps              map[string]FeishuApp
 	FeishuConfirmations     FeishuConfirmationResolver
 	Observer                *ObserverConfig
+	IMProviders             []model.IMProvider
 	WorkbenchSessions       func(ctx context.Context, space, session string) (Object, string)
 	WorkbenchRouterApproval func(ctx context.Context, space string, body Object) (Object, int)
 }
@@ -40,6 +42,7 @@ type Server struct {
 	mockRoutes              *mockhttp.Handler
 	now                     func() time.Time
 	feishu                  imhttp.Handler
+	imProjects              imservice.Projects
 	workbenchSessions       func(ctx context.Context, space, session string) (Object, string)
 	workbenchRouterApproval func(ctx context.Context, space string, body Object) (Object, int)
 }
@@ -69,7 +72,8 @@ func Open(cfg Config, dbPath, artifacts string, opts Options) (_ *Server, openEr
 		return nil, err
 	}
 	s := &Server{serverEpoch: service.RandomID(), logger: logger, db: db, dir: dir, config: cfg, now: opts.Now,
-		workbenchSessions: opts.WorkbenchSessions, workbenchRouterApproval: opts.WorkbenchRouterApproval}
+		workbenchSessions: opts.WorkbenchSessions, workbenchRouterApproval: opts.WorkbenchRouterApproval,
+		imProjects: append(imservice.Projects(nil), opts.IMProviders...)}
 	if err := s.SetObserverConfig(opts.Observer); err != nil {
 		db.Close()
 		return nil, err

@@ -3,6 +3,10 @@ package space
 import "connie/internal/server/model"
 
 func Register(routes []model.Route) {
+	routes[75] = model.Route{Method: "GET", Path: model.SpaceIMRoute, Roles: "user", Status: 200}
+	routes[76] = model.Route{Method: "POST", Path: model.SpaceIMRoute, Roles: "user", Status: 200}
+	routes[77] = model.Route{Method: "GET", Path: model.WorkbenchRoutePrefix + model.SpaceIMRoute, Roles: "user", Status: 200}
+	routes[78] = model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + model.SpaceIMRoute, Roles: "user", Status: 200}
 	routes[0] = model.Route{Method: "POST", Path: "spaces", Roles: "worker user", Status: 201}
 	routes[1] = model.Route{Method: "GET", Path: "spaces", Roles: "user", Status: 200}
 	routes[2] = model.Route{Method: "GET", Path: "spaces/:space", Roles: "worker router user", Status: 200}
@@ -36,6 +40,6 @@ func Register(routes []model.Route) {
 	routes[71] = model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + model.DisableSpawnAutoApprovalRoute, Roles: "user", Status: 200}
 	routes[72] = model.Route{Method: "GET", Path: model.WorkbenchRouterApprovalRoute, Roles: "user", Status: 200}
 	routes[73] = model.Route{Method: "POST", Path: model.WorkbenchRouterApprovalRoute, Roles: "user", Status: 200}
-	routes[75] = model.Route{Method: "POST", Path: model.WorkerCommandApprovalRoute, Roles: "daemon", Status: 202}
 	routes[74] = model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + model.WorkerMessageRoute, Roles: "user", Status: 202}
+	routes[79] = model.Route{Method: "POST", Path: model.WorkerCommandApprovalRoute, Roles: "daemon", Status: 202}
 }

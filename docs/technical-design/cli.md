@@ -21,6 +21,8 @@ flowchart TB
   DAEMON -->|自主会话取到凭据后由 CLI 发请求| SERVER
 ```
 
+Server 在启动时读取私有 IM 渠道配置，并启动项目设置启用的接入。独立 Server 使用 `--im-config-dir PATH` 指定私有配置目录。使用 `connie logs --component server --follow` 查看受管实例的 IM 日志。 [IM 流程](architecture.md#im-流程)
+
 ## 在终端怎么传参数、读结果
 
 - 直接运行 `connie`，或传 `help`、`--help`、`-h`，会在标准输出显示命令摘要并以 `0` 退出。只传 `--json` 也会显示摘要。摘要省略了部分二级命令和内部入口。子命令中只有 `server [run]` 提供独立帮助，其他命令一般会把 `--help` 当作非法参数。需要一个位置参数的命令会把单横线参数当成位置参数。
@@ -77,7 +79,7 @@ Server 或 Daemon 返回下列错误时，CLI 会显示具体原因，退出码�
 | 看本机运行情况 | `status [--watch] [--worker <id>] [--intervene]` | 默认检查 Server 的 HMAC 健康响应和 Daemon 状态。指定 Worker 时用本机身份向 Daemon 查询。`--intervene` 需要 `--worker`，且不能与 `--watch` 共用，当前受控 Worker 无法介入。 |
 | 只看守护进程状态 | `daemon status`，选项同 `status` | 只查询 Daemon。指定 Worker 时与 `status --worker` 相同。 |
 | 检查本机数据目录 | `doctor`，选项同 `status` | 检查主目录和 `data/` 的权限，对已有的 `server.db`、`daemon.db` 做只读 `quick_check(1)`，并尝试写入临时库。实例清单没有受管端口时直接报告 `ready`，否则继续查运行状态。 |
-| 看本机日志 | `logs [--component all\|server\|daemon] [--tail 0..100000] [--follow] [--json]` | 读取 `$CONNIE_HOME/logs/` 下的 `server.log`、`daemon.log` 及其 `.1` 轮转文件，并只输出允许公开的字段。默认读取两类日志、尾部 100 条。 |
+| 看本机日志 | `logs [--component all\|server\|daemon] [--tail 0..100000] [--follow] [--json]` | 读取 `$CONNIE_HOME/logs/` 下的 `server.log`、`daemon.log` 及其 `.1` 轮转文件，并只输出允许公开的字段。Server 日志包含带 `provider` 的 IM 事件。默认读取全部组件、尾部 100 条。 |
 | 安装协作技能 | `skill install [--force]` | 把内置技能写到 `$CONNIE_HOME/skills/collab/SKILL.md`。文件有本地修改时，必须传 `--force` 才会覆盖。 |
 
 用 `up --foreground` 或 `daemon start --foreground` 时，命令在就绪后先输出一次状态，然后等终止信号。退出时只停止这次新启动的组件代次。带 `--watch` 的 `status`、`daemon status`、`doctor` 和 `context` 每秒输出一份状态，直到信号中断或查询失败。实例清单没有受管端口时，`doctor` 直接返回一次诊断结果。启停细节见[实例启停与门禁协议](daemon.md#实例启停与门禁协议connie-up--connie-stop)。
@@ -139,7 +141,7 @@ Router 命令全部直连 Server，需要目标地址、`CONNIE_ROUTER_TOKEN` �
 ### 元命令与进程入口
 
 - `help`、`--help`、`-h` 显示命令摘要。`version [--json]` 显示版本号，默认是 `dev`，由发布脚本在构建时写入。带 `--json` 时输出单行 JSON，字段为 `schema_version` 和 `version`。这两类命令都直接在本机完成。
-- `server [run] --listen <addr> --db <path> --artifacts <dir> --config <path> [--managed-generation <id>]` 让当前进程运行协调服务端。`-h` 和 `--help` 会在标准输出显示用法。参数缺失或多出位置参数时会记录 `process.failed`（`reason="arguments"`）并退出 `1`。服务端通常把 JSON 日志写到标准错误，受管启动且设置日志路径时改写指定文件。受管模式启动时会等待标准输入的门禁字节，实例和代次标识各须为 64 位小写十六进制。详见[启动参数与受管门禁](server.md#启动参数与受管门禁)。
+- `server [run] --listen <addr> --db <path> --artifacts <dir> --config <path> [--im-config-dir <dir>] [--managed-generation <id>]` 让当前进程运行协调服务端。`-h` 和 `--help` 会在标准输出显示用法。参数缺失或多出位置参数时会记录 `process.failed`（`reason="arguments"`）并退出 `1`。服务端通常把 JSON 日志写到标准错误，受管启动且设置日志路径时改写指定文件。受管模式启动时会等待标准输入的门禁字节，实例和代次标识各须为 64 位小写十六进制。详见[启动参数与受管门禁](server.md#启动参数与受管门禁)。
 - `daemon [run] [--mock] [--managed] [--server <origin>] [--socket <path>] [--generation <id>] [--router-backend app-server|exec]` 让当前进程运行守护进程。默认后端是 `app-server`，默认套接字是 `$CONNIE_HOME/run/control.sock`，自定义路径的父目录也必须正好是 `$CONNIE_HOME/run`。未给 `--server` 时从实例清单取地址。带 `--managed` 时会等标准输入的 `0x01`，并要求 Server 地址为 `http://127.0.0.1:<port>`。进程使用 `umask(0077)`，日志写入 `$CONNIE_HOME/logs/daemon.log`，正常退出时标准输出没有 JSON。详见 [Daemon 主循环](daemon.md#daemon-主循环扫描对账恢复工作处理与出站队列)。
 
 受管 Server 启动时会收到 `CONNIE_MANAGED_INSTANCE`、`CONNIE_MANAGED_LOG` 和 `CONNIE_HOST_MODE`，分别用于门禁与 HMAC 校验、指定受管日志路径（默认 `$CONNIE_HOME/logs/server.log`）和工作台 `/workbench/host.json` 的宿主模式。受管启动仅透传 `PATH`、`HOME`、`LANG`、`LC_ALL`、`LC_CTYPE`、`TERM`、`CONNIE_CODEX_BIN`、`DISPLAY`、`WAYLAND_DISPLAY`、`XDG_RUNTIME_DIR`、`DBUS_SESSION_BUS_ADDRESS`、`TMUX`。其中 `CONNIE_CODEX_BIN` 指定 Daemon 在真实模式下使用的 Codex 可执行文件，默认是 `codex`。

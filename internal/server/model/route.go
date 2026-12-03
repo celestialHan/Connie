@@ -21,6 +21,8 @@ const WorkerInboxAckRoute = WorkerInboxItemRoute + "/ack"
 const WorkerCommandApprovalRoute = "spaces/:space/worker-command-approvals"
 const WorkerMessageRoute = "spaces/:space/workers/:worker/messages"
 
+const SpaceIMRoute = "spaces/:space/im"
+
 const (
 	RenameRouterRoute   = "spaces/:space/router/rename"
 	RenameWorkerRoute   = "spaces/:space/workers/:worker/rename"
@@ -41,5 +43,13 @@ type CollabInput struct {
 	Now, After                      int64
 	WorkPage                        string
 	WorkLimit                       int
+	LogLimit                        int
 	ArtifactBytes                   []byte
+}
+
+func (c *CollabInput) LogPageLimit() int {
+	if c.LogLimit == 0 {
+		return -1
+	}
+	return c.LogLimit
 }

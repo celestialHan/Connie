@@ -133,6 +133,21 @@
       }
     },
     {
+      "method": "GET",
+      "path": "/v1/collab/spaces/{space_id}/im",
+      "roles": ["user"],
+      "status": 200,
+      "response": {"$ref": "urn:connie:collab:v1:workbench#/$defs/im_settings_view"}
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/im",
+      "roles": ["user"],
+      "status": 200,
+      "request": {"$ref": "urn:connie:collab:v1:workbench#/$defs/im_settings_write"},
+      "response": {"$ref": "urn:connie:collab:v1:workbench#/$defs/im_settings_view"}
+    },
+    {
       "method": "POST",
       "path": "/v1/collab/spaces/{space_id}/attachments",
       "roles": [
@@ -248,6 +263,10 @@
         "user"
       ],
       "status": 200,
+      "query": {
+        "after": {"$ref": "urn:connie:collab:v1:common#/$defs/millis"},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 100}
+      },
       "responseByRole": {
         "user": {
           "$ref": "urn:connie:collab:v1:workbench#/$defs/user_log_view"
@@ -298,7 +317,7 @@
       ],
       "status": 202,
       "request": {
-        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_text"
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_message_request"
       },
       "response": {
         "$ref": "urn:connie:collab:v1:workbench#/$defs/user_message"
@@ -582,10 +601,23 @@
       ],
       "status": 202,
       "request": {
-        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_text"
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/router_reply_request"
       },
       "response": {
-        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_reply"
+        "oneOf": [
+          {"$ref": "urn:connie:collab:v1:workbench#/$defs/user_reply"},
+          {
+            "type": "object",
+            "properties": {
+              "space_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+              "item_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
+              "outcome": {"$ref": "urn:connie:collab:v1:workbench#/$defs/im_reply_outcome"},
+              "created_at": {"$ref": "urn:connie:collab:v1:common#/$defs/millis"}
+            },
+            "required": ["space_id", "item_id", "outcome", "created_at"],
+            "additionalProperties": false
+          }
+        ]
       }
     },
     {
@@ -782,6 +814,21 @@
     },
     {
       "method": "GET",
+      "path": "/v1/collab/workbench/spaces/{space_id}/im",
+      "roles": ["user"],
+      "status": 200,
+      "response": {"$ref": "urn:connie:collab:v1:workbench#/$defs/im_settings_view"}
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/workbench/spaces/{space_id}/im",
+      "roles": ["user"],
+      "status": 200,
+      "request": {"$ref": "urn:connie:collab:v1:workbench#/$defs/im_settings_write"},
+      "response": {"$ref": "urn:connie:collab:v1:workbench#/$defs/im_settings_view"}
+    },
+    {
+      "method": "GET",
       "path": "/v1/collab/workbench/spaces/{space_id}/workers",
       "roles": [
         "user"
@@ -798,6 +845,10 @@
         "user"
       ],
       "status": 200,
+      "query": {
+        "after": {"$ref": "urn:connie:collab:v1:common#/$defs/millis"},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 100}
+      },
       "response": {
         "$ref": "urn:connie:collab:v1:workbench#/$defs/user_log_view"
       }
@@ -843,7 +894,7 @@
       ],
       "status": 202,
       "request": {
-        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_text"
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/user_message_request"
       },
       "response": {
         "$ref": "urn:connie:collab:v1:workbench#/$defs/user_message"

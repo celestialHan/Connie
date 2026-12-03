@@ -46,6 +46,7 @@ func run(args []string, logger *slog.Logger, sessions func(generation string) Wo
 	db := flags.String("db", "", "SQLite database path")
 	artifacts := flags.String("artifacts", "", "artifact storage directory")
 	config := flags.String("config", "", "server config JSON path")
+	imConfigDir := flags.String("im-config-dir", "", "directory containing private IM adapter configuration")
 	generation := flags.String("managed-generation", "", "managed startup identifier")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -77,7 +78,7 @@ func run(args []string, logger *slog.Logger, sessions func(generation string) Wo
 	if err != nil {
 		return "config_invalid"
 	}
-	opts := handler.Options{Logger: logger}
+	opts := handler.Options{Logger: logger, IMProviders: imProviders(*imConfigDir, *config, *db, instanceKey != "", logger)}
 	if instanceKey != "" && sessions != nil {
 		opts.WorkbenchSessions = sessions(*generation)
 	}
@@ -97,6 +98,13 @@ func run(args []string, logger *slog.Logger, sessions func(generation string) Wo
 	slogx.Emit(logger, slog.LevelInfo, "server", "http.listening")
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	imCtx, cancelIM := context.WithCancel(ctx)
+	imDone := make(chan struct{})
+	go func() {
+		defer close(imDone)
+		app.RunIM(imCtx)
+	}()
+	defer func() { cancelIM(); <-imDone }()
 	httpServer := &http.Server{
 		BaseContext: func(listener net.Listener) context.Context {
 			return space.WorkbenchListenerContext(context.Background(), listener.Addr())
