@@ -174,7 +174,12 @@ func (c *Request) UserLog() (model.Object, error) {
 		// Claim and report evidence can contain arbitrary host fields.
 		out := collab.PublicFields(data, "work_id", "item_id", "reply_id", "message_id", "space_id", "created_at",
 			"text", "images", "question", "worker_id", "summary", "instruction", "reason", "task_id", "artifact_ids", "spawn_id", "delivery_id", "delivery_state", "delivery_reason",
-			"outcome", "router_intro", "auto_approved", "sender_role", "mentions")
+			"outcome", "router_intro", "auto_approved", "sender_role", "mentions", "reply_to")
+		if quote := wirejson.Obj(data, "reply_to"); item["kind"] == "message" && quote != nil {
+			out["reply_to"] = collab.PublicFields(quote, "cursor", "text")
+		} else {
+			delete(out, "reply_to")
+		}
 		if channel := wirejson.Str(wirejson.Obj(data, "origin"), "channel"); model.ValidIMProvider(channel) {
 			out["origin_channel"] = channel
 		}
@@ -205,7 +210,7 @@ func (c *Request) UserMessage() (model.Object, error) {
 	required := map[string]wirejson.Rule{"request_id": wirejson.ID, "text": wirejson.Text}
 	var optional map[string]wirejson.Rule
 	if item == "" {
-		optional = map[string]wirejson.Rule{"origin": model.ValidIMMessageOrigin, "mentions": validWorkerMentions}
+		optional = map[string]wirejson.Rule{"origin": model.ValidIMMessageOrigin, "mentions": validWorkerMentions, "reply_to_cursor": replyCursor}
 	}
 	if item == "" && len(c.MessageImages) != 0 {
 		delete(required, "text")
@@ -220,10 +225,16 @@ func (c *Request) UserMessage() (model.Object, error) {
 	data := model.Object{"space_id": space, "text": wirejson.Str(c.Body, "text"), "created_at": c.Now}
 	if item == "" {
 		if origin := wirejson.Obj(c.Body, "origin"); origin != nil {
+			if wirejson.Has(c.Body, "reply_to_cursor") {
+				return nil, model.Invalid
+			}
 			data["origin"] = origin
 		}
 		if wirejson.Str(c.Space, "state") == "finished" {
 			return nil, model.Conflict
+		}
+		if err := c.addConversationQuote(data, ""); err != nil {
+			return nil, err
 		}
 		mentions, workers, err := c.messageMentions()
 		if err != nil {
@@ -261,7 +272,7 @@ func (c *Request) UserMessage() (model.Object, error) {
 				return nil, err
 			}
 		}
-		return collab.PublicFields(data, "space_id", "text", "images", "created_at", "message_id", "reply_id", "item_id", "kind", "delivery_id", "delivery_state", "mentions"), nil
+		return collab.PublicFields(data, "space_id", "text", "images", "created_at", "message_id", "reply_id", "item_id", "kind", "delivery_id", "delivery_state", "mentions", "reply_to"), nil
 	}
 
 	var ownerSpace, kind, source string

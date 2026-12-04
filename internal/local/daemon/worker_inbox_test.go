@@ -111,7 +111,8 @@ func TestManagedWorkerUsesTheSameInbox(t *testing.T) {
 func TestWorkerInboxPagesLongTextOnUTF8Boundary(t *testing.T) {
 	const item = "item"
 	text := "a" + strings.Repeat("详", 33001)
-	raw, err := json.Marshal(object{"kind": "message", "data": object{"text": text, "sender_role": "user"}})
+	quote := object{"cursor": 112, "text": "quoted context"}
+	raw, err := json.Marshal(object{"kind": "message", "data": object{"text": text, "sender_role": "user", "reply_to": quote}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,14 +124,18 @@ func TestWorkerInboxPagesLongTextOnUTF8Boundary(t *testing.T) {
 		}
 		var part struct {
 			Text       string
-			SenderRole string `json:"sender_role"`
-			NextOffset int    `json:"next_offset"`
+			SenderRole string          `json:"sender_role"`
+			NextOffset int             `json:"next_offset"`
+			ReplyTo    json.RawMessage `json:"reply_to"`
 		}
 		if err := json.Unmarshal(payload, &part); err != nil {
 			t.Fatal(err)
 		}
 		if part.SenderRole != "user" {
 			t.Fatalf("missing sender in inbox part at offset %d", offset)
+		}
+		if offset == 0 && string(part.ReplyTo) != `{"cursor":112,"text":"quoted context"}` || offset > 0 && len(part.ReplyTo) != 0 {
+			t.Fatalf("unexpected quote in inbox part at offset %d: %s", offset, part.ReplyTo)
 		}
 		return part.Text, part.NextOffset
 	}

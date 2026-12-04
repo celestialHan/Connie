@@ -42,6 +42,9 @@ const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'space_id',
 export const isRouterWelcome = event => event.kind === 'reply' && event.data.router_intro === true;
 const writes = ['images', 'work_id', 'worker_id', 'sender_role', 'message_id', 'reply_id', 'item_id', 'space_id', 'kind', 'text', 'created_at', 'delivery_id', 'delivery_state', 'mentions'];
 
+export const isMessageCursor = cursor => Number.isSafeInteger(cursor) && cursor > 0;
+export const messageSignature = (body, cursor) => JSON.stringify([body, cursor ?? null]);
+
 export function readState(status) {
   if (status === 401 || status === 403) return 'forbidden';
   if ([405, 501].includes(status)) return 'unconnected';
@@ -108,8 +111,16 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
   }
   const space = id => '/spaces/' + esc(id);
   const worker = (id, key) => space(id) + '/workers/' + esc(key);
+  const withQuote = (value, fields) => {
+    const out = pick(value, fields);
+    const quote = value.reply_to;
+    if (isMessageCursor(quote?.cursor) && typeof quote.text === 'string' && quote.text) {
+      out.reply_to = { cursor: quote.cursor, text: quote.text };
+    }
+    return out;
+  };
   const log = value => list(value, 'items', entry => {
-    const data = pick(entry.data, eventFields);
+    const data = withQuote(entry.data, eventFields);
     if (entry.data.task) data.task = pick(entry.data.task, taskFields);
     return { ...pick(entry, ['cursor', 'kind', 'seq']), data };
   });
@@ -189,20 +200,27 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
       if (value?.space_id !== id || value.auto_approve_spawn !== enabled) throw new Error();
       return pick(value, ['space_id', 'auto_approve_spawn']);
     }, { body: { request_id } }),
-    message: (id, { request_id, text, images, mentions }) => {
-      const metadata = { request_id, text, ...(mentions?.length && { mentions }) };
-      if (!images?.length) return request(space(id) + '/messages', project(writes), { body: metadata });
+    message: (id, { request_id, text, images, mentions, reply_to_cursor }) => {
+      const metadata = {
+        request_id, text, ...(mentions?.length && { mentions }),
+        ...(reply_to_cursor != null && { reply_to_cursor }),
+      };
+      const parse = value => withQuote(value, writes);
+      if (!images?.length) return request(space(id) + '/messages', parse, { body: metadata });
       const body = new FormData();
       body.append('message', JSON.stringify(metadata));
       for (const image of images) body.append('images', image);
-      return request(space(id) + '/messages', project(writes), { body, readError: true });
+      return request(space(id) + '/messages', parse, { body, readError: true });
     },
-    workerMessage: (id, worker, { request_id, text }) => request(space(id) + '/workers/' + esc(worker) + '/messages', value => {
-      const result = pick(value, writes);
+    workerMessage: (id, worker, { request_id, text, reply_to_cursor }) => request(space(id) + '/workers/' + esc(worker) + '/messages', value => {
+      const result = withQuote(value, writes);
       if (!validID(result.work_id) || result.space_id !== id || result.worker_id !== worker ||
           result.sender_role !== 'user' || result.kind !== 'message') throw new Error();
       return result;
-    }, { body: { request_id, text }, detail: true, readError: true, uncertainOnServerError: true }),
+    }, {
+      body: { request_id, text, ...(reply_to_cursor != null && { reply_to_cursor }) },
+      detail: true, readError: true, uncertainOnServerError: true,
+    }),
     reply: (id, item, { request_id, text }) => request(space(id) + '/inbox/' + esc(item) + '/replies', project(writes),
       { body: { request_id, text }, detail: true }),
   });
