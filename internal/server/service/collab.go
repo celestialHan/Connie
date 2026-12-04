@@ -128,7 +128,15 @@ func (c *Request) Execute() (model.Object, error) {
 	}
 	key := collab.CollabDigest(wirejson.JSONBytes(subject))
 	op := string(wirejson.JSONBytes([]any{c.Route.Path, c.Params}))
-	sum := collab.CollabDigest(wirejson.JSONBytes(c.Body))
+	payload := any(c.Body)
+	if len(c.MessageImages) != 0 {
+		parts := []any{c.Body}
+		for _, image := range c.MessageImages {
+			parts = append(parts, image.Metadata)
+		}
+		payload = parts
+	}
+	sum := collab.CollabDigest(wirejson.JSONBytes(payload))
 	var old, raw string
 	err := dal.ReplayRequest(c.Tx, key, op, req).Scan(&old, &raw)
 	if err == nil {
@@ -243,6 +251,8 @@ func (c *Request) Initiator() bool {
 
 func (c *Request) Apply() (model.Object, error) {
 	switch c.Route.Path {
+	case model.MessageImageRoute:
+		return nil, c.ReadMessageImage()
 	case "tokens":
 		return c.Issue()
 	case "wake":

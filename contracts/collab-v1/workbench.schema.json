@@ -553,6 +553,9 @@
             "router_intro": {
               "const": true,
               "description": "A persistent Router welcome that the workbench may reveal shortly after project creation."
+            },
+            "images": {
+              "$ref": "urn:connie:collab:v1:common#/$defs/message_images"
             }
           }
         }
@@ -776,7 +779,7 @@
           ]
         },
         "text": {
-          "$ref": "urn:connie:collab:v1:common#/$defs/text"
+          "type": "string"
         },
         "created_at": {
           "$ref": "urn:connie:collab:v1:common#/$defs/millis"
@@ -786,6 +789,9 @@
         },
         "delivery_state": {
           "$ref": "#/$defs/delivery_state"
+        },
+        "images": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/message_images"
         }
       },
       "required": [
@@ -795,7 +801,21 @@
         "text",
         "created_at"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "properties": {
+            "text": {
+              "$ref": "urn:connie:collab:v1:common#/$defs/text"
+            }
+          }
+        },
+        {
+          "required": [
+            "images"
+          ]
+        }
+      ]
     },
     "user_worker_message": {
       "type": "object",
@@ -938,6 +958,21 @@
         "request_id",
         "work_id",
         "delivery_state"
+      ],
+      "additionalProperties": false
+    },
+    "user_message_multipart_metadata": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "$ref": "urn:connie:collab:v1:common#/$defs/id"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_id"
       ],
       "additionalProperties": false
     }

@@ -85,8 +85,9 @@ function matches(value, rule, resource = rule) {
   const check = (subrule) => matches(value, subrule, resource);
   if (Object.hasOwn(rule, '$ref') && !matches(value, ...resolveRef(rule.$ref, resource))) return false;
   const object = value !== null && typeof value === 'object' && !Array.isArray(value);
-  const kinds = { object, null: value === null, boolean: typeof value === 'boolean', array: Array.isArray(value), string: typeof value === 'string', integer: Number.isSafeInteger(value) };
-  if (rule.type && !kinds[rule.type]) return false;
+  const kinds = { object, boolean: typeof value === 'boolean', array: Array.isArray(value), string: typeof value === 'string', integer: Number.isSafeInteger(value) };
+  const types = Array.isArray(rule.type) ? rule.type : [rule.type];
+  if (rule.type && !types.some(type => type === 'null' ? value === null : kinds[type])) return false;
   if (Object.hasOwn(rule, 'const') && value !== rule.const) return false;
   if (rule.enum && !rule.enum.includes(value)) return false;
   if (rule.allOf && !rule.allOf.every(check)) return false;
@@ -283,7 +284,7 @@ test('collab-v1 modules are valid JSON and every $ref resolves', () => {
       seen.add(name);
     }
   }
-  assert.equal(seen.size, 117);
+  assert.equal(seen.size, 119);
 });
 
 test('collab-v1 rejects a relative file $ref under a URN $id', () => {
@@ -306,7 +307,7 @@ test('collab-v1 fixture, role routes and HTTP fallback', () => {
   assert.equal(fixture.spawn.state, 'pending');
   assert.equal(fixture.spawn.launch_state, 'not_started');
   const paths = contract['x-http'].map(operation => operation.method + ' ' + operation.path);
-  assert.equal(paths.length, 82);
+  assert.equal(paths.length, 84);
   assert.equal(new Set(paths).size, paths.length);
   for (const operation of contract['x-http']) {
     assert.ok(operation.path.startsWith('/v1/collab/'));
@@ -382,7 +383,8 @@ test('collab-v1 declares all workbench routes with user-only roles', () => {
     'GET /spaces', 'POST /spaces', 'GET ' + space, 'GET ' + space + '/log', 'GET ' + space + '/workers',
     'POST ' + space + '/rename', 'POST ' + space + '/router/rename', 'POST ' + space + '/workers/{worker_id}/rename', 'POST ' + space + '/workers/{worker_id}/delete',
     'GET ' + space + '/artifacts', 'GET ' + space + '/tasks', 'GET ' + space + '/tasks/{task_id}',
-    'GET ' + space + '/spawns/{spawn_id}', 'POST ' + space + '/messages', 'POST ' + space + '/delete',
+    'GET ' + space + '/spawns/{spawn_id}', 'POST ' + space + '/messages', 'GET ' + space + '/messages/{message_id}/images/{image_id}',
+    'POST ' + space + '/delete',
     'POST ' + space + '/local-sessions', 'POST ' + space + '/local-sessions/attach',
     'POST ' + space + '/spawn-auto-approval/disable',
     'GET ' + space + '/router/command-approval', 'POST ' + space + '/router/command-approval',
@@ -415,6 +417,8 @@ test('collab-v1 declares all workbench routes with user-only roles', () => {
       continue;
     }
     assert.deepEqual(route.request, legacy.request);
+    assert.deepEqual(route.multipart, legacy.multipart);
+    assert.deepEqual(route.responseContentTypes, legacy.responseContentTypes);
     assert.deepEqual(route.response, legacy.responseByRole?.user ?? legacy.response);
     assert.equal(route.status, legacy.status);
   }
@@ -616,4 +620,39 @@ test('daemon background spawn is optional, boolean, and part of a closed capabil
   assert.ok(matches({ ...legacy, visible_spawn: true }, ...schema));
   assert.equal(matches({ ...legacy, background_spawn: 'true' }, ...schema), false);
   assert.equal(matches({ ...capabilities, unknown_capability: true }, ...schema), false);
+});
+
+test('user message images extend multipart messages, log and work metadata only', () => {
+  const routes = contract['x-http'];
+  const path = '/v1/collab/spaces/{space_id}/messages';
+  const post = routes.find(route => route.path === path);
+  const [metadata, metadataResource] = resolveRef(post.multipart.metadata.$ref, contract);
+  const [jsonRequest, requestResource] = resolveRef(post.request.$ref, contract);
+  const [message, messageResource] = resolveRef(post.response.$ref, contract);
+  const { user_message: fixture } = fixtures('collab-v1');
+  assert.ok(matches({ request_id: 'request-a' }, metadata, metadataResource));
+  assert.ok(matches({ request_id: 'request-a', text: '' }, metadata, metadataResource));
+  assert.ok(!matches({ request_id: 'request-a', text: '' }, jsonRequest, requestResource));
+  assert.ok(matches(fixture, message, messageResource));
+  assert.ok(!matches({ ...fixture, images: [] }, message, messageResource));
+  assert.ok(!matches({ ...fixture, images: [fixture.images[0], fixture.images[0], fixture.images[0], fixture.images[0], fixture.images[0]] }, message, messageResource));
+  assert.ok(!matches({ ...fixture, images: [{ ...fixture.images[0], bytes: 'base64' }] }, message, messageResource));
+  assert.equal(post.multipart.maxTotalImageBytes, 8 * 1024 * 1024);
+  const images = routes.find(route => route.path === path + '/{message_id}/images/{image_id}');
+  assert.deepEqual(images.roles, ['user', 'daemon']);
+  assert.deepEqual(images.responseContentTypes, post.multipart.mediaTypes);
+  const reply = routes.find(route => route.path === '/v1/collab/spaces/{space_id}/inbox/{item_id}/replies');
+  const [replyRequest, replyResource] = resolveRef(reply.request.$ref, contract);
+  assert.ok(matches({ request_id: 'request-a', text: 'reply' }, replyRequest, replyResource));
+  assert.ok(!matches({ request_id: 'request-a' }, replyRequest, replyResource));
+  assert.ok(!matches({ request_id: 'request-a', text: 'reply', images: fixture.images }, replyRequest, replyResource));
+  assert.equal(reply.multipart, undefined);
+  for (const [resource, def, value] of [
+    ['workbench', 'user_log_entry', { cursor: 1, seq: 1, kind: 'message', data: fixture }],
+    ['task', 'work', { items: [fixture], claims: [], next_cursor: 1, checkpoint_after: 1,
+      server_epoch: 'epoch', next_page_cursor: null, has_more: false, scan_complete: true }],
+  ]) {
+    const scope = collabResources.get('urn:connie:collab:v1:' + resource);
+    assert.ok(matches(value, scope.$defs[def], scope));
+  }
 });

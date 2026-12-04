@@ -46,6 +46,9 @@ func ContentType(r *http.Request, expected string) bool {
 	if err != nil || kind != expected {
 		return false
 	}
+	if expected == "multipart/form-data" {
+		return len(params) == 1 && params["boundary"] != ""
+	}
 	if len(params) == 0 {
 		return true
 	}

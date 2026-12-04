@@ -23,6 +23,7 @@ flowchart TB
     WH["静态资源包装层 (web.Handler)"]
     API["HTTP 路由 (handler: /v1/collab, /observe/v1, /healthz)"]
     SDB[("Server SQLite (server.db)")]
+    SATTACH[("聊天附件目录 (--message-attachments/attachment-*)")]
     SART[("F1 制品目录 (artifacts/blob-*)")]
     DOMAIN["业务层 (service)"]
     DATA["数据访问层 (dal)"]
@@ -34,6 +35,7 @@ flowchart TB
     MH --> WH --> API --> DOMAIN --> DATA --> SDB
     API --> MOCK --> DOMAIN
     DATA --> SART
+    DATA --> SATTACH
     FSH -. "幂等消费 feishu_nonce" .-> SDB
   end
 
@@ -199,12 +201,19 @@ sequenceDiagram
   participant L as 本机存储
 
   W->>S: 用户发送消息，POST /v1/collab/workbench/spaces/{space}/messages
-  S->>S: 用户消息写入 Router 收件箱，绑定 message_id
+  opt 消息带配图
+    S->>S: 将原图写入独立的聊天附件目录 (--message-attachments)
+  end
+  S->>S: 同事务写入消息事件、配图元数据和文件引用、投递及幂等记录
   D->>S: GET /v1/collab/daemons/{id}/work
   S-->>D: 返回工作项
   alt deliver 收到 kind=message、target_role=router 且非通知
     D->>D: deliver 设置 Spec.ReplyMessageID 为 message_id
-    D->>H: Input 启动回合，提醒读取用户消息
+    opt 工作项带图片元数据
+      D->>S: GET /v1/collab/spaces/{space}/messages/{message}/images/{image}
+      S-->>D: 返回图片字节
+    end
+    D->>H: Input 启动回合，提供收件箱提醒或图文输入
     H->>S: 读取收件箱条目并确认已读
     H->>H: 采集最终助手回复
     opt 用户消息对应的回合结束

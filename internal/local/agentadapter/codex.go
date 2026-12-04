@@ -324,9 +324,16 @@ func (c *Client) ResumeThread(ctx context.Context, params map[string]any) (Threa
 	return response, err
 }
 
-func (c *Client) StartTurn(ctx context.Context, thread, text, localWorkspace string) (string, error) {
+func (c *Client) StartTurn(ctx context.Context, thread, text, localWorkspace string, paths ...string) (string, error) {
+	input := textInput(text)
+	if len(paths) != 0 && text == "" {
+		input = nil
+	}
+	for _, path := range paths {
+		input = append(input, map[string]any{"type": "localImage", "path": path})
+	}
 	var response struct{ Turn struct{ ID string } }
-	params := map[string]any{"threadId": thread, "input": textInput(text)}
+	params := map[string]any{"threadId": thread, "input": input}
 	if localWorkspace != "" {
 		// A resumed thread may have started with the local environment disabled.
 		params["environments"] = []map[string]any{{

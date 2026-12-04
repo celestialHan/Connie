@@ -34,6 +34,11 @@ const (
 
 const DisableSpawnAutoApprovalRoute = "spaces/:space/spawn-auto-approval/disable"
 
+const MaxMessageImage = 4 << 20
+
+const MessageRoute = "spaces/:space/messages"
+const MessageImageRoute = MessageRoute + "/:message/images/:image"
+
 const DeleteSpaceRoute = "spaces/:space/delete"
 
 // CollabInput holds decoded collaboration request fields and their response.
@@ -47,6 +52,15 @@ type CollabInput struct {
 	WorkLimit                       int
 	LogLimit                        int
 	ArtifactBytes                   []byte
+	MessageImages                   []MessageImage
+	MessageImage                    MessageImage
+	MessageImagesReferenced         bool
+}
+
+type MessageImage struct {
+	Metadata   Object
+	Bytes      []byte
+	StorageKey string
 }
 
 func (c *CollabInput) LogPageLimit() int {

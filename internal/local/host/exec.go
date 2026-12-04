@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -42,7 +43,7 @@ type execFrame struct {
 	Item   struct{ Type, Text string }
 }
 
-func (r *Runtime) execTurn(ctx context.Context, b *binding, text string) (Evidence, error) {
+func (r *Runtime) execTurn(ctx context.Context, b *binding, text string, images ...Image) (Evidence, error) {
 	r.mu.Lock()
 	if b.active || b.startingTurn {
 		r.mu.Unlock()
@@ -52,6 +53,11 @@ func (r *Runtime) execTurn(ctx context.Context, b *binding, text string) (Eviden
 		r.mu.Unlock()
 		return Evidence{}, ErrUnavailable
 	}
+	dir, paths, err := r.stageImages(images)
+	if err != nil {
+		r.mu.Unlock()
+		return Evidence{}, err
+	}
 	prior, cwd := b.proof.Thread, b.proof.CWD
 	b.startingTurn = true
 	r.mu.Unlock()
@@ -60,13 +66,20 @@ func (r *Runtime) execTurn(ctx context.Context, b *binding, text string) (Eviden
 	runCtx, stop := context.WithTimeout(r.ctx, 10*time.Minute)
 	args := append([]string{"exec", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules"}, readOnlyPolicy...)
 	if prior != "" {
-		args = append(args, "resume", "--json", prior)
+		args = append(args, "resume", "--json")
 	} else {
 		args = append(args, "--json")
+	}
+	for _, path := range paths {
+		args = append(args, "--image="+path)
+	}
+	if prior != "" {
+		args = append(args, prior)
 	}
 	args = append(args, "-")
 	cmd, err := r.command(runCtx, cwd, args...)
 	if err != nil {
+		os.RemoveAll(dir)
 		stop()
 		r.execFailed(b)
 		return Evidence{}, err
@@ -76,11 +89,13 @@ func (r *Runtime) execTurn(ctx context.Context, b *binding, text string) (Eviden
 	cmd.Stderr = io.Discard
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
+		os.RemoveAll(dir)
 		stop()
 		r.execFailed(b)
 		return Evidence{}, err
 	}
 	if err = cmd.Start(); err != nil {
+		os.RemoveAll(dir)
 		pipe.Close()
 		stop()
 		r.execFailed(b)
@@ -88,6 +103,7 @@ func (r *Runtime) execTurn(ctx context.Context, b *binding, text string) (Eviden
 	}
 	go func() {
 		defer stop()
+		defer os.RemoveAll(dir)
 
 		scanner := bufio.NewScanner(pipe)
 		scanner.Buffer(make([]byte, 4096), agentadapter.FrameLimit)

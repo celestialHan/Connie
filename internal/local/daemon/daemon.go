@@ -78,7 +78,15 @@ type workPage struct {
 	Checkpoint    int64  `json:"checkpoint_after"`
 }
 
+type messageImage struct {
+	ID        string `json:"image_id"`
+	MediaType string `json:"media_type"`
+	Size      int    `json:"size"`
+	Hash      string `json:"hash"`
+}
+
 type work struct {
+	Images       []messageImage  `json:"images,omitempty"`
 	Scope        json.RawMessage `json:"scope"`
 	TaskData     taskData        `json:"task"`
 	Worker       string          `json:"worker_id"`
@@ -865,7 +873,8 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 	}
 	routerInbox := w.Kind == "question" || w.Kind == "result_available" || w.Kind == "worker_ready" ||
 		w.TargetRole == "router" && (w.Kind == "message" || w.Kind == "reply" || w.Kind == "worker_message_notice")
-	if routerInbox && d.Host.Probe().Backend == "exec" {
+	withImages := w.Kind == "message" && w.TargetRole == "router" && !w.Notification && len(w.Images) > 0
+	if routerInbox && !withImages && d.Host.Probe().Backend == "exec" {
 		return d.receipt(w, "unsupported", object{"delivery_reason": "host_unavailable"})
 	}
 	if (w.TargetRole == "worker" || w.Kind == "steer") && !d.Host.Probe().Exclusive {
@@ -911,6 +920,13 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 	if !exists || target.State != "running" || target.CredentialPending {
 		return nil
 	}
+	var images []host.Image
+	if withImages {
+		images, err = d.messageImages(ctx, w)
+		if err != nil {
+			return err
+		}
+	}
 	var raw map[string]json.RawMessage
 	if err = json.Unmarshal(record.JSON, &raw); err != nil {
 		return err
@@ -936,7 +952,9 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 		if w.SourceItem != "" {
 			spec.InboxItem = w.SourceItem
 		}
-		text = routerInboxReminder(w)
+		if len(images) == 0 {
+			text = routerInboxReminder(w)
+		}
 		if w.Kind == "message" && !w.Notification {
 			spec.ReplyMessageID = w.ID
 		}
@@ -944,7 +962,7 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 	if text == "" {
 		text = w.Instruction
 	}
-	if text == "" {
+	if text == "" && len(images) == 0 {
 		text = "Connie collaboration update for space " + w.Space
 	}
 	var proof host.Evidence
@@ -952,7 +970,7 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 		proof, err = d.Host.Steer(ctx, spec, text)
 		proof.Work = w.ID
 	} else {
-		proof, err = d.Host.Input(ctx, spec, text)
+		proof, err = d.Host.Input(ctx, spec, text, images...)
 	}
 	if errors.Is(err, host.ErrBusy) {
 		raw["delivery_state"] = json.RawMessage(`"queued"`)
@@ -972,6 +990,31 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 		details["turn_id"] = proof.Turn
 	}
 	return d.receipt(w, "delivered", details)
+}
+
+func (d *Daemon) messageImages(ctx context.Context, w work) ([]host.Image, error) {
+	if len(w.Images) > 4 {
+		return nil, errors.New("too many message images")
+	}
+	images := make([]host.Image, 0, len(w.Images))
+	total := 0
+	for _, image := range w.Images {
+		total += image.Size
+		if image.Size <= 0 || image.Size > detailLimit || total > 8<<20 {
+			return nil, errors.New("invalid message image size")
+		}
+		path := collabclient.Route("spaces", w.Space, "messages", w.ID, "images", image.ID)
+		payload, err := d.HTTP.GetBytes(ctx, path, d.Token, image.Size)
+		if err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256(payload)
+		if len(payload) != image.Size || hex.EncodeToString(sum[:]) != image.Hash || http.DetectContentType(payload) != image.MediaType {
+			return nil, errors.New("message image failed verification")
+		}
+		images = append(images, host.Image{MediaType: image.MediaType, Bytes: payload})
+	}
+	return images, nil
 }
 
 func (d *Daemon) receipt(w work, state string, details object) error {

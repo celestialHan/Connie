@@ -4,16 +4,16 @@
 
 ## 模块边界与启动装配
 
-服务端负责鉴权、空间/成员/任务/认领/审批状态机、事件水位推进、用户态响应脱敏，以及服务端 SQLite 与制品目录持久化；不直接拉起本地 Agent 进程，也不跨端共享数据库或本机目录。
+服务端负责鉴权、空间/成员/任务/认领/审批状态机、事件水位推进、用户态响应脱敏，以及服务端 SQLite、制品目录与配图目录持久化；不直接拉起本地 Agent 进程，也不跨端共享数据库或本机目录。
 
-`internal/server` 管理进程启动与装配。`handler` 处理 HTTP 路径、鉴权入口和编解码，`service` 执行状态机和跨领域事务，`dal` 集中管理 SQL 与制品存储。`model` 定义共享数据，`httpx` 处理服务端 HTTP 错误、请求头和路径校验。正式域按 `space`、`member`、`task`、`im` 组织，模拟契约独立归入三层各自的 `mock` 子包。
+`internal/server` 管理进程启动与装配。`handler` 处理 HTTP 路径、鉴权入口和编解码，`service` 执行状态机和跨领域事务，`dal` 集中管理 SQL、制品与配图存储。`model` 定义共享数据，`httpx` 处理服务端 HTTP 错误、请求头和路径校验。正式域按 `space`、`member`、`task`、`im` 组织，模拟契约独立归入三层各自的 `mock` 子包。
 
 ```mermaid
 flowchart TB
   subgraph Boot["启动装配与配置校验"]
     APP["server.Run (internal/server/server.go: 参数解析 / stdin 门禁 / 管理辅助入口 / httpErrorLog)"]
     CFG["ParseConfig (internal/server/handler/config.go: 全量严格 JSON 解码与凭据冲突预检)"]
-    OPEN["handler.Open (internal/server/handler/store.go + dal/sqlite.go 与 dal/collab_store.go: 生成 serverEpoch / 制品写探针 / 单事务建表与重启降级)"]
+    OPEN["handler.Open (internal/server/handler/store.go + dal/sqlite.go 与 dal/collab_store.go: 生成 serverEpoch / 制品和配图目录写探针 / 单事务建表与重启降级)"]
     APP --> CFG --> OPEN
   end
 
@@ -33,6 +33,7 @@ flowchart TB
 
   subgraph Infra["持久化与日志基础设施"]
     SDB[("Server SQLite (server.db: MaxOpenConns(1) · collab_* 表组 | task / agent / artifact / feishu_nonce)")]
+    ATTACHMENTS[("聊天附件目录 (--message-attachments: attachment-* 0400 + os.OpenRoot 校验)")]
     BLOB[("F1 制品目录 (--artifacts: blob-* 0400 + os.OpenRoot 校验)")]
     SLOG["结构化脱敏日志 (internal/pkg/slogx 与 Server 领域日志适配)"]
   end
@@ -42,6 +43,7 @@ flowchart TB
   L3 --> F1
   L3 --> OBS
   COLLAB --> SDB
+  COLLAB --> ATTACHMENTS
   F1 --> SDB
   F1 --> BLOB
   OBS -. "ReadOnly Tx (source_kind=production)" .-> SDB
@@ -54,11 +56,11 @@ flowchart TB
 
 ### 启动参数与受管门禁
 
-`connie server`（或 `connie server run`）的命令行标志清单与解析约定以 [cli.md](cli.md#元命令与进程入口) 为准；服务端进程内部启动门禁与初始化流程如下：
+`connie server`（或 `connie server run`）的命令行标志清单与解析约定以 [cli.md](cli.md#元命令与进程入口) 为准。`--artifacts` 和 `--message-attachments` 均为必填，解析后须指向不同目录。服务端进程内部启动门禁与初始化流程如下：
 
 - **受管模式门禁**：当 `CONNIE_MANAGED_INSTANCE` 非空时，校验该变量与 `--managed-generation` 均为 64 位小写十六进制串，设 `umask(0077)` 并阻塞读取标准输入单字节门禁 `0x01`（失败以 `startup_cancelled` 退出）。若同时设置 `CONNIE_MANAGED_LOG`，日志写入受管轮转文件（见 [daemon.md](daemon.md#状态查询健康诊断与日志白名单)），否则默认输出到 `stderr`。
 - **配置全量预校验（`ParseConfig`）**：打开存储前先严格校验 `mock`、`fixture_bearer`、`executors`、`mock_sources`、`artifact_media_types` 必填项及 `collab_credentials`、`confirmation_ttl_seconds`（默认 `600`，范围 `1..1800`）、`input_seeds` 可选项，拒绝重复执行端/Agent、重叠凭据摘要及超限（`> 32 MiB`）或非白名单类型的输入种子。
-- **单实例初始化（`handler.Open`）**：生成随机 `serverEpoch`，探测 `--artifacts` 可写性，以单连接（`MaxOpenConns(1)`）打开 SQLite 并在单事务内完成 F1 建表、`task.source_kind` 迁移、`agent` 注册同步、`collab_*` 建表及在途状态恢复降级（见 [storage.md](storage.md#存储字段设计)）。`server.Run` 另承载 `--check-pidfd` 等六个隐藏的内部诊断辅助入口，见 [cli.md](cli.md#隐藏内部诊断仅测试覆盖与兼容入口)。
+- **单实例初始化（`handler.Open`）**：生成随机 `serverEpoch`，以 `0700` 创建 `--artifacts` 和 `--message-attachments` 目录并执行写删探针，以单连接（`MaxOpenConns(1)`）打开 SQLite 并在单事务内完成 F1 建表、`task.source_kind` 迁移、`agent` 注册同步、`collab_*` 建表及在途状态恢复降级（见 [storage.md](storage.md#存储字段设计)）。`server.Run` 另承载 `--check-pidfd` 等六个隐藏的内部诊断辅助入口，见 [cli.md](cli.md#隐藏内部诊断仅测试覆盖与兼容入口)。
 
 ### HTTP 处理器分层与连接级防护
 
@@ -66,7 +68,7 @@ flowchart TB
 
 1. **`handler.Managed`（仅受管模式启用）**：处理 `POST /_connie/shutdown`（校验 `X-Connie-Challenge` 与 `X-Connie-Shutdown` HMAC 后触发 10s 优雅停机）、`GET /workbench/host.json`（返回 `host_mode`），并为携带挑战头的 `GET /healthz` 附加 `X-Connie-Instance` HMAC 证明。
 2. **`web.Handler`** 按精确路径提供观察页和工作台的嵌入 HTML、CSS、JS，以及工作台的 Codex 和 Claude Code SVG 头像。资源请求须为 `GET`，且无查询串和请求体。响应设置 CSP、`Cache-Control: no-store`、`nosniff` 和 `no-referrer`。工作台 HTML 的 CSP 允许加载同源图片。
-3. **`Server.ServeHTTP`**：统一注入 `Cache-Control: no-store`，按前缀分流至 `/observe/v1`、`/v1/collab`、`/healthz`（执行 SQLite `PingContext` 与制品目录写探针）。配置开启 `mock=true` 时再独立挂载 `/fixture/*`、`/v1/poll`、`/v1/events` 与 `/v1/artifacts/*`；携带观察页 Cookie `__Host-connie_observer` 的请求访问协作、F1 或模拟路由一律返回 `403`。
+3. **`Server.ServeHTTP`**：统一注入 `Cache-Control: no-store`，按前缀分流至 `/observe/v1`、`/v1/collab`、`/healthz`（执行 SQLite `PingContext` 与制品和配图目录写删探针）。配置开启 `mock=true` 时再独立挂载 `/fixture/*`、`/v1/poll`、`/v1/events` 与 `/v1/artifacts/*`；携带观察页 Cookie `__Host-connie_observer` 的请求访问协作、F1 或模拟路由一律返回 `403`。
 
 WebSocket 升级时 Gorilla 清除 `Hijack` 继承的 HTTP 截止时间。升级后的读写截止时间由帧循环管理。停机时 Server 关闭内存 Hub 中的连接。
 
@@ -105,7 +107,7 @@ flowchart LR
   - 改名请求额外携带 `session_name`。服务端复用 `NormalizeDisplayName` 执行 NFC 归一化、去首尾空格和字符校验，限制为 64 个码点、256 个 UTF-8 字节，再经 `safeCollabName` 脱敏校验。名称无效或无法安全展示时返回 `400 invalid_display_name`。成功时将名称同时写入 `session_name` 和 `display_name`，返回更新后的公开成员投影。对已移除成员提交新的改名请求时返回 `404`。
   - 删除请求只需 `request_id`，成功返回 `{worker_id, deleted: true}`。目标仍有已认领未结任务，或项目存在尚未完成挂载的启动时，返回 `409 not_ready`，结束后可用同一请求重试。事务内将成员置为 `detached`、递增成员代次并记录 `removed_at`，撤销该成员可取消的队列和关联的未消费审批，随后按现有规则收敛项目状态。成员列表过滤 `removed_at`，成员主动 `detach` 后仍可作为离线成员显示。已移除成员再次删除直接返回成功。
   - 同一删除事务写入面向 Router 的 `worker_removed` 后台通知，内容包含列表展示名和 `worker_id`。通知以 `notification_only`、`delivery_state: queued` 进入 Daemon 投递队列，沿用 Router 唤醒规则。删除请求在事务提交后返回，无需等待投递回执或 Router 回复。工作台会话流忽略该通知。
-- **范围收敛与持久幂等（`collab_request`）** 校验目录与动作的 `narrower` 子集约束及凭据的 `commands` 白名单。所有 `POST` 请求必须携带 `request_id`，JSON 请求体上限为 1 MiB。写请求按主体摘要、路由参数与 `request_id` 持久去重。同键同内容返回原响应并复核有效态。同键不同内容对自主请求返回 `409 request_conflict`，其余返回 `409 conflict`。成员状态查询每次读取当前绑定。
+- **范围收敛与持久幂等（`collab_request`）** 校验目录与动作的 `narrower` 子集约束及凭据的 `commands` 白名单。所有 `POST` 请求必须携带 `request_id`，JSON 请求体上限为 1 MiB。带图消息使用独立的 multipart 总上限，JSON 元数据仍受 1 MiB 限制。写请求按主体摘要、路由参数与 `request_id` 持久去重。同键同内容返回原响应并复核有效态。同键不同内容对自主请求返回 `409 request_conflict`，其余返回 `409 conflict`。成员状态查询每次读取当前绑定。
 
 ### Daemon WebSocket 保活
 
@@ -168,7 +170,9 @@ Daemon 传 `after` 与可选 `limit`（默认 `50`，`1..100`）或 HMAC 签名�
 - **派发与认领**：`POST /spaces/:space/tasks` 创建 `accepted`（`queued=true`）任务；Daemon 调 `POST /claims` 认领（要求 `input_busy=false`、`exclusive_turn=true` 且该 Worker 无其他在途已认领任务）。若认领前已收到 `cancel`，携带 `revoked_before_start=true` 直接结算为 `cancelled`，而重放未启动的原认领则返回 `409 task_cancel_pending`。
 - **认领事件流（`POST /claims/:claim/events`）**：按 `claim:<id>` 流从 `seq=1` 连续推进 `started`、`bound`、`stopped`、`unknown`、`failed`、`resumed`、`cancel_ack`、`reconcile`。未产生 `turn_id` 时可凭 `failed(not_started=true)` 结算（已请求取消则置 `cancelled` 与 `revoked_before_start=true`）；`started` 绑定 `turn_id` 进入 `running`；`stopped` 或终态 `reconcile` 核验 `(task_id, claim_id, session_id, turn_id)` 后置终态、`execution_stopped=true` 及认领 `completed`。
 - **任务报告与双事实对账（`POST /spaces/:space/tasks/:task/reports`）** 按 `task:<id>` 流连续写入 `progress`、`blocked` 或 `result`。受控任务的 `result` 可省略 `seq`，由 Server 核对原生轮次后在同一事务中分配下一序号。结果引用的制品必须已上传（单件上限 32 MiB，单任务上限 64 MiB 和 256 件）。提交结果会标记 `result_received=true` 并发出 `result_available`。若结果和原生停止证据的终态不一致，保留双份记录并置 `result_conflict=true`。
-- **消息与投递回执**：用户发消息（`/messages`）或回复问题和决策（`/inbox/:item/replies`）。Router 可回复用户消息和 Worker 提问（`/messages/:item/replies`），也可直接给 Worker 发消息（`/workers/:worker/messages`）。Daemon 向 `/daemons/:daemon/receipts` 提交宿主回执。
+- **PMO 会话配图**：`POST /v1/collab/spaces/{space_id}/messages` 与工作台镜像兼容原 JSON `{request_id, text}`；带图时提交 `multipart/form-data`，`message` 字段装 JSON `{request_id, text?}`，重复的 `images` 部件装按序排列的原始图片。空文本须搭配至少一张图。服务端按文件头识别 PNG、JPEG、GIF、WebP，忽略文件名。每条至多 4 张，单张最多 4 MiB，合计最多 8 MiB，请求总上限为 9 MiB + 64 KiB。消息幂等比较包含图片的顺序与字节 SHA-256。原图先在事务外校验并落盘。图片元数据及文件引用与消息事件、投递、幂等记录在同一 SQLite 事务提交。幂等重放、冲突或明确失败时删除本次暂存文件。已写入引用且提交结果含糊时保留文件。
+- **读取配图**：`GET /v1/collab/spaces/{space_id}/messages/{message_id}/images/{image_id}` 向空间所有者和受空间授权的绑定 Daemon 返回原始图片，工作台镜像只面向用户。消息响应、会话日志和 Daemon 工作项携带图片元数据。查无配图记录时返回 404。记录对应的文件缺失或校验失败时返回 `503 unavailable`。
+- **消息与投递回执**：用户发文字、图片或图文消息（`/messages`）或以文字回复问题和决策（`/inbox/:item/replies`）。Router 可回复用户消息和 Worker 提问（`/messages/:item/replies`），也可直接给 Worker 发消息（`/workers/:worker/messages`）。Daemon 向 `/daemons/:daemon/receipts` 提交宿主回执。
 
 ### 协作收件箱
 
@@ -254,7 +258,7 @@ Router 或 Worker 改名和自主登记的显示名校验失败时，`collab.req
 | `405` | `method_not_allowed` | HTTP 方法与路由不匹配 |
 | `409` | `conflict`、`hash_conflict`、`not_ready`、`task_cancel_pending`、`request_conflict`、`result_conflict`、`event_conflict`、`sequence_gap`、`binding_conflict`、`capability_unavailable` | 幂等重放内容不一致、固定哈希冲突、前置条件未就绪、认领前已取消、事件缺序或终态冲突、自主会话绑定冲突或不支持 `steer` |
 | `410` | `expired` | F1 任务确认门禁或受控 Spawn 审批已超时 |
-| `413` | `too_large` | 请求体超过 `1 MiB`、单制品超过 `32 MiB`、单任务制品超过 `64 MiB`（或 Collab 超过 `256` 个）、自主收件项超限 |
+| `413` | `too_large` | JSON 请求体超过 `1 MiB`、带图消息超过 multipart、数量或字节上限、单制品超过 `32 MiB`、单任务制品超过 `64 MiB`（或 Collab 超过 `256` 个）、自主收件项超限 |
 | `415` | `unsupported_media_type` | `Content-Type`、`Content-Encoding` 或制品媒体类型不在允许集合 |
 | `422` | `invalid_hash` | F1 派发内容哈希或上传制品字节长度/SHA-256 摘要不匹配 |
 | `503` | `unavailable` | SQLite 事务、磁盘探针或未分类内部异常 |

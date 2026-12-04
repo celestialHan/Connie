@@ -35,7 +35,7 @@ func TestWorkbenchAndObserverAssets(t *testing.T) {
 			}
 			csp := "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 			if asset.path == "/workbench/" {
-				csp += "; img-src 'self'"
+				csp += "; img-src 'self' blob:"
 			}
 			for name, expected := range map[string]string{
 				"Content-Type": asset.mediaType, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",

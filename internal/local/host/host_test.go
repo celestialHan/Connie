@@ -187,6 +187,19 @@ func TestSyntheticCodexProcess(t *testing.T) {
 					}
 				}
 			}
+			input, _ := frame.Params["input"].([]any)
+			if len(input) > 0 && reflect.DeepEqual(input[0], map[string]any{"type": "text", "text": "synthetic input", "text_elements": []any{}}) {
+				if len(input) != 2 {
+					os.Exit(18)
+				}
+				image, _ := input[1].(map[string]any)
+				path, _ := image["path"].(string)
+				raw, err := os.ReadFile(path)
+				if len(image) != 2 || image["type"] != "localImage" || !strings.HasPrefix(path, home+string(os.PathSeparator)) ||
+					err != nil || string(raw) != "synthetic PNG bytes" {
+					os.Exit(19)
+				}
+			}
 			result = map[string]any{"turn": map[string]string{"id": "native-turn"}}
 		case "turn/interrupt":
 			if frame.Params["threadId"] != "native-thread" || frame.Params["turnId"] != "native-turn" {
@@ -300,22 +313,34 @@ func TestRealHostVerifiesPolicyAndNativeIdentity(t *testing.T) {
 		t.Fatalf("Router accepted a different network policy: %v", err)
 	}
 	spec.Work, spec.ReplyMessageID = "message", "message"
+	approvalHome := filepath.Join(base, "approval-profile")
+	if err := os.Mkdir(approvalHome, 0700); err != nil {
+		t.Fatal(err)
+	}
+	approvalRuntime := New(ctx, approvalHome, cwd, "app-server", false)
+	defer approvalRuntime.Close()
+	approvalRuntime.ConfigureServerOrigin("http://127.0.0.1:8080")
+	approvalSpec := spec
+	approvalSpec.Claim, approvalSpec.Session, approvalSpec.Space = "approval-claim", "approval-session", "approval-space"
+	if _, err := approvalRuntime.StartRouter(ctx, approvalSpec); err != nil {
+		t.Fatalf("start approval Router: %v", err)
+	}
 	type turnStart struct {
 		receipt Evidence
 		err     error
 	}
 	started := make(chan turnStart, 1)
 	go func(input Spec) {
-		receipt, err := runtime.Input(ctx, input, "synthetic approved command")
+		receipt, err := approvalRuntime.Input(ctx, input, "synthetic approved command")
 		started <- turnStart{receipt, err}
-	}(spec)
+	}(approvalSpec)
 	poll := time.NewTicker(10 * time.Millisecond)
 	defer poll.Stop()
-	pending := runtime.RouterApprovalStatus(spec.Space).Pending
+	pending := approvalRuntime.RouterApprovalStatus(approvalSpec.Space).Pending
 	for pending == nil {
 		select {
 		case <-poll.C:
-			pending = runtime.RouterApprovalStatus(spec.Space).Pending
+			pending = approvalRuntime.RouterApprovalStatus(approvalSpec.Space).Pending
 		case got := <-started:
 			t.Fatalf("turn returned before the command was approved: %+v, %v", got.receipt, got.err)
 		case <-ctx.Done():
@@ -325,18 +350,26 @@ func TestRealHostVerifiesPolicyAndNativeIdentity(t *testing.T) {
 	if pending.Command != "touch /approved/demo" || pending.CWD != "/approved" {
 		t.Fatalf("unexpected native command: %q in %q", pending.Command, pending.CWD)
 	}
-	if state, err := runtime.ResolveRouterApproval(spec.Space, pending.ID, "approve"); err != nil || state != "approved" {
+	if state, err := approvalRuntime.ResolveRouterApproval(approvalSpec.Space, pending.ID, "approve"); err != nil || state != "approved" {
 		t.Fatalf("approval returned %q, %v", state, err)
 	}
 	got := <-started
 	if got.err != nil || got.receipt.Turn != "native-turn" || got.receipt.Work != "message" {
 		t.Fatalf("input: %+v, %v", got.receipt, got.err)
 	}
+
+	receipt, err := runtime.Input(ctx, spec, "synthetic input", Image{MediaType: "image/png", Bytes: []byte("synthetic PNG bytes")})
+	if err != nil || receipt.Turn != "native-turn" || receipt.Work != "message" {
+		t.Fatalf("input: %+v, %v", receipt, err)
+	}
 	spec.ReplyMessageID = "other-message"
 	if _, err = runtime.Input(ctx, spec, "while busy"); err != ErrBusy {
 		t.Fatalf("concurrent turn received: %v", err)
 	}
 	runtime.Close()
+	if files, err := filepath.Glob(filepath.Join(isolated, "turn-images-*")); err != nil || len(files) != 0 {
+		t.Fatalf("turn image files remain after close: %v, %v", files, err)
+	}
 	if _, err = runtime.Reconcile(ctx, spec); err == nil {
 		t.Fatal("closed RPC yielded trusted stopping evidence")
 	}

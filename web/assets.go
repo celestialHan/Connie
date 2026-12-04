@@ -38,7 +38,7 @@ func Handler(next http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		csp := "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 		if file == "workbench.html" {
-			csp += "; img-src 'self'"
+			csp += "; img-src 'self' blob:"
 		}
 		w.Header().Set("Content-Security-Policy", csp)
 		w.Header().Set("X-Content-Type-Options", "nosniff")

@@ -1274,6 +1274,11 @@ class TestNode extends EventTarget {
   setSelectionRange(start, end, direction) {
     Object.assign(this, { selectionStart: start, selectionEnd: end, selectionDirection: direction });
   }
+  setRangeText(replacement, start, end, mode) {
+    this.value = this.value.slice(0, start) + replacement + this.value.slice(end);
+    assert.equal(mode, 'end');
+    this.setSelectionRange(start + replacement.length, start + replacement.length);
+  }
   requestSubmit(submitter) {
     if (submitter && !this.contains(submitter)) throw new Error('Submitter does not belong to this form');
     if (!submitter?.disabled) this.dispatchEvent(new Event('submit', { cancelable: true }));
@@ -1544,7 +1549,7 @@ test('PMO keeps the message editor across live updates and sends Enter only afte
   }));
   const field = editor();
   const form = wb.ids.main.querySelectorAll('form').at(-1);
-  const [send] = form.querySelectorAll('button');
+  const send = form.querySelectorAll('button').find(node => node.attributes.get('type') === 'submit');
   assert.equal(field.attributes.get('rows'), '1');
   assert.equal(send.attributes.get('aria-label'), '发送消息');
   assert.equal(send.querySelectorAll('svg').length, 1);
@@ -4199,7 +4204,7 @@ test('PMO send renders user bubble and waiting dots optimistically, transitions 
   const retries = () => [...wb.ids.main.walk()].filter(node => hasClass(node, 'chat-retry'));
   const form = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
   const [area] = form.querySelectorAll('textarea');
-  const [send] = form.querySelectorAll('button');
+  const send = form.querySelectorAll('button').find(node => node.attributes.get('type') === 'submit');
 
   assert.match(stream().textContent, /暂无会话记录/);
   assert.equal(waiting(), undefined);
@@ -4300,7 +4305,7 @@ test('PMO send failure hides waiting dots, shows an accessible left-side red ret
   await flush();
 
   assert.equal(waiting(), undefined);
-  assert.equal(form.querySelectorAll('p').length, 0);
+  assert.equal(form.querySelectorAll('p').filter(node => !node.hidden).length, 0);
   assert.equal(area.readOnly, false);
   assert.equal(userBubbles('重试这条消息').length, 1);
   assert.equal(retries().length, 1);
@@ -5568,4 +5573,130 @@ test('renameSpace treats a mismatched project or missing name as an unknown resu
     const result = await api.renameSpace('space-a', { request_id: 'rename', name: '新项目名称' });
     assert.deepEqual(result, { state: 'unknown' });
   }
+});
+
+test('PMO selects and pastes image previews, removes individual images, and sends image-only and mixed messages', async t => {
+  const png = new File([Uint8Array.of(137, 80, 78, 71)], 'sample.png', { type: 'image/png' });
+  const gif = new File(['GIF89a'], 'sample.gif', { type: 'image/gif' });
+  const messages = [];
+  const wb = await workbench(t, {
+    fetch: async (path, options) => {
+      if (!path.endsWith('/messages') || options.method !== 'POST') return undefined;
+      assert.ok(options.body instanceof FormData);
+      assert.equal(options.headers, undefined);
+      const draft = JSON.parse(options.body.get('message'));
+      const files = options.body.getAll('images');
+      messages.push({ draft, files });
+      if (messages.length === 2) throw new Error('response lost');
+      const data = { space_id: 'space-a', message_id: 'message-image-' + messages.length, text: draft.text,
+        images: files.map((file, index) => ({ image_id: 'image-' + index, media_type: file.type, size: file.size })) };
+      wb.log.push({ cursor: wb.log.length + 1, kind: 'message', data });
+      return response(data, 202);
+    },
+  });
+  const form = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
+  const field = () => form().querySelectorAll('textarea')[0];
+  const byLabel = label => [...form().walk()].find(node => node.attributes.get('aria-label') === label);
+  const previews = () => form().querySelectorAll('img');
+  const paste = (files, items = []) => field().dispatchEvent(Object.assign(new Event('paste', { cancelable: true }),
+    { clipboardData: { files, items } }));
+  const enter = () => field().dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'Enter' }));
+
+  assert.ok(byLabel('添加图片'));
+  assert.equal(field().attributes.has('required'), false);
+  assert.equal(paste([new File(['text'], 'text.txt', { type: 'text/plain' })]), false);
+  assert.match(form().textContent, /请选择 PNG/);
+  assert.equal(previews().length, 0);
+  assert.equal(paste([], [{ kind: 'file', getAsFile: () => png }]), false);
+  const firstPreview = previews()[0];
+  assert.match(firstPreview.attributes.get('src'), /^blob:/);
+  assert.ok(form().querySelectorAll('div').find(node => hasClass(node, 'composer-images')).contains(firstPreview));
+
+  const picker = form().querySelectorAll('input')[0];
+  picker.files = [gif];
+  picker.dispatchEvent(new Event('change'));
+  assert.equal(previews().length, 2);
+  byLabel('移除图片 1').dispatchEvent(new Event('click'));
+  assert.equal(previews().length, 1);
+  assert.equal(byLabel('发送消息').disabled, false);
+  assert.equal(enter(), false);
+  await flush();
+  assert.equal(messages[0].draft.text, '');
+  assert.deepEqual(messages[0].files.map(file => file.name), ['sample.gif']);
+  assert.equal(previews().length, 0);
+  assert.equal(byLabel('发送消息').disabled, true);
+  const bubble = [...wb.ids.main.walk()].find(node => hasClass(node, 'chat-user') && node.querySelectorAll('img').length);
+  assert.equal(bubble.querySelectorAll('img')[0].attributes.get('src'),
+    '/v1/collab/workbench/spaces/space-a/messages/message-image-1/images/image-0');
+
+  paste([png]);
+  field().value = '说明';
+  field().dispatchEvent(new Event('input'));
+  enter();
+  await flush();
+  assert.equal(field().readOnly, false);
+  assert.equal(previews().length, 0);
+  const retry = [...wb.ids.main.walk()].find(node => hasClass(node, 'chat-retry'));
+  assert.match(retry.attributes.get('aria-label'), /结果待核实/);
+  assert.match(retry.parentNode.querySelectorAll('img')[0].attributes.get('src'), /^blob:/);
+  retry.dispatchEvent(new Event('click'));
+  await flush();
+  assert.deepEqual(messages[2].draft, messages[1].draft);
+  assert.equal(messages[2].draft.text, '说明');
+  assert.deepEqual(messages[2].files.map(file => file.name), ['sample.png']);
+  assert.equal(previews().length, 0);
+  assert.equal(field().value, '');
+});
+
+test('PMO mixed paste inserts caption at selection even when files are rejected', async t => {
+  const wb = await workbench(t);
+  const form = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
+  const [area] = form.querySelectorAll('textarea');
+  const paste = (caption, files) => area.dispatchEvent(Object.assign(new Event('paste', { cancelable: true }),
+    { clipboardData: { files, getData: type => type === 'text/plain' ? caption : '' } }));
+  const png = new File(['image'], 'sample.png', { type: 'image/png' });
+  const txt = new File(['text'], 'sample.txt', { type: 'text/plain' });
+  area.value = 'before OLD after';
+  area.dispatchEvent(new Event('input'));
+  area.setSelectionRange(7, 10);
+
+  // The browser handles insertion when no file is present.
+  assert.equal(paste('plain', []), true);
+  assert.equal(area.value, 'before OLD after');
+  assert.equal(paste('caption', [txt]), false);
+  assert.equal(area.value, 'before caption after');
+  assert.equal(area.selectionStart, 14);
+  assert.equal(area.selectionEnd, 14);
+  assert.equal(form.querySelectorAll('img').length, 0);
+  assert.match(form.textContent, /请选择 PNG/);
+
+  assert.equal(paste(' and image', [png]), false);
+  assert.equal(area.value, 'before caption and image after');
+  assert.equal(form.querySelectorAll('img').length, 1);
+  assert.equal(paste(' plus text', [png, png, png, png]), false);
+  assert.equal(area.value, 'before caption and image plus text after');
+  assert.equal(form.querySelectorAll('img').length, 1);
+  assert.match(form.textContent, /最多发送 4 张图片/);
+  const send = form.querySelectorAll('button').find(node => node.attributes.get('type') === 'submit');
+  assert.equal(send.disabled, false);
+});
+
+test('PMO user bubble shows an application placeholder when one image fails to load', async t => {
+  const wb = await workbench(t);
+  wb.log.push({ cursor: 999, kind: 'message', data: {
+    message_id: 'message-with-images', space_id: 'space-a', text: '',
+    images: ['first', 'second'].map(image_id => ({ image_id, media_type: 'image/png', size: 4 })),
+  } });
+  await wb.tick();
+  const bubble = [...wb.ids.main.walk()].find(node => hasClass(node, 'chat-user') && node.querySelectorAll('img').length);
+  const [first, second] = bubble.querySelectorAll('img');
+  const placeholders = [...bubble.walk()].filter(node => hasClass(node, 'message-image-error'));
+  assert.equal(placeholders.length, 2);
+  assert.ok(placeholders.every(node => node.hidden));
+  second.dispatchEvent(new Event('error'));
+  assert.ok(second.hidden);
+  assert.ok(!first.hidden);
+  assert.ok(placeholders[0].hidden);
+  assert.ok(!placeholders[1].hidden);
+  assert.equal(placeholders[1].textContent, '图片加载失败');
 });

@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -38,6 +39,7 @@ type Server struct {
 	logger                  *slog.Logger
 	db                      *sql.DB
 	dir                     string
+	messageAttachments      dal.MessageAttachments
 	config                  Config
 	mockRoutes              *mockhttp.Handler
 	now                     func() time.Time
@@ -47,7 +49,7 @@ type Server struct {
 	workbenchRouterApproval func(ctx context.Context, space string, body Object) (Object, int)
 }
 
-func Open(cfg Config, dbPath, artifacts string, opts Options) (_ *Server, openErr error) {
+func Open(cfg Config, dbPath, artifacts, messageAttachments string, opts Options) (_ *Server, openErr error) {
 	logger := opts.Logger
 	if logger == nil {
 		logger = slogx.NewJSONLogger(nil)
@@ -59,20 +61,20 @@ func Open(cfg Config, dbPath, artifacts string, opts Options) (_ *Server, openEr
 			slogx.Emit(logger, slog.LevelError, "server", "server.start_failed", "reason", stage)
 		}
 	}()
-	if cfg.agents == nil || dbPath == "" || artifacts == "" {
+	if cfg.agents == nil || dbPath == "" || artifacts == "" || messageAttachments == "" {
 		return nil, fmt.Errorf("server config and paths required")
 	}
 	apps, err := imservice.CopyApps(opts.FeishuApps)
 	if err != nil {
 		return nil, err
 	}
-	db, dir, failureStage, err := dal.Open(dbPath, artifacts)
+	db, dir, attachments, failureStage, err := dal.Open(dbPath, artifacts, messageAttachments)
 	if err != nil {
 		stage = failureStage
 		return nil, err
 	}
 	s := &Server{serverEpoch: service.RandomID(), logger: logger, db: db, dir: dir, config: cfg, now: opts.Now,
-		workbenchSessions: opts.WorkbenchSessions, workbenchRouterApproval: opts.WorkbenchRouterApproval,
+		messageAttachments: attachments, workbenchSessions: opts.WorkbenchSessions, workbenchRouterApproval: opts.WorkbenchRouterApproval,
 		imProjects: append(imservice.Projects(nil), opts.IMProviders...)}
 	if err := s.SetObserverConfig(opts.Observer); err != nil {
 		db.Close()
@@ -128,7 +130,7 @@ func (s *Server) newMockRoutes(router mockservice.Router, sender mockservice.Sen
 }
 
 func (s *Server) initialize(existing *bool) error {
-	if err := dal.ProbeArtifacts(s.dir); err != nil {
+	if err := s.probeStorage(); err != nil {
 		return err
 	}
 	return s.transact(context.Background(), func(tx *sql.Tx) error {
@@ -136,6 +138,10 @@ func (s *Server) initialize(existing *bool) error {
 		*existing, err = dal.Initialize(tx, s.config.agents)
 		return err
 	})
+}
+
+func (s *Server) probeStorage() error {
+	return errors.Join(dal.ProbeWritable(s.dir), dal.ProbeWritable(s.messageAttachments.Dir))
 }
 
 func (s *Server) transact(ctx context.Context, fn func(tx *sql.Tx) error) error {

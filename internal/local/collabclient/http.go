@@ -56,6 +56,14 @@ func (e *HTTPError) Error() string { return fmt.Sprintf("server returned HTTP %d
 func (c *HTTP) Origin() string { return c.origin }
 
 func (c *HTTP) Request(ctx context.Context, method, path, token string, payload any, limit int) (json.RawMessage, error) {
+	return c.request(ctx, method, path, token, payload, limit, true)
+}
+
+func (c *HTTP) GetBytes(ctx context.Context, path, token string, limit int) ([]byte, error) {
+	return c.request(ctx, http.MethodGet, path, token, nil, limit, false)
+}
+
+func (c *HTTP) request(ctx context.Context, method, path, token string, payload any, limit int, jsonResponse bool) ([]byte, error) {
 	var body io.Reader
 	contentType := "application/json"
 	if raw, ok := payload.([]byte); ok {
@@ -113,7 +121,7 @@ func (c *HTTP) Request(ctx context.Context, method, path, token string, payload 
 	if len(raw) > limit {
 		return nil, ErrResponseTooLarge
 	}
-	if !json.Valid(raw) {
+	if jsonResponse && !json.Valid(raw) {
 		return nil, errors.New("invalid server response")
 	}
 	return raw, nil

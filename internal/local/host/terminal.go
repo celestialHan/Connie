@@ -270,6 +270,7 @@ func (r *Runtime) closeBindingLocked(b *binding) {
 	if b.commandApproval != nil {
 		b.commandApproval.cancel()
 	}
+	b.clearImages()
 	b.replyMessageID = ""
 	b.clearReplyText()
 	for key, candidate := range r.binding {

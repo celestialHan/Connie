@@ -3,10 +3,12 @@ package handler
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -97,6 +99,105 @@ func TestLoggingWorkbenchInvalidRename(t *testing.T) {
 			forbidLog(t, &logs, invalidName, `"session_name"`, "user-a", `"Authorization"`)
 		})
 	}
+}
+
+func TestLoggingMessageAttachmentCleanupFailed(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires directory permissions to restrict file removal")
+	}
+	l := newCollabL1(t)
+	l.setup()
+	var logs bytes.Buffer
+	l.app.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	const token = "user-a"
+	const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jX1cAAAAASUVORK5CYII="
+	png, err := base64.StdEncoding.DecodeString(pngBase64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(image []byte, status int) {
+		t.Helper()
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		if err := writer.WriteField("message", `{"request_id":"image-cleanup"}`); err != nil {
+			t.Fatal(err)
+		}
+		part, err := writer.CreateFormFile("images", "private.png")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write(image); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		path := collabURL + "/workbench" + l.space + "/messages"
+		l.expect(l.request(http.MethodPost, path, token, writer.FormDataContentType(), body.Bytes()), status)
+	}
+	readImages := func() []os.DirEntry {
+		t.Helper()
+		entries, err := os.ReadDir(l.messageAttachments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return entries
+	}
+
+	send(png, http.StatusAccepted)
+	forbidLog(t, &logs, "message_attachment.cleanup_failed")
+	entries := readImages()
+	if len(entries) != 1 || !strings.HasPrefix(entries[0].Name(), "attachment-") {
+		t.Fatalf("expected one retained image, got %v", entries)
+	}
+	retained := entries[0].Name()
+	t.Cleanup(func() {
+		if err := os.Chmod(l.messageAttachments, 0700); err != nil {
+			t.Error(err)
+		}
+	})
+
+	logs.Reset()
+	var staged string
+	l.app.logger = slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{
+		ReplaceAttr: func(groups []string, attr slog.Attr) slog.Attr {
+			// The authentication record is written synchronously after staging.
+			if len(groups) == 0 && attr.Key == "stage" && attr.Value.String() == "authenticate" && staged == "" {
+				for _, entry := range readImages() {
+					if entry.Name() == retained || !strings.HasPrefix(entry.Name(), "attachment-") {
+						continue
+					}
+					info, err := entry.Info()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !info.Mode().IsRegular() || info.Mode().Perm() != 0400 {
+						t.Fatalf("unexpected staged image mode %v", info.Mode())
+					}
+					if err := os.Chmod(l.messageAttachments, 0555); err != nil {
+						t.Fatal(err)
+					}
+					staged = entry.Name()
+					break
+				}
+			}
+			return attr
+		},
+	}))
+	updatedPNG := append(bytes.Clone(png), 0)
+	send(updatedPNG, http.StatusConflict)
+	if staged == "" {
+		t.Fatal("conflicting request did not stage a new image")
+	}
+	if _, err := os.Stat(filepath.Join(l.messageAttachments, staged)); err != nil {
+		t.Fatalf("staged image did not survive cleanup: %v", err)
+	}
+	requireLog(t, &logs, Object{
+		"event": "message_attachment.cleanup_failed", "msg": "message_attachment.cleanup_failed",
+		"level": "ERROR", "component": "server",
+	})
+	forbidLog(t, &logs, l.messageAttachments, staged, "attachment-", "permission denied", token, "private.png",
+		string(png), string(updatedPNG), pngBase64, base64.StdEncoding.EncodeToString(updatedPNG))
 }
 
 func TestLoggingIDFingerprints(t *testing.T) {
@@ -295,7 +396,7 @@ func TestLoggingInternalFailuresAndUnsafeIDs(t *testing.T) {
 	if err := os.Mkdir(badPath, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if app, err := Open(r.config, badPath, r.dir, opts); err == nil {
+	if app, err := Open(r.config, badPath, r.dir, r.messageAttachments, opts); err == nil {
 		app.Close()
 		t.Fatal("expected SQLite initialization to fail")
 	}

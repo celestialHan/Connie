@@ -20,9 +20,9 @@ type inboxNotificationHost struct {
 	notifications []host.Evidence
 }
 
-func (h *inboxNotificationHost) Input(ctx context.Context, spec host.Spec, text string) (host.Evidence, error) {
+func (h *inboxNotificationHost) Input(ctx context.Context, spec host.Spec, text string, images ...host.Image) (host.Evidence, error) {
 	if spec.Worker == "" && !strings.Contains(text, "Read the worker_message_notice item") {
-		return h.recoveryWorker.Input(ctx, spec, text)
+		return h.recoveryWorker.Input(ctx, spec, text, images...)
 	}
 	spec.Text = text
 	receipt := host.Evidence{Spec: spec, Verified: true, Owned: true}
@@ -201,7 +201,7 @@ func (h *approvalReviewHost) WorkerApprovalForReview(space, id string) (host.Com
 	return h.request, space == "space" && id == h.request.ID
 }
 
-func (h *approvalReviewHost) Input(ctx context.Context, spec host.Spec, text string) (host.Evidence, error) {
+func (h *approvalReviewHost) Input(ctx context.Context, spec host.Spec, text string, images ...host.Image) (host.Evidence, error) {
 	h.reviewed, h.prompt = spec, text
 	return host.Evidence{Spec: spec, Verified: true}, nil
 }

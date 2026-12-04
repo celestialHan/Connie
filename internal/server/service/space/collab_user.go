@@ -121,7 +121,7 @@ func (c *Request) UserSpaceOperation() (model.Object, error) {
 		return c.UserLog()
 	case model.WorkerMessageRoute:
 		return c.SendWorkerMessage()
-	case "spaces/:space/messages", "spaces/:space/inbox/:item/replies":
+	case model.MessageRoute, "spaces/:space/inbox/:item/replies":
 		return c.UserMessage()
 	}
 	return nil, model.NotFound
@@ -172,7 +172,7 @@ func (c *Request) UserLog() (model.Object, error) {
 		data := wirejson.Obj(item, "data")
 		// Claim and report evidence can contain arbitrary host fields.
 		out := collab.PublicFields(data, "work_id", "item_id", "reply_id", "message_id", "space_id", "created_at",
-			"text", "question", "worker_id", "summary", "instruction", "reason", "task_id", "artifact_ids", "spawn_id", "delivery_id", "delivery_state", "delivery_reason",
+			"text", "images", "question", "worker_id", "summary", "instruction", "reason", "task_id", "artifact_ids", "spawn_id", "delivery_id", "delivery_state", "delivery_reason",
 			"outcome", "router_intro", "auto_approved", "sender_role")
 		if channel := wirejson.Str(wirejson.Obj(data, "origin"), "channel"); model.ValidIMProvider(channel) {
 			out["origin_channel"] = channel
@@ -201,14 +201,22 @@ func (c *Request) UserLog() (model.Object, error) {
 
 func (c *Request) UserMessage() (model.Object, error) {
 	space, item := c.Params["space"], c.Params["item"]
+	required := map[string]wirejson.Rule{"request_id": wirejson.ID, "text": wirejson.Text}
 	var optional map[string]wirejson.Rule
 	if item == "" {
 		optional = map[string]wirejson.Rule{"origin": model.ValidIMMessageOrigin}
 	}
-	if !wirejson.Shape(c.Body, map[string]wirejson.Rule{"request_id": wirejson.ID, "text": wirejson.Text}, optional) {
+	if item == "" && len(c.MessageImages) != 0 {
+		delete(required, "text")
+		optional["text"] = func(v any) bool {
+			_, ok := v.(string)
+			return ok
+		}
+	}
+	if !wirejson.Shape(c.Body, required, optional) {
 		return nil, model.Invalid
 	}
-	data := model.Object{"space_id": space, "text": c.Body["text"], "created_at": c.Now}
+	data := model.Object{"space_id": space, "text": wirejson.Str(c.Body, "text"), "created_at": c.Now}
 	if item == "" {
 		if origin := wirejson.Obj(c.Body, "origin"); origin != nil {
 			data["origin"] = origin
@@ -227,10 +235,17 @@ func (c *Request) UserMessage() (model.Object, error) {
 			}
 		}
 		key := collab.RandomCollabID()
+		if len(c.MessageImages) != 0 {
+			images, err := c.saveMessageImages(key)
+			if err != nil {
+				return nil, err
+			}
+			data["images"] = images
+		}
 		data["message_id"], data["kind"] = key, "message"
 		c.PrepareDelivery(data, key, "router")
 		_, err := c.Dependencies.Event("message:"+key, "message", space, 1, data)
-		return collab.PublicFields(data, "space_id", "text", "created_at", "message_id", "reply_id", "item_id", "kind", "delivery_id", "delivery_state"), err
+		return collab.PublicFields(data, "space_id", "text", "images", "created_at", "message_id", "reply_id", "item_id", "kind", "delivery_id", "delivery_state"), err
 	}
 
 	var ownerSpace, kind, source string

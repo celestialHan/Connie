@@ -39,6 +39,9 @@
     },
     "cooperative_report": {
       "$ref": "urn:connie:collab:v1:task#/$defs/cooperative_report"
+    },
+    "user_message": {
+      "$ref": "urn:connie:collab:v1:workbench#/$defs/user_message"
     }
   },
   "required": [
@@ -335,7 +338,44 @@
       },
       "response": {
         "$ref": "urn:connie:collab:v1:workbench#/$defs/user_message"
+      },
+      "multipart": {
+        "contentType": "multipart/form-data",
+        "description": "Send one form field named message containing JSON metadata and one to four raw image parts named images in presentation order. Filenames are ignored. JSON-only requests retain the existing user_text form.",
+        "metadata": {
+          "$ref": "urn:connie:collab:v1:workbench#/$defs/user_message_multipart_metadata"
+        },
+        "metadataField": "message",
+        "imagesField": "images",
+        "mediaTypes": [
+          "image/png",
+          "image/jpeg",
+          "image/gif",
+          "image/webp"
+        ],
+        "minImages": 1,
+        "maxImages": 4,
+        "maxImageBytes": 4194304,
+        "maxTotalImageBytes": 8388608,
+        "maxMetadataBytes": 1048576,
+        "maxBodyBytes": 9502720
       }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/spaces/{space_id}/messages/{message_id}/images/{image_id}",
+      "roles": [
+        "user",
+        "daemon"
+      ],
+      "status": 200,
+      "responseContentTypes": [
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp"
+      ],
+      "description": "Returns raw image bytes for this message in the authorized space."
     },
     {
       "method": "POST",
@@ -926,7 +966,43 @@
       },
       "response": {
         "$ref": "urn:connie:collab:v1:workbench#/$defs/user_message"
+      },
+      "multipart": {
+        "contentType": "multipart/form-data",
+        "description": "Send one form field named message containing JSON metadata and one to four raw image parts named images in presentation order. Filenames are ignored. JSON-only requests retain the existing user_text form.",
+        "metadata": {
+          "$ref": "urn:connie:collab:v1:workbench#/$defs/user_message_multipart_metadata"
+        },
+        "metadataField": "message",
+        "imagesField": "images",
+        "mediaTypes": [
+          "image/png",
+          "image/jpeg",
+          "image/gif",
+          "image/webp"
+        ],
+        "minImages": 1,
+        "maxImages": 4,
+        "maxImageBytes": 4194304,
+        "maxTotalImageBytes": 8388608,
+        "maxMetadataBytes": 1048576,
+        "maxBodyBytes": 9502720
       }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/collab/workbench/spaces/{space_id}/messages/{message_id}/images/{image_id}",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "responseContentTypes": [
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp"
+      ],
+      "description": "Returns raw image bytes for this message in the authorized space."
     },
     {
       "method": "POST",
