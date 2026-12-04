@@ -352,8 +352,7 @@ erDiagram
   "registration_grant": "64-hex sha256 (optional, cooperative)",
   "registration_name_hash": "64-hex sha256 (optional, after owner rename)",
   "removed_at": 1700000000000,
-  "last_seen_at": 1700000000000,
-  "execution_eligible": true
+  "last_seen_at": 1700000000000
 }
 ```
 

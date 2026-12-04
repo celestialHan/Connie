@@ -27,10 +27,10 @@ Use `--json` when consuming CLI output programmatically. An accepted write (`202
 When running as the background Connie Router (`app-server` backend), the following 8 dynamic coordination tools are registered:
 
 - `space` (no arguments): read the current space `name`, `state`, `summary`, and task list.
-- `workers` (no arguments): list space members, their `worker_id`, `attach_mode` (`controlled` or `cooperative`), `state`, `execution_eligible`, and `capabilities`.
+- `workers` (no arguments): list space members, their `worker_id`, `attach_mode` (`controlled` or `cooperative`), `state`, and `capabilities`.
 - `log` (optional string `after`): read a page of the space event stream. If `has_more` is true, pass `next_after` as a decimal string for the next page. Existing Router threads with a zero-argument `log` can continue with `connie collab log --after CURSOR --limit 12 --json`. For an event with `data_omitted`, use the CLI with `--after` set to the event cursor minus one and `--limit 1`.
 - `spawn` (`role`, `cwd`, `tool`, `reason`): request a new background controlled Worker (`tool` must be `"codex"`; `cwd` must be an existing canonical absolute directory inside the space `scope`). Returns `pending` when the user needs to approve the launch, or `approved` when the space automatically approves Worker launches.
-- `dispatch` (`worker`, `instruction`): assign a task to an `attached` Worker (`worker` is `worker_id`). Controlled Workers are claimed and started automatically by the Daemon; cooperative Workers receive the task in their inbox (`delivery_state="waiting_for_claim"`) and must run `connie claim`.
+- `dispatch` (`worker`, `instruction`): assign a task to an `attached` Worker (`worker` is `worker_id`). Controlled Workers are claimed and started automatically by the Daemon; cooperative Workers receive the task in their inbox (`delivery_state="waiting_for_claim"`) and must run `connie claim`. An attached cooperative Worker can claim its assigned tasks even if its current directory is outside project scope. The host still enforces filesystem access and command approvals.
 - `steer` (`task`, `instruction`): send in-turn guidance to a `running` controlled Worker task (`409 capability_unavailable` on cooperative tasks).
 - `cancel` (`task`, `reason`): request cancellation of a non-terminal controlled or cooperative task.
 - `finish` (`summary`): mark the space `finished` once all tasks are settled (`accepted`/`running`/`unknown` task count is zero and space is not `unknown`), retiring the Router claim.
@@ -153,7 +153,7 @@ Or create a new space, attach in cooperative mode, and wake the Router:
 connie collab start --project-name "Project name" --name "Session name" [--cwd ABS_DIR] [--session cs_ID] [--request-id ID] --json
 ```
 
-Save the returned `session_id` (`cs_*`). Pass `--session CS_ID` to subsequent commands unless `CONNIE_SESSION_ID` is set. `--cwd` defaults to the current working directory (must be an existing canonical absolute directory within the Daemon workspace grant to be `execution_eligible`). Attaching alone does not claim or start any task.
+Save the returned `session_id` (`cs_*`). Pass `--session CS_ID` to subsequent commands unless `CONNIE_SESSION_ID` is set. `--cwd` defaults to the current working directory (an existing canonical absolute directory). Attaching alone does not claim or start any task. Task scope does not grant filesystem access: the host sandbox and its approval policy still apply to every command, including commands outside the writable workspace.
 
 ```sh
 connie inbox --session CS_ID [--after CURSOR] --json

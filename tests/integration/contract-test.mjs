@@ -474,7 +474,7 @@ test('the Workbench only accepts a local session handle for attaching', () => {
   const request = { request_id: 'join', session_id: session };
   assert.ok(matches(request, route.request, contract));
   assert.equal(matches({ ...request, cwd: '/somewhere' }, route.request, contract), false);
-  assert.ok(matches({ session_id: session, worker_id: 'worker', state: 'attached', execution_eligible: false },
+  assert.ok(matches({ session_id: session, worker_id: 'worker', state: 'attached' },
     route.response, contract));
 });
 

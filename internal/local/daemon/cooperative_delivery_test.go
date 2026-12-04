@@ -27,7 +27,11 @@ func TestCooperativeInboxDeliversToOriginalCodexThread(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(rollout), 0700); err != nil {
 		t.Fatal(err)
 	}
-	meta, err := json.Marshal(object{"type": "session_meta", "payload": object{"id": thread, "cwd": d.Workspace}})
+	outside, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := json.Marshal(object{"type": "session_meta", "payload": object{"id": thread, "cwd": outside}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +44,7 @@ func TestCooperativeInboxDeliversToOriginalCodexThread(t *testing.T) {
 	}
 	space := fixture.post("user-test", collabclient.Route("spaces"), "delivery-project", object{"name": "Deliver messages"})["space_id"].(string)
 	command := sessionCommand{
-		Op: "attach_cooperative", Session: candidate[0].ID, Space: space, CWD: d.Workspace, Name: "Delivery test",
+		Op: "attach_cooperative", Session: candidate[0].ID, Space: space, CWD: outside, Name: "Delivery test",
 		Request: "attach", Registration: strings.Repeat("a", 64),
 	}
 	value, err := d.coop(ctx, command)
@@ -116,5 +120,10 @@ func TestCooperativeInboxDeliversToOriginalCodexThread(t *testing.T) {
 	if err := d.asRole(ctx, token, http.MethodGet, path+"/"+reply["work_id"].(string), "", nil, &detail); err != nil ||
 		detail.Data.Text != "Use the approved workspace." {
 		t.Fatalf("reply is missing from the Worker inbox: %+v, %v", detail, err)
+	}
+	dispatch("task-only")
+	if err := flush(queue); err != nil || len(prompts) != 2 ||
+		!strings.Contains(prompts[1], "connie inbox --session "+member.Session) {
+		t.Fatalf("task-only reminder for an external working directory: %v, %v", prompts, err)
 	}
 }

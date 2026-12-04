@@ -164,7 +164,7 @@ CLI 优先使用 `--session` 指定的会话 ID，其次读取 `CONNIE_SESSION_I
 | 要做什么 | CLI 如何处理 |
 | --- | --- |
 | 查消息、看项目上下文、提问或退出 | 从 Daemon 取得短时成员凭据，再向 Server 发请求。 |
-| 认领任务 | 由 Daemon 核对工作目录是否经过授权，再向 Server 提交认领。 |
+| 认领任务 | Daemon 核对工作目录存在且与登记一致，再向 Server 提交认领。实际命令权限由原 Agent 会话的沙箱和审批策略决定。 |
 | 汇报进度和结果、上传文件 | 从 Daemon 取得当前任务的短时凭据，再向 Server 发请求。 |
 
 短时凭据仅用于当次请求。Server 返回 `401`，或在 `403` 响应中通过 `X-Connie-Credential-Stale: true` 标记凭据失效时，CLI 会刷新凭据并重试一次。

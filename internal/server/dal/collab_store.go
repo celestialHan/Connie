@@ -58,6 +58,9 @@ UPDATE collab_worker SET data=json_set(data,'$.attach_mode','controlled','$.iden
  '$.capabilities.self_pull',json('false'),'$.capabilities.self_report',json('true'))
  WHERE json_extract(data,'$.attach_mode') IS NULL AND json_extract(data,'$.capabilities.exclusive_turn')=1
  AND json_extract(data,'$.capabilities.input_busy')=1 AND json_extract(data,'$.capabilities.bind_existing')=1;
+-- Remove the obsolete scheduling hint from memberships created before this version.
+UPDATE collab_worker SET data=json_remove(data,'$.execution_eligible')
+ WHERE json_type(data,'$.execution_eligible') IS NOT NULL;
 UPDATE collab_claim SET data=CASE WHEN json_extract(data,'$.kind')='wake' THEN
  json_set(data,'$.state','unknown','$.router_epoch',COALESCE(json_extract(data,'$.router_epoch'),0)+1)
  ELSE json_set(data,'$.state','unknown') END

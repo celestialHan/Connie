@@ -124,7 +124,6 @@
     "attach_mode": "cooperative",
     "membership_epoch": 2,
     "state": "attached",
-    "execution_eligible": true,
     "identity_source": "local_registration",
     "router_state": "unavailable",
     "capabilities": {

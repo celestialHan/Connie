@@ -394,9 +394,11 @@ sequenceDiagram
 
 ### 已有会话自主协作（Cooperative）流程
 
-外部已有会话通过 CLI 经 Daemon Unix Socket 提交本地登记摘要加入空间；Router 派发的任务进入成员收件箱，CLI 在认领前由 Daemon 执行两阶段目录与授权核验，凭短时成员/任务凭据拉取收件箱、认领任务并自报进度与终态（`self_report`）。服务端自主协作接口见 [server.md](server.md#已有会话自主协作协议)，CLI 命令见 [CLI 如何操作本地存量会话](cli.md#cli-如何操作本地存量会话)，Daemon 侧流程见 [本地存量会话的接入与协作](daemon.md#本地存量会话的接入与协作)。
+外部已有会话通过 CLI 经 Daemon Unix Socket 提交本地登记摘要加入空间；Router 派发的任务进入成员收件箱，CLI 在认领前由 Daemon 执行两阶段成员与目录核验，凭短时成员/任务凭据拉取收件箱、认领任务并自报进度与终态（`self_report`）。服务端自主协作接口见 [server.md](server.md#已有会话自主协作协议)，CLI 命令见 [CLI 如何操作本地存量会话](cli.md#cli-如何操作本地存量会话)，Daemon 侧流程见 [本地存量会话的接入与协作](daemon.md#本地存量会话的接入与协作)。
 
-新增自主成员时，Server 在登记事务内追加 `worker_joined` 后台通知。Daemon 将会话名、Agent、成员标识和任务领取资格投递给当前项目的 Router。通知和投递回执从用户会话流过滤，原成员重试接入或更新名称时沿用原登记。
+任务范围不授予宿主文件系统权限；实际执行仍受宿主沙箱和审批策略约束，超出可写范围的命令须按宿主策略申请授权。
+
+新增自主成员时，Server 在登记事务内追加 `worker_joined` 后台通知。Daemon 将会话名、Agent 和成员标识投递给当前项目的 Router。通知和投递回执从用户会话流过滤，原成员重试接入或更新名称时沿用原登记。
 
 ```mermaid
 sequenceDiagram
@@ -407,7 +409,7 @@ sequenceDiagram
 
   A->>D: Unix Socket attach_cooperative（session_id=cs_*, cwd, registration）
   D->>S: POST /v1/collab/spaces/{space_id}/cooperative-registrations（提交 registration_hash）
-  S-->>D: worker_id, membership_epoch, execution_eligible
+  S-->>D: worker_id, membership_epoch
   D-->>A: 保存 LocalSession 与 sessions/.../binding.json
 
   R->>S: POST /v1/collab/spaces/{space_id}/tasks（派单给自主成员）
@@ -421,7 +423,7 @@ sequenceDiagram
 
   A->>D: Unix Socket claim_cooperative（先保存本地 pending_claim）
   D->>S: POST .../tasks/{task_id}/cooperative-prepare（读取任务 scope 与成员 cwd）
-  Note over D: 校验本地目录存在且位于任务与 Daemon 授权范围内
+  Note over D: 校验本地目录存在且与登记的目录一致；Server 核验任务范围属于空间范围
   D->>S: POST .../tasks/{task_id}/cooperative-prepare（提交 cwd，写入 60s 核验窗口）
   D->>S: POST /v1/collab/spaces/{space_id}/workers/{worker_id}/claims
   S-->>D: claim_id, state=running

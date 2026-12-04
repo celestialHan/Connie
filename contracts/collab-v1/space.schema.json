@@ -110,9 +110,6 @@
             "host_verified",
             "local_registration"
           ]
-        },
-        "execution_eligible": {
-          "$ref": "urn:connie:collab:v1:common#/$defs/bool"
         }
       },
       "required": [
@@ -142,8 +139,7 @@
             "required": [
               "display_name",
               "membership_epoch",
-              "identity_source",
-              "execution_eligible"
+              "identity_source"
             ],
             "properties": {
               "identity_source": {
@@ -675,9 +671,6 @@
             "detached"
           ]
         },
-        "execution_eligible": {
-          "$ref": "urn:connie:collab:v1:common#/$defs/bool"
-        },
         "identity_source": {
           "const": "local_registration"
         },
@@ -700,7 +693,6 @@
         "attach_mode",
         "membership_epoch",
         "state",
-        "execution_eligible",
         "identity_source",
         "capabilities",
         "router_state"

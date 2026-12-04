@@ -211,7 +211,7 @@ func TestNewCooperativeMemberNotifiesRouterInBackground(t *testing.T) {
 		CWD: home, Title: "协作会话「接入」",
 	}
 	member, err := d.attachLocalSession(ctx, home, space, candidate)
-	if err != nil || member.Eligible {
+	if err != nil {
 		t.Fatalf("register the out-of-scope member: %+v, %v", member, err)
 	}
 	logicalMember := member.ID
@@ -230,9 +230,9 @@ func TestNewCooperativeMemberNotifiesRouterInBackground(t *testing.T) {
 	}
 	_, payload, ok := strings.Cut(h.text, "\n")
 	var info object
-	if !ok || json.Unmarshal([]byte(payload), &info) != nil || len(info) != 4 ||
+	if !ok || json.Unmarshal([]byte(payload), &info) != nil || len(info) != 3 ||
 		info["session_name"] != candidate.Title || info["tool"] != candidate.Tool ||
-		info["worker_id"] != logicalMember || info["execution_eligible"] != false || strings.Contains(h.text, candidate.CWD) {
+		info["worker_id"] != logicalMember || strings.Contains(h.text, candidate.CWD) {
 		t.Fatalf("incorrect notification metadata: %q", h.text)
 	}
 	var delivered work
@@ -305,15 +305,14 @@ func TestAttachExistingAgentUsesCooperativeRegistration(t *testing.T) {
 	}
 	for _, test := range []struct {
 		id, tool, cwd string
-		eligible      bool
 	}{
-		{"c", "claude_code", d.Workspace, true},
-		{"a", "trae", d.Workspace, true},
-		{"b", "codex", home, false},
+		{"c", "claude_code", d.Workspace},
+		{"a", "trae", d.Workspace},
+		{"b", "codex", home},
 	} {
 		candidate := agentadapter.Candidate{ID: "cs_" + strings.Repeat(test.id, 64), Tool: test.tool, Name: test.tool, CWD: test.cwd}
 		member, err := d.attachLocalSession(t.Context(), home, space, candidate)
-		if err != nil || member.Tool != test.tool || member.Eligible != test.eligible || member.Mode != "cooperative" {
+		if err != nil || member.Tool != test.tool || member.Mode != "cooperative" {
 			t.Fatalf("attach %s: %+v, %v", test.tool, member, err)
 		}
 		for _, title := range []string{"整理「会话」：" + test.tool, "新的标题 / " + test.tool, "整理「会话」：" + test.tool} {
@@ -336,9 +335,6 @@ func TestAttachExistingAgentUsesCooperativeRegistration(t *testing.T) {
 		}
 		if _, err := d.attachLocalSession(t.Context(), home, otherSpace, candidate); !errors.Is(err, host.ErrBusy) {
 			t.Fatalf("session in an active binding changed projects: %v", err)
-		}
-		if !test.eligible {
-			continue
 		}
 		binding := localstore.Binding{}
 		if err := privatefs.ReadJSON(filepath.Join(home, "sessions", d.ID, candidate.ID, "binding.json"), &binding); err != nil {

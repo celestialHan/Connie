@@ -21,7 +21,8 @@ func TestCooperativeMembershipLifecycle(t *testing.T) {
 	a := register("cs_a", "register-a", "secret-a", "/workspace/project", 200)
 	b := register("cs_b", "register-b", "secret-b", "/workspace/project", 200)
 	outside := register("cs_out", "register-out", "secret-out", "/another/project", 200)
-	if a["worker_id"] == b["worker_id"] || outside["execution_eligible"] != false || a["router_state"] != "available" ||
+	const legacyEligibility = "execution_eligible"
+	if a["worker_id"] == b["worker_id"] || a["router_state"] != "available" || wirejson.Has(outside, legacyEligibility) ||
 		wirejson.Obj(a, "capabilities")["exclusive_turn"] != false || wirejson.Has(a, "registration_hash") {
 		t.Fatal(a, b, outside)
 	}
@@ -54,7 +55,16 @@ func TestCooperativeMembershipLifecycle(t *testing.T) {
 	l.write("/tokens", token, "no-issue", Object{}, 403)
 	l.write(l.space+"/attachments", token, "no-attachment", Object{}, 403)
 	l.call("GET", worker+"/inbox", tokenB, nil, 403)
-	l.write(l.space+"/tasks", l.router, "outside", Object{"worker_id": outside["worker_id"], "instruction": "scope", "scope": l.scope}, 403)
+	// Memberships created before the upgrade may still carry the old hint.
+	if _, err := l.app.db.Exec(`UPDATE collab_worker SET data=json_set(data,'$.execution_eligible',json('false')) WHERE id=?`, outside["worker_id"]); err != nil {
+		t.Fatal(err)
+	}
+	l.write(l.space+"/tasks", l.router, "outside-task-scope", Object{
+		"worker_id": outside["worker_id"], "instruction": "scope", "scope": Object{
+			"directories": []string{"/another/project"}, "actions": []string{"edit"},
+		},
+	}, 403)
+	l.write(l.space+"/tasks", l.router, "outside-worker-cwd", Object{"worker_id": outside["worker_id"], "instruction": "scope", "scope": l.scope}, 202)
 	dispatch := func(request string) Object {
 		return l.write(l.space+"/tasks", l.router, request, Object{"worker_id": a["worker_id"], "instruction": "work", "scope": l.scope}, 202)
 	}
@@ -156,6 +166,10 @@ func TestCooperativeMembershipLifecycle(t *testing.T) {
 	}
 	l.write(worker+"/claims", token, "late-claim", Object{"task_id": queued["task_id"]}, 409)
 	l.reopen()
+	var legacyStored bool
+	if err := l.app.db.QueryRow(`SELECT json_type(data,'$.execution_eligible') IS NOT NULL FROM collab_worker WHERE id=?`, outside["worker_id"]).Scan(&legacyStored); err != nil || legacyStored {
+		t.Fatalf("stale eligibility after restart: present=%t err=%v", legacyStored, err)
+	}
 	l.call("GET", worker+"/inbox", token, nil, 403)
 	taskToken = issue("cs_a", "secret-a", "task-renewed", a["membership_epoch"], tid, wirejson.Str(claim, "claim_id"), 200)
 	evidence := Object{"source": "self_report", "work_finished": true, "state": "succeeded", "task_id": tid, "claim_id": claim["claim_id"], "session_id": "cs_a", "membership_epoch": a["membership_epoch"]}

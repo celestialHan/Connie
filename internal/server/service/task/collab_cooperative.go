@@ -33,7 +33,7 @@ func (c *Request) CooperativePrepare() (model.Object, error) {
 	if !wirejson.Has(b, "cwd") {
 		return model.Object{"scope": t["scope"], "grant": c.Auth["scope"], "cwd": w["cwd"]}, nil
 	}
-	if b["cwd"] != w["cwd"] || !collab.Within(wirejson.Str(w, "cwd"), wirejson.Obj(t, "scope")) ||
+	if b["cwd"] != w["cwd"] ||
 		!collab.Narrower(wirejson.Obj(t, "scope"), wirejson.Obj(c.Space, "scope")) {
 		return nil, model.Forbidden
 	}

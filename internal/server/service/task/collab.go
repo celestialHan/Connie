@@ -44,9 +44,6 @@ func (c *Request) Dispatch() (model.Object, error) {
 	collab.BindWorkerInbox(work, wirejson.Str(w, "worker_id"), collab.ControlledEpoch(w))
 	out := model.Object{"task_id": key, "state": "accepted"}
 	if w["attach_mode"] == collab.Cooperative {
-		if w["execution_eligible"] != true || !collab.Within(wirejson.Str(w, "cwd"), wirejson.Obj(b, "scope")) {
-			return nil, model.Forbidden
-		}
 		t["execution_mode"] = collab.Cooperative
 		work["cooperative_worker_id"], work["membership_epoch"] = w["worker_id"], w["membership_epoch"]
 		out["delivery_state"] = "waiting_for_claim"

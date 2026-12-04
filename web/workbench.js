@@ -403,7 +403,7 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
       listOf('items', ['id', 'tool', 'title', 'directory', 'updated_at', 'availability']), { body: { request_id: requestId }, signal, readError: true }),
     attachLocalSession: (id, { request_id, session_id }) => request(space(id) + '/local-sessions/attach', value => {
       if (value?.session_id !== session_id || value.state !== 'attached' || !validID(value.worker_id)) throw new Error();
-      return pick(value, ['session_id', 'worker_id', 'execution_eligible']);
+      return pick(value, ['session_id', 'worker_id']);
     }, { body: { request_id, session_id }, readError: true }),
     renameRouter: (id, body) => request(space(id) + '/router/rename', value => {
       if (value?.project_id !== id || typeof value.session_name !== 'string') throw new Error();
@@ -1543,7 +1543,6 @@ export function startWorkbench({
     current.failures = [];
     fillLayer('attach');
     const attached = new Set();
-    let ineligible = 0;
     await whileWriting(async () => {
       for (const item of selected) {
         if (sessionPicker !== current || route?.projectId !== current.id) return;
@@ -1552,7 +1551,6 @@ export function startWorkbench({
         const result = await api.attachLocalSession(current.id, { request_id: requestId, session_id: item.id });
         if (result.state === 'ready') {
           attached.add(item.id);
-          if (result.value.execution_eligible === false) ineligible++;
           current.selected.delete(item.id);
           current.requests.delete(item.id);
         } else {
@@ -1570,8 +1568,7 @@ export function startWorkbench({
     if (current.failures.length) fillLayer('attach');
     else layer.close();
     if (attached.size) {
-      const permissionNote = ineligible ? `其中 ${ineligible} 个会话的目录超出项目授权范围。` : '';
-      announce(`已接入 ${attached.size} 个会话。${permissionNote}`);
+      announce(`已接入 ${attached.size} 个会话。`);
       void navigate();
     }
   }

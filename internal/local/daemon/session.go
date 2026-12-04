@@ -39,11 +39,10 @@ type sessionCommand struct {
 
 type membership struct {
 	worker
-	Epoch    int64  `json:"membership_epoch"`
-	Mode     string `json:"attach_mode"`
-	Hash     string `json:"registration_hash,omitempty"`
-	Tool     string `json:"tool,omitempty"`
-	Eligible bool   `json:"execution_eligible"`
+	Epoch int64  `json:"membership_epoch"`
+	Mode  string `json:"attach_mode"`
+	Hash  string `json:"registration_hash,omitempty"`
+	Tool  string `json:"tool,omitempty"`
 }
 
 var sessionID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,100}$`)
@@ -111,7 +110,7 @@ func (d *Daemon) coop(ctx context.Context, c sessionCommand) (value any, resultE
 		}
 		scopeJSON, _ := json.Marshal(object{"directories": []string{d.Workspace}, "actions": []string{"edit"}})
 		scope := json.RawMessage(scopeJSON)
-		if info, err := os.Stat(c.CWD); err != nil || !info.IsDir() || !c.discovered && !scopeAllows(c.CWD, scope) {
+		if info, err := os.Stat(c.CWD); err != nil || !info.IsDir() {
 			return nil, host.ErrBinding
 		}
 		space := c.Space
@@ -173,15 +172,12 @@ func (d *Daemon) coop(ctx context.Context, c sessionCommand) (value any, resultE
 		prepare := collabclient.Route("spaces", saved.Space, "tasks", c.Task, "cooperative-prepare")
 		fields := object{"session_id": saved.Session, "membership_epoch": saved.Epoch, "registration_hash": saved.Hash}
 		var check struct {
-			CWD   string          `json:"cwd"`
-			Scope json.RawMessage `json:"scope"`
-			Grant json.RawMessage `json:"grant"`
+			CWD string `json:"cwd"`
 		}
 		if err = d.post(ctx, prepare, identity.ID(), fields, &check); err != nil {
 			return nil, err
 		}
-		if info, err := os.Stat(check.CWD); err != nil || !info.IsDir() || check.CWD != saved.CWD ||
-			!scopeAllows(check.CWD, check.Scope) || !scopeAllows(check.CWD, check.Grant) {
+		if info, err := os.Stat(check.CWD); err != nil || !info.IsDir() || check.CWD != saved.CWD {
 			return nil, host.ErrBinding
 		}
 		fields["cwd"] = check.CWD
