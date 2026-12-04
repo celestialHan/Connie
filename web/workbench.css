@@ -400,11 +400,6 @@ main { min-width: 0; padding: 20px 32px 40px; overflow-wrap: anywhere; }
   background: var(--bg-inset); color: var(--ink-2); font-size: 12px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.message-time {
-  position: fixed; z-index: 3; pointer-events: none; width: max-content; max-width: calc(100vw - 16px);
-  padding: 4px 8px; border: 1px solid var(--border-hairline-strong); border-radius: var(--radius-sm);
-  background: var(--bg-surface-raised); color: var(--ink-2); box-shadow: var(--shadow-card);
-}
 .prose { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .badge {

@@ -175,7 +175,7 @@ export function startWorkbench({
       ['offline', 'unknown'].includes(state) ? icon(state, 16) : null,
     caption ?? stateLabels[state] ?? '未知');
   const date = value => Number.isFinite(value) ? new Date(value).toLocaleString('zh-CN') : '未知';
-  const main = $('main'), layer = $('layer'), messageTime = $('message-time');
+  const main = $('main'), layer = $('layer');
   const taskDrawer = $('task-drawer'), taskDrawerContent = $('task-drawer-content'), taskDrawerClose = $('task-drawer-close');
   const routeLink = (label, destination, attrs = {}) => {
     const { on, ...rest } = attrs;
@@ -2219,23 +2219,6 @@ export function startWorkbench({
         (!retry || record.body.decision === 'reject') && button(retry ? '重试拒绝' : '拒绝', () => update('reject', false), { 'data-focus': focusKey + ':reject' })));
   }
 
-  function hideMessageTime() {
-    setHidden(messageTime, true);
-  }
-
-  function showMessageTime(event, label) {
-    if (event.pointerType === 'touch') return;
-    messageTime.textContent = label;
-    setHidden(messageTime, false);
-    const { width, height } = messageTime.getBoundingClientRect();
-    const { clientWidth, clientHeight } = document.documentElement;
-    const margin = 8, offset = 12;
-    const above = event.clientY - height - offset;
-    const top = above >= margin ? above : event.clientY + offset;
-    messageTime.style.top = Math.max(margin, Math.min(top, clientHeight - height - margin)) + 'px';
-    messageTime.style.left = Math.max(margin, Math.min(event.clientX - width / 2, clientWidth - width - margin)) + 'px';
-  }
-
   function gitHubAuthHint(body) {
     if (typeof body !== 'string') return null;
     const httpsFailure = /(?:could not read username for|authentication failed for) ['"]https:\/\/github\.com(?:[/'"]|$)/i.test(body)
@@ -2333,12 +2316,8 @@ export function startWorkbench({
     return make('article', {
       class: 'stack entry chat-bubble chat-' + chatRole,
       'aria-label': message ? [label, timestamp].filter(Boolean).join('，') : undefined,
-      on: message && timestamp ? {
-        pointerenter: event => showMessageTime(event, timestamp),
-        pointerleave: hideMessageTime,
-      } : undefined,
     }, (!message || userDirect) && make('div', { class: 'row meta' },
-      make('h3', { class: 'meta' }, label), timestamp && make('time', { class: 'meta' }, timestamp)),
+      make('h3', { class: 'meta' }, label), !message && timestamp && make('time', { class: 'meta' }, timestamp)),
     content,
     allowReply && ['question', 'decision'].includes(event.kind) && validID(data.work_id) &&
       !replied.has(data.work_id) && composer(data.work_id));
@@ -2967,7 +2946,6 @@ export function startWorkbench({
       projectEdit && [projectEdit.pending, projectEdit.message], replyCursor]);
     if (renderedView === snapshot) return;
     renderedView = snapshot;
-    hideMessageTime();
     if (!isProject) {
       renderedPmoView = undefined;
       projectScroller = undefined;
@@ -3021,7 +2999,7 @@ export function startWorkbench({
     if (showingPmo) {
       if (!wasSamePmo) {
         const header = make('div', { class: 'stack' });
-        const events = make('div', { class: 'project-scroll', on: { scroll: hideMessageTime } });
+        const events = make('div', { class: 'project-scroll' });
         const editor = make('div');
         renderedPmoView = { key: currentViewKey, header, events, editor };
         projectScroller = events;
