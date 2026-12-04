@@ -148,18 +148,8 @@ func (r *Runtime) execTurn(ctx context.Context, b *binding, text string) (Eviden
 			Arguments map[string]string
 		}
 		if proof.Verified && token != "" && r.tools != nil && json.Unmarshal([]byte(answer), &result) == nil {
-			fields, ok := toolKeys[result.Operation]
-			if ok && len(fields) == len(result.Arguments) {
-				valid := true
-				for _, key := range fields {
-					if len(result.Arguments[key]) == 0 || len(result.Arguments[key]) > 16000 {
-						valid = false
-						break
-					}
-				}
-				if valid {
-					_, _ = r.tools(runCtx, proof, token, identity.ID(), result.Operation, result.Arguments)
-				}
+			if validToolArgs(toolKeys, result.Operation, result.Arguments) {
+				_, _ = r.tools(runCtx, proof, token, identity.ID(), result.Operation, result.Arguments)
 			}
 		}
 		r.mu.Lock()

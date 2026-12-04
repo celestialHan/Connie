@@ -963,6 +963,18 @@ func TestCollabL1TaskUnknownKeepsRouterAvailable(t *testing.T) {
 	dialDaemonTest(t, listener, "daemon-a", "/daemons/daemon-a/connect", nil, 101)
 	waitDaemonActivity(t, l.app, "online")
 
+	spaceID := strings.TrimPrefix(l.space, "/spaces/")
+	registrationHash := service.Digest([]byte("cooperative-proof"))
+	member := l.write(l.space+"/cooperative-registrations", "daemon-a", "register-while-ready", Object{
+		"session_id": "cs_recovery", "cwd": "/workspace/project", "display_name": "Cooperative Worker",
+		"registration_hash": registrationHash,
+	}, 200)
+	cooperative := l.space + "/workers/" + wirejson.Str(member, "worker_id")
+	workerToken := wirejson.Str(l.write("/tokens", "daemon-a", "issue-cooperative-token", Object{
+		"role": "worker", "attach_mode": "cooperative", "space_id": spaceID, "session_id": "cs_recovery",
+		"membership_epoch": member["membership_epoch"], "registration_hash": registrationHash,
+	}, 200), "token")
+
 	task, work := l.task()
 	claim := l.write("/claims", "daemon-a", "claim-task", Object{
 		"daemon_id": "daemon-a", "work_id": work["work_id"], "session_id": "terminal", "input_busy": false, "exclusive_turn": true,
@@ -986,6 +998,13 @@ func TestCollabL1TaskUnknownKeepsRouterAvailable(t *testing.T) {
 	l.call("GET", l.space+"/inbox/"+item, refreshed, nil, 200)
 	l.write(l.space+"/inbox/"+item+"/ack", refreshed, "ack-while-unknown", Object{}, 200)
 	l.write(l.space+"/messages/"+item+"/replies", refreshed, "reply-while-unknown", Object{"text": "Worker execution is being verified."}, 202)
+	const messageText = "Please check your session."
+	notice := l.write(cooperative+"/messages", refreshed, "send-while-unknown", Object{"text": messageText}, 202)
+	path := cooperative + "/inbox/" + wirejson.Str(notice, "work_id")
+	detail := wirejson.Obj(l.call("GET", path, workerToken, nil, 200), "data")
+	if detail["sender_role"] != "router" || detail["text"] != messageText {
+		t.Fatal(detail)
+	}
 	dispatch := Object{"worker_id": l.workerID, "instruction": "new task", "scope": l.scope}
 	l.write(l.space+"/tasks", refreshed, "blocked-dispatch", dispatch, 409)
 	l.write(l.space+"/spawns", refreshed, "blocked-spawn", Object{

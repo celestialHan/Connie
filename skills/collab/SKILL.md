@@ -28,7 +28,7 @@ When running as the background Connie Router (`app-server` backend), the followi
 
 - `space` (no arguments): read the current space `goal`, `state`, `summary`, and task list.
 - `workers` (no arguments): list space members, their `worker_id`, `attach_mode` (`controlled` or `cooperative`), `state`, `execution_eligible`, and `capabilities`.
-- `log` (no arguments): read the space `collab_event` stream (`message`, `question`, `reply`, `decision`, `task`, `result`, `blocked`, `cancel`, `delivery_receipt`, etc.).
+- `log` (optional string `after`): read a page of the space event stream. If `has_more` is true, pass `next_after` as a decimal string for the next page. Existing Router threads with a zero-argument `log` can continue with `connie collab log --after CURSOR --limit 12 --json`. For an event with `data_omitted`, use the CLI with `--after` set to the event cursor minus one and `--limit 1`.
 - `spawn` (`role`, `cwd`, `tool`, `reason`): request a new background controlled Worker (`tool` must be `"codex"`; `cwd` must be an existing canonical absolute directory inside the space `scope`). Returns `pending` when the user needs to approve the launch, or `approved` when the space automatically approves Worker launches.
 - `dispatch` (`worker`, `instruction`): assign a task to an `attached` Worker (`worker` is `worker_id`). Controlled Workers are claimed and started automatically by the Daemon; cooperative Workers receive the task in their inbox (`delivery_state="waiting_for_claim"`) and must run `connie claim`.
 - `steer` (`task`, `instruction`): send in-turn guidance to a `running` controlled Worker task (`409 capability_unavailable` on cooperative tasks).
@@ -64,7 +64,7 @@ Follow these rules strictly on every Router turn:
      ```sh
      connie reply --space SPACE_ID --message QUESTION_WORK_ID --text "Clear answer for the Worker" --json
      ```
-   - To initiate a message for any attached Worker, run `connie send --space SPACE_ID --worker WORKER_ID --text "Message" --json`. Use `steer` to guide an active controlled task.
+   - To initiate a message for any attached Worker, run `connie send --space SPACE_ID --worker WORKER_ID --text "Message" --json`. Ordinary inbox messages can still be queued while the project is `unknown` and tasks are being reconciled. Use `steer` to guide an active controlled task.
 
 ## Agent Session Handoff Workflow (Worker Question ↔ Router Answer via CLI)
 
@@ -192,7 +192,7 @@ With `CONNIE_ROUTER_TOKEN` and `CONNIE_SERVER` (or local managed instance origin
 ```sh
 connie space view [--space SPACE_ID] --json
 connie workers list [--space SPACE_ID] --json
-connie collab log [--space SPACE_ID] --json
+connie collab log [--space SPACE_ID] [--after CURSOR] [--limit N] --json
 connie inbox [--space SPACE_ID] [--after CURSOR | --item ITEM_ID | --ack ITEM_ID] --json
 connie artifacts list [--space SPACE_ID] --json
 connie worker spawn [--space SPACE_ID] --role ROLE --cwd ABS_DIR --tool codex --reason REASON [--request-id ID] --json

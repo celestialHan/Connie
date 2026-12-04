@@ -92,7 +92,8 @@ func (c *Request) SendWorkerMessage() (model.Object, error) {
 	if worker["space_id"] != c.Params["space"] {
 		return nil, model.Forbidden
 	}
-	if worker["state"] != "attached" || !collab.DispatchableSpace(c.Space["state"]) {
+	state := c.Space["state"]
+	if worker["state"] != "attached" || state != "unknown" && !collab.DispatchableSpace(state) {
 		return nil, model.NotReady
 	}
 	role := wirejson.Str(c.Auth, "role")

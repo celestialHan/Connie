@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -34,7 +35,7 @@ var collaborationCommands = map[string]collaborationCommand{
 	"inbox": {"worker", "space session ack after item", 0}, "claim": {"worker", "session request-id", 1},
 	"detach": {"worker", "session", 0}, "context": {"worker", "session", 0}, "ask-router": {"worker", "session", 1},
 	"report": {"worker", "session task seq summary evidence request-id state outcome", 1}, "artifact add": {"worker", "session request-id", 1},
-	"space view": {"router", "space", 0}, "workers list": {"router", "space", 0}, "collab log": {"router", "space", 0},
+	"space view": {"router", "space", 0}, "workers list": {"router", "space", 0}, "collab log": {"router", "space after limit", 0},
 	"artifacts list": {"router", "space", 0}, "dispatch": {"router", "space worker instruction request-id", 0},
 	"steer": {"router", "space task instruction request-id", 0}, "cancel": {"router", "space task reason request-id", 0},
 	"decision request": {"router", "space question request-id", 0}, "reply": {"router", "space message text request-id", 0},
@@ -195,7 +196,27 @@ func collaboration(ctx context.Context, home, name string, args []string) (map[s
 	case "workers list":
 		return get(base + "/workers")
 	case "collab log":
-		return get(base + "/log")
+		query := url.Values{}
+		if raw, present := v["after"]; present {
+			after, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || after < 0 {
+				return nil, flag.ErrHelp
+			}
+			query.Set("after", strconv.FormatInt(after, 10))
+			query.Set("limit", "12")
+		}
+		if raw, present := v["limit"]; present {
+			limit, err := strconv.Atoi(raw)
+			if err != nil || limit < 1 || limit > 100 {
+				return nil, flag.ErrHelp
+			}
+			query.Set("limit", strconv.Itoa(limit))
+		}
+		path := base + "/log"
+		if len(query) > 0 {
+			path += "?" + query.Encode()
+		}
+		return get(path)
 	case "artifacts list":
 		return get(base + "/artifacts")
 	case "collab finish":

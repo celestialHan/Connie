@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"time"
 
 	"connie/internal/local/collabclient"
 	"connie/internal/local/host"
@@ -79,9 +80,10 @@ func (d *Daemon) completeTasks(ctx context.Context) error {
 			continue
 		}
 		proof, err := d.Host.Reconcile(ctx, r.Spec)
-		if err != nil || !proof.Verified || !proof.Owned || proof.Claim != r.Claim || proof.Turn == "" ||
-			proof.Task != r.Task || proof.Session != r.Session || r.Turn != "" && proof.Turn != r.Turn ||
-			!slices.Contains([]string{"succeeded", "failed", "cancelled"}, proof.State) {
+		if (err != nil || !r.hasTerminalProof(proof)) && r.State == "unknown" && r.Turn != "" {
+			proof, err = d.recoverInterruptedTask(ctx, r)
+		}
+		if err != nil || !r.hasTerminalProof(proof) {
 			continue
 		}
 		r.Turn = proof.Turn
@@ -173,11 +175,49 @@ func (d *Daemon) completeTasks(ctx context.Context) error {
 			return err
 		}
 		r.State = "completed"
+		delete(d.taskRecoveryAt, r.Claim)
 		if err = d.persist(localstore.Queue, r); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (r row) hasTerminalProof(proof host.Evidence) bool {
+	return proof.Verified && proof.Owned && proof.Claim == r.Claim && proof.Task == r.Task &&
+		proof.Session == r.Session && proof.Turn != "" && (r.Turn == "" || proof.Turn == r.Turn) &&
+		slices.Contains([]string{"succeeded", "failed", "cancelled"}, proof.State)
+}
+
+func (d *Daemon) recoverInterruptedTask(ctx context.Context, task row) (host.Evidence, error) {
+	runtime, ok := d.Host.(interface {
+		RecoverInterruptedWorker(ctx context.Context, spec host.Spec, thread, turn string) (host.Evidence, error)
+	})
+	if !ok || task.Worker == "" || time.Now().Before(d.taskRecoveryAt[task.Claim]) {
+		return host.Evidence{}, host.ErrUnavailable
+	}
+	if d.taskRecoveryAt == nil {
+		d.taskRecoveryAt = make(map[string]time.Time)
+	}
+	d.taskRecoveryAt[task.Claim] = time.Now().Add(10 * time.Second)
+	member, found, err := d.worker(task.Worker)
+	if err != nil {
+		return host.Evidence{}, err
+	}
+	if !found || member.ID != task.Worker || member.Session != task.Session ||
+		member.Space != task.Space || member.CWD == "" || (task.CWD != "" && member.CWD != task.CWD) {
+		return host.Evidence{}, host.ErrBinding
+	}
+	launch, err := d.workerLaunch(member)
+	if err != nil {
+		return host.Evidence{}, err
+	}
+	if launch.NativeThread == "" || (task.Launch != "" && task.Launch != launch.Launch) {
+		return host.Evidence{}, host.ErrBinding
+	}
+	spec := task.Spec
+	spec.Space, spec.Launch, spec.CWD = task.Space, launch.Launch, member.CWD
+	return runtime.RecoverInterruptedWorker(ctx, spec, launch.NativeThread, task.Turn)
 }
 
 func (d *Daemon) hostTool(ctx context.Context, proof host.Evidence, token, callID, name string, args map[string]string) (any, error) {
@@ -203,7 +243,7 @@ func (d *Daemon) hostTool(ctx context.Context, proof host.Evidence, token, callI
 	case "workers":
 		path += "/workers"
 	case "log":
-		path += "/log"
+		return d.routerLogPage(ctx, token, path+"/log", args["after"])
 	case "spawn":
 		path += "/spawns"
 		body = object{"role": args["role"], "cwd": args["cwd"], "tool": args["tool"], "reason": args["reason"]}
@@ -269,7 +309,7 @@ func (d *Daemon) hostTool(ctx context.Context, proof host.Evidence, token, callI
 			return nil, err
 		}
 	}
-	if len(result) > 24000 {
+	if len(result) > host.MaxToolResultBytes {
 		return nil, host.ErrUnavailable
 	}
 	return result, nil
