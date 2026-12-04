@@ -120,7 +120,7 @@ Server 或 Daemon 返回下列错误时，CLI 会显示具体原因，退出码�
 
 ### 以 Router 身份协调空间
 
-Router 命令全部直连 Server，需要目标地址、`CONNIE_ROUTER_TOKEN` 和空间 ID。每条都接受 `--space <id>`，省略时按上文的空间 ID 顺序取值。有任务参数的命令也可以从环境变量补齐任务 ID。
+受管 app-server Router 的 Connie CLI 通过本机 Unix Socket 请求 Daemon 代办。Daemon 按活跃 Router 会话绑定项目，并管理发给 Server 的短时凭据。独立运行 Router CLI 时，仍可用目标地址、`CONNIE_ROUTER_TOKEN` 和空间 ID 直连 Server。每条都接受 `--space <id>`，省略时按上文的空间 ID 顺序取值。有任务参数的命令也可以从环境变量补齐任务 ID。
 
 | 命令和其他选项 | 行为 |
 | --- | --- |
@@ -177,7 +177,7 @@ CLI 优先使用 `--session` 指定的会话 ID，其次读取 `CONNIE_SESSION_I
 
 ## CLI 如何访问 Connie 服务端
 
-登录、审批和 Router 命令会直接请求 Server 的 `/v1/collab/*`，并使用相应角色的凭据。例如，Router 可以在自己的会话里运行 `connie inbox --space <id> --json` 查看项目收件箱。Worker 设置 `CONNIE_WORKER_TOKEN` 后，也可直接执行 `context`、`ask-router`、`detach`、`report` 和 `artifact add`。
+登录、审批与独立运行的 Router CLI 会直接请求 Server 的 `/v1/collab/*`，并使用相应角色的凭据。受管 Router 在自己的会话里运行 `connie inbox --space <id> --json` 时由本机 Daemon 代理。Worker 设置 `CONNIE_WORKER_TOKEN` 后，也可直接执行 `context`、`ask-router`、`detach`、`report` 和 `artifact add`。
 
 直连的 HTTP 请求超时为 15 秒，客户端禁用代理、压缩和重定向。支持 `--request-id` 的命令可指定写请求的 ID，省略时由 CLI 生成。详见[服务端协作协议](server.md#协作协议面v1collab-与-v1collabworkbench)。
 

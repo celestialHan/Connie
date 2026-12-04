@@ -267,6 +267,7 @@ func (r *Runtime) closeBindingLocked(b *binding) {
 	}
 	b.closed = true
 	b.sessionApprovalID = ""
+	b.routerSessionKey = ""
 	if b.commandApproval != nil {
 		b.commandApproval.cancel()
 	}

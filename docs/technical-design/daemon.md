@@ -91,10 +91,11 @@ flowchart TB
 
 ## 本机控制通道（Unix Socket）
 
-- **Unix Socket 控制协议（`ipc`）**：监听 `run/d-<gen[:12]>.sock`（非受管默认 `run/control.sock`，权限 `0600`），仅接受 `POST /control`、JSON 请求/响应 `<= 16 KiB` 且 `Bearer <identity.User>` 常量时间比对通过的调用；未建连错误封装为 `DialError`。支持三组 `op`：
+- **Unix Socket 控制协议（`ipc`）**：监听 `run/d-<gen[:12]>.sock`（非受管默认 `run/control.sock`，权限 `0600`）。`POST /control` 要求 JSON 请求和响应不超过 16 KiB，使用 `identity.User` 鉴权。未建连错误封装为 `DialError`。支持三组 `op`：
   - **管理与用户**：`status`、`shutdown`、`approvals`、`open_session`、`worker_status`、`intervene`。
   - **受控会话**：`start_controlled`、`attach`、`controlled_context`、`controlled_question`、`detach_controlled`。
   - **自主会话**：`start_cooperative`、`attach_cooperative`、`member_credential`、`claim_cooperative`、`task_credential`。
+- **受管 Router CLI** 使用同一 Socket 的 `POST /router`，由启动或恢复时生成的本机会话凭据授权，单条消息上限为 4 MiB。Daemon 核验 Router 仍在处理活跃回合，并从宿主绑定取项目与认领，再以对应角色向 Server 转发。凭据临近到期时会更新。Server 拒绝凭据时，Daemon 重签并保留原请求 ID 重试一次。本机会话凭据仅接受 Router 协作请求，绑定关闭或替换后失效。
 - **CLI 协作调用入口**：命令分发、角色分流（本地 `binding.json` vs 直连 `/v1/collab/*`）、输出脱敏、`artifact add` 安全拦截与退出码规则见 [cli.md](cli.md)。
 
 ## Daemon 主循环：扫描、对账恢复、工作处理与出站队列
@@ -260,11 +261,11 @@ Daemon 在后台启动 Codex，管理 Router 和受控 Worker 的会话。两者
 
 | 会话 | 可以执行的操作 |
 | --- | --- |
-| Router（`app-server`） | 可使用本机 Shell。默认可写目录为自己的 `router-work/<session_id>`。允许访问本机回环地址、内网和公网，可以通过 Connie CLI 访问 Server。创建或恢复线程时通过 `developerInstructions` 传入协作规则，会话也可以读取已安装的 Skill。 |
+| Router（`app-server`） | 可使用本机 Shell。默认可写目录为自己的 `router-work/<session_id>`。允许访问本机回环地址、内网和公网，通过 Connie CLI 向本机 Daemon 提交协作请求。创建或恢复线程时通过 `developerInstructions` 传入协作规则，会话也可以读取已安装的 Skill。 |
 | Router 经审批启动的 Worker（`app-server`） | 可使用本机 Shell 和出站网络，写入限于审批绑定的工作目录。会话恢复后沿用该目录，Daemon 仍按原授权认领并运行任务。 |
 | 通过 `connie session open` 打开的受控会话和 Router（`exec`） | 在只读沙箱中运行，关闭 Shell 工具、Skill 和沙箱网络。 |
 
-受管会话关闭网页搜索、MCP、统一执行工具、Hooks、Apps、远程插件和工具推荐。Codex 通过标准输入输出调用原生协作工具，由 Daemon 访问 Server。app-server Router 另通过 shell 中的 Connie CLI 直接访问配置的 Server，收发与确认消息。宿主在启动和恢复线程时校验各会话的沙箱模式、出站网络和可写目录。Worker 的 Connie 工具继续使用成员或任务凭据，通过 Daemon 访问收件箱和报告接口。详见 [主要技术决策](decisions.md#主要技术决策)。
+受管会话关闭网页搜索、MCP、统一执行工具、Hooks、Apps、远程插件和工具推荐。Codex 通过标准输入输出调用原生协作工具，由 Daemon 访问 Server。app-server Router 也通过 shell 中的 Connie CLI 请求 Daemon 收发与确认消息。短时 Server 凭据由 Daemon 持有。宿主在启动和恢复线程时校验各会话的沙箱模式、出站网络和可写目录。Worker 的 Connie 工具继续使用成员或任务凭据，通过 Daemon 访问收件箱和报告接口。详见 [主要技术决策](decisions.md#主要技术决策)。
 
 app-server Router 和本机受管工作台的后台 Worker 使用 `on-request`。只读会话和 exec Router 使用 `never`。本地宿主在 Router 的活跃绑定上保存待审批的 Shell 命令、工作目录和一次性审批 ID。本机工作台可在会话流中拒绝、批准本次，或批准本次并开启本会话始终批准。宿主校验项目与待审批 ID 后消费请求。两分钟未确认会超时，回合结束或中断会取消当前请求。
 

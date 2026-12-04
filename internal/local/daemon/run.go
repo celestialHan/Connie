@@ -61,6 +61,7 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 	facts := hostFacts{store: store}
 	runtime.Configure(d.hostTool, facts)
 	runtime.ConfigureServerOrigin(origin)
+	runtime.ConfigureRouterSocket(socket)
 	runtime.ConfigureRouterReplies(facts)
 	runtime.ConfigureBootstrap(func(ctx context.Context, session, projectName string) error {
 		d.mu.Lock()
@@ -74,7 +75,7 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 	runtime.ConfigureWorkerApproval(d.requestWorkerApproval)
 	runtime.EnableWorker(filepath.Join(home, "worker-home"), d.Workspace)
 	logger := slogx.NewJSONLogger(&slogx.ManagedLog{Path: filepath.Join(home, "logs", "daemon.log")})
-	endpoint, listener, err := ipc.Listen(socket, managedIdentity.User, func(ctx context.Context, raw json.RawMessage) (any, int) {
+	endpoint, listener, err := ipc.ListenWithRouter(socket, managedIdentity.User, func(ctx context.Context, raw json.RawMessage) (any, int) {
 		var command sessionCommand
 		if json.Unmarshal(raw, &command) != nil {
 			return object{"code": "invalid_request"}, 400
@@ -173,7 +174,7 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 		default:
 			return object{"code": "invalid_request"}, 400
 		}
-	})
+	}, d.routerCLI)
 	if err != nil {
 		return err
 	}

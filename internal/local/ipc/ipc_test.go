@@ -19,6 +19,10 @@ func TestAuthenticationAndPrivateSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(dir)
+	dir, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(dir, "c.sock")
 	server, listener, err := Listen(path, "private-token", func(ctx context.Context, body json.RawMessage) (any, int) { return body, 200 })
 	if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
@@ -75,7 +79,7 @@ func TestBearerValidationWithoutListening(t *testing.T) {
 	handler := authenticatedHandler("control-token", func(ctx context.Context, raw json.RawMessage) (any, int) {
 		calls++
 		return map[string]bool{"ok": true}, 200
-	})
+	}, nil)
 	for _, test := range []struct {
 		headers    []string
 		path, body string

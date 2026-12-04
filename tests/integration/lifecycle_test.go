@@ -252,7 +252,8 @@ func TestSyntheticRouterCLIProcess(t *testing.T) {
 				_, rest, _ := strings.Cut(text, " --item ")
 				question, _, _ := strings.Cut(rest, " ")
 				if !shell || question == "" || os.Getenv("CONNIE_SPACE_ID") == "" || os.Getenv("CONNIE_HOME") != "" ||
-					os.Getenv("CONNIE_USER_TOKEN") != "" || os.Getenv("CONNIE_ROUTER_TOKEN") == "" || os.Getenv("CONNIE_SERVER") == "" {
+					os.Getenv("CONNIE_USER_TOKEN") != "" || os.Getenv("CONNIE_ROUTER_TOKEN") != "" ||
+					!filepath.IsAbs(os.Getenv("CONNIE_ROUTER_SOCKET")) || len(os.Getenv("CONNIE_ROUTER_SESSION")) != 32 {
 					os.Exit(3)
 				}
 				raw, err := exec.Command("connie", "inbox", "--item", question, "--json").Output()

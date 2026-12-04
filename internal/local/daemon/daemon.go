@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -38,6 +39,7 @@ type Daemon struct {
 	mu              sync.Mutex
 	ready           atomic.Bool
 	epoch           string
+	credentialsMu   sync.Mutex
 	credentials     map[string]credential
 	routerRetryAt   map[string]time.Time
 	workerRetryAt   map[string]time.Time
@@ -229,7 +231,9 @@ func (d *Daemon) scan(ctx context.Context, scan localstore.Scan) ([]localstore.R
 		}
 		epoch = p.Epoch
 		if epoch != d.epoch {
+			d.credentialsMu.Lock()
 			d.credentials = make(map[string]credential)
+			d.credentialsMu.Unlock()
 			if runtime, ok := d.Host.(interface{ InvalidateCredentials() }); ok {
 				runtime.InvalidateCredentials()
 			}
@@ -658,6 +662,8 @@ func (d *Daemon) role(ctx context.Context, fields object) (string, error) {
 }
 
 func (d *Daemon) roleCredential(ctx context.Context, fields object, refresh bool) (credential, error) {
+	d.credentialsMu.Lock()
+	defer d.credentialsMu.Unlock()
 	key, _ := json.Marshal(fields)
 	existing := d.credentials[string(key)]
 	if !refresh && existing.Expires > time.Now().Add(time.Minute).UnixMilli() {
@@ -666,7 +672,7 @@ func (d *Daemon) roleCredential(ctx context.Context, fields object, refresh bool
 	delete(d.credentials, string(key))
 	// A forced renewal can reach the current server before the work scan sees its epoch.
 	var c credential
-	if err := d.post(ctx, collabclient.Route("tokens"), identity.ID(), fields, &c); err != nil {
+	if err := d.post(ctx, collabclient.Route("tokens"), identity.ID(), maps.Clone(fields), &c); err != nil {
 		return credential{}, err
 	}
 	if c.Token == "" || c.Token == d.Token || c.Expires <= time.Now().UnixMilli() ||

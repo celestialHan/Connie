@@ -24,9 +24,12 @@ func TestSyntheticCodexProcess(t *testing.T) {
 	}
 	scanner := bufio.NewScanner(os.Stdin)
 	home := os.Getenv("CODEX_HOME")
-	if home == "" || os.Getenv("HOME") != home || os.Getenv("CONNIE_USER_TOKEN") != "" || os.Getenv("CONNIE_HOME") != "" {
+	if home == "" || os.Getenv("HOME") != home || os.Getenv("CONNIE_USER_TOKEN") != "" || os.Getenv("CONNIE_HOME") != "" ||
+		os.Getenv("CONNIE_ROUTER_TOKEN") != "" {
 		os.Exit(9)
 	}
+	routerSocket, routerKey := os.Getenv("CONNIE_ROUTER_SOCKET"), os.Getenv("CONNIE_ROUTER_SESSION")
+	hasRouterAccess := filepath.IsAbs(routerSocket) && len(routerKey) == 32
 	shell := slices.Contains(os.Args, "features.shell_tool=true")
 	var shellHome string
 	for _, arg := range os.Args {
@@ -93,7 +96,7 @@ func TestSyntheticCodexProcess(t *testing.T) {
 			}
 			instruction := "You are a Connie Worker. Work within the task scope and call report with a short summary before ending a delegated turn."
 			wantTools := []string{"ask", "context", "inbox", "report", "workspace_list"}
-			origin, space, token := os.Getenv("CONNIE_SERVER"), os.Getenv("CONNIE_SPACE_ID"), os.Getenv("CONNIE_ROUTER_TOKEN")
+			origin, space := os.Getenv("CONNIE_SERVER"), os.Getenv("CONNIE_SPACE_ID")
 			if router {
 				instruction = routerInstruction
 				wantTools = []string{"cancel", "dispatch", "finish", "log", "space", "spawn", "steer", "workers"}
@@ -102,10 +105,10 @@ func TestSyntheticCodexProcess(t *testing.T) {
 				if err != nil || first != filepath.Dir(exe) || slices.Contains(os.Args, "features.skills=false") {
 					os.Exit(10)
 				}
-				if frame.Params["ephemeral"] != true && filepath.Base(home) == "profile" && (origin != "http://127.0.0.1:8080" || space != "space" || token != "test-router-grant") {
+				if frame.Params["ephemeral"] != true && filepath.Base(home) == "profile" && (origin != "http://127.0.0.1:8080" || space != "space" || !hasRouterAccess) {
 					os.Exit(11)
 				}
-			} else if origin != "" || space != "" || token != "" {
+			} else if origin != "" || space != "" || routerSocket != "" || routerKey != "" {
 				os.Exit(12)
 			} else if approval == "on-request" {
 				instruction += "\n\n" + workerCommandApprovalInstruction
@@ -150,7 +153,7 @@ func TestSyntheticCodexProcess(t *testing.T) {
 			if frame.Params["threadId"] != "native-thread" || frame.Params["cwd"] != cwd ||
 				frame.Params["excludeTurns"] != true || frame.Params["sandbox"] != sandboxMode ||
 				frame.Params["approvalPolicy"] != approval ||
-				router && (os.Getenv("CONNIE_ROUTER_TOKEN") != "test-router-grant" || frame.Params["developerInstructions"] != routerInstruction+"\n\n"+gitAuthenticationInstruction) ||
+				router && (!hasRouterAccess || frame.Params["developerInstructions"] != routerInstruction+"\n\n"+gitAuthenticationInstruction) ||
 				shell && !reflect.DeepEqual(frame.Params["runtimeWorkspaceRoots"], []any{cwd}) {
 				os.Exit(17)
 			}
@@ -296,6 +299,8 @@ func TestRealHostVerifiesPolicyAndNativeIdentity(t *testing.T) {
 		t.Fatalf("probe: %+v", c)
 	}
 	runtime.ConfigureServerOrigin("http://127.0.0.1:8080")
+	routerSocket := filepath.Join(base, "router.sock")
+	runtime.ConfigureRouterSocket(routerSocket)
 	spec := Spec{Claim: "claim", Session: "session", Space: "space", Credential: "test-router-grant"}
 	proof, err := runtime.StartRouter(ctx, spec)
 	if err != nil || !proof.Owned || !proof.Verified || proof.Source != "codex_rpc" || proof.Thread != "native-thread" ||
@@ -362,11 +367,20 @@ func TestRealHostVerifiesPolicyAndNativeIdentity(t *testing.T) {
 	if err != nil || receipt.Turn != "native-turn" || receipt.Work != "message" {
 		t.Fatalf("input: %+v, %v", receipt, err)
 	}
+	runtime.mu.Lock()
+	key := runtime.binding[spec.Claim].routerSessionKey
+	runtime.mu.Unlock()
+	if bound, ok := runtime.RouterShellBinding(key); !ok || bound.Space != spec.Space || bound.Turn != receipt.Turn {
+		t.Fatal("Router CLI not scoped to the active turn")
+	}
 	spec.ReplyMessageID = "other-message"
 	if _, err = runtime.Input(ctx, spec, "while busy"); err != ErrBusy {
 		t.Fatalf("concurrent turn received: %v", err)
 	}
 	runtime.Close()
+	if _, ok := runtime.RouterShellBinding(key); ok {
+		t.Fatal("closed Router kept CLI access")
+	}
 	if files, err := filepath.Glob(filepath.Join(isolated, "turn-images-*")); err != nil || len(files) != 0 {
 		t.Fatalf("turn image files remain after close: %v, %v", files, err)
 	}
@@ -376,6 +390,7 @@ func TestRealHostVerifiesPolicyAndNativeIdentity(t *testing.T) {
 	reopened := New(ctx, isolated, cwd, "app-server", false)
 	defer reopened.Close()
 	reopened.ConfigureServerOrigin("http://127.0.0.1:8080")
+	reopened.ConfigureRouterSocket(routerSocket)
 	spec.Claim = "restored"
 	recovered, err := reopened.ResumeRouter(ctx, spec, "")
 	if err != nil || !recovered.Owned || !recovered.Verified || recovered.Thread != proof.Thread || recovered.Session != proof.Session {
@@ -383,6 +398,15 @@ func TestRealHostVerifiesPolicyAndNativeIdentity(t *testing.T) {
 	}
 	if replay, err := reopened.Reconcile(ctx, spec); err != nil || replay.Turn != "" {
 		t.Fatalf("recovery started an unexpected turn: %+v, %v", replay, err)
+	}
+	reopened.mu.Lock()
+	resumedKey := reopened.binding[spec.Claim].routerSessionKey
+	reopened.mu.Unlock()
+	if resumedKey == key || resumedKey == "" {
+		t.Fatal("Router resume did not generate a new local key")
+	}
+	if _, ok := reopened.RouterShellBinding(resumedKey); ok {
+		t.Fatal("idle Router was allowed to call the CLI relay")
 	}
 	if err := os.Mkdir(filepath.Join(cwd, "ambiguous"), 0700); err != nil {
 		t.Fatal(err)
