@@ -284,7 +284,7 @@ test('collab-v1 modules are valid JSON and every $ref resolves', () => {
       seen.add(name);
     }
   }
-  assert.equal(seen.size, 119);
+  assert.equal(seen.size, 120);
 });
 
 test('collab-v1 rejects a relative file $ref under a URN $id', () => {
@@ -307,7 +307,7 @@ test('collab-v1 fixture, role routes and HTTP fallback', () => {
   assert.equal(fixture.spawn.state, 'pending');
   assert.equal(fixture.spawn.launch_state, 'not_started');
   const paths = contract['x-http'].map(operation => operation.method + ' ' + operation.path);
-  assert.equal(paths.length, 84);
+  assert.equal(paths.length, 86);
   assert.equal(new Set(paths).size, paths.length);
   for (const operation of contract['x-http']) {
     assert.ok(operation.path.startsWith('/v1/collab/'));
@@ -386,7 +386,7 @@ test('collab-v1 declares all workbench routes with user-only roles', () => {
     'GET ' + space + '/spawns/{spawn_id}', 'POST ' + space + '/messages', 'GET ' + space + '/messages/{message_id}/images/{image_id}',
     'POST ' + space + '/delete',
     'POST ' + space + '/local-sessions', 'POST ' + space + '/local-sessions/attach',
-    'POST ' + space + '/spawn-auto-approval/disable',
+    'POST ' + space + '/spawn-auto-approval/disable', 'POST ' + space + '/spawn-auto-approval/enable',
     'GET ' + space + '/router/command-approval', 'POST ' + space + '/router/command-approval',
     'POST ' + space + '/inbox/{item_id}/replies', 'POST ' + space + '/workers/{worker_id}/messages', 'GET /approvals', 'POST /approvals/{spawn_id}',
     'GET ' + space + '/im', 'POST ' + space + '/im',
@@ -441,11 +441,15 @@ test('spawn approval contract preserves manual decisions and supports space auto
   assert.ok(matches({ ...result, state: 'approved' }, spawn.response, contract));
   assert.equal(matches({ ...result, state: 'rejected' }, spawn.response, contract), false);
 
-  const disable = route('/spaces/{space_id}/spawn-auto-approval/disable');
-  assert.deepEqual(disable.roles, ['user']);
-  assert.ok(matches({ request_id: 'disable' }, disable.request, contract));
-  assert.ok(matches({ space_id: 'space-a', auto_approve_spawn: false }, disable.response, contract));
-  assert.equal(matches({ space_id: 'space-a', auto_approve_spawn: true }, disable.response, contract), false);
+  for (const [action, enabled] of [['enable', true], ['disable', false]]) {
+    const setting = route('/spaces/{space_id}/spawn-auto-approval/' + action);
+    assert.deepEqual(setting.roles, ['user']);
+    assert.equal(setting.status, 200);
+    assert.ok(matches({ request_id: action }, setting.request, contract));
+    assert.equal(matches({ request_id: action, auto_approve_spawn: enabled }, setting.request, contract), false);
+    assert.ok(matches({ space_id: 'space-a', auto_approve_spawn: enabled }, setting.response, contract));
+    assert.equal(matches({ space_id: 'space-a', auto_approve_spawn: !enabled }, setting.response, contract), false);
+  }
   const userSpace = resolveRef('urn:connie:collab:v1:workbench#/$defs/user_space', contract);
   const space = { space_id: 'space-a', project_id: 'space-a', name: 'name', state: 'ready' };
   assert.ok(matches(space, ...userSpace));

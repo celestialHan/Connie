@@ -446,8 +446,8 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
     spawn: (id, spawn, signal) => request(space(id) + '/spawns/' + esc(spawn), project(spawnFields), { signal, detail: true }),
     decision: (spawn, body) => request('/approvals/' + esc(spawn), project(spawnFields),
       { body: pick(body, ['request_id', 'decision', 'binding_hash', 'auto_approve_spawn']), detail: true }),
-    disableSpawnAutoApproval: (id, request_id) => request(space(id) + '/spawn-auto-approval/disable', value => {
-      if (value?.space_id !== id || value.auto_approve_spawn !== false) throw new Error();
+    setSpawnAutoApproval: (id, enabled, request_id) => request(space(id) + '/spawn-auto-approval/' + (enabled ? 'enable' : 'disable'), value => {
+      if (value?.space_id !== id || value.auto_approve_spawn !== enabled) throw new Error();
       return pick(value, ['space_id', 'auto_approve_spawn']);
     }, { body: { request_id } }),
     message: (id, { request_id, text, images }) => {
@@ -1077,7 +1077,7 @@ export function startWorkbench({
   const createForm = { draft: '', state: 'idle', message: '', body: undefined };
   let deletion, memberEdit, projectEdit, previousConversationWorker, invalidWorkerHash, workerReadFailed;
   const approvalDrafts = new Set();
-  const disablingSpawnAutoApproval = new Set();
+  const savingSpawnAutoApproval = new Map();
   let sessionPicker;
   let pendingWelcomeProject, welcomeTimer;
   const welcomePending = () => pendingWelcomeProject !== undefined && route?.projectId === pendingWelcomeProject;
@@ -2678,11 +2678,9 @@ export function startWorkbench({
     const worker = current.worker_id && workerList().find(item => item.worker_id === current.worker_id);
     const sessionName = (worker && memberName(worker)) || safeLabel(current.role) || 'Worker';
     const focusKey = 'approval:' + spawn.spawn_id;
-    const draftKey = JSON.stringify([spawn.space_id, spawn.spawn_id]);
-    const update = async decision => {
+    const update = async (decision, remember) => {
       const machine = approvals, context = viewKey(route);
-      const pending = whileWriting(() => machine.submit(current, decision, approvalDrafts.has(draftKey)));
-      approvalDrafts.delete(draftKey);
+      const pending = whileWriting(() => machine.submit(current, decision, remember));
       render();
       const outcome = await pending;
       if (route?.state !== 'ready' || viewKey(route) !== context) return;
@@ -2691,6 +2689,8 @@ export function startWorkbench({
       render();
     };
     const retry = record?.body && ['unknown', 'failed'].includes(record.state);
+    const retryApprove = retry && record.body.decision === 'approve';
+    const retryAutoApprove = retryApprove && record.body.auto_approve_spawn === true;
     const canDecide = record?.state !== 'expired' && current.ticket_state !== 'expired' && current.state === 'pending' && current.binding_hash && (!record?.body || retry);
     return make('article', { class: 'card stack approval', tabindex: '-1', 'data-focus': focusKey },
       make('div', { class: 'row spread' },
@@ -2701,15 +2701,10 @@ export function startWorkbench({
       record && !['ready', 'submitting'].includes(record.state) && text(notices[record.state] ?? notices.failed, 'muted'),
       record?.state === 'submitting' && text('正在提交…', 'muted'),
       record?.check && record.check !== record.state && text(notices[record.check] ?? notices.failed, 'muted'),
-      canDecide && make('label', { class: 'row' },
-        make('input', { type: 'checkbox', checked: retry ? record.body.auto_approve_spawn === true : approvalDrafts.has(draftKey),
-          disabled: Boolean(retry), 'data-focus': focusKey + ':remember', on: { change: event => {
-            if (event.target.checked) approvalDrafts.add(draftKey);
-            else approvalDrafts.delete(draftKey);
-          } } }), '始终确认'),
       canDecide && make('div', { class: 'row form-actions' },
-        (!retry || record.body?.decision === 'approve') && button(retry ? '重试批准' : '批准', () => update('approve'), { class: 'primary', 'data-focus': focusKey + ':approve' }),
-        (!retry || record.body?.decision === 'reject') && button(retry ? '重试拒绝' : '拒绝', () => update('reject'), { 'data-focus': focusKey + ':reject' })));
+        (!retry || retryAutoApprove) && button(retry ? '重试始终确认' : '始终确认', () => update('approve', true), { 'data-focus': focusKey + ':auto-approve' }),
+        (!retry || (retryApprove && !retryAutoApprove)) && button(retry ? '重试批准' : '批准', () => update('approve', false), { class: 'primary', 'data-focus': focusKey + ':approve' }),
+        (!retry || record.body.decision === 'reject') && button(retry ? '重试拒绝' : '拒绝', () => update('reject', false), { 'data-focus': focusKey + ':reject' })));
   }
 
   function hideMessageTime() {
@@ -3251,25 +3246,29 @@ export function startWorkbench({
       'aria-expanded': String(Boolean(layer.open && layer.dataset.mode === 'delete')) });
     const id = route.projectId;
     const enabled = view.overview.value.space.auto_approve_spawn === true;
-    const disable = async () => {
-      if (disablingSpawnAutoApproval.has(id)) return;
-      disablingSpawnAutoApproval.add(id);
+    const change = async event => {
+      if (savingSpawnAutoApproval.has(id)) return;
+      const next = event.currentTarget.value === 'true';
+      savingSpawnAutoApproval.set(id, next);
       render();
-      const result = await whileWriting(() => api.disableSpawnAutoApproval(id, crypto.randomUUID()));
-      disablingSpawnAutoApproval.delete(id);
+      const result = await whileWriting(() => api.setSpawnAutoApproval(id, next, crypto.randomUUID()));
+      savingSpawnAutoApproval.delete(id);
       if (route?.projectId !== id) return;
       if (result.state === 'ready' && view?.overview?.state === 'ready') {
-        view.overview.value.space.auto_approve_spawn = false;
+        view.overview.value.space.auto_approve_spawn = result.value.auto_approve_spawn;
       }
-      announce(result.state === 'ready' ? '已恢复每次确认 Worker 启动。' : notices[result.state] ?? notices.failed);
+      announce(result.state === 'ready' ? 'Worker 启动审批已设为' + (next ? '始终确认。' : '每次确认。') :
+        notices[result.state] ?? notices.failed);
       render();
     };
+    const select = make('select', {
+      id: 'spawn-auto-approval', disabled: savingSpawnAutoApproval.has(id),
+      'data-focus': 'spawn-auto-approval', on: { change },
+    }, make('option', { value: 'false' }, '每次确认'), make('option', { value: 'true' }, '始终确认'));
+    select.value = String(savingSpawnAutoApproval.get(id) ?? enabled);
     return make('div', { class: 'reading stack' },
       projectNameForm(projectTitle),
-      make('div', { class: 'row' }, text(enabled ? 'Worker 启动审批：始终确认' : 'Worker 启动审批：每次确认'),
-        enabled && button('恢复每次确认', disable, {
-          disabled: disablingSpawnAutoApproval.has(id), 'data-focus': 'disable-spawn-auto-approval',
-        })),
+      make('label', { class: 'stack' }, 'Worker 启动审批', select),
       commandApprovalControls('session', { id: view.routerApproval?.value?.sessionApprovalID }),
       ...(view.routerApproval?.value?.workerSessionApprovals ?? []).map(grant => commandApprovalControls('worker-session', grant)),
       imSettings(), make('div', {}, remove));
@@ -3425,7 +3424,7 @@ export function startWorkbench({
     const mainActive = main.contains(active) ? active : null;
     const imDraft = route?.tab === 'settings' ? imDrafts.get(route.projectId) : undefined;
     const snapshot = JSON.stringify([route, isProject ? activeProject()?.name : projectList(), view, staleView, workerReadFailed, invalidWorkerHash, previousConversationWorker,
-      approvals.forSpace(route?.projectId), [...commandApprovalForms], [...deliveries], welcomePending(), disablingSpawnAutoApproval.has(route?.projectId),
+      approvals.forSpace(route?.projectId), [...commandApprovalForms], [...deliveries], welcomePending(), savingSpawnAutoApproval.get(route?.projectId),
       imDraft?.provider ?? view?.im?.value?.binding?.provider ?? 'none', imDraft?.state, imDraft?.message,
       projectEdit && [projectEdit.pending, projectEdit.message]]);
     if (renderedView === snapshot) return;

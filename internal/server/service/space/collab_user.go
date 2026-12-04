@@ -50,15 +50,16 @@ func (c *Request) UserSpaceOperation() (model.Object, error) {
 			items[i] = collab.PublicSpace(item)
 		}
 		return model.Object{"items": items}, err
-	case model.DisableSpawnAutoApprovalRoute:
+	case model.EnableSpawnAutoApprovalRoute, model.DisableSpawnAutoApprovalRoute:
 		if !wirejson.Shape(c.Body, map[string]wirejson.Rule{"request_id": wirejson.ID}, nil) {
 			return nil, model.Invalid
 		}
-		c.Space["auto_approve_spawn"] = false
+		enabled := c.Route.Path == model.EnableSpawnAutoApprovalRoute
+		c.Space["auto_approve_spawn"] = enabled
 		if err := dal.CollabSave(c.Tx, dal.Spaces, space, c.Space); err != nil {
 			return nil, err
 		}
-		return model.Object{"space_id": space, "auto_approve_spawn": false}, nil
+		return model.Object{"space_id": space, "auto_approve_spawn": enabled}, nil
 	case model.DeleteSpaceRoute:
 		return c.DeleteSpace()
 	case model.RenameSpaceRoute:

@@ -31,6 +31,9 @@
     "launch": {
       "$ref": "urn:connie:collab:v1:approval#/$defs/launch_record"
     },
+    "enabled_spawn_auto_approval": {
+      "$ref": "urn:connie:collab:v1:workbench#/$defs/enabled_spawn_auto_approval"
+    },
     "approved_spawn": {
       "$ref": "urn:connie:collab:v1:approval#/$defs/spawn"
     },
@@ -119,6 +122,20 @@
       },
       "response": {
         "$ref": "urn:connie:collab:v1:workbench#/$defs/disabled_spawn_auto_approval"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/spaces/{space_id}/spawn-auto-approval/enable",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:common#/$defs/request_only"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/enabled_spawn_auto_approval"
       }
     },
     {
@@ -792,6 +809,20 @@
       },
       "response": {
         "$ref": "urn:connie:collab:v1:workbench#/$defs/disabled_spawn_auto_approval"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/collab/workbench/spaces/{space_id}/spawn-auto-approval/enable",
+      "roles": [
+        "user"
+      ],
+      "status": 200,
+      "request": {
+        "$ref": "urn:connie:collab:v1:common#/$defs/request_only"
+      },
+      "response": {
+        "$ref": "urn:connie:collab:v1:workbench#/$defs/enabled_spawn_auto_approval"
       }
     },
     {

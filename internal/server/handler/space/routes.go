@@ -46,4 +46,6 @@ func Register(routes []model.Route) {
 	routes[81] = model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + model.RenameSpaceRoute, Roles: "user", Status: 200}
 	routes[82] = model.Route{Method: "GET", Path: model.MessageImageRoute, Roles: "user daemon", Status: 200}
 	routes[83] = model.Route{Method: "GET", Path: model.WorkbenchRoutePrefix + model.MessageImageRoute, Roles: "user", Status: 200}
+	routes[84] = model.Route{Method: "POST", Path: model.EnableSpawnAutoApprovalRoute, Roles: "user", Status: 200}
+	routes[85] = model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + model.EnableSpawnAutoApprovalRoute, Roles: "user", Status: 200}
 }

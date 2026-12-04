@@ -32,6 +32,7 @@ const (
 	WorkerRemovedNotice = "worker_removed"
 )
 
+const EnableSpawnAutoApprovalRoute = "spaces/:space/spawn-auto-approval/enable"
 const DisableSpawnAutoApprovalRoute = "spaces/:space/spawn-auto-approval/disable"
 
 const MaxMessageImage = 4 << 20

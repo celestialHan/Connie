@@ -528,7 +528,7 @@ func TestCollabL1SpaceSpawnAutoApproval(t *testing.T) {
 		strings.TrimPrefix(l.space, "/spaces/")).Scan(&stored); err != nil || !stored {
 		t.Fatalf("stored preference = %v, error = %v", stored, err)
 	}
-	request(&other, "other-spawn", "pending")
+	otherPending := request(&other, "other-spawn", "pending")
 	auto := request(l, "auto-spawn", "approved")
 	autoKey := wirejson.Str(auto, "spawn_id")
 	if !wirejson.Same(auto, request(l, "auto-spawn", "approved")) {
@@ -565,6 +565,32 @@ func TestCollabL1SpaceSpawnAutoApproval(t *testing.T) {
 	}
 	request(l, "manual-again", "pending")
 	request(l, "auto-spawn", "approved")
+	enable := other.space + "/spawn-auto-approval/enable"
+	other.write(enable, "user-b", "other-enable", Object{}, 403)
+	other.write(enable, "user-a", "invalid-enable", Object{"auto_approve_spawn": true}, 400)
+	if preference(&other, "") == true {
+		t.Fatal("failed writes changed the preference")
+	}
+	enabled := other.write("/workbench"+enable, "user-a", "settings-enable", Object{}, 200)
+	if enabled["auto_approve_spawn"] != true || enabled["space_id"] != strings.TrimPrefix(other.space, "/spaces/") {
+		t.Fatal(enabled)
+	}
+	if again := other.write(enable, "user-a", "enable-again", Object{}, 200); !wirejson.Same(again, enabled) {
+		t.Fatal(again)
+	}
+	otherKey := wirejson.Str(otherPending, "spawn_id")
+	if pending := other.call("GET", other.space+"/spawns/"+otherKey, "user-a", nil, 200); pending["state"] != "pending" {
+		t.Fatal(pending)
+	}
+	request(&other, "settings-auto-spawn", "approved")
+	other.write(other.space+"/spawn-auto-approval/disable", "user-a", "settings-disable", Object{}, 200)
+	if replay := other.write(enable, "user-a", "settings-enable", Object{}, 200); !wirejson.Same(replay, enabled) {
+		t.Fatal(replay)
+	}
+	if preference(&other, "") != false {
+		t.Fatal("replaying enable changed the preference after disable")
+	}
+	request(&other, "settings-manual-spawn", "pending")
 	page := l.call("GET", "/daemons/daemon-a/work?after=9999", "daemon-a", nil, 200)
 	for _, raw := range wirejson.List(page, "items") {
 		item := raw.(Object)
