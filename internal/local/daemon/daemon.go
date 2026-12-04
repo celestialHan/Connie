@@ -846,7 +846,7 @@ func (d *Daemon) wake(ctx context.Context, w work) error {
 		}
 		spec := r.Spec
 		spec.Work = "start:" + w.ID
-		_, _ = d.Host.Input(ctx, spec, "Read the Connie space goal and coordinate the requested work using the Connie tools.")
+		_, _ = d.Host.Input(ctx, spec, "Read the Connie project name and coordinate the requested work using the Connie tools.")
 	}
 	return nil
 }

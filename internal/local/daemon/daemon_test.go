@@ -192,7 +192,7 @@ func TestMockRouterAcrossServerAndDaemonRestart(t *testing.T) {
 	}
 	post(daemonToken, "daemons/daemon-a/capabilities", "declare", object{"capabilities": object{"http_fallback": true, "tools": []string{"codex"}, "bind_existing": true, "input_busy": true, "exclusive_turn": true}})
 	createToken := post(daemonToken, "tokens", "worker-create", object{"role": "worker", "session_id": "session", "create_request": "create", "cwd": home, "scope": scope})["token"].(string)
-	space := post(createToken, "spaces", "create", object{"goal": "test goal", "scope": scope})["space_id"].(string)
+	space := post(createToken, "spaces", "create", object{"name": "test goal", "scope": scope})["space_id"].(string)
 	attachToken := post(daemonToken, "tokens", "worker-attach", object{"role": "worker", "space_id": space, "session_id": "session", "cwd": home, "attach_proof_hash": digest([]byte("proof"))})["token"].(string)
 	post(attachToken, "spaces/"+space+"/attachments", "attach", object{"session_id": "session", "cwd": home, "tool": "codex", "attach_proof": "proof",
 		"capabilities": object{"bind_existing": true, "input_busy": true, "exclusive_turn": true}})
@@ -269,7 +269,7 @@ func TestCooperativeDaemonAgainstServer(t *testing.T) {
 	}
 	registered, err := d.coop(t.Context(), sessionCommand{
 		Op: "start_cooperative", Session: "cs_review", CWD: home, Name: "Review",
-		Goal: "test goal", Request: "review-create", Registration: strings.Repeat("a", 64),
+		ProjectName: "test goal", Request: "review-create", Registration: strings.Repeat("a", 64),
 	})
 	if err != nil {
 		t.Fatal(err)

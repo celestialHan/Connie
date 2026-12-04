@@ -315,12 +315,17 @@ func TestCooperativeAttachUsesCodexThreadName(t *testing.T) {
 			t.Setenv("CODEX_THREAD_ID", tc.thread)
 			t.Setenv("CONNIE_SESSION_ID", "")
 			instance := homectl.Instance{Home: home, Port: 8080, Daemon: &homectl.Component{Generation: "0123456789abcdef"}}
-			options := values{"session": tc.session, "cwd": home, "name": tc.explicit, "goal": "goal"}
+			options := values{"session": tc.session, "cwd": home, "name": tc.explicit}
 			if tc.command == "attach" {
 				options["space"] = "space"
+			} else {
+				options["project-name"] = "Test project"
 			}
 			call := func(ctx context.Context, socket, token string, payload, out any) error {
 				req := payload.(map[string]string)
+				if _, exists := req["goal"]; exists || req["project_name"] != options["project-name"] {
+					t.Fatalf("unexpected project name in session request: %v", req)
+				}
 				session := req["session_id"]
 				want := first(tc.want, session)
 				if !cooperativeSessionID.MatchString(session) || (tc.session != "" && session != tc.session) || req["display_name"] != want {
@@ -337,5 +342,16 @@ func TestCooperativeAttachUsesCodexThreadName(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestCollabStartProjectNameFlag(t *testing.T) {
+	spec := collaborationCommands["collab start"]
+	v, _, err := options([]string{"--project-name", "Project name", "--name", "Member name"}, "", spec.fields, spec.positional)
+	if err != nil || v["project-name"] != "Project name" || v["name"] != "Member name" {
+		t.Fatalf("project and member name flags: %v, %v", v, err)
+	}
+	if _, _, err := options([]string{"--goal", "Old project name"}, "", spec.fields, spec.positional); err == nil {
+		t.Fatal("collab start accepted the old project name flag")
 	}
 }

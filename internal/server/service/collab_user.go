@@ -48,7 +48,7 @@ func (c *Request) RedactUserText(ctx context.Context, result model.Object, query
 		case model.Object:
 			for key, item := range value {
 				switch key {
-				case "goal", "summary", "question", "instruction", "reason", "text", "cwd", "role", "session_name", "display_name", "title":
+				case "name", "summary", "question", "instruction", "reason", "text", "cwd", "role", "session_name", "display_name", "title":
 					if field, ok := item.(string); ok {
 						value[key] = redact(field)
 					}

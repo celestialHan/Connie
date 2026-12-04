@@ -134,8 +134,8 @@ func TestListLocalSessionsAllowsReattachAfterWorkerDeletion(t *testing.T) {
 			f := newRecoveryFixture(t, host.New(t.Context(), "", "", "app-server", true))
 			d := f.d
 			home, candidate := discoverableClaudeSession(t)
-			space := f.post("user-test", collabclient.Route("spaces"), "project-a", object{"goal": "Original project"})["space_id"].(string)
-			other := f.post("user-test", collabclient.Route("spaces"), "project-b", object{"goal": "Another project"})["space_id"].(string)
+			space := f.post("user-test", collabclient.Route("spaces"), "project-a", object{"name": "Original project"})["space_id"].(string)
+			other := f.post("user-test", collabclient.Route("spaces"), "project-b", object{"name": "Another project"})["space_id"].(string)
 			if err := d.Cycle(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -205,7 +205,7 @@ func TestNewCooperativeMemberNotifiesRouterInBackground(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	space := f.post("user-test", collabclient.Route("spaces"), "join-project", object{"goal": "Join test"})["space_id"].(string)
+	space := f.post("user-test", collabclient.Route("spaces"), "join-project", object{"name": "Join test"})["space_id"].(string)
 	candidate := agentadapter.Candidate{
 		ID: "cs_" + strings.Repeat("a", 64), Tool: "claude_code", Name: "legacy directory name",
 		CWD: home, Title: "协作会话「接入」",
@@ -289,7 +289,7 @@ func TestAttachExistingAgentUsesCooperativeRegistration(t *testing.T) {
 	}
 	newSpace := func(request string) string {
 		t.Helper()
-		return f.post("user-test", collabclient.Route("spaces"), request, object{"goal": "Session picker"})["space_id"].(string)
+		return f.post("user-test", collabclient.Route("spaces"), request, object{"name": "Session picker"})["space_id"].(string)
 	}
 	space, otherSpace := newSpace("project-a"), newSpace("project-b")
 	if err := d.Cycle(t.Context()); err != nil {

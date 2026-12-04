@@ -283,7 +283,7 @@ test('collab-v1 modules are valid JSON and every $ref resolves', () => {
       seen.add(name);
     }
   }
-  assert.equal(seen.size, 116);
+  assert.equal(seen.size, 117);
 });
 
 test('collab-v1 rejects a relative file $ref under a URN $id', () => {
@@ -306,7 +306,7 @@ test('collab-v1 fixture, role routes and HTTP fallback', () => {
   assert.equal(fixture.spawn.state, 'pending');
   assert.equal(fixture.spawn.launch_state, 'not_started');
   const paths = contract['x-http'].map(operation => operation.method + ' ' + operation.path);
-  assert.equal(paths.length, 80);
+  assert.equal(paths.length, 82);
   assert.equal(new Set(paths).size, paths.length);
   for (const operation of contract['x-http']) {
     assert.ok(operation.path.startsWith('/v1/collab/'));
@@ -346,13 +346,32 @@ test('collab-v1 declares project creation and daemon WebSocket upgrade', () => {
   assert.equal(create.response.$ref, 'urn:connie:collab:v1:space#/$defs/space');
   assert.equal(create.responseByRole.user.$ref, 'urn:connie:collab:v1:workbench#/$defs/user_space');
   const [body, resource] = resolveRef(create.request.$ref, contract);
-  assert.deepEqual(body.required, ['request_id', 'goal']);
-  assert.ok(matches({ request_id: 'create-project', goal: 'Create a project' }, body, resource));
+  assert.deepEqual(body.required, ['request_id', 'name']);
+  assert.ok(matches({ request_id: 'create-project', name: 'Create a project' }, body, resource));
+  assert.equal(matches({ request_id: 'create-project', goal: 'Create a project' }, body, resource), false);
 
   const connect = routes.find(route => route.path === '/v1/collab/daemons/{daemon_id}/connect');
   assert.equal(connect.method, 'GET');
   assert.deepEqual(connect.roles, ['daemon']);
   assert.equal(connect.status, 101);
+});
+
+test('project rename accepts a name and returns a public project on both routes', () => {
+  const request = { request_id: 'rename-project', name: '项目 A' };
+  const project = { space_id: 'space-a', project_id: 'space-a', name: '项目 A', state: 'ready' };
+  for (const prefix of ['', '/workbench']) {
+    const rename = contract['x-http'].find(item => item.path === '/v1/collab' + prefix + '/spaces/{space_id}/rename');
+    assert.equal(rename.method, 'POST');
+    assert.deepEqual(rename.roles, ['user']);
+    assert.equal(rename.status, 200);
+    const [body, resource] = resolveRef(rename.request.$ref, contract);
+    assert.deepEqual(body.required, ['request_id', 'name']);
+    assert.equal(body.properties.name.$ref, 'urn:connie:collab:v1:common#/$defs/text');
+    assert.ok(matches(request, body, resource));
+    assert.equal(matches({ request_id: request.request_id, goal: request.name }, body, resource), false);
+    assert.ok(matches(project, rename.response, contract));
+    assert.equal(matches({ ...project, goal: project.name }, rename.response, contract), false);
+  }
 });
 
 test('collab-v1 declares all workbench routes with user-only roles', () => {
@@ -361,7 +380,7 @@ test('collab-v1 declares all workbench routes with user-only roles', () => {
   const space = '/spaces/{space_id}';
   const expected = [
     'GET /spaces', 'POST /spaces', 'GET ' + space, 'GET ' + space + '/log', 'GET ' + space + '/workers',
-    'POST ' + space + '/router/rename', 'POST ' + space + '/workers/{worker_id}/rename', 'POST ' + space + '/workers/{worker_id}/delete',
+    'POST ' + space + '/rename', 'POST ' + space + '/router/rename', 'POST ' + space + '/workers/{worker_id}/rename', 'POST ' + space + '/workers/{worker_id}/delete',
     'GET ' + space + '/artifacts', 'GET ' + space + '/tasks', 'GET ' + space + '/tasks/{task_id}',
     'GET ' + space + '/spawns/{spawn_id}', 'POST ' + space + '/messages', 'POST ' + space + '/delete',
     'POST ' + space + '/local-sessions', 'POST ' + space + '/local-sessions/attach',
@@ -424,7 +443,7 @@ test('spawn approval contract preserves manual decisions and supports space auto
   assert.ok(matches({ space_id: 'space-a', auto_approve_spawn: false }, disable.response, contract));
   assert.equal(matches({ space_id: 'space-a', auto_approve_spawn: true }, disable.response, contract), false);
   const userSpace = resolveRef('urn:connie:collab:v1:workbench#/$defs/user_space', contract);
-  const space = { space_id: 'space-a', project_id: 'space-a', goal: 'goal', state: 'ready' };
+  const space = { space_id: 'space-a', project_id: 'space-a', name: 'name', state: 'ready' };
   assert.ok(matches(space, ...userSpace));
   assert.ok(matches({ ...space, auto_approve_spawn: true }, ...userSpace));
   assert.equal(matches({ ...space, auto_approve_spawn: 'true' }, ...userSpace), false);
@@ -472,7 +491,7 @@ test('Router rename returns a public space with optional member name fields', ()
   const path = '/v1/collab/workbench/spaces/{space_id}';
   const rename = contract['x-http'].find(item => item.path === path + '/router/rename');
   const overview = contract['x-http'].find(item => item.path === path && item.method === 'GET');
-  const space = { space_id: 'space-a', project_id: 'space-a', goal: '项目 A', state: 'ready' };
+  const space = { space_id: 'space-a', project_id: 'space-a', name: '项目 A', state: 'ready' };
   const name = { session_name: '项目协调员', display_name: '项目协调员' };
   assert.ok(matches({ request_id: 'rename', session_name: name.session_name }, rename.request, contract));
   assert.ok(matches({ space, tasks: [], router_activity_state: 'offline' }, overview.response, contract));
@@ -523,7 +542,7 @@ test('workbench worker presence exposes only online, offline, and confirmed unre
   assert.equal(accepts({ activity_state: 'online', daemon_id: 'daemon-a' }), false);
   const overview = contract['x-http'].find(item => item.method === 'GET' &&
     item.path === '/v1/collab/workbench/spaces/{space_id}');
-  const view = { space: { space_id: 'space-a', project_id: 'space-a', goal: 'test', state: 'ready' }, tasks: [] };
+  const view = { space: { space_id: 'space-a', project_id: 'space-a', name: 'test', state: 'ready' }, tasks: [] };
   for (const router_activity_state of ['online', 'offline']) {
     assert.ok(matches({ ...view, router_activity_state }, overview.response, contract));
   }

@@ -27,6 +27,7 @@ type Dependencies interface {
 	SpaceArtifacts(task string) ([]model.Object, error)
 	Unsettled(worker string) (int, error)
 	UserDaemonBinding(owner string) (model.Object, error)
+	SafeCollabName(value string) (string, error)
 	RequestedMemberName() (string, error)
 	UserWorkers(space string) (model.Object, error)
 	WorkItem(key string) (model.Object, error)

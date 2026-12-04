@@ -95,12 +95,12 @@ func (l *collabL1) setupSpace(suffix string) {
 	if got := wirejson.Str(write("/tokens", "daemon-a", "issue-create", create, 200), "token"); got != token {
 		l.t.Fatal("issuance replay differs")
 	}
-	body := Object{"goal": "goal", "scope": l.scope}
+	body := Object{"name": "name", "scope": l.scope}
 	space := write("/spaces", token, "create", body, 201)
 	if wirejson.Str(space, "state") != "awaiting_attach" || !wirejson.Same(space, write("/spaces", token, "create", body, 201)) {
 		l.t.Fatal(space)
 	}
-	write("/spaces", token, "create", Object{"goal": "changed", "scope": l.scope}, 409)
+	write("/spaces", token, "create", Object{"name": "changed", "scope": l.scope}, 409)
 	l.space = "/spaces/" + wirejson.Str(space, "space_id")
 	worker := Object{"role": "worker", "space_id": space["space_id"], "session_id": "terminal" + suffix, "cwd": "/workspace/project", "attach_proof_hash": service.Digest([]byte("proof"))}
 	l.worker = wirejson.Str(write("/tokens", "daemon-a", "issue-worker", worker, 200), "token")
@@ -1443,7 +1443,7 @@ func TestCollabL1UserProjectionRedactsCredentials(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		space["goal"] = "goal " + payload
+		space["name"] = "goal " + payload
 		return dal.CollabSave(tx, dal.Spaces, spaceID, space)
 	}); err != nil {
 		t.Fatal(err)
@@ -2173,7 +2173,7 @@ func TestCollabL1CreateProject(t *testing.T) {
 	l.config.collab[service.Digest([]byte("user-a"))]["subject"] = "local-user"
 
 	const host = "127.0.0.1:8787"
-	body := Object{"request_id": "new-project", "goal": "Project goal"}
+	body := Object{"request_id": "new-project", "name": "Project name"}
 	post := func(origin, site, cookie, listener string, status int) Object {
 		t.Helper()
 		req := httptest.NewRequest("POST", "http://"+host+collabURL+"/workbench/spaces", bytes.NewReader(wirejson.JSONBytes(body)))
@@ -2221,10 +2221,18 @@ func TestCollabL1CreateProject(t *testing.T) {
 	l.call("POST", "/spaces", "user-a", body, 400)
 	delete(body, "scope")
 	l.call("POST", "/spaces", "user-a", Object{"request_id": body["request_id"]}, 400)
+	for _, prefix := range []string{"", "/workbench"} {
+		if got := l.call("POST", prefix+"/spaces", "user-a", Object{"request_id": "old-field", "goal": "Legacy input"}, 400); got["code"] != "invalid_request" {
+			t.Fatal(got)
+		}
+		if got := l.call("POST", prefix+"/spaces", "user-a", Object{"request_id": "bad-name", "name": "a/b"}, 400); got["code"] != "invalid_display_name" {
+			t.Fatal(got)
+		}
+	}
 
 	out := post(origin, "", "", "127.0.0.1", 201)
 	spaceID := wirejson.Str(out, "space_id")
-	if !wirejson.ID(spaceID) || !wirejson.Same(out, Object{"space_id": spaceID, "project_id": spaceID, "goal": body["goal"], "state": "ready"}) {
+	if !wirejson.ID(spaceID) || !wirejson.Same(out, Object{"space_id": spaceID, "project_id": spaceID, "name": body["name"], "state": "ready"}) {
 		t.Fatal(out)
 	}
 	l.reopen()
@@ -2237,7 +2245,7 @@ func TestCollabL1CreateProject(t *testing.T) {
 		t.Fatal(got)
 	}
 	l.call("GET", "/spaces/"+spaceID, "user-b", nil, 403)
-	body["goal"] = "Different goal"
+	body["name"] = "Different project name"
 	if conflict := post(origin, "", "", "127.0.0.1", 409); wirejson.Str(conflict, "code") != "conflict" {
 		t.Fatal(model.Conflict)
 	}
@@ -2301,7 +2309,7 @@ func TestExistingUserProjectQueuesRouterOnFirstMessage(t *testing.T) {
 	l.space = "/spaces/old-user-project"
 	if err := l.app.transact(t.Context(), func(tx *sql.Tx) error {
 		return dal.CollabSave(tx, dal.Spaces, "old-user-project", Object{
-			"space_id": "old-user-project", "goal": "legacy goal", "scope": l.scope,
+			"space_id": "old-user-project", "name": "legacy goal", "scope": l.scope,
 			"owner_id": "owner", "daemon_id": "daemon-a", "state": "awaiting_attach", "initiator": "owner",
 		})
 	}); err != nil {
@@ -2323,12 +2331,12 @@ func TestCollabL1WorkerCreateSpaceScope(t *testing.T) {
 	token := wirejson.Str(l.write("/tokens", "daemon-a", "issue-create", Object{
 		"role": "worker", "session_id": "terminal", "create_request": "create", "cwd": "/workspace/project", "scope": l.scope,
 	}, 200), "token")
-	l.write("/workbench/spaces", token, "create", Object{"goal": "worker project", "scope": l.scope}, 403)
-	l.write("/spaces", token, "another-request", Object{"goal": "worker project", "scope": l.scope}, 403)
-	l.write("/spaces", token, "create", Object{"goal": "worker project"}, 400)
+	l.write("/workbench/spaces", token, "create", Object{"name": "worker project", "scope": l.scope}, 403)
+	l.write("/spaces", token, "another-request", Object{"name": "worker project", "scope": l.scope}, 403)
+	l.write("/spaces", token, "create", Object{"name": "worker project"}, 400)
 	outside := Object{"directories": []any{"/workspace"}, "actions": []any{"edit"}}
-	l.write("/spaces", token, "create", Object{"goal": "worker project", "scope": outside}, 403)
-	out := l.write("/spaces", token, "create", Object{"goal": "worker project", "scope": l.scope}, 201)
+	l.write("/spaces", token, "create", Object{"name": "worker project", "scope": outside}, 403)
+	out := l.write("/spaces", token, "create", Object{"name": "worker project", "scope": l.scope}, 201)
 	if out["initiator"] != service.WorkerSubject("daemon-a", "owner", "terminal", "") || out["owner_id"] != "owner" || out["daemon_id"] != "daemon-a" ||
 		out["state"] != "awaiting_attach" || wirejson.Has(out, "project_id") || !wirejson.Same(out["scope"], l.scope) {
 		t.Fatal(out)
@@ -2520,7 +2528,7 @@ func TestCollabWorkbenchRouterRename(t *testing.T) {
 	body := Object{"session_name": "  Cafe\u0301 · 协调  "}
 	got := l.write(workbench, "user-a", "rename", body, 200)
 	if got["session_name"] != "Café · 协调" || got["display_name"] != got["session_name"] ||
-		got["goal"] != before["goal"] || got["state"] != before["state"] || got["project_id"] != before["project_id"] ||
+		got["name"] != before["name"] || got["state"] != before["state"] || got["project_id"] != before["project_id"] ||
 		wirejson.Has(got, "daemon_id") || wirejson.Has(got, "owner_id") {
 		t.Fatal(got)
 	}
@@ -2532,7 +2540,7 @@ func TestCollabWorkbenchRouterRename(t *testing.T) {
 	for _, prefix := range []string{"", "/workbench"} {
 		overview := l.call("GET", prefix+l.space, "user-a", nil, 200)
 		space := wirejson.Obj(overview, "space")
-		if space["session_name"] != got["session_name"] || space["display_name"] != got["display_name"] || space["goal"] != got["goal"] {
+		if space["session_name"] != got["session_name"] || space["display_name"] != got["display_name"] || space["name"] != got["name"] {
 			t.Fatal(overview)
 		}
 		l.write(prefix+l.space+"/router/delete", "user-a", "no-delete", Object{}, 404)
@@ -2733,5 +2741,205 @@ func TestWorkerCommandApprovalNoticeUsesPrivateRouterInbox(t *testing.T) {
 	userLog := l.call("GET", l.space+"/log", "user-a", nil, 200)
 	if strings.Contains(string(wirejson.JSONBytes(userLog)), id) {
 		t.Fatal("private Worker review appeared in user log")
+	}
+}
+
+func TestCollabProjectRename(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	l.write(l.space+"/router/rename", "user-a", "set-router-name", Object{"session_name": "协调员"}, 200)
+	path := l.space + "/rename"
+	workbench := "/workbench" + path
+	l.write(workbench, "user-b", "nonowner", Object{"name": "Other project"}, 403)
+	l.write(path, l.router, "router", Object{"name": "Other project"}, 403)
+	l.write("/spaces/missing-project/rename", "user-a", "missing", Object{"name": "Other project"}, 404)
+	l.write("/workbench/spaces/missing-project/rename", "user-a", "missing", Object{"name": "Other project"}, 404)
+
+	for _, body := range []Object{{}, {"name": nil}, {"name": ""}, {"name": 42}, {"goal": "Old field"}, {"name": "Project", "scope": l.scope}} {
+		if got := l.write(workbench, "user-a", "bad-shape", body, 400); got["code"] != "invalid_request" {
+			t.Fatal(got)
+		}
+	}
+	for _, bad := range []string{"  ", "()", "a/b", strings.Repeat("字", 65), "user-a"} {
+		if got := l.write(path, "user-a", "bad-name", Object{"name": bad}, 400); got["code"] != "invalid_display_name" {
+			t.Fatal(got)
+		}
+	}
+
+	assertProject := func(got Object) {
+		t.Helper()
+		if got["name"] != "Café · 项目" || got["project_id"] != strings.TrimPrefix(l.space, "/spaces/") ||
+			got["session_name"] != "协调员" || got["display_name"] != "协调员" ||
+			wirejson.Has(got, "goal") || wirejson.Has(got, "daemon_id") || wirejson.Has(got, "owner_id") {
+			t.Fatal(got)
+		}
+	}
+	body := Object{"name": "  Cafe\u0301 · 项目  "}
+	got := l.write(workbench, "user-a", "rename", body, 200)
+	assertProject(got)
+	l.write(path, "user-a", "rename", Object{"name": "其他项目"}, 409)
+	l.reopen()
+	if replay := l.write(path, "user-a", "rename", body, 200); !wirejson.Same(replay, got) {
+		t.Fatal(replay)
+	}
+	for _, prefix := range []string{"", "/workbench"} {
+		assertProject(wirejson.Obj(l.call("GET", prefix+l.space, "user-a", nil, 200), "space"))
+		items := wirejson.List(l.call("GET", prefix+"/spaces", "user-a", nil, 200), "items")
+		if len(items) != 1 {
+			t.Fatal(items)
+		}
+		assertProject(items[0].(Object))
+	}
+}
+
+func TestCollabLegacyProjectName(t *testing.T) {
+	l := newCollabL1(t)
+	const id = "legacy-project"
+	if err := l.app.transact(t.Context(), func(tx *sql.Tx) error {
+		// Insert the old shape directly, bypassing the current record writer.
+		_, err := tx.Exec("INSERT INTO collab_space(id,data) VALUES(?,?)", id, wirejson.JSONBytes(Object{
+			"space_id": id, "goal": "旧项目名称", "scope": l.scope,
+			"owner_id": "owner", "daemon_id": "daemon-a", "state": "ready", "initiator": "owner",
+		}))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, prefix := range []string{"", "/workbench"} {
+		detail := wirejson.Obj(l.call("GET", prefix+"/spaces/"+id, "user-a", nil, 200), "space")
+		items := wirejson.List(l.call("GET", prefix+"/spaces", "user-a", nil, 200), "items")
+		if len(items) != 1 {
+			t.Fatal(items)
+		}
+		for _, got := range []Object{detail, items[0].(Object)} {
+			if got["name"] != "旧项目名称" || wirejson.Has(got, "goal") {
+				t.Fatal(got)
+			}
+		}
+	}
+	l.write("/spaces/"+id+"/rename", "user-a", "rename-old", Object{"name": "新项目名称"}, 200)
+	if err := l.app.transact(t.Context(), func(tx *sql.Tx) error {
+		var raw []byte
+		if err := tx.QueryRow("SELECT data FROM collab_space WHERE id=?", id).Scan(&raw); err != nil {
+			return err
+		}
+		record, err := dal.CollabObject(raw)
+		if err == nil && (record["name"] != "新项目名称" || wirejson.Has(record, "goal")) {
+			t.Fatal(record)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCollabLegacyCreateReplay(t *testing.T) {
+	for _, test := range []struct {
+		role, field string
+	}{
+		{"user", "name"},
+		{"user", "goal"},
+		{"worker", "name"},
+		{"worker", "goal"},
+	} {
+		t.Run(test.field+"/"+test.role, func(t *testing.T) {
+			l := newCollabL1(t)
+			const requestID = "legacy-create"
+			const projectName = "Project name"
+			const secret = "secret/token"
+			l.config.collab[service.Digest([]byte(secret))] = Object{"role": "user", "subject": "other"}
+			l.config.collab[service.Digest([]byte("daemon-b"))]["expires_at"] = json.Number(fmt.Sprint(l.now.UnixMilli()))
+
+			bearer := "user-a"
+			paths := []string{"/spaces", "/workbench/spaces"}
+			current := Object{"request_id": requestID, "name": projectName}
+			legacy := Object{"request_id": requestID, "goal": projectName}
+			if test.role == "worker" {
+				paths = paths[:1]
+				bearer = wirejson.Str(l.write("/tokens", "daemon-a", "issue-legacy-create", Object{
+					"role": "worker", "session_id": "terminal", "create_request": requestID,
+					"cwd": "/workspace/project", "scope": l.scope,
+				}, 200), "token")
+				current["scope"], legacy["scope"] = l.scope, l.scope
+			}
+			for _, path := range paths {
+				if got := l.call("POST", path, bearer, legacy, 400); got["code"] != "invalid_request" {
+					t.Fatal(got)
+				}
+			}
+			want := l.call("POST", "/spaces", bearer, current, 201)
+			want["name"] = projectName + " /[redacted]"
+			if err := l.app.transact(t.Context(), func(tx *sql.Tx) error {
+				var raw []byte
+				const operation = `["spaces",{}]`
+				if err := tx.QueryRow("SELECT response FROM collab_request WHERE operation=? AND request_id=?", operation, requestID).Scan(&raw); err != nil {
+					return err
+				}
+				cached, err := dal.CollabObject(raw)
+				if err != nil {
+					return err
+				}
+				delete(cached, "name")
+				cached["goal"] = projectName + " /" + secret
+				_, err = tx.Exec("UPDATE collab_request SET hash=?, response=? WHERE operation=? AND request_id=?",
+					service.Digest(wirejson.JSONBytes(legacy)), wirejson.JSONBytes(cached), operation, requestID)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			first, second := current, legacy
+			if test.field == "goal" {
+				first, second = legacy, current
+			}
+			for _, replay := range []Object{first, second} {
+				for _, path := range paths {
+					if got := l.call("POST", path, bearer, replay, 201); !wirejson.Same(got, want) {
+						t.Fatalf("%s replay for %v = %v, want %v", path, replay, got, want)
+					}
+				}
+			}
+			current["name"] = "Different name"
+			for _, path := range paths {
+				if got := l.call("POST", path, bearer, current, 409); got["code"] != "conflict" {
+					t.Fatal(got)
+				}
+			}
+		})
+	}
+}
+
+func TestCollabRestartMigratesLegacyProjectNames(t *testing.T) {
+	l := newCollabL1(t)
+	states := []string{"running", "waiting_user"}
+	if err := l.app.transact(t.Context(), func(tx *sql.Tx) error {
+		for _, state := range states {
+			record := Object{"space_id": state, "goal": "Legacy name", "state": state}
+			if _, err := tx.Exec("INSERT INTO collab_space(id,data) VALUES(?,?)", state, wirejson.JSONBytes(record)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	l.reopen()
+	if err := l.app.transact(t.Context(), func(tx *sql.Tx) error {
+		for _, state := range states {
+			var raw []byte
+			if err := tx.QueryRow("SELECT data FROM collab_space WHERE id=?", state).Scan(&raw); err != nil {
+				return err
+			}
+			record, err := dal.CollabObject(raw)
+			if err != nil {
+				return err
+			}
+			want := Object{"space_id": state, "name": "Legacy name", "state": "unknown"}
+			if !wirejson.Same(record, want) {
+				return fmt.Errorf("stored %s record = %v, want %v", state, record, want)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

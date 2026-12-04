@@ -1,7 +1,7 @@
 {
   "space": {
     "space_id": "space-a",
-    "goal": "Review the project",
+    "name": "Review the project",
     "owner_id": "user-a",
     "daemon_id": "daemon-a",
     "scope": {

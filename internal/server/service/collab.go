@@ -1,9 +1,11 @@
 package service
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"connie/internal/pkg/textnorm"
@@ -95,10 +97,6 @@ func (c *Request) Execute() (model.Object, error) {
 		}
 		c.Body["display_name"] = name
 	}
-	if c.Route.Path == "spaces" && wirejson.Str(c.Auth, "role") == "user" &&
-		!wirejson.Shape(c.Body, map[string]wirejson.Rule{"request_id": wirejson.ID, "goal": wirejson.Text}, nil) {
-		return nil, model.Invalid
-	}
 	req := wirejson.Str(c.Body, "request_id")
 	if c.Route.Path == "spawns/:spawn/consume" {
 		sp, err := dal.CollabGet(c.Tx, dal.Spawns, c.Params["spawn"])
@@ -147,6 +145,14 @@ func (c *Request) Execute() (model.Object, error) {
 				sum = collab.CollabDigest(wirejson.JSONBytes(c.Body))
 				c.Body["display_name"] = normalized
 			}
+		}
+		if old != sum && c.Route.Path == "spaces" && wirejson.Has(out, "goal") &&
+			wirejson.Has(c.Body, "name") && !wirejson.Has(c.Body, "goal") {
+			// Compare with the original create body without changing validation for new requests.
+			legacy := maps.Clone(c.Body)
+			legacy["goal"] = legacy["name"]
+			delete(legacy, "name")
+			sum = collab.CollabDigest(wirejson.JSONBytes(legacy))
 		}
 		if old != sum {
 			if c.Auth["attach_mode"] == collab.Cooperative || c.Route.Path == "spaces/:space/cooperative-registrations" {
@@ -199,6 +205,21 @@ func (c *Request) Execute() (model.Object, error) {
 			if err := c.CheckTaskClaimStart(out); err != nil {
 				return nil, err
 			}
+		}
+		switch c.Route.Path {
+		case "spaces":
+			legacy := wirejson.Has(out, "goal")
+			dal.NormalizeSpaceRecord(out)
+			// User responses already pass through the outgoing redaction path.
+			if legacy && c.Auth["role"] == "worker" {
+				name := model.Object{"name": out["name"]}
+				if err := c.RedactUserText(context.Background(), name, c.Tx.QueryContext); err != nil {
+					return nil, err
+				}
+				out["name"] = name["name"]
+			}
+		case model.RenameRouterRoute, "spaces/:space/finish":
+			dal.NormalizeSpaceRecord(out)
 		}
 		return out, nil
 	}

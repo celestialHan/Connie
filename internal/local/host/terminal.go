@@ -232,9 +232,9 @@ func (r *Runtime) terminalInput(b *binding, t *terminalSession) {
 			canInput := text != "" && !b.delegate && b.reserved == ""
 			session := b.proof.Session
 			r.mu.Unlock()
-			if goal, ok := strings.CutPrefix(text, "start "); ok && r.bootstrap != nil {
+			if projectName, ok := strings.CutPrefix(text, "start "); ok && r.bootstrap != nil {
 				ctx, cancel := context.WithTimeout(r.ctx, 15*time.Second)
-				err := r.bootstrap(ctx, session, goal)
+				err := r.bootstrap(ctx, session, projectName)
 				cancel()
 				if err != nil {
 					t.send("Collaboration start was not confirmed.\n")

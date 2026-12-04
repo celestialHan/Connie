@@ -11,7 +11,7 @@ Server 与本机端各自维护独立的 SQLite 数据库与受限目录，两�
 服务端在单个 SQLite 库中同时维护两组互不交叉的表集合：
 
 1. **协作域实体（Collab v1，`internal/server/dal/collab_store.go`）**：
-   - `collab_space`：协同空间记录，承载目标 `goal`、所属 `owner_id`、绑定 `daemon_id`、目录与动作授权 `scope`、发起者 `initiator`、当前空间 `state` 及结案 `summary`。
+   - `collab_space`：协同空间记录，承载项目名称 `name`、所属 `owner_id`、绑定 `daemon_id`、目录与动作授权 `scope`、发起者 `initiator`、当前空间 `state` 及结案 `summary`。读取只有旧 `goal` 字段的记录时将其映射为 `name`，下次保存记录时写入 `name` 并移除旧字段。
    - `collab_space_im`：按 `space_id` 存储渠道 `provider`、机器人、会话、授权成员和回执选项。`(provider, bot_id, chat_id)` 唯一，`revision` 校验适配器正在使用的绑定版本。取消关联或删除项目会删除绑定。
    - `collab_worker`：空间成员记录，区分受控模式（`controlled`，`identity_source="host_verified"`）与自主模式（`cooperative`，`identity_source="local_registration"`），维护 `session_id`、`cwd`、`state`（`attached` | `detaching` | `detached`）、`membership_epoch`、`capabilities`、展示名及自主登记摘要。
    - `collab_task`：协同任务记录，关联 `space_id` 与 `worker_id`，记录指令、`scope`、任务 `state`、当前 `claim_id`、排队与取消锁存标记、原生 `session_id`/`turn_id`、结果与停止证据到达标记（`result_received`、`execution_stopped`、`result_conflict`）及自主完成依据（`completion_basis`、`self_reported_finished`）。
@@ -91,7 +91,7 @@ erDiagram
 
   COLLAB_SPACE {
     TEXT id PK
-    TEXT data "JSON: space_id, goal, owner_id, daemon_id, scope, state, initiator, summary"
+    TEXT data "JSON: space_id, name, owner_id, daemon_id, scope, state, initiator, summary"
   }
   COLLAB_WORKER {
     TEXT id PK
@@ -284,7 +284,7 @@ erDiagram
 ```json
 {
   "space_id": "string",
-  "goal": "string",
+  "name": "string",
   "session_name": "string (optional Router member name)",
   "display_name": "string (optional Router member name)",
   "scope": { "directories": ["/abs/path"], "actions": ["edit"] },

@@ -153,7 +153,7 @@ sequenceDiagram
 
 ### 空间创建、唤醒与 Router 启动流程
 
-工作台用户可提交 `request_id` 和 `goal` 到 `POST /v1/collab/workbench/spaces`。持有用户凭据的调用方也可使用 `POST /v1/collab/spaces`。Server 以用户为项目所有者，按该所有者的唯一有效 Daemon 绑定填入 `daemon_id` 和 `scope`，创建 `awaiting_attach` 空间并返回 `user_space`。成员随后可通过 `connie attach` 加入空间，自主协作登记会在满足条件时补发 `wake`。
+工作台用户可提交 `request_id` 和 `name` 到 `POST /v1/collab/workbench/spaces`。持有用户凭据的调用方也可使用 `POST /v1/collab/spaces`。Server 以用户为项目所有者，按该所有者的唯一有效 Daemon 绑定填入 `daemon_id` 和 `scope`，创建 `ready` 空间并返回 `user_space`。成员随后可通过 `connie attach` 加入空间，自主协作登记会在满足条件时补发 `wake`。
 
 项目所有者也可通过工作台为 Router 和 Worker 改名，或删除 Worker。删除事务记录发给 Router 的后台通知，提交后立即向用户返回结果，详见[协调服务端设计](server.md)。
 

@@ -38,7 +38,7 @@ func TestCooperativeInboxDeliversToOriginalCodexThread(t *testing.T) {
 	if len(candidate) != 1 {
 		t.Fatalf("expected one Codex candidate, got %v", candidate)
 	}
-	space := fixture.post("user-test", collabclient.Route("spaces"), "delivery-project", object{"goal": "Deliver messages"})["space_id"].(string)
+	space := fixture.post("user-test", collabclient.Route("spaces"), "delivery-project", object{"name": "Deliver messages"})["space_id"].(string)
 	command := sessionCommand{
 		Op: "attach_cooperative", Session: candidate[0].ID, Space: space, CWD: d.Workspace, Name: "Delivery test",
 		Request: "attach", Registration: strings.Repeat("a", 64),

@@ -53,8 +53,20 @@ func SpaceSettlementCounts(tx *sql.Tx, taskSpace any, decisionSpace any) *sql.Ro
 }
 
 func UserSpaces(tx *sql.Tx, owner any) ([]wirejson.Object, error) {
-	return CollabRows(tx, `SELECT data FROM collab_space
+	items, err := CollabRows(tx, `SELECT data FROM collab_space
 			WHERE json_extract(data,'$.owner_id')=? AND json_extract(data,'$.deleted_at') IS NULL ORDER BY id`, owner)
+	for _, item := range items {
+		NormalizeSpaceRecord(item)
+	}
+	return items, err
+}
+
+// NormalizeSpaceRecord upgrades legacy project names when reading and before saving.
+func NormalizeSpaceRecord(space wirejson.Object) {
+	if !wirejson.Has(space, "name") && wirejson.Has(space, "goal") {
+		space["name"] = space["goal"]
+	}
+	delete(space, "goal")
 }
 
 func FirstTaskResult(tx *sql.Tx, stream string) ([]wirejson.Object, error) {
