@@ -402,7 +402,6 @@ func (r *Runtime) startTurn(ctx context.Context, b *binding, text string, input 
 	if input.Credential != "" {
 		b.token = input.Credential
 	}
-	b.reportReplyOutcome = input.ReportReplyOutcome
 	b.clearReplyText()
 	b.workerFinal, b.workerFinalTurn = "", ""
 	b.interrupting = false
@@ -534,20 +533,17 @@ func (r *Runtime) complete(b *binding, state string) {
 		if state == "succeeded" {
 			reply.Text = strings.TrimSpace(b.replyBuf.String())
 		}
-		if reply.Text == "" && b.reportReplyOutcome {
+		if reply.Text == "" {
 			reply.Outcome = state
 			if state == "succeeded" {
 				reply.Outcome = "no_answer"
 			}
 		}
-		if reply.Text != "" || reply.Outcome != "" {
-			if r.routerReplies.SaveRouterReply(reply) != nil {
-				r.pendingRouterReplies = append(r.pendingRouterReplies, pendingRouterReply{reply: reply, attempts: 1})
-			}
+		if r.routerReplies.SaveRouterReply(reply) != nil {
+			r.pendingRouterReplies = append(r.pendingRouterReplies, pendingRouterReply{reply: reply, attempts: 1})
 		}
 	}
 	b.replyMessageID = ""
-	b.reportReplyOutcome = false
 	b.clearReplyText()
 	b.active = false
 	if b.commandApproval != nil {

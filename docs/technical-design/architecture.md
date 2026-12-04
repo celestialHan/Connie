@@ -207,7 +207,7 @@ sequenceDiagram
     D->>H: Input 启动回合，提醒读取用户消息
     H->>S: 读取收件箱条目并确认已读
     H->>H: 采集最终助手回复
-    opt 有可发送的最终回复文本，或 IM 消息回合结束且无答复
+    opt 用户消息对应的回合结束
       H->>L: complete 交接至 localstore.Host["router-reply:"+message_id]，状态 pending
       Note over H,L: complete 持有宿主锁，仅做本机交接
       opt 本机交接失败
@@ -225,7 +225,7 @@ sequenceDiagram
             S-->>D: 409 event_conflict
             D->>L: 标记 skipped
           else 写入成功
-            S-->>D: 返回 reply 或 IM 回合终态
+            S-->>D: 返回 reply 或回合终态
             D->>L: 标记 sent
           end
         end

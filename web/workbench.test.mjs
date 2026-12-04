@@ -1783,11 +1783,55 @@ test('a delivered PMO message waits below the conversation until its Router repl
   assert.match(wb.ids.main.textContent, /我在/);
 });
 
+test('a newer Workbench reply clears the waiting indicator left by earlier Workbench messages', async t => {
+  const message = (cursor, id, text) => ({ cursor, kind: 'message', data: { message_id: id, delivery_id: id, text, delivery_state: 'delivered' } });
+  const events = [message(1, 'historic', '早先的问题')];
+  const submitted = message(2, 'old', '当前页面发出的旧问题');
+  const wb = await workbench(t, {
+    fetch: (path, options) => {
+      if (path.startsWith('/spaces/space-a/log')) return response({ items: events });
+      if (path === '/spaces/space-a/messages' && options.method === 'POST') {
+        return response({ ...submitted.data, kind: 'message', space_id: 'space-a', delivery_state: 'queued' }, 202);
+      }
+    },
+  });
+  const waiting = () => [...wb.ids.main.walk()].some(node => hasClass(node, 'reply-wait'));
+  const form = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
+  const [area] = form.querySelectorAll('textarea');
+  area.value = submitted.data.text;
+  area.dispatchEvent(new Event('input'));
+  form.dispatchEvent(new Event('submit', { cancelable: true }));
+  await flush();
+  events.push(submitted, message(3, 'new', '后来发的问题'));
+  await wb.tick();
+  assert.equal(waiting(), true);
+  events.push({ cursor: 4, kind: 'reply', data: { item_id: 'new', text: '后来问题的答复' } });
+  await wb.tick();
+  assert.equal(waiting(), false);
+  assert.match(wb.ids.main.textContent, /早先的问题/);
+  assert.match(wb.ids.main.textContent, /当前页面发出的旧问题/);
+
+  await wb.goto('#/p/space-b');
+  await wb.goto('#/p/space-a');
+  assert.equal(waiting(), false);
+
+  events.push(message(5, 'latest', '新的问题'));
+  await wb.tick();
+  assert.equal(waiting(), true);
+  events.push({ cursor: 6, kind: 'reply', data: { item_id: 'old', text: '早先问题的迟到答复' } });
+  await wb.tick();
+  assert.equal(waiting(), true);
+  events.push({ cursor: 7, kind: 'router_reply_closed', data: { item_id: 'latest', outcome: 'no_answer' } });
+  await wb.tick();
+  assert.equal(waiting(), false);
+  assert.match(wb.ids.main.textContent, /Router 已结束，未生成回复/);
+});
+
 test('terminal Feishu Router outcomes stop waiting only for their original messages', async t => {
   const events = ['第一条', '第二条', '第三条'].flatMap((text, index) => {
     const id = 'feishu-' + index;
     return [
-      { cursor: index * 2 + 1, kind: 'message', data: { message_id: id, delivery_id: id, text } },
+      { cursor: index * 2 + 1, kind: 'message', data: { message_id: id, delivery_id: id, text, origin_channel: 'feishu' } },
       { cursor: index * 2 + 2, kind: 'delivery_receipt', data: { delivery_id: id, delivery_state: 'delivered' } },
     ];
   });

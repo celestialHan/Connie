@@ -595,10 +595,10 @@
         {"$ref": "#/$defs/user_text"},
         {
           "type": "object",
-          "description": "Terminal Router outcome without a reply, for an IM-origin message.",
+          "description": "Terminal Router outcome for a user message without a reply.",
           "properties": {
             "request_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
-            "outcome": {"$ref": "#/$defs/im_reply_outcome"}
+            "outcome": {"$ref": "#/$defs/router_reply_outcome"}
           },
           "required": ["request_id", "outcome"],
           "additionalProperties": false
@@ -689,7 +689,7 @@
       "required": ["binding", "channels", "bots"],
       "additionalProperties": false
     },
-    "im_reply_outcome": {"enum": ["failed", "cancelled", "no_answer"]},
+    "router_reply_outcome": {"enum": ["failed", "cancelled", "no_answer"]},
     "im_display_name": {"type": "string", "minLength": 1, "maxLength": 160},
     "im_origin": {
       "type": "object",

@@ -611,7 +611,7 @@
             "properties": {
               "space_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
               "item_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
-              "outcome": {"$ref": "urn:connie:collab:v1:workbench#/$defs/im_reply_outcome"},
+              "outcome": {"$ref": "urn:connie:collab:v1:workbench#/$defs/router_reply_outcome"},
               "created_at": {"$ref": "urn:connie:collab:v1:common#/$defs/millis"}
             },
             "required": ["space_id", "item_id", "outcome", "created_at"],

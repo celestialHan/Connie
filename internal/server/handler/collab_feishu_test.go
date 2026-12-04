@@ -64,8 +64,10 @@ func TestFeishuOriginSurvivesMessageDelivery(t *testing.T) {
 	l.write(reply, l.router, "cancelled-feishu", Object{"outcome": "cancelled"}, 202)
 	l.write(reply, l.router, "late-feishu", Object{"text": "late reply"}, 409)
 	plain := l.write(path, "user-a", "plain", Object{"text": "workbench input"}, 202)
-	l.write(fmt.Sprintf("%s/%s/replies", path, plain["message_id"]), l.router, "cancelled-plain", Object{"outcome": "cancelled"}, 400)
-	found = false
+	plainReply := fmt.Sprintf("%s/%s/replies", path, plain["message_id"])
+	l.write(plainReply, l.router, "closed-plain", Object{"outcome": "no_answer"}, 202)
+	l.write(plainReply, l.router, "late-plain", Object{"text": "late reply"}, 409)
+	outcomes := map[string]string{}
 	for _, raw := range wirejson.List(l.call("GET", log, "user-a", nil, 200), "items") {
 		item := raw.(Object)
 		data := wirejson.Obj(item, "data")
@@ -74,10 +76,10 @@ func TestFeishuOriginSurvivesMessageDelivery(t *testing.T) {
 			t.Fatal("user log did not project the IM channel independently from its private context")
 		}
 		if item["kind"] == "router_reply_closed" {
-			found = data["item_id"] == accepted["message_id"] && data["outcome"] == "cancelled"
+			outcomes[wirejson.Str(data, "item_id")] = wirejson.Str(data, "outcome")
 		}
 	}
-	if !found {
-		t.Fatal("Feishu cancellation did not reach the user log")
+	if outcomes[wirejson.Str(accepted, "message_id")] != "cancelled" || outcomes[wirejson.Str(plain, "message_id")] != "no_answer" {
+		t.Fatal("Router outcomes did not reach the user log", outcomes)
 	}
 }

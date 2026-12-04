@@ -52,14 +52,13 @@ type Spec struct {
 	CWD        string          `json:"cwd,omitempty"`
 	Text       string          `json:"-"`
 
-	ReplyMessageID     string `json:"-"`
-	ReportReplyOutcome bool   `json:"-"`
-	InboxItem          string `json:"-"`
-	InboxOffset        int    `json:"-"`
-	ApprovalReview     string `json:"-"`
-	Worker             string `json:"-"`
-	MemberEpoch        int64  `json:"-"`
-	ApprovedSpawn      bool   `json:"-"`
+	ReplyMessageID string `json:"-"`
+	InboxItem      string `json:"-"`
+	InboxOffset    int    `json:"-"`
+	ApprovalReview string `json:"-"`
+	Worker         string `json:"-"`
+	MemberEpoch    int64  `json:"-"`
+	ApprovedSpawn  bool   `json:"-"`
 }
 
 type Evidence struct {
@@ -114,7 +113,6 @@ type Runtime struct {
 
 type binding struct {
 	replyMessageID, replyItemID  string
-	reportReplyOutcome           bool
 	replyBuf                     strings.Builder
 	replyCapped, replyCommentary bool
 	workerFinal, workerFinalTurn string

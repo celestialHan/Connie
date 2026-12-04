@@ -114,7 +114,7 @@ func DeliveryReceiptSource(tx *sql.Tx, workID any, daemon any, owner any) *sql.R
 }
 
 func MessageSpace(tx *sql.Tx, stream string) *sql.Row {
-	return tx.QueryRow("SELECT space_id,coalesce(json_extract(data,'$.origin.channel'),'') FROM collab_event WHERE stream=? AND seq=1 AND kind='message'", stream)
+	return tx.QueryRow("SELECT space_id FROM collab_event WHERE stream=? AND seq=1 AND kind='message'", stream)
 }
 
 func HasFirstEvent(tx *sql.Tx, stream string) *sql.Row {

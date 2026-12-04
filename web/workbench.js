@@ -2868,14 +2868,20 @@ export function startWorkbench({
     });
     const spaceState = view.overview.value?.space.state ?? project?.state;
     const writable = view.overview.state === 'ready' && view.log.state === 'ready' && spaceState !== 'finished';
+    // A completed Workbench turn bounds the shared waiting indicator. Older
+    // messages stay in history, and IM replies still match their own messages.
+    const lastClosedWorkbenchTurn = timeline.findLastIndex(entry => isUserMessage(entry) && !validID(entry.data.origin_channel) &&
+      (entry.data.delivery_state === 'answered' || entry.data.reply_outcome));
+    const currentMessages = new Set(timeline.filter((entry, index) => isUserMessage(entry) &&
+      (index > lastClosedWorkbenchTurn || validID(entry.data.origin_channel))));
     let optimisticAwaitingReply = false;
     const optimisticEntries = [];
     const matchedDeliveries = matchPmoDeliveries(route.projectId, timeline, pmoDeliveries);
     for (const [deliveryKey, record] of pmoDeliveries) {
       const matched = matchedDeliveries.get(deliveryKey);
       if (matched) {
-        if ((record.state === 'submitting' || record.state === 'ready') &&
-            !matched.data.reply_outcome && !terminalDeliveryStates.has(matched.data.delivery_state) && spaceState !== 'finished') {
+        if ((record.state === 'submitting' || record.state === 'ready') && currentMessages.has(matched) &&
+            !matched.data.reply_outcome && !terminalDeliveryStates.has(matched.data.delivery_state)) {
           optimisticAwaitingReply = true;
         }
         continue;
@@ -2886,14 +2892,14 @@ export function startWorkbench({
         const receipt = record.response?.delivery_id && receipts.get(record.response.delivery_id);
         const answered = validID(record.response?.message_id) && replied.has(record.response.message_id);
         const effectiveState = answered ? 'answered' : (receipt?.delivery_state ?? record.response?.delivery_state);
-        if (!terminalDeliveryStates.has(effectiveState) && spaceState !== 'finished') {
+        if (!replyOutcomes.has(record.response?.message_id) && !terminalDeliveryStates.has(effectiveState)) {
           optimisticAwaitingReply = true;
         }
       }
       optimisticEntries.push(optimisticUserEntry(deliveryKey, record, { writable, replied, receipts }));
     }
-    const awaitingReply = optimisticAwaitingReply ||
-      timeline.some(e => isUserMessage(e) && e.data.delivery_state === 'delivered' && validID(e.data.message_id) && !e.data.reply_outcome);
+    const awaitingReply = spaceState !== 'finished' && (optimisticAwaitingReply ||
+      [...currentMessages].some(entry => entry.data.delivery_state === 'delivered' && validID(entry.data.message_id) && !entry.data.reply_outcome));
     const entries = timeline.flatMap(e => {
       if (approvalEntry(e)) {
         const { spawn_id, reason } = e.data;

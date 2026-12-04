@@ -354,8 +354,8 @@ func (c *Request) RouterReply() (model.Object, error) {
 		_, err = c.Dependencies.Event("cooperative-reply:"+item, "reply_binding", space, 1, model.Object{"work_id": out["work_id"]})
 		return out, err
 	}
-	var owner, channel string
-	err = dal.MessageSpace(c.Tx, "message:"+item).Scan(&owner, &channel)
+	var owner string
+	err = dal.MessageSpace(c.Tx, "message:"+item).Scan(&owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, model.NotFound
 	}
@@ -364,9 +364,6 @@ func (c *Request) RouterReply() (model.Object, error) {
 	}
 	if owner != space {
 		return nil, model.Forbidden
-	}
-	if outcome != "" && !model.IMChannelID(channel) {
-		return nil, model.Invalid
 	}
 	var replied bool
 	if err := dal.HasFirstEvent(c.Tx, "router-reply:"+item).Scan(&replied); err != nil {
