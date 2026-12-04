@@ -10,7 +10,7 @@ Use `--json` when consuming CLI output programmatically. An accepted write (`202
 ## Capabilities and Current Boundaries
 
 - **Supported agents**. Controlled Workers use `codex` (`>= 0.165.0` release build). Existing Codex, Claude Code (`claude_code`) and TRAE CLI (`trae`) sessions can join in cooperative mode.
-- **Background Router**: runs inside an isolated `$CONNIE_HOME/router-home`. Its app-server shell uses the local user's `HOME` and `workspace-write` in its own `$CONNIE_HOME/router-work/<session_id>` directory. It can use the Connie CLI to reach the configured Server. A local app-server Router can request approval to run a Shell command outside its sandbox through the Workbench conversation. Hooks, unified exec, web search, MCP, and apps are disabled. Router uses the native coordination tools to manage projects and tasks. It uses `connie inbox`, `connie send` and `connie reply` for session messages, and Connie writes back final replies to PMO user messages automatically.
+- **Background Router**: runs inside an isolated `$CONNIE_HOME/router-home`. Its app-server shell uses the local user's `HOME` and `workspace-write` in its own `$CONNIE_HOME/router-work/<session_id>` directory. The Daemon handles authentication for its native tools and Connie CLI. A local app-server Router can request approval to run a Shell command outside its sandbox through the Workbench conversation. Hooks, unified exec, web search, MCP, and apps are disabled. It uses `connie inbox`, `connie send` and `connie reply` for session messages, and Connie writes back final replies to PMO user messages automatically.
 - **Worker attach modes**:
   - `cooperative` (default for `connie attach` and `connie collab start`): an existing external local session joins via Daemon Unix Socket IPC with a `cs_*` logical session ID, pulls work and replies from its dedicated inbox (`connie inbox`), claims tasks (`connie claim`), asks the Router questions (`connie ask-router`), and self-reports progress/blocked/result (`completion_basis=self_report`). Remote `steer` is unsupported (`409 capability_unavailable`), and native turn input or forced host interruption is outside cooperative controls.
   - `controlled`: Codex `app-server` sessions verified by the local Daemon (`connie session open` or user-approved background `spawn` inside `$CONNIE_HOME/worker-home`). Supports automatic delegation, exclusive turns (`Reserve`/`Start`/`Release`), host-verified stopping evidence, running-turn `steer`, and native `cancel` interruption (`turn/interrupt`). A Worker created through an approved Router spawn can use the shell and outbound network and write within its approved working directory. Its shell uses the local user's `HOME`. Background spawned Workers have no visible terminal window and disallow manual takeover (`visible=false`, `intervenable=false`; `--intervene` returns `409 not_intervenable`).
@@ -188,7 +188,7 @@ Controlled task reports require native host evidence (background controlled Work
 
 ### Router CLI
 
-With `CONNIE_ROUTER_TOKEN` and `CONNIE_SERVER` (or local managed instance origin), plus `--space SPACE_ID` (or `CONNIE_SESSION` / `CONNIE_SPACE_ID`):
+Inside a managed app-server Router turn, the local Daemon authorizes these commands for the current project. A standalone Router CLI uses `CONNIE_ROUTER_TOKEN` and `CONNIE_SERVER` plus `--space SPACE_ID` (or `CONNIE_SESSION` / `CONNIE_SPACE_ID`).
 
 ```sh
 connie space view [--space SPACE_ID] --json
@@ -211,7 +211,7 @@ connie collab finish [--space SPACE_ID] --summary TEXT [--request-id ID] --json
 
 ## Security and Skill Installation
 
-- Never print, echo, log, or embed bearer tokens (`CONNIE_ROUTER_TOKEN`, `CONNIE_WORKER_TOKEN`, `CONNIE_USER_TOKEN`), `approval_ticket`, `attach_proof`, or credential files in commands, tool arguments, chat replies, or artifacts.
+- Never print, echo, log, or embed bearer tokens (`CONNIE_ROUTER_TOKEN`, `CONNIE_WORKER_TOKEN`, `CONNIE_USER_TOKEN`), the local session key `CONNIE_ROUTER_SESSION`, `approval_ticket`, `attach_proof`, or credential files in commands, tool arguments, chat replies, or artifacts.
 - Do not read or modify `~/.codex/auth.json`, `$CONNIE_HOME/config/`, `$CONNIE_HOME/user.json`, `$CONNIE_HOME/router-home/auth.json`, `$CONNIE_HOME/worker-home/`, or `$CONNIE_HOME/sessions/*/binding.json`.
 - A `403` ends the attempted operation immediately. This skill grants no permissions; all authorization is enforced by the Server and Daemon.
 - `connie up` (unless `--no-skill-sync` is passed) and `connie skill install` write the embedded `collab` skill as regular `0600` files to both `$CONNIE_HOME/skills/collab/SKILL.md` and `$CONNIE_HOME/router-home/skills/collab/SKILL.md` (the isolated `$CODEX_HOME` of the background Router). If either copy differs from the embedded template, pass `--force-skill` (`connie up`) or `--force` (`connie skill install`) to overwrite it. Connie does not sync skills to `~/.codex/skills`, Cursor, or Claude home directories.

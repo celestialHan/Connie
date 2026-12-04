@@ -100,6 +100,7 @@ type Runtime struct {
 	routerReplies              RouterReplyRecorder
 	pendingRouterReplies       []pendingRouterReply
 	workerApprovalRequest      WorkerApprovalRequest
+	routerSocket               string
 
 	bootstrap         func(ctx context.Context, session, goal string) error
 	workspace         string
@@ -127,6 +128,7 @@ type binding struct {
 
 	commandApproval   *pendingCommandApproval
 	sessionApprovalID string
+	routerSessionKey  string
 	approvalReview    string
 	reviewDecision    string
 	reviewTurn        string

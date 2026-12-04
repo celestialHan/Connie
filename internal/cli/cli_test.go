@@ -13,9 +13,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"connie/internal/local/ipc"
 )
 
 func TestCLIProcess(t *testing.T) {
@@ -140,5 +143,76 @@ func TestCollabLogPagination(t *testing.T) {
 		if _, err := collaboration(t.Context(), home, "collab log", args); !errors.Is(err, flag.ErrHelp) {
 			t.Fatalf("invalid options accepted: %v, %v", args, err)
 		}
+	}
+}
+
+func TestManagedRouterCLIOverPrivateSocket(t *testing.T) {
+	shortDir, err := os.MkdirTemp("/tmp", "connie-router-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(shortDir) })
+	dir, err := filepath.EvalSymlinks(shortDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(dir, "d.sock")
+	key := strings.Repeat("a", 32)
+	user := strings.Repeat("b", 32)
+	requests := make(chan ipc.RouterRequest, 2)
+	server, listener, err := ipc.ListenWithRouter(socket, user,
+		func(ctx context.Context, raw json.RawMessage) (any, int) {
+			return map[string]bool{"control": true}, http.StatusOK
+		},
+		func(ctx context.Context, provided string, request ipc.RouterRequest) (any, int) {
+			if provided != key {
+				return map[string]string{"code": "unauthorized"}, http.StatusForbidden
+			}
+			requests <- request
+			return map[string]string{"state": "ok"}, http.StatusOK
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	go func() { _ = server.Serve(listener) }()
+
+	t.Setenv(ipc.RouterSocketEnv, socket)
+	t.Setenv(ipc.RouterKeyEnv, key)
+	t.Setenv("CONNIE_ROUTER_TOKEN", "")
+	t.Setenv("CONNIE_SERVER", "https://unused.invalid")
+	t.Setenv("CONNIE_SPACE_ID", "project")
+	t.Setenv("CONNIE_SESSION", "")
+	base := "/v1/collab/spaces/project"
+	for _, tc := range []struct {
+		name string
+		args []string
+		path string
+	}{
+		{"inbox", []string{"--item", "msg"}, base + "/inbox/msg"},
+		{"send", []string{"--worker", "member", "--text", "hello", "--request-id", "send-once"}, base + "/workers/member/messages"},
+	} {
+		got, err := collaboration(t.Context(), dir, tc.name, tc.args)
+		if err != nil || got["state"] != "ok" {
+			t.Fatalf("%s did not use the managed socket: %v, %v", tc.name, got, err)
+		}
+		request := <-requests
+		if request.Path != tc.path {
+			t.Fatalf("%s went to %s", tc.name, request.Path)
+		}
+		if tc.name == "send" {
+			var payload map[string]string
+			if request.Method != http.MethodPost || json.Unmarshal(request.Body, &payload) != nil ||
+				payload["request_id"] != "send-once" || payload["text"] != "hello" {
+				t.Fatal("CLI relay changed the send")
+			}
+		}
+	}
+	var fault *ipc.ResponseError
+	if err := ipc.Call(t.Context(), socket, key, map[string]string{"op": "shutdown"}, nil); !errors.As(err, &fault) || fault.Status != http.StatusForbidden {
+		t.Fatalf("Router key could use the user control endpoint: %v", err)
+	}
+	if err := ipc.CallRouter(t.Context(), socket, user, ipc.RouterRequest{Method: http.MethodGet, Path: base}, nil); !errors.As(err, &fault) || fault.Status != http.StatusForbidden {
+		t.Fatalf("user token could use the Router endpoint: %v", err)
 	}
 }

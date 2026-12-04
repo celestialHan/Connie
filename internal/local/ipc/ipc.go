@@ -22,6 +22,9 @@ import (
 )
 
 const Limit = 16 * 1024
+const RouterLimit = 4 * 1024 * 1024
+const RouterSocketEnv = "CONNIE_ROUTER_SOCKET"
+const RouterKeyEnv = "CONNIE_ROUTER_SESSION"
 
 type ResponseError struct {
 	Status       int    `json:"-"`
@@ -44,7 +47,19 @@ func (e *DialError) Unwrap() error { return e.cause }
 
 type Handler func(ctx context.Context, raw json.RawMessage) (any, int)
 
+type RouterRequest struct {
+	Method string          `json:"method"`
+	Path   string          `json:"path"`
+	Body   json.RawMessage `json:"body,omitempty"`
+}
+
+type RouterHandler func(ctx context.Context, key string, request RouterRequest) (any, int)
+
 func Listen(path, token string, handle Handler) (*http.Server, net.Listener, error) {
+	return ListenWithRouter(path, token, handle, nil)
+}
+
+func ListenWithRouter(path, token string, handle Handler, router RouterHandler) (*http.Server, net.Listener, error) {
 	if token == "" {
 		return nil, nil, errors.New("missing IPC token")
 	}
@@ -63,27 +78,53 @@ func Listen(path, token string, handle Handler) (*http.Server, net.Listener, err
 		ErrorLog:          log.New(io.Discard, "", 0),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 15 * time.Second,
 		MaxHeaderBytes: 4096,
-		Handler:        authenticatedHandler(token, handle),
+		Handler:        authenticatedHandler(token, handle, router),
 	}
 	return server, listener, nil
 }
 
-func authenticatedHandler(token string, handle Handler) http.Handler {
+func authenticatedHandler(token string, handle Handler, router RouterHandler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		auth := r.Header.Values("Authorization")
-		if r.Method != http.MethodPost || r.URL.RequestURI() != "/control" || len(auth) != 1 ||
-			subtle.ConstantTimeCompare([]byte(auth[0]), []byte("Bearer "+token)) != 1 {
+		isRouter := r.URL.RequestURI() == "/router" && router != nil
+		isControl := r.URL.RequestURI() == "/control" && len(auth) == 1 &&
+			subtle.ConstantTimeCompare([]byte(auth[0]), []byte("Bearer "+token)) == 1
+		if r.Method != http.MethodPost || len(auth) != 1 || !isRouter && !isControl {
 			w.WriteHeader(http.StatusForbidden)
 			io.WriteString(w, `{"code":"unauthorized"}`)
 			return
 		}
+		key := ""
+		limit := Limit
+		if isRouter {
+			var ok bool
+			key, ok = strings.CutPrefix(auth[0], "Bearer ")
+			if !ok || len(key) != 32 {
+				w.WriteHeader(http.StatusForbidden)
+				io.WriteString(w, `{"code":"unauthorized"}`)
+				return
+			}
+			limit = RouterLimit
+		}
 		defer r.Body.Close()
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, Limit))
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, int64(limit)))
 		if err != nil || r.Header.Get("Content-Type") != "application/json" || !json.Valid(body) || !strings.HasPrefix(strings.TrimSpace(string(body)), "{") {
 			w.WriteHeader(http.StatusBadRequest)
 			io.WriteString(w, `{"code":"invalid_request"}`)
+			return
+		}
+		if isRouter {
+			var request RouterRequest
+			if err := json.Unmarshal(body, &request); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				io.WriteString(w, `{"code":"invalid_request"}`)
+				return
+			}
+			value, status := router(r.Context(), key, request)
+			w.WriteHeader(status)
+			json.NewEncoder(w).Encode(value)
 			return
 		}
 		value, status := handle(r.Context(), body)
@@ -108,11 +149,19 @@ func CheckSocket(path string) error {
 }
 
 func Call(ctx context.Context, path, token string, operation any, out any) error {
+	return call(ctx, path, "/control", token, operation, out, Limit)
+}
+
+func CallRouter(ctx context.Context, path, key string, request RouterRequest, out *json.RawMessage) error {
+	return call(ctx, path, "/router", key, request, out, RouterLimit+1)
+}
+
+func call(ctx context.Context, path, route, token string, operation, out any, limit int) error {
 	body, err := json.Marshal(operation)
 	if err != nil {
 		return err
 	}
-	if len(body) > Limit {
+	if len(body) > limit {
 		return errors.New("control request too large")
 	}
 	tr := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -127,7 +176,7 @@ func Call(ctx context.Context, path, token string, operation any, out any) error
 	}}
 	defer tr.CloseIdleConnections()
 	client := http.Client{Transport: tr, Timeout: 18 * time.Second, CheckRedirect: func(request *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://connie.local/control", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://connie.local"+route, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -138,11 +187,11 @@ func Call(ctx context.Context, path, token string, operation any, out any) error
 		return err
 	}
 	defer res.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, Limit+1))
+	raw, err := io.ReadAll(io.LimitReader(res.Body, int64(limit)+1))
 	if err != nil {
 		return err
 	}
-	if len(raw) > Limit {
+	if len(raw) > limit {
 		return errors.New("control response too large")
 	}
 	if res.StatusCode != http.StatusOK {

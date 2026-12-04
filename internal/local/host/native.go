@@ -92,7 +92,7 @@ const routerSkillInstruction = "Use the collaboration instructions below from th
 	"- Send a message to any attached Worker with `connie send --space <SPACE_ID> --worker <WORKER_ID> --text \"<MESSAGE>\" --json`. Answer a Worker's question with `connie reply --space <SPACE_ID> --message <QUESTION_WORK_ID> --text \"<ANSWER>\" --json`. Both write to the Worker's inbox.\n" +
 	"- Only Codex supports controlled Worker launches. Claude Code and TRAE CLI can join as existing cooperative sessions and pull tasks through Connie CLI.\n" +
 	"- Do not claim disconnected features such as production Feishu HTTP callbacks, observer policy in the default binary, or Workbench artifact downloads are available.\n" +
-	"- Never print, echo, or expose credentials, bearer tokens (including `CONNIE_ROUTER_TOKEN`), approval tickets, or auth/binding file contents in commands, tool arguments, or responses."
+	"- Connie handles CLI authorization. Never print, echo, or expose credentials, session keys, approval tickets, or auth/binding file contents in commands, tool arguments, or responses."
 
 const routerCommandApprovalInstruction = "When the user has asked you to perform a concrete action and the Shell command needs access outside your sandbox, proactively call the native Shell tool with `sandbox_permissions: \"require_escalated\"` and a short `justification` phrased as a question in the user's language. Request only the command needed for the task. Connie presents the pending request in the Workbench conversation and the Shell tool waits for the decision. Report what the tool actually did, including rejection or expiry.\n" +
 	"The Connie project scope governs project collaboration and Worker assignments. Your own Shell command can request approval for a destination outside that scope. Use the intended absolute path when the destination is known. If the user simply asks to create a new file and leaves its name and contents unspecified, choose a unique filename and create an empty file. Ask a targeted question only if the missing detail materially changes the action or risks changing existing data.\n" +
@@ -197,9 +197,7 @@ func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string,
 		if b.proof.Space != "" {
 			extraEnv = append(extraEnv, "CONNIE_SPACE_ID="+b.proof.Space)
 		}
-		if b.token != "" {
-			extraEnv = append(extraEnv, "CONNIE_ROUTER_TOKEN="+b.token)
-		}
+		extraEnv = r.routerShellEnvLocked(b, extraEnv)
 		r.mu.Unlock()
 	}
 	workspaceWrite := role == "router" || b.workspace != ""

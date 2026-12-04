@@ -71,9 +71,11 @@ func collaboration(ctx context.Context, home, name string, args []string) (map[s
 	if err != nil {
 		return nil, err
 	}
-	if name == "inbox" && v["session"] == "" && os.Getenv("CONNIE_ROUTER_TOKEN") != "" {
+	routerSocket, routerKey := os.Getenv(ipc.RouterSocketEnv), os.Getenv(ipc.RouterKeyEnv)
+	if name == "inbox" && v["session"] == "" && (routerSocket != "" || routerKey != "" || os.Getenv("CONNIE_ROUTER_TOKEN") != "") {
 		spec.role = "router"
 	}
+	managedRouter := spec.role == "router" && (routerSocket != "" || routerKey != "")
 	instance, loadErr := homectl.Load(home)
 	origin := os.Getenv("CONNIE_SERVER")
 	if origin == "" && loadErr == nil && instance.Port != 0 {
@@ -120,15 +122,41 @@ func collaboration(ctx context.Context, home, name string, args []string) (map[s
 			token = id.User
 		}
 	}
-	if origin == "" || token == "" {
-		return nil, errors.New("session credential required")
-	}
-	client, err := collabclient.New(origin)
-	if err != nil {
-		return nil, err
+	var client *collabclient.HTTP
+	var send func(method, path string, body any) (map[string]any, error)
+	if managedRouter {
+		if routerKey == "" || !filepath.IsAbs(routerSocket) {
+			return nil, errors.New("Router session connection required")
+		}
+		send = func(method, path string, body any) (map[string]any, error) {
+			request := ipc.RouterRequest{Method: method, Path: path}
+			if body != nil {
+				raw, err := json.Marshal(body)
+				if err != nil {
+					return nil, err
+				}
+				request.Body = raw
+			}
+			var raw json.RawMessage
+			if err := ipc.CallRouter(ctx, routerSocket, routerKey, request, &raw); err != nil {
+				return nil, err
+			}
+			return collabResult(raw, routerKey)
+		}
+	} else {
+		if origin == "" || token == "" {
+			return nil, errors.New("session credential required")
+		}
+		client, err = collabclient.New(origin)
+		if err != nil {
+			return nil, err
+		}
+		send = func(method, path string, body any) (map[string]any, error) {
+			return collabRequest(ctx, client, method, path, token, body)
+		}
 	}
 	get := func(path string) (map[string]any, error) {
-		return collabRequest(ctx, client, http.MethodGet, path, token, nil)
+		return send(http.MethodGet, path, nil)
 	}
 	post := func(path string, payload map[string]any) (map[string]any, error) {
 		request := v["request-id"]
@@ -136,7 +164,7 @@ func collaboration(ctx context.Context, home, name string, args []string) (map[s
 			request = identity.ID()
 		}
 		payload["request_id"] = request
-		return collabRequest(ctx, client, http.MethodPost, path, token, payload)
+		return send(http.MethodPost, path, payload)
 	}
 	if spec.role == "user" {
 		switch name {
@@ -190,9 +218,7 @@ func collaboration(ctx context.Context, home, name string, args []string) (map[s
 	case "space view", "context":
 		return get(base)
 	case "inbox":
-		return readInbox(base+"/inbox", v, func(method, path string, body any) (map[string]any, error) {
-			return collabRequest(ctx, client, method, path, token, body)
-		})
+		return readInbox(base+"/inbox", v, send)
 	case "workers list":
 		return get(base + "/workers")
 	case "collab log":
@@ -317,13 +343,17 @@ func collabRequest(ctx context.Context, client *collabclient.HTTP, method, path,
 	if err != nil {
 		return nil, err
 	}
+	return collabResult(raw, token)
+}
+
+func collabResult(raw json.RawMessage, credential string) (map[string]any, error) {
 	var out map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	if err := decoder.Decode(&out); err != nil {
 		return nil, err
 	}
-	scrub(out, token)
+	scrub(out, credential)
 	return out, nil
 }
 
