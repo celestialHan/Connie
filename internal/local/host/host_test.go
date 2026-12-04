@@ -920,3 +920,31 @@ func TestBackgroundWorkerNativeCommandApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestNativeNotificationSubscriptions(t *testing.T) {
+	for _, test := range []struct {
+		method, raw             string
+		background, tty, router bool
+	}{
+		{method: "turn/completed", background: true, tty: true, router: true},
+		{method: "turn/started"},
+		{method: "item/completed", raw: `{"item":{"type":"agentMessage","phase":"final_answer"}}`, background: true, tty: true, router: true},
+		{method: "item/completed", raw: `{"item":{"type":"agentMessage","phase":"commentary"}}`},
+		{method: "item/completed", raw: `{"item":{"type":"commandExecution"}}`},
+		{method: "item/started", router: true},
+		{method: "item/agentMessage/delta", tty: true, router: true},
+		{method: "item/commandExecution/outputDelta"},
+		{method: "thread/tokenUsage/updated"},
+	} {
+		raw := json.RawMessage(test.raw)
+		if got := acceptNativeNotification(false, false, test.method, raw); got != test.background {
+			t.Errorf("background Worker %s %s: accepted %t, want %t", test.method, raw, got, test.background)
+		}
+		if got := acceptNativeNotification(false, true, test.method, raw); got != test.tty {
+			t.Errorf("terminal Worker %s %s: accepted %t, want %t", test.method, raw, got, test.tty)
+		}
+		if got := acceptNativeNotification(true, false, test.method, raw); got != test.router {
+			t.Errorf("Router %s %s: accepted %t, want %t", test.method, raw, got, test.router)
+		}
+	}
+}

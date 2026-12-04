@@ -18,7 +18,13 @@ const concurrency = 16
 const CommandApprovalMethod = "item/commandExecution/requestApproval"
 
 type Handler func(ctx context.Context, method string, raw json.RawMessage) (any, error)
-type Notification func(method string, raw json.RawMessage)
+
+// Notifications selects the native events a caller consumes. Accept runs on
+// the reader and must return promptly without waiting for an RPC.
+type Notifications struct {
+	Accept func(method string, raw json.RawMessage) bool
+	Handle func(method string, raw json.RawMessage)
+}
 
 type frame struct {
 	Version string          `json:"jsonrpc,omitempty"`
@@ -51,10 +57,10 @@ type Client struct {
 	mu        sync.Mutex
 	pending   map[string]chan frame
 	onRequest Handler
-	onNotify  Notification
+	events    Notifications
 }
 
-func start(ctx context.Context, cmd *exec.Cmd, handler Handler, notify Notification) (*Client, error) {
+func start(ctx context.Context, cmd *exec.Cmd, handler Handler, events Notifications) (*Client, error) {
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -70,20 +76,22 @@ func start(ctx context.Context, cmd *exec.Cmd, handler Handler, notify Notificat
 		stdin.Close()
 		return nil, err
 	}
-	c := New(ctx, stdout, stdin, handler, notify)
+	c := New(ctx, stdout, stdin, handler, events)
 	go func() { <-c.ctx.Done(); _ = cmd.Process.Kill() }()
 	go func() { <-c.readDone; _ = cmd.Wait(); c.Close() }()
 	return c, nil
 }
 
-func New(ctx context.Context, stdout io.ReadCloser, stdin io.WriteCloser, handler Handler, notify Notification) *Client {
+func New(ctx context.Context, stdout io.ReadCloser, stdin io.WriteCloser, handler Handler, events Notifications) *Client {
 	ctx, cancel := context.WithCancel(ctx)
 	c := &Client{ctx: ctx, cancel: cancel, stdout: stdout, stdin: stdin, output: make(chan []byte, 32),
 		reverse: make(chan frame, concurrency), notify: make(chan frame, 64), slots: make(chan struct{}, concurrency),
-		pending: make(map[string]chan frame), readDone: make(chan struct{}), onRequest: handler, onNotify: notify}
+		pending: make(map[string]chan frame), readDone: make(chan struct{}), onRequest: handler, events: events}
 	go c.read()
 	go c.write()
-	go c.handleNotifications()
+	if events.Handle != nil {
+		go c.handleNotifications()
+	}
 	for range 4 {
 		go c.handleReverse()
 	}
@@ -196,6 +204,9 @@ func (c *Client) read() {
 		}
 		if f.Method != "" {
 			if len(f.ID) == 0 {
+				if c.events.Handle == nil || c.events.Accept != nil && !c.events.Accept(f.Method, f.Params) {
+					continue
+				}
 				select {
 				case c.notify <- f:
 				default:
@@ -244,9 +255,7 @@ func (c *Client) handleNotifications() {
 		case <-c.ctx.Done():
 			return
 		case f := <-c.notify:
-			if c.onNotify != nil {
-				c.onNotify(f.Method, f.Params)
-			}
+			c.events.Handle(f.Method, f.Params)
 		}
 	}
 }
@@ -283,8 +292,8 @@ func (c *Client) handleReverse() {
 	}
 }
 
-func StartCodex(ctx context.Context, cmd *exec.Cmd, handler Handler, notify Notification) (Session, error) {
-	return start(ctx, cmd, handler, notify)
+func StartCodex(ctx context.Context, cmd *exec.Cmd, handler Handler, events Notifications) (Session, error) {
+	return start(ctx, cmd, handler, events)
 }
 
 func (c *Client) Initialize(ctx context.Context) (Identity, error) {

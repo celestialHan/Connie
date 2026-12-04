@@ -178,6 +178,26 @@ func (b *binding) appendReplyDelta(item, delta string) {
 	b.replyBuf.WriteString(delta)
 }
 
+// A background Worker needs the final answer and turn outcome. Live text is
+// also used by terminal Workers and by the Router's PMO reply capture.
+func acceptNativeNotification(router, terminal bool, method string, raw json.RawMessage) bool {
+	switch method {
+	case "turn/completed":
+		return true
+	case "item/completed":
+		var event struct {
+			Item struct{ Type, Phase string }
+		}
+		return json.Unmarshal(raw, &event) == nil && event.Item.Type == "agentMessage" && event.Item.Phase == "final_answer"
+	case "item/started":
+		return router
+	case "item/agentMessage/delta":
+		return router || terminal
+	default:
+		return false
+	}
+}
+
 func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string, resume *string) (Evidence, error) {
 	keys := toolKeys
 	instruction := routerBaseInstruction + "\n\n" + routerSkillInstruction
@@ -200,7 +220,14 @@ func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string,
 		extraEnv = r.routerShellEnvLocked(b, extraEnv)
 		r.mu.Unlock()
 	}
-	workspaceWrite := role == "router" || b.workspace != ""
+	router, terminal := role == "router", b.terminal != nil
+	workspaceWrite := router || b.workspace != ""
+	events := agentadapter.Notifications{
+		Accept: func(method string, raw json.RawMessage) bool {
+			return acceptNativeNotification(router, terminal, method, raw)
+		},
+		Handle: func(method string, raw json.RawMessage) { r.notification(b, method, raw) },
+	}
 	rpc, err := r.open(ctx, cwd, workspaceWrite, extraEnv,
 		func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 			if method == agentadapter.CommandApprovalMethod {
@@ -210,8 +237,7 @@ func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string,
 				return map[string]string{"decision": "decline"}, nil
 			}
 			return r.tool(ctx, b, keys, method, raw)
-		},
-		func(method string, raw json.RawMessage) { r.notification(b, method, raw) })
+		}, events)
 	if err != nil {
 		return Evidence{}, err
 	}
