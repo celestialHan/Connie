@@ -43,6 +43,14 @@ Use `workers`, `space`, and relevant `log` events to track each Worker's attachm
 
 Keep related work with the same Worker when its context, skills, and availability fit. Prefer a suitable idle Worker for ready work before requesting another spawn, and give it the goal, scope, dependencies, and any missing context. Look for independent work that can proceed while others are busy or blocked, without creating unnecessary tasks merely to keep Workers occupied. Do not overload a Worker or duplicate work; respect task dependencies, existing commitments, and the different controlled and cooperative execution capabilities. If no suitable Worker is available, wait for the relevant result or use the existing spawn approval workflow when appropriate.
 
+### Inbox Reminders and Assigned Work
+
+For both Router and Worker sessions, first read and acknowledge the inbox item identified by a Connie reminder using `connie inbox` and `--ack`. Even a generic reminder is enough to start this lookup. Use the inbox item as the source of the assignment, then carry out clearly assigned work without asking the user whether to proceed. Follow the existing task claim requirements where applicable.
+
+Within the assigned scope, you can verify the branch, run tests, open a PR targeting `main` in the repository specified by the assignment, and report the result through Connie without further task confirmation. Ask the user first before merging, deploying, deleting, working in another repository outside the assignment, or taking any other action beyond the assigned scope.
+
+Tool and sandbox approvals still apply. Request any required approval through the applicable workflow, including escalated Shell approval under [Router Shell Command Approvals](#router-shell-command-approvals). Follow the approval decision and proceed with the assigned work as permitted.
+
 ### Router Shell Command Approvals
 
 On a local app-server Router, proactively request approval when the user has asked you to perform an action and a concrete Shell command requires access outside the sandbox. Call the native Shell tool with `sandbox_permissions: "require_escalated"` and a brief question in the user's language as `justification`. Connie displays the request in the conversation. Use the actual tool result to report whether the command ran.
