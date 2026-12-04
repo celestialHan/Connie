@@ -12,6 +12,8 @@
 
 Go 参数命名也由 `scripts/lint/` 检查。函数、方法、接口方法、函数类型和函数字面量的参数必须具名，`_` 不算名字，返回值可匿名。检查直接解析仓库中的 Go 源文件，覆盖测试和带构建标签的文件，跳过 Git 元数据及本地专用目录。
 
+Go 文件长度上限也由 `scripts/lint/` 检查，配置在 [file-limits.json](file-limits.json)。非测试 Go 源文件上限 600 行，`_test.go` 上限 1000 行（按 `wc -l` 换行数统计）；文件头匹配 `^// Code generated .* DO NOT EDIT\.$` 的生成文件自动豁免；契约 JSON、fixture 和文档不受此限。存量超限文件按当前行数登记在 `ratchet` 中执行只降不升的棘轮约束：超 1 行即失败，行数低于钉死值时会报错提示同步下调或移除条目。
+
 本地：`sh scripts/lint.sh structure`，也是 `sh scripts/lint.sh all` 的第一项。
 
 ## Go
@@ -24,6 +26,7 @@ Go 参数命名也由 `scripts/lint/` 检查。函数、方法、接口方法、
 - nilerr：发现错误却返回空
 - nolintlint：`//nolint` 是否写对
 - copyloopvar：多余的循环变量拷贝
+- funlen：函数长度上限 120 行 / 80 语句（`ignore-comments: true`）；按 `generated: strict` 自动跳过生成文件，豁免 `_test.go`；存量超限函数按 `path + text` 精确登记豁免并启用 `warn-unused: true`
 - gofmt：格式
 
 本地：`sh scripts/lint.sh go`
@@ -34,6 +37,8 @@ Go 参数命名也由 `scripts/lint/` 检查。函数、方法、接口方法、
 
 - 开推荐规则，该用 `const` 的不能用 `var`
 - 禁止 `innerHTML`、`outerHTML`、`insertAdjacentHTML`、`document.write` / `writeln`
+- 长文件与长函数门禁（均设为 `error`）：JS 文件上限 500 行、JS 函数上限 100 行（`skipBlankLines: true`）；CSS 文件上限 800 行；JS 测试文件（`*.test.mjs` / `*-test.mjs`）文件上限 800 行且关闭函数上限；契约 JSON 不设硬上限
+- 过渡豁免：`web/workbench.js`（文件与函数上限）和 `web/workbench.test.mjs`（文件上限）目前在 `overrides` 中暂设为 `off`，待在途功能 PR 合入后再按当时行数钉棘轮
 - 观察页三个冻结文件不查，工作台要查
 
 本地：`sh scripts/lint.sh web`

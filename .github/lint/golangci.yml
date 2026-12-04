@@ -9,6 +9,71 @@ linters:
     - nilerr
     - nolintlint
     - copyloopvar
+    - funlen
+  settings:
+    funlen:
+      lines: 120
+      statements: 80
+      ignore-comments: true
+  exclusions:
+    generated: strict
+    warn-unused: true
+    rules:
+      - path: _test\.go$
+        linters:
+          - funlen
+      - path: (^|/)internal/cli/collaboration\.go$
+        text: "^Function 'collaboration' has too many statements"
+        linters:
+          - funlen
+      - path: (^|/)internal/cli/native\.go$
+        text: "^Function 'native' has too many statements"
+        linters:
+          - funlen
+      - path: (^|/)internal/cli/session\.go$
+        text: "^Function 'localSession' has too many statements"
+        linters:
+          - funlen
+      - path: (^|/)internal/local/daemon/daemon\.go$
+        text: "^Function 'recover' has too many statements"
+        linters:
+          - funlen
+      - path: (^|/)internal/local/daemon/daemon\.go$
+        text: "^Function 'deliver' has too many statements"
+        linters:
+          - funlen
+      - path: (^|/)internal/local/daemon/run\.go$
+        text: "^Function 'Run' is too long"
+        linters:
+          - funlen
+      - path: (^|/)internal/local/daemon/session\.go$
+        text: "^Function 'coop' has too many statements"
+        linters:
+          - funlen
+      - path: (^|/)internal/local/host/exec\.go$
+        text: "^Function 'execTurn' has too many statements"
+        linters:
+          - funlen
+      - path: (^|/)internal/server/handler/collab_http\.go$
+        text: "^Function 'serveCollab' has too many statements"
+        linters:
+          - funlen
+      - path: (^|/)internal/server/service/collab\.go$
+        text: "^Function 'Execute' has too many statements"
+        linters:
+          - funlen
+      - path: (^|/)internal/server/service/member/collab\.go$
+        text: "^Function 'Issue' has too many statements"
+        linters:
+          - funlen
+      - path: (^|/)internal/server/service/member/collab\.go$
+        text: "^Function 'Claim' has too many statements"
+        linters:
+          - funlen
+      - path: (^|/)internal/server/service/space/collab\.go$
+        text: "^Function 'SpaceOperation' has too many statements"
+        linters:
+          - funlen
 formatters:
   enable:
     - gofmt

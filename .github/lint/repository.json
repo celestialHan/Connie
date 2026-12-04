@@ -193,6 +193,7 @@
       "dirs": [],
       "files": [
         "biome.json",
+        "file-limits.json",
         "gitleaks.ignore",
         "gitleaks.toml",
         "golangci.yml",
