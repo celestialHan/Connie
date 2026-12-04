@@ -127,6 +127,8 @@
         "collab_messages_test.go",
         "collab_project_test.go",
         "collab_recovery_test.go",
+        "collab_routes.go",
+        "collab_routes_test.go",
         "collab_spawn_test.go",
         "collab_test.go",
         "collab_workbench_test.go",
