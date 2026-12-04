@@ -6,38 +6,40 @@ import (
 )
 
 //go:embed index.html app.css app.js workbench.html workbench.css workbench.js agent-icons/codex.svg agent-icons/claude.svg agent-icons/trae.svg
+//go:embed workbench/routing.js workbench/domain.js workbench/api.js workbench/constants.js
 var assets embed.FS
+
+type assetEntry struct {
+	file, mediaType string
+}
+
+var assetPaths = map[string]assetEntry{
+	"/observe/":                         {"index.html", "text/html; charset=utf-8"},
+	"/observe/app.css":                  {"app.css", "text/css; charset=utf-8"},
+	"/observe/app.js":                   {"app.js", "text/javascript; charset=utf-8"},
+	"/workbench/":                       {"workbench.html", "text/html; charset=utf-8"},
+	"/workbench/workbench.css":          {"workbench.css", "text/css; charset=utf-8"},
+	"/workbench/workbench.js":           {"workbench.js", "text/javascript; charset=utf-8"},
+	"/workbench/agent-icons/codex.svg":  {"agent-icons/codex.svg", "image/svg+xml"},
+	"/workbench/agent-icons/claude.svg": {"agent-icons/claude.svg", "image/svg+xml"},
+	"/workbench/agent-icons/trae.svg":   {"agent-icons/trae.svg", "image/svg+xml"},
+	"/workbench/workbench/routing.js":   {"workbench/routing.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/domain.js":    {"workbench/domain.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/api.js":       {"workbench/api.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/constants.js": {"workbench/constants.js", "text/javascript; charset=utf-8"},
+}
 
 // Handler mounts the observer and workbench UIs without routing other paths into the asset FS.
 func Handler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var file, mediaType string
-		switch r.URL.EscapedPath() {
-		case "/observe/":
-			file, mediaType = "index.html", "text/html; charset=utf-8"
-		case "/observe/app.css":
-			file, mediaType = "app.css", "text/css; charset=utf-8"
-		case "/observe/app.js":
-			file, mediaType = "app.js", "text/javascript; charset=utf-8"
-		case "/workbench/":
-			file, mediaType = "workbench.html", "text/html; charset=utf-8"
-		case "/workbench/workbench.css":
-			file, mediaType = "workbench.css", "text/css; charset=utf-8"
-		case "/workbench/workbench.js":
-			file, mediaType = "workbench.js", "text/javascript; charset=utf-8"
-		case "/workbench/agent-icons/codex.svg":
-			file, mediaType = "agent-icons/codex.svg", "image/svg+xml"
-		case "/workbench/agent-icons/claude.svg":
-			file, mediaType = "agent-icons/claude.svg", "image/svg+xml"
-		case "/workbench/agent-icons/trae.svg":
-			file, mediaType = "agent-icons/trae.svg", "image/svg+xml"
-		default:
+		asset, ok := assetPaths[r.URL.EscapedPath()]
+		if !ok {
 			next.ServeHTTP(w, r)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		csp := "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
-		if file == "workbench.html" {
+		if asset.file == "workbench.html" {
 			csp += "; img-src 'self' blob:"
 		}
 		w.Header().Set("Content-Security-Policy", csp)
@@ -52,12 +54,12 @@ func Handler(next http.Handler) http.Handler {
 			http.Error(w, "invalid request", http.StatusBadRequest)
 			return
 		}
-		data, err := assets.ReadFile(file)
+		data, err := assets.ReadFile(asset.file)
 		if err != nil {
 			http.Error(w, "observer is unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		w.Header().Set("Content-Type", mediaType)
+		w.Header().Set("Content-Type", asset.mediaType)
 		_, _ = w.Write(data)
 	})
 }

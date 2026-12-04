@@ -1,9 +1,11 @@
 package web
 
 import (
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"strings"
 	"testing"
 )
@@ -16,6 +18,10 @@ func TestWorkbenchAndObserverAssets(t *testing.T) {
 		{"/workbench/", "workbench.html", "text/html; charset=utf-8"},
 		{"/workbench/workbench.css", "workbench.css", "text/css; charset=utf-8"},
 		{"/workbench/workbench.js", "workbench.js", "text/javascript; charset=utf-8"},
+		{"/workbench/workbench/routing.js", "workbench/routing.js", "text/javascript; charset=utf-8"},
+		{"/workbench/workbench/domain.js", "workbench/domain.js", "text/javascript; charset=utf-8"},
+		{"/workbench/workbench/api.js", "workbench/api.js", "text/javascript; charset=utf-8"},
+		{"/workbench/workbench/constants.js", "workbench/constants.js", "text/javascript; charset=utf-8"},
 		{"/workbench/agent-icons/codex.svg", "agent-icons/codex.svg", "image/svg+xml"},
 		{"/workbench/agent-icons/claude.svg", "agent-icons/claude.svg", "image/svg+xml"},
 		{"/workbench/agent-icons/trae.svg", "agent-icons/trae.svg", "image/svg+xml"},
@@ -47,14 +53,19 @@ func TestWorkbenchAndObserverAssets(t *testing.T) {
 			}
 		})
 	}
-	for _, path := range []string{"/workbench", "/workbench/../index.html", "/workbench/index.html", "/workbench/missing", "/workbench/%77orkbench.js", "/workbench/agent-icons/missing.svg", "/observe/workbench.js"} {
+	for _, path := range []string{
+		"/workbench", "/workbench/../index.html", "/workbench/index.html", "/workbench/missing",
+		"/workbench/%77orkbench.js", "/workbench/agent-icons/missing.svg", "/observe/workbench.js",
+		"/workbench/workbench/missing.js", "/workbench/workbench/../app.js", "/observe/workbench/routing.js",
+		"/workbench/workbench/test-helpers.mjs", "/workbench/workbench/routing-api.test.mjs",
+	} {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != 404 || w.Body.String() != "fallback\n" {
 			t.Errorf("%s did not fall through: %d", path, w.Code)
 		}
 	}
-	for _, path := range []string{"/workbench/", "/observe/"} {
+	for _, path := range []string{"/workbench/", "/observe/", "/workbench/workbench/routing.js"} {
 		for _, tc := range []struct {
 			method, query, body string
 			status              int
@@ -68,5 +79,36 @@ func TestWorkbenchAndObserverAssets(t *testing.T) {
 				t.Errorf("%s %s%s returned %d, want %d", tc.method, path, tc.query, w.Code, tc.status)
 			}
 		}
+	}
+}
+
+func TestWorkbenchModuleWhitelist(t *testing.T) {
+	entries, err := os.ReadDir("workbench")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".js") {
+			continue
+		}
+		file := path.Join("workbench", entry.Name())
+		if assetPaths["/workbench/"+file].file != file {
+			t.Errorf("%s is missing from the asset whitelist", file)
+		}
+		if _, err := assets.ReadFile(file); err != nil {
+			t.Error(err)
+		}
+	}
+	err = fs.WalkDir(assets, ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() && strings.HasSuffix(name, ".mjs") {
+			t.Errorf("unexpected embedded test module %s", name)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

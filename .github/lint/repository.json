@@ -234,6 +234,20 @@
         "decisions.md"
       ]
     },
+    "web": {
+      "dirs": ["agent-icons", "workbench"],
+      "files": [
+        "app.css",
+        "app.js",
+        "assets.go",
+        "assets_test.go",
+        "index.html",
+        "workbench.css",
+        "workbench.html",
+        "workbench.js",
+        "workbench.test.mjs"
+      ]
+    },
     "tests": {
       "dirs": [
         "fixtures",
