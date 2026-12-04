@@ -2694,9 +2694,9 @@ export function startWorkbench({
     const canDecide = record?.state !== 'expired' && current.ticket_state !== 'expired' && current.state === 'pending' && current.binding_hash && (!record?.body || retry);
     return make('article', { class: 'card stack approval', tabindex: '-1', 'data-focus': focusKey },
       make('div', { class: 'row spread' },
-        make('h3', {}, 'Worker 启动申请'),
+        make('h3', {}, 'Router 请求创建新的 Worker'),
         current.state && badge(record?.state === 'expired' || current.ticket_state === 'expired' ? 'expired' : current.state)),
-      facts([['会话名', sessionName], ['原因', current.reason]]),
+      facts([['Worker 名', sessionName], ['原因', current.reason]]),
       phase && phase !== '已启动' && phase !== '已过期' && text(phase, 'muted'),
       record && !['ready', 'submitting'].includes(record.state) && text(notices[record.state] ?? notices.failed, 'muted'),
       record?.state === 'submitting' && text('正在提交…', 'muted'),
