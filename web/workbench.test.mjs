@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   applyMention, approvalMachine, approvalPhase, clampRailWidth, completionNote, createAPI, createSpaceErrorMessage,
@@ -1151,8 +1151,13 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
   assert.match(css, /\.status-dot\.offline\s*\{[^}]*background:\s*transparent;[^}]*border:[^}]*solid/);
   assert.doesNotMatch(css, /\.status-dot\.unknown/);
   assert.match(css, /\.member-name\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/);
-  const source = readFileSync(new URL('./workbench.js', import.meta.url), 'utf8');
-  assert.doesNotMatch(source, /\b(?:innerHTML|outerHTML|insertAdjacentHTML)\b/);
+  const modules = readdirSync(new URL('./workbench/', import.meta.url), { withFileTypes: true })
+    .filter(entry => entry.isFile() && entry.name.endsWith('.js'))
+    .map(entry => './workbench/' + entry.name);
+  for (const path of ['./workbench.js', ...modules]) {
+    const source = readFileSync(new URL(path, import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /\b(?:innerHTML|outerHTML|insertAdjacentHTML)\b/, path);
+  }
 });
 
 test('worker summaries retain public data and self-reports keep their own completion basis', async () => {

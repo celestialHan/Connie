@@ -15,5 +15,9 @@
 !web/workbench.html
 !web/workbench.css
 !web/workbench.js
+!web/workbench/
+!web/workbench/*.js
+!web/agent-icons/
+!web/agent-icons/*.svg
 !skills/
 !skills/**
