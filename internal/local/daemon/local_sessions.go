@@ -47,7 +47,7 @@ func (d *Daemon) localSessions(ctx context.Context, home string, c sessionComman
 			return object{"code": "not_ready"}, 409
 		}
 		return object{"session_id": member.Session, "worker_id": member.ID,
-			"state": member.State, "execution_eligible": member.Eligible}, 200
+			"state": member.State}, 200
 	}
 	return object{"code": "session_not_found"}, 404
 }

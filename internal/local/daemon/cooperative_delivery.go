@@ -136,7 +136,7 @@ func (d *Daemon) deliverMemberInbox(ctx context.Context, member membership, thre
 			entry.Worker != member.ID || entry.Epoch != member.Epoch || !sessionID.MatchString(entry.Work) {
 			return host.ErrBinding
 		}
-		remind = remind || item.needsReminder(member)
+		remind = remind || item.needsReminder()
 		cursor = item.Cursor
 	}
 	if cursor == start {
@@ -159,7 +159,7 @@ func (d *Daemon) deliverMemberInbox(ctx context.Context, member membership, thre
 	return nil
 }
 
-func (item cooperativeInboxItem) needsReminder(member membership) bool {
+func (item cooperativeInboxItem) needsReminder() bool {
 	entry := item.Data
 	if entry.Read || entry.State == "read" {
 		return false
@@ -168,7 +168,7 @@ func (item cooperativeInboxItem) needsReminder(member membership) bool {
 	case "message", "reply", "cancel":
 		return true
 	case "task":
-		return member.Eligible && entry.Task.State == "accepted" && !entry.Task.Cancel && sessionID.MatchString(entry.Task.ID)
+		return entry.Task.State == "accepted" && !entry.Task.Cancel && sessionID.MatchString(entry.Task.ID)
 	}
 	return false
 }

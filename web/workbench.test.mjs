@@ -1473,7 +1473,7 @@ test('session picker selects an Agent, attaches multiple sessions and retries on
         requests.push(request);
         if (requests.length === 2) return response({ code: 'not_ready' }, 409);
         return response({ session_id: request.session_id, worker_id: 'worker-' + requests.length,
-          state: 'attached', execution_eligible: requests.length > 1 });
+          state: 'attached' });
       }
     },
   });
@@ -1525,7 +1525,7 @@ test('session picker selects an Agent, attaches multiple sessions and retries on
   assert.ok(inputs()[0].attributes.has('checked'));
   assert.ok(inputs().slice(1).every(input => input.attributes.has('disabled') && !input.attributes.has('checked')));
   assert.ok(wb.ids.layer.open);
-  assert.match(wb.ids.announcement.textContent, /已接入 1 个会话。.*超出项目授权范围/);
+  assert.match(wb.ids.announcement.textContent, /已接入 1 个会话。/);
   assert.match(modal.textContent, /未能接入「更新 README」。接入失败，请确认本机 Daemon 与原会话可用。/);
   assert.equal(modal.querySelectorAll('pre').length, 0);
   submitForm();

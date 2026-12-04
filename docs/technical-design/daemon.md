@@ -219,7 +219,7 @@ sequenceDiagram
     D-->>S: 返回已有成员
   else 新登记
     D->>S: 用会话名称登记 Worker
-    Note over D,S: 目录超出授权范围的会话可以加入，领取任务需要目录授权
+    Note over D,S: 会话可以从项目范围外的现有目录加入并领取任务
     S-->>D: 返回成员和成员代次
     D-->>S: 返回接入结果
   end
@@ -235,7 +235,7 @@ sequenceDiagram
   A->>D: 通过 CLI 获取短时成员凭据
   A->>S: 用 connie inbox 读取正文并确认已读
   A->>D: 通过 CLI 请求认领任务
-  D->>S: 校验目录和授权后认领
+  D->>S: 核对登记目录后认领
   A->>S: 用任务凭据汇报进度和结果
 ```
 
@@ -243,8 +243,8 @@ sequenceDiagram
 
 Daemon 在 `internal/local/daemon/session.go` 中处理本地存量会话的登记、任务认领和凭据申请。CLI 的会话绑定和重试规则见 [CLI 如何操作本地存量会话](cli.md#cli-如何操作本地存量会话)。
 
-1. **登记摘要校验与保存**。处理 `start_cooperative` / `attach_cooperative` 时校验 `cs_*` 会话 ID、64hex `registration` 和工作目录授权，只向 Server 提交 `SHA256(registration)` 并在 `LocalSession` 保存登记。CLI 更换项目时先通过 `cooperative_status` 查询旧绑定。确认 `detached` 后，CLI 才会生成新的登记摘要并请求加入。Daemon 收到新摘要时再次核对旧绑定。
-2. **两阶段认领准备与三态结果分类**：处理 `claim_cooperative` 时先经两次 `/cooperative-prepare` 校验本地 `cwd` 真实存在且位于任务 `scope` 与控制端 `grant` 内，再代调 `/claims`（遇认证失效时支持单次刷新重试）；失败时按 `claim_outcome` 返回 `not_sent`、结构化业务拒绝 `rejected` 或网络未决 `unknown`（`claim_outcome_unknown`），供 CLI 决定清空或保留本地 `pending_claim`。
+1. **登记摘要校验与保存**。处理 `start_cooperative` / `attach_cooperative` 时校验 `cs_*` 会话 ID、64hex `registration` 和本地工作目录，只向 Server 提交 `SHA256(registration)` 并在 `LocalSession` 保存登记。CLI 更换项目时先通过 `cooperative_status` 查询旧绑定。确认 `detached` 后，CLI 才会生成新的登记摘要并请求加入。Daemon 收到新摘要时再次核对旧绑定。
+2. **两阶段认领准备与三态结果分类**。处理 `claim_cooperative` 时，Daemon 通过两次 `/cooperative-prepare` 确认登记目录存在且一致，Server 核验任务范围属于空间范围。核验后，Daemon 代调 `/claims`，凭据失效时支持刷新重试一次。实际文件访问由宿主沙箱和审批策略决定。失败时按 `claim_outcome` 返回 `not_sent`、结构化业务拒绝 `rejected` 或网络未决 `unknown`（`claim_outcome_unknown`），供 CLI 决定清空或保留本地 `pending_claim`。
 3. **短时凭据按需签发与刷新**：处理 `member_credential` 与 `task_credential` 时核对 `LocalSession` 登记摘要与 `membership_epoch`，调 `POST /v1/collab/tokens` 返回绑定当前 `server_epoch` 的短时凭据，并支持 `refresh=true` 绕过缓存强制重签。
 
 ## Daemon 如何运行 Codex
@@ -269,7 +269,7 @@ Daemon 在后台启动 Codex，管理 Router 和受控 Worker 的会话。两者
 
 app-server Router 和本机受管工作台的后台 Worker 使用 `on-request`。只读会话和 exec Router 使用 `never`。本地宿主在 Router 的活跃绑定上保存待审批的 Shell 命令、工作目录和一次性审批 ID。本机工作台可在会话流中拒绝、批准本次，或批准本次并开启本会话始终批准。宿主校验项目与待审批 ID 后消费请求。两分钟未确认会超时，回合结束或中断会取消当前请求。
 
-本机 Router 的提示词要求在任务明确、命令需要沙箱外权限时主动发起审批。项目目录范围用于协作和 Worker 派发，Router 自身可为具体 Shell 命令申请范围外的操作。
+本机 Router 的提示词要求在任务明确、命令需要沙箱外权限时主动发起审批。Server 校验派发的任务范围属于项目范围。Router 自身可为具体 Shell 命令申请范围外的操作。
 
 本会话始终批准只保存在当前活跃 Router 绑定的内存中，跨回合生效。用户可在项目的「设置」页恢复逐次审批。Router 绑定关闭、替换或 Daemon 重启后，权限回到逐次审批。宿主仍在每次申请时核对当前线程、回合和审批类型，并逐次向 Codex 返回批准结果。回环工作台的身份验证限制见 [Router 命令审批暂不验证用户身份](decisions.md#router-命令审批暂不验证用户身份)。
 

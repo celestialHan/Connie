@@ -200,7 +200,7 @@ flowchart TD
 
 1. **本地登记（`POST /spaces/:space/cooperative-registrations`）**。`daemon` 提交 `cs_` 逻辑会话 ID、`cwd`、`registration_hash` 与经 UAX #15 NFC 归一化的 `display_name`（最多 64 码点、256 字节）。可选 `tool` 为 `codex`、`claude_code` 或 `trae`，旧请求默认 `codex`。`collab_retained_registration` 拦截同一 `(daemon_id, session_id)` 重用历史密钥。若空间处于 `awaiting_attach`，自动推进至 `ready` 并按需补发 `wake`。
 2. **成员凭据与收件箱**。通过自主成员凭据调用公共 Worker 收件箱接口，有效访问刷新 `last_seen_at`。
-3. **两阶段认领准备与自报结案**：Daemon 先两次调用 `POST .../tasks/:task/cooperative-prepare` 读取并回传校验通过的 `cwd`，开启 60 秒 `execution_checked_until` 窗口；成员在窗口内调 `POST .../workers/:worker/claims` 认领（单成员至多 1 项在途任务）直接进入 `running`，最终凭 `self_report`（`work_finished=true`）报告结算终态并记 `completion_basis="self_report"`。
+3. **两阶段认领准备与自报结案**：Daemon 先两次调用 `POST .../tasks/:task/cooperative-prepare` 读取并回传校验通过的 `cwd`，确认目录与成员登记一致、任务范围属于空间范围后开启 60 秒 `execution_checked_until` 窗口；成员在窗口内调 `POST .../workers/:worker/claims` 认领（单成员至多 1 项在途任务）直接进入 `running`，最终凭 `self_report`（`work_finished=true`）报告结算终态并记 `completion_basis="self_report"`。
 
 ### 重启降级与状态对账
 

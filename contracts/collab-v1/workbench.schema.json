@@ -187,10 +187,9 @@
       "properties": {
         "session_id": { "$ref": "urn:connie:collab:v1:common#/$defs/logical_session" },
         "worker_id": { "$ref": "urn:connie:collab:v1:common#/$defs/id" },
-        "state": { "const": "attached" },
-        "execution_eligible": { "type": "boolean" }
+        "state": { "const": "attached" }
       },
-      "required": ["session_id", "worker_id", "state", "execution_eligible"],
+      "required": ["session_id", "worker_id", "state"],
       "additionalProperties": false
     },
     "rename_space": {
