@@ -3117,3 +3117,101 @@ BEGIN INSERT INTO test_image_child VALUES (1); END;`); err != nil {
 		l.expect(l.request("GET", collabURL+path+suffix, "user-a", "", nil), 503)
 	}
 }
+
+func TestUserMessageWorkerMentions(t *testing.T) {
+	l := newCollabL1(t)
+	l.setupSpace("-other")
+	foreign := l.workerID
+	l.setup()
+	spaceID := strings.TrimPrefix(l.space, "/spaces/")
+	register := func(session string) (Object, string) {
+		hash := service.Digest([]byte("proof-" + session))
+		member := l.write(l.space+"/cooperative-registrations", "daemon-a", "register-"+session, Object{
+			"session_id": session, "cwd": "/workspace/project", "display_name": session, "registration_hash": hash,
+		}, 200)
+		token := l.write("/tokens", "daemon-a", "issue-"+session, Object{
+			"role": "worker", "attach_mode": "cooperative", "space_id": spaceID, "session_id": session,
+			"membership_epoch": member["membership_epoch"], "registration_hash": hash,
+		}, 200)
+		return member, wirejson.Str(token, "token")
+	}
+	target, targetToken := register("cs_target")
+	other, otherToken := register("cs_other")
+	targetID := wirejson.Str(target, "worker_id")
+	targetInbox := l.space + "/workers/" + targetID + "/inbox"
+	otherInbox := l.space + "/workers/" + wirejson.Str(other, "worker_id") + "/inbox"
+	controlledInbox := l.space + "/workers/" + l.workerID + "/inbox"
+
+	for _, invalid := range []string{"missing-worker", foreign, "router-session", "owner"} {
+		rejected := l.write(l.space+"/messages", "user-a", "mention-"+invalid, Object{
+			"text": "must not be written", "mentions": []Object{{"worker_id": targetID}, {"worker_id": invalid}},
+		}, 400)
+		if rejected["code"] != "invalid_request" {
+			t.Fatal(rejected)
+		}
+	}
+	body := Object{"text": "请 @目标 和 @终端 看看", "mentions": []Object{
+		{"worker_id": targetID}, {"worker_id": l.workerID}, {"worker_id": targetID},
+	}}
+	path := "/workbench" + l.space + "/messages"
+	accepted := l.write(path, "user-a", "mention-request", body, 202)
+	if !wirejson.Same(accepted, l.write(path, "user-a", "mention-request", body, 202)) {
+		t.Fatal("mention replay changed the response")
+	}
+	wantMentions := []any{Object{"worker_id": targetID}, Object{"worker_id": l.workerID}}
+	if !wirejson.Same(accepted["mentions"], wantMentions) {
+		t.Fatal(accepted)
+	}
+	messageID := wirejson.Str(accepted, "message_id")
+	routerCopy := wirejson.Obj(l.call("GET", l.space+"/inbox/"+messageID, l.router, nil, 200), "data")
+	if routerCopy["target_role"] != "router" || !wirejson.Same(routerCopy["mentions"], wantMentions) {
+		t.Fatal(routerCopy)
+	}
+	for _, recipient := range []struct {
+		path, token, id string
+		epoch           any
+	}{
+		{targetInbox, targetToken, targetID, target["membership_epoch"]},
+		{controlledInbox, l.worker, l.workerID, json.Number("1")},
+	} {
+		page := l.call("GET", recipient.path, recipient.token, nil, 200)
+		items := wirejson.List(page, "items")
+		if len(items) != 1 {
+			t.Fatal(page)
+		}
+		copy := wirejson.Obj(items[0].(Object), "data")
+		if copy["mention_message_id"] != messageID || copy["text"] != body["text"] ||
+			copy["inbox_worker_id"] != recipient.id || copy["membership_epoch"] != recipient.epoch ||
+			copy["sender_role"] != "user" || wirejson.Has(copy, "mentions") {
+			t.Fatal(copy)
+		}
+		workID := wirejson.Str(copy, "work_id")
+		l.call("GET", recipient.path+"/"+workID, recipient.token, nil, 200)
+		l.call("GET", otherInbox+"/"+workID, otherToken, nil, 403)
+		l.call("GET", l.space+"/inbox/"+workID, l.router, nil, 403)
+		l.call("GET", recipient.path+"/"+messageID, recipient.token, nil, 403)
+	}
+	if page := l.call("GET", otherInbox, otherToken, nil, 200); len(wirejson.List(page, "items")) != 0 {
+		t.Fatal(page)
+	}
+	for _, token := range []string{"user-a", l.router} {
+		log := l.call("GET", l.space+"/log", token, nil, 200)
+		var count int
+		for _, item := range wirejson.List(log, "items") {
+			entry := wirejson.Obj(item.(Object), "data")
+			if entry["text"] == "must not be written" {
+				t.Fatal(entry)
+			}
+			if entry["text"] == body["text"] {
+				count++
+				if entry["message_id"] != messageID || !wirejson.Same(entry["mentions"], wantMentions) {
+					t.Fatal(entry)
+				}
+			}
+		}
+		if count != 1 {
+			t.Fatal(log)
+		}
+	}
+	l.call("GET", l.space+"/log", targetToken, nil, 403)
+}

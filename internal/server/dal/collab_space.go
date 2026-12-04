@@ -11,7 +11,8 @@ func TaskResults(tx *sql.Tx, stream string) ([]wirejson.Object, error) {
 }
 
 func SpaceEvents(tx *sql.Tx, space string, after int64, limit int) ([]wirejson.Object, error) {
-	return CollabRows(tx, `SELECT json_object('cursor',cursor,'kind',kind,'seq',seq,'data',json(data)) FROM collab_event WHERE space_id=? AND cursor>? ORDER BY cursor LIMIT ?`, space, after, limit)
+	return CollabRows(tx, `SELECT json_object('cursor',cursor,'kind',kind,'seq',seq,'data',json(data)) FROM collab_event WHERE space_id=? AND cursor>?
+		AND json_extract(data,'$.mention_message_id') IS NULL ORDER BY cursor LIMIT ?`, space, after, limit)
 }
 
 func CompleteRouterWakeClaims(tx *sql.Tx, space string) (sql.Result, error) {
@@ -104,7 +105,8 @@ func UserSpaceLog(tx *sql.Tx, space any, after int64, limit int) ([]wirejson.Obj
 			AND json_extract(s.data,'$.space_id')=e.space_id
 			AND e.seq=(SELECT min(launch.seq) FROM collab_event launch WHERE launch.stream=e.stream AND launch.kind IN ('started','bound')))))
 		FROM collab_event AS e WHERE e.space_id=? AND e.cursor>?
-		AND COALESCE(json_extract(e.data,'$.router_only'),0)=0 ORDER BY e.cursor LIMIT ?`, space, after, limit)
+		AND COALESCE(json_extract(e.data,'$.router_only'),0)=0
+		AND json_extract(e.data,'$.mention_message_id') IS NULL ORDER BY e.cursor LIMIT ?`, space, after, limit)
 }
 
 func NoticeSource(tx *sql.Tx, stream string) *sql.Row {

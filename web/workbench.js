@@ -199,7 +199,7 @@ const taskGroups = new Map([
   ['succeeded', 'finished'], ['failed', 'finished'], ['cancelled', 'finished'],
 ]);
 const primaryTaskStates = new Set(['accepted', 'running', 'succeeded']);
-const workerFields = ['session_name', 'display_name', 'worker_id', 'space_id', 'tool', 'state', 'activity_state', 'activity_reason', 'attach_mode', 'last_seen_at'];
+const workerFields = ['session_name', 'display_name', 'worker_id', 'space_id', 'tool', 'state', 'activity_state', 'activity_reason', 'attach_mode', 'last_seen_at', 'role'];
 const agentLogos = new Map([['codex', 'codex.svg'], ['claude_code', 'claude.svg'], ['trae', 'trae.svg']]);
 const safeLabel = value => typeof value === 'string' && value.trim() && !/[a-f0-9]{64}/i.test(value) ? value.trim() : '';
 
@@ -302,9 +302,9 @@ function imageSelectionError(files) {
 
 const artifactFields = ['artifact_id', 'task_id', 'hash', 'size', 'type', 'published'];
 const spawnFields = ['spawn_id', 'space_id', 'daemon_id', 'role', 'cwd', 'tool', 'reason', 'state', 'expires_at', 'binding_hash', 'launch_state', 'worker_id', 'ticket_state'];
-const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'space_id', 'created_at', 'text', 'images', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id', 'session_name', 'delivery_id', 'delivery_state', 'delivery_reason', 'router_intro', 'auto_approved', 'sender_role', 'outcome', 'origin_channel'];
+const eventFields = ['work_id', 'item_id', 'reply_id', 'message_id', 'space_id', 'created_at', 'text', 'images', 'question', 'worker_id', 'summary', 'instruction', 'reason', 'task_id', 'artifact_ids', 'spawn_id', 'session_name', 'delivery_id', 'delivery_state', 'delivery_reason', 'router_intro', 'auto_approved', 'sender_role', 'outcome', 'origin_channel', 'mentions'];
 const isRouterWelcome = event => event.kind === 'reply' && event.data.router_intro === true;
-const writes = ['images', 'work_id', 'worker_id', 'sender_role', 'message_id', 'reply_id', 'item_id', 'space_id', 'kind', 'text', 'created_at', 'delivery_id', 'delivery_state'];
+const writes = ['images', 'work_id', 'worker_id', 'sender_role', 'message_id', 'reply_id', 'item_id', 'space_id', 'kind', 'text', 'created_at', 'delivery_id', 'delivery_state', 'mentions'];
 
 export function readState(status) {
   if (status === 401 || status === 403) return 'forbidden';
@@ -329,6 +329,8 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
       } else if (typeof field === 'string' || typeof field === 'boolean' || Number.isFinite(field)) out[key] = field;
       else if (key === 'artifact_ids' && Array.isArray(field)) {
         out[key] = field.filter(item => typeof item === 'string');
+      } else if (key === 'mentions' && Array.isArray(field)) {
+        out[key] = field.filter(item => validID(item?.worker_id)).map(({ worker_id }) => ({ worker_id }));
       }
     }
     return out;
@@ -450,8 +452,8 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
       if (value?.space_id !== id || value.auto_approve_spawn !== enabled) throw new Error();
       return pick(value, ['space_id', 'auto_approve_spawn']);
     }, { body: { request_id } }),
-    message: (id, { request_id, text, images }) => {
-      const metadata = { request_id, text };
+    message: (id, { request_id, text, images, mentions }) => {
+      const metadata = { request_id, text, ...(mentions?.length && { mentions }) };
       if (!images?.length) return request(space(id) + '/messages', project(writes), { body: metadata });
       const body = new FormData();
       body.append('message', JSON.stringify(metadata));
@@ -553,7 +555,7 @@ export function mentionQuery(value, cursor = typeof value === 'string' ? value.l
   const before = value.slice(0, caret);
   const at = before.lastIndexOf('@');
   if (at < 0) return null;
-  if (at > 0 && /[A-Za-z0-9._-]/.test(before[at - 1])) return null;
+  if (at > 0 && /\S/.test(before[at - 1])) return null;
   const query = before.slice(at + 1);
   if (/[\s@]/.test(query)) return null;
   let end = caret;
@@ -562,7 +564,10 @@ export function mentionQuery(value, cursor = typeof value === 'string' ? value.l
 }
 
 export function mentionCandidates(workers, query = '') {
-  const ordered = Array.isArray(workers) ? memberGroups(workers).flatMap(group => group.workers) : [];
+  const eligible = Array.isArray(workers) ? workers.filter(worker =>
+    validID(worker?.worker_id) && !['router', 'user'].includes(worker.role),
+  ) : [];
+  const ordered = memberGroups(eligible).flatMap(group => group.workers);
   const needle = typeof query === 'string' ? query.trim().toLowerCase() : '';
   const items = ordered.map(worker => ({
     worker,
@@ -588,6 +593,16 @@ export function applyMention(value, match, label) {
     value: before + inserted + after,
     cursor: before.length + inserted.length + (hasSpaceAfter ? 1 : 0),
   };
+}
+
+// Keep ranges outside the edit and drop metadata for any token changed by native input.
+function editMentionTokens(tokens, start, end, insertedLength) {
+  const delta = insertedLength - (end - start);
+  return tokens.flatMap(token => {
+    if (token.end <= start) return [token];
+    if (token.start >= end) return [{ ...token, start: token.start + delta, end: token.end + delta }];
+    return [];
+  });
 }
 
 export function approvalPhase(spawn) {
@@ -1073,6 +1088,7 @@ export function startWorkbench({
   const imDrafts = new Map();
   const messageOwners = new Map(), spaceLogBaselines = new Map();
   const mentionControllers = new WeakMap();
+  const mentionDrafts = new Map();
   const memberGroupRefs = { rail: new Map(), drawer: new Map() };
   const createForm = { draft: '', state: 'idle', message: '', body: undefined };
   let deletion, memberEdit, projectEdit, previousConversationWorker, invalidWorkerHash, workerReadFailed;
@@ -1164,6 +1180,8 @@ export function startWorkbench({
       if (!validID(msgId)) return false;
       if (entry.data.space_id !== undefined && entry.data.space_id !== record.spaceId) return false;
       if (entry.data.text !== record.body?.text || entry.data.images?.length) return false;
+      const mentionIDs = value => JSON.stringify((value?.mentions ?? []).map(mention => mention.worker_id));
+      if (mentionIDs(entry.data) !== mentionIDs(record.body)) return false;
       const owner = messageOwners.get(messageOwnerKey(spaceId, msgId));
       if (owner && owner !== deliveryKey) return false;
       if (record.knownMessageIds?.includes(msgId)) return false;
@@ -2362,6 +2380,9 @@ export function startWorkbench({
         sendErrors[delivery.code ?? delivery.state] ?? notices[delivery.state] ?? '发送失败，请重试。');
     const shortcuts = 'Enter 发送 · Shift+Enter 换行';
 
+    let tokens = mentionMenu ? mentionDrafts.get(key) ?? [] : [];
+    let previousText = area.value;
+    let editSelection;
     let mentionMatch = null;
     let mentionItems = [];
     let mentionOptionNodes = [];
@@ -2395,14 +2416,70 @@ export function startWorkbench({
       }
     }
 
+    function saveDraft() {
+      if (mentionMenu) {
+        if (tokens.length) mentionDrafts.set(key, tokens);
+        else mentionDrafts.delete(key);
+      }
+      previousText = area.value;
+      drafts.set(key, area.value);
+      if (!item && !area.readOnly) updateSend();
+    }
+
+    function syncMentionTokens() {
+      const next = area.value;
+      if (previousText !== next && tokens.length) {
+        let [start, end] = editSelection ?? [0, previousText.length];
+        let nextEnd = next.length - (previousText.length - end);
+        if (!editSelection || nextEnd < start ||
+            next.slice(0, start) !== previousText.slice(0, start) ||
+            next.slice(nextEnd) !== previousText.slice(end)) {
+          start = 0;
+          end = previousText.length;
+          nextEnd = next.length;
+          while (start < end && start < nextEnd && previousText[start] === next[start]) start++;
+          while (end > start && nextEnd > start && previousText[end - 1] === next[nextEnd - 1]) {
+            end--;
+            nextEnd--;
+          }
+        }
+        tokens = editMentionTokens(tokens, start, end, nextEnd - start);
+      }
+      editSelection = undefined;
+    }
+
+    function deleteMention(backward) {
+      let start = area.selectionStart;
+      let end = area.selectionEnd;
+      if (start === end) {
+        if (backward) {
+          start--;
+          // Selection inserts a separating space and places the caret after it.
+          if (area.value[start] === ' ' && tokens.some(token => token.end === start)) start--;
+        } else end++;
+      }
+      const touched = tokens.filter(token => token.start < end && token.end > start);
+      if (!touched.length) return false;
+      start = Math.min(start, ...touched.map(token => token.start));
+      end = Math.max(end, ...touched.map(token => token.end));
+      tokens = editMentionTokens(tokens, start, end, 0);
+      area.value = area.value.slice(0, start) + area.value.slice(end);
+      area.setSelectionRange(start, start);
+      saveDraft();
+      updateMention();
+      return true;
+    }
+
     function selectMention(index) {
       const chosen = mentionItems[index];
-      if (!chosen || !mentionMatch) return;
+      if (!chosen || !mentionMatch || composing?.area === area || area.readOnly) return;
+      const { start, end } = mentionMatch;
       const applied = applyMention(area.value, mentionMatch, chosen.name);
+      tokens = [...editMentionTokens(tokens, start, end, applied.value.length - area.value.length + end - start),
+        { start, end: start + chosen.name.length + 1, worker_id: chosen.worker.worker_id }];
       area.value = applied.value;
       area.setSelectionRange?.(applied.cursor, applied.cursor);
-      drafts.set(key, area.value);
-      if (!area.readOnly) updateSend();
+      saveDraft();
       mentionDismissedAt = null;
       closeMention();
       area.focus?.();
@@ -2421,7 +2498,7 @@ export function startWorkbench({
         return;
       }
       const nextMatch = mentionQuery(area.value, start);
-      if (!nextMatch) {
+      if (!nextMatch || tokens.some(token => token.start < nextMatch.end && token.end > nextMatch.start)) {
         mentionDismissedAt = null;
         closeMention();
         return;
@@ -2472,7 +2549,7 @@ export function startWorkbench({
       } else {
         mentionOptionNodes = [];
         mentionMenu.replaceChildren(
-          make('p', { class: 'mention-empty muted', role: 'status' }, workers.length ? '无匹配成员' : '暂无可提及成员'),
+          make('p', { class: 'mention-empty muted', role: 'status' }, mentionCandidates(workers).length ? '无匹配成员' : '暂无可提及成员'),
         );
         area.removeAttribute?.('aria-activedescendant');
       }
@@ -2530,8 +2607,8 @@ export function startWorkbench({
     });
     if (preview) renderImages();
     const syncDraft = () => {
-      drafts.set(key, area.value);
-      if (!item && !area.readOnly) updateSend();
+      if (mentionMenu) syncMentionTokens();
+      saveDraft();
       updateMention();
     };
     const form = make('form', { class: item ? 'card composer stack' : 'pmo-composer', on: { submit: async event => {
@@ -2541,12 +2618,16 @@ export function startWorkbench({
       if (!item && !workerId) {
         if (!hasContent() || composing?.area === area) return;
         const selection = selected;
+        const mentions = [...new Set(tokens.map(token => token.worker_id))].map(worker_id => ({ worker_id }));
         const body = { request_id: crypto.randomUUID(), text: content,
-          ...(selection.length && { images: selection.map(image => image.file) }) };
+          ...(selection.length && { images: selection.map(image => image.file) }),
+          ...(mentions.length && { mentions }) };
         drafts.delete(key);
         imageDrafts.delete(key);
         selected = emptyImageSelection;
-        area.value = '';
+        mentionDrafts.delete(key);
+        tokens = [];
+        previousText = area.value = '';
         renderImages();
         showImageError('');
         updateSend();
@@ -2596,6 +2677,7 @@ export function startWorkbench({
         event.preventDefault();
         const caption = event.clipboardData.getData?.('text/plain');
         if (caption && !area.readOnly) {
+          editSelection = [area.selectionStart, area.selectionEnd];
           area.setRangeText(caption, area.selectionStart, area.selectionEnd, 'end');
           syncDraft();
         }
@@ -2613,6 +2695,15 @@ export function startWorkbench({
     }
     area.addEventListener('input', syncDraft);
     if (mentionMenu) {
+      area.addEventListener('beforeinput', event => {
+        editSelection = [area.selectionStart, area.selectionEnd];
+        if (event.cancelable && !event.isComposing && composing?.area !== area &&
+            ['deleteContentBackward', 'deleteContentForward'].includes(event.inputType) &&
+            deleteMention(event.inputType === 'deleteContentBackward')) {
+          editSelection = undefined;
+          event.preventDefault();
+        }
+      });
       area.addEventListener('click', () => updateMention());
       area.addEventListener('keyup', event => {
         if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) updateMention();
@@ -2627,6 +2718,10 @@ export function startWorkbench({
     }
     area.addEventListener('keydown', event => {
       if (event.isComposing || event.keyCode === 229 || composing?.area === area || area.readOnly) return;
+      if (mentionMenu && ['Backspace', 'Delete'].includes(event.key) && deleteMention(event.key === 'Backspace')) {
+        event.preventDefault();
+        return;
+      }
       if (mentionMenu && !mentionMenu.hidden) {
         if (event.key === 'Escape') {
           event.preventDefault();
@@ -2647,6 +2742,10 @@ export function startWorkbench({
             return;
           }
         }
+        if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+          event.preventDefault();
+          return;
+        }
       }
       if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
       event.preventDefault();
@@ -2659,8 +2758,8 @@ export function startWorkbench({
       // Let the IME commit and its Enter/input events finish before rendering.
       setTimeout(() => {
         if (composing !== composition) return;
-        drafts.set(key, area.value);
-        if (!item && !area.readOnly) updateSend();
+        if (mentionMenu) syncMentionTokens();
+        saveDraft();
         composing = undefined;
         render();
         if (main.contains(area)) updateMention();

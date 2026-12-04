@@ -660,3 +660,24 @@ test('user message images extend multipart messages, log and work metadata only'
     assert.ok(matches(value, scope.$defs[def], scope));
   }
 });
+
+test('Router messages carry optional space Worker mentions through both send routes and log', () => {
+  const body = { request_id: 'request-a', text: '请 @目标 看看', mentions: [{ worker_id: 'worker-a' }] };
+  const sent = { space_id: 'space-a', message_id: 'message-a', kind: 'message', text: body.text, created_at: 1,
+    mentions: body.mentions };
+  for (const route of contract['x-http'].filter(route => route.request?.$ref?.endsWith('/user_message_request'))) {
+    const request = resolveRef(route.request.$ref, contract);
+    assert.ok(matches(body, ...request));
+    assert.ok(matches({ request_id: body.request_id, text: body.text }, ...request));
+    for (const mentions of [null, [{ worker_id: '' }], [{ worker_id: 'worker-a', unexpected: true }],
+      Array(51).fill(body.mentions[0])]) {
+      assert.equal(matches({ ...body, mentions }, ...request), false);
+    }
+    assert.ok(matches(sent, ...resolveRef(route.response.$ref, contract)));
+  }
+  const log = resolveRef('urn:connie:collab:v1:workbench#/$defs/user_log_view', contract);
+  assert.ok(matches({ items: [{ cursor: 1, seq: 1, kind: 'message', data: sent }] }, ...log));
+  const inbox = resolveRef('urn:connie:collab:v1:task#/$defs/worker_inbox_item', contract);
+  assert.ok(matches({ cursor: 1, kind: 'message', data: sent }, ...inbox));
+  assert.ok(matches({ cursor: 1, kind: 'message', data: { mention_message_id: sent.message_id, text: sent.text } }, ...inbox));
+});

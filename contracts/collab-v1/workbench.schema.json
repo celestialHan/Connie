@@ -556,6 +556,7 @@
           "type": "object",
           "properties": {
             "origin_channel": {"$ref": "#/$defs/im_provider_id"},
+            "mentions": {"$ref": "urn:connie:collab:v1:workbench#/$defs/user_message_request/properties/mentions"},
             "auto_approved": {
               "const": true,
               "description": "A spawn request or work notice approved by the space preference."
@@ -617,7 +618,17 @@
       "properties": {
         "request_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"},
         "text": {"$ref": "urn:connie:collab:v1:common#/$defs/text"},
-        "origin": {"$ref": "#/$defs/im_origin"}
+        "origin": {"$ref": "#/$defs/im_origin"},
+        "mentions": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "properties": {"worker_id": {"$ref": "urn:connie:collab:v1:common#/$defs/id"}},
+            "required": ["worker_id"],
+            "additionalProperties": false
+          }
+        }
       },
       "required": ["request_id", "text"],
       "additionalProperties": false
@@ -797,6 +808,7 @@
         "created_at": {
           "$ref": "urn:connie:collab:v1:common#/$defs/millis"
         },
+        "mentions": {"$ref": "urn:connie:collab:v1:workbench#/$defs/user_message_request/properties/mentions"},
         "delivery_id": {
           "$ref": "urn:connie:collab:v1:common#/$defs/id"
         },
