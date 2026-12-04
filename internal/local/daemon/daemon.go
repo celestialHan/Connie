@@ -1036,6 +1036,4 @@ func (d *Daemon) receipt(w work, state string, details object) error {
 	})
 }
 
-func (d *Daemon) Ready() bool {
-	return d.ready.Load()
-}
+func (d *Daemon) Ready() bool { return d.ready.Load() }

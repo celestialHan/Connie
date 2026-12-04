@@ -124,6 +124,7 @@
         "collab_hub_test.go",
         "collab_im.go",
         "collab_im_test.go",
+        "collab_messages_test.go",
         "collab_test.go",
         "config.go",
         "errors.go",

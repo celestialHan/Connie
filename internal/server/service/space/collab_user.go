@@ -275,6 +275,10 @@ func (c *Request) UserMessage() (model.Object, error) {
 		return collab.PublicFields(data, "space_id", "text", "images", "created_at", "message_id", "reply_id", "item_id", "kind", "delivery_id", "delivery_state", "mentions", "reply_to"), nil
 	}
 
+	return c.replyToNotice(space, item, data)
+}
+
+func (c *Request) replyToNotice(space, item string, data model.Object) (model.Object, error) {
 	var ownerSpace, kind, source string
 	err := dal.NoticeSource(c.Tx, "notice:"+item).Scan(&ownerSpace, &kind, &source)
 	if errors.Is(err, sql.ErrNoRows) {
