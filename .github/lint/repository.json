@@ -210,25 +210,6 @@
         "release.yml"
       ]
     },
-    "contracts": {
-      "dirs": [
-        "collab-v1"
-      ],
-      "files": [
-        "v1.schema.json"
-      ]
-    },
-    "contracts/collab-v1": {
-      "dirs": [],
-      "files": [
-        "approval.schema.json",
-        "common.schema.json",
-        "index.schema.json",
-        "space.schema.json",
-        "task.schema.json",
-        "workbench.schema.json"
-      ]
-    },
     "docs": {
       "dirs": ["engineering", "product-design", "technical-design"],
       "files": ["AGENTS.md"]
@@ -262,16 +243,9 @@
     },
     "tests/fixtures": {
       "dirs": [
-        "contracts",
         "observer"
       ],
-      "files": []
-    },
-    "tests/fixtures/contracts": {
-      "dirs": [],
       "files": [
-        "collab-v1.json",
-        "hash-vectors.json",
         "messages.json"
       ]
     },
@@ -286,8 +260,6 @@
     "tests/integration": {
       "dirs": ["testserver"],
       "files": [
-        "canonical-hash.mjs",
-        "contract-test.mjs",
         "install-script.test.mjs",
         "lifecycle_test.go"
       ]
@@ -296,7 +268,6 @@
   "root": {
     "dirs": [
       ".github",
-      "contracts",
       "docs",
       "scripts",
       "cmd",

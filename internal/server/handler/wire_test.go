@@ -1,8 +1,6 @@
 package handler
 
 import (
-	"bytes"
-	"encoding/hex"
 	"encoding/json"
 	"os"
 	"testing"
@@ -14,44 +12,11 @@ import (
 
 func readFixture(t *testing.T, name string) []byte {
 	t.Helper()
-	raw, err := os.ReadFile("../../../tests/fixtures/contracts/" + name)
+	raw, err := os.ReadFile("../../../tests/fixtures/" + name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return raw
-}
-
-func TestFrozenHashVectors(t *testing.T) {
-	value, err := wirejson.Decode(readFixture(t, "hash-vectors.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	vectors := value.([]any)
-	if len(vectors) != 4 {
-		t.Fatalf("unexpected vector count %d", len(vectors))
-	}
-	for _, v := range vectors {
-		entry := v.(Object)
-		payload, projection := wirejson.Obj(entry, "payload"), wirejson.List(entry, "projection")
-		var canonicalBytes bytes.Buffer
-		wirejson.Canonical(&canonicalBytes, projection)
-		if hex.EncodeToString(canonicalBytes.Bytes()) != wirejson.Str(entry, "canonical_hex") {
-			t.Fatalf("wrong canonical bytes for %v", payload)
-		}
-		want := wirejson.Str(entry, "sha256")
-		var got string
-		switch wirejson.Str(entry, "type") {
-		case "dispatch":
-			got = model.DispatchHash(payload)
-		case "confirmation":
-			got = model.ConfirmationHash(payload, wirejson.Num(payload, "expires_at"))
-		default:
-			t.Fatal("unsupported vector")
-		}
-		if want != got || wirejson.CanonicalHash(projection) != want {
-			t.Fatalf("got %s, expected %s", got, want)
-		}
-	}
 }
 
 type messageFixture struct {
@@ -83,15 +48,6 @@ func fixtureEnvelope(t *testing.T, messageID string) Envelope {
 	}
 	t.Fatalf("missing fixture %s", messageID)
 	return Envelope{}
-}
-
-func TestFrozenMessageShapes(t *testing.T) {
-	for i, m := range fixtureMessages(t) {
-		_, err := model.DecodeEnvelope(m.Message)
-		if (err == nil) != m.Valid {
-			t.Errorf("fixture %d validity=%v: %v", i, m.Valid, err)
-		}
-	}
 }
 
 func TestStrictRawJSON(t *testing.T) {

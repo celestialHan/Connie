@@ -6,7 +6,7 @@
    - **单一可执行文件与系统编程**：服务端（Server）、守护进程（Daemon）与命令行（CLI）统一采用 Go `1.26.0`（`CGO_ENABLED=0`）编译为单个静态二进制 `connie`，通过标准库 `embed.FS` 内嵌前端静态资源与协作技能模板，直接支持 Linux 与 macOS 的 `amd64`/`arm64`（Windows 在 WSL 2 内运行对应 Linux 归档）；本机私有文件锁与 Linux `pidfd` 进程核验使用 `golang.org/x/sys`。
    - **通信与宿主协议**：跨端协作与静态托管基于标准库 `net/http`；CLI 与本机 Daemon 控制面采用带 Bearer 鉴权的私有 Unix Domain Socket HTTP RPC；Daemon 与本地 Codex CLI（`>= 0.165.0`）通过子进程 `stdio` JSON-RPC 2.0（`codex app-server --listen stdio://`，Router 另可选 `codex exec --json`）通信。
    - **持久化与可观测**：两端嵌入式数据库统一使用纯 Go 零 CGO SQLite 驱动 `modernc.org/sqlite`（`v1.63.0`），本机配置与会话绑定采用私有目录原子文件读写（`privatefs`），结构化日志基于标准库 `log/slog`。
-   - **Web 前端与契约测试**：工作台（`/workbench/`）与只读观察页（`/observe/`）采用原生 HTML、CSS 与 ES Module JavaScript，不引入前端框架、打包器或外部 CDN/字体/图标库；JS 单测与 JSON Schema 契约测试使用 Node.js 24 内置 `node:test`。
+   - **Web 前端**：工作台（`/workbench/`）与只读观察页（`/observe/`）采用原生 HTML、CSS 与 ES Module JavaScript，不引入前端框架、打包器或外部 CDN/字体/图标库；JS 单测使用 Node.js 24 内置 `node:test`。
 
 2. **Server 与 Daemon 逻辑隔离，支持同机部署或分开部署**
    - Server 与 Daemon 在进程职责、鉴权身份与数据存储上完全逻辑隔离：两端各自维护独立的 SQLite 数据库（`server.db` 与 `daemon.db`）和目录边界，不共享文件系统或跨库事务，跨端统一通过 `/v1/collab/*` HTTP 轮询、认领与事件回执推进协作状态（`ws_wakeup=false`、`http_fallback=true`）。Daemon 另维持一条 WebSocket 长连接用于连接保活。

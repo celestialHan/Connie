@@ -8,7 +8,7 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 
 - **研发规范（`docs/engineering/`）**：见[代码审查规范](docs/engineering/code-review.md)。
 - **产品交互设计（`docs/product-design/`）**：以[产品设计](docs/product-design/product-design.md)为基线，改动 `web/` 时补读[产品信息架构](docs/product-design/information-architecture.md)与[工作台设计](docs/product-design/ui-design.md)。
-- **技术设计（`docs/technical-design/`）**：从[技术设计目录](docs/technical-design/AGENTS.md)按需查阅。改动 `internal/server/` 或 `contracts/` 时，查阅[架构](docs/technical-design/architecture.md)中的组件职责、协作协议、执行与恢复及本机运行说明，并对照[协作契约](contracts/collab-v1/index.schema.json)和[任务信封模式](contracts/v1.schema.json)。
+- **技术设计（`docs/technical-design/`）**：从[技术设计目录](docs/technical-design/AGENTS.md)按需查阅。改动 `internal/server/` 时，查阅[架构](docs/technical-design/architecture.md)中的组件职责、协作协议、执行与恢复及本机运行说明。
 
 如果任务是评审这个仓库的 PR，必须严格按照[代码审查规范](docs/engineering/code-review.md)执行。
 
@@ -21,11 +21,10 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 | `cmd/connie/` | Go 单二进制的唯一入口，构建目标为 `./cmd/connie`。 |
 | `internal/` | 内部 Go 实现。改动前阅读对应分组的说明：[CLI](internal/cli/AGENTS.md)、[协调服务端](internal/server/AGENTS.md)、[本机端](internal/local/AGENTS.md)、[跨端基础包](internal/pkg/AGENTS.md)。保持零 CGO 跨平台编译及冻结观察面行为。 |
 | `web/` | 前端工作台（`/workbench/`）与只读观察页（`/observe/`）的静态 JS/CSS/HTML 资源、Go 嵌入挂载与前端单测。前端继续采用 JS 技术栈；`/observe/` 及其静态文件为冻结面，非明确授权不得修改。 |
-| `contracts/` | 跨组件共享的版本化 JSON Schema 与规范化哈希实现。协作契约按业务模块拆分在 `contracts/collab-v1/`。任何字段增删须同步服务端、本地端、前端及契约测试。 |
 | `skills/` | 随项目分发的代理技能模板，说明外部 Agent 如何通过 Connie CLI 协作。 |
 | `docs/` | `engineering/` 收录研发规范与[代码审查规范](docs/engineering/code-review.md)，`product-design/` 收录产品交互设计，`technical-design/` 收录架构与存储设计；主要技术决策记在 [decisions.md](docs/technical-design/decisions.md)。分类见 [AGENTS.md](docs/AGENTS.md)。 |
 | `scripts/` | 启动、安装、发行构建与校验和清单脚本。 |
-| `tests/` | 跨组件验证与共享测试数据：`tests/integration/` 放契约、HTTP L1、冷启动与真实宿主集成测试；`tests/fixtures/` 放合成样例与标准哈希向量。 |
+| `tests/` | 跨组件验证与共享测试数据：`tests/integration/` 放 HTTP L1、冷启动与真实宿主集成测试；`tests/fixtures/` 放合成样例。 |
 
 - **测试就近原则**：Go 单元测试（`*_test.go`）和模块内单测（`web/*.test.mjs`）就近放在各自源码目录；跨模块集成测试与共享样例统一放在 `tests/`。
 - **根目录整洁约束**：[目录白名单](.github/lint/repository.json)规定顶层及受管子目录的准入项。**禁止在根目录放置协议说明、设计笔记、研发上下文或过程文档**，统一归档到 `docs/` 对应目录。
@@ -34,14 +33,14 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 
 迭代时先跑最小相关检查，高风险或跨模块改动须扩大回归范围；汇报结果时如实说明实际执行了哪些命令以及哪些检查未运行。
 
-在仓库根目录运行 `sh scripts/lint.sh all`。可将 `all` 替换为 `structure`、`go`、`web`、`docs-contracts` 或 `security-workflow` 单独验证。`structure` 同时检查 Go 参数命名，包括测试与各平台源码。`external-links` 单独联网运行。规则总览见 [Lint 维护指南](.github/lint/README.md)，工具版本见 [tools.lock.json](.github/lint/tools.lock.json)。本地入口使用 PATH 上的锁定版本和已缓存的 Go 依赖。
+在仓库根目录运行 `sh scripts/lint.sh all`。可将 `all` 替换为 `structure`、`go`、`web`、`docs` 或 `security-workflow` 单独验证。`structure` 同时检查 Go 参数命名，包括测试与各平台源码。`external-links` 单独联网运行。规则总览见 [Lint 维护指南](.github/lint/README.md)，工具版本见 [tools.lock.json](.github/lint/tools.lock.json)。本地入口使用 PATH 上的锁定版本和已缓存的 Go 依赖。
 
 按改动范围运行对应测试。
 
 | 改动范围 | 推荐检查命令 |
 | --- | --- |
 | Go 实现（`cmd/`、`internal/`） | `npm run test:go`（覆盖全部 Go 包和黑盒测试） |
-| 契约、工作台和安装器 | `npm test` |
+| 工作台和安装器 | `npm test` |
 | 工作台前端（`web/`） | `node --check web/workbench.js && node --test --test-isolation=none web/workbench.test.mjs` |
 | 无 Node 黑盒生命周期 | `go test -mod=readonly -v ./tests/integration` |
 | 纯文档改动 | 校验改动与引用范围内的相对链接有效，并运行 `git diff --check`（汇报时明确说明未运行代码测试） |

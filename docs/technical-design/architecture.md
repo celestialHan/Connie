@@ -466,7 +466,7 @@ sequenceDiagram
 
 ### F1 任务信封模拟派发、确认门禁与回报流程
 
-当配置 `mock=true` 时，Server 同时开放基于 [任务信封模式](../../contracts/v1.schema.json) 的模拟入口与执行端轮询接口，用于验证任务内容摘要、确认门禁、制品上传校验及连续序号水位状态机（本机 Go Daemon 不调用此组接口）。协议与校验细节见 [server.md](server.md#f1-任务信封与模拟入口面)。
+当配置 `mock=true` 时，Server 同时开放任务信封模拟入口与执行端轮询接口，用于验证任务内容摘要、确认门禁、制品上传校验及连续序号水位状态机（本机 Go Daemon 不调用此组接口）。协议与校验细节见 [server.md](server.md#f1-任务信封与模拟入口面)。
 
 ```mermaid
 sequenceDiagram
