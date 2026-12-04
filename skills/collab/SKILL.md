@@ -37,6 +37,12 @@ When running as the background Connie Router (`app-server` backend), the followi
 
 There is **no `reply` dynamic tool**, and no dedicated dynamic tool is provided for session-to-session messaging.
 
+### Worker Assignment
+
+Use `workers`, `space`, and relevant `log` events to track each Worker's attachment, capabilities, task ownership, and recent work. An `attached` member is not necessarily idle: check for accepted, running, blocked, queued, or unresolved tasks before assigning more work, and treat `unknown` state as uncertain until reconciled. Recheck after results, questions, cancellations, or a Worker becoming ready.
+
+Keep related work with the same Worker when its context, skills, and availability fit. Prefer a suitable idle Worker for ready work before requesting another spawn, and give it the goal, scope, dependencies, and any missing context. Look for independent work that can proceed while others are busy or blocked, without creating unnecessary tasks merely to keep Workers occupied. Do not overload a Worker or duplicate work; respect task dependencies, existing commitments, and the different controlled and cooperative execution capabilities. If no suitable Worker is available, wait for the relevant result or use the existing spawn approval workflow when appropriate.
+
 ### Router Shell Command Approvals
 
 On a local app-server Router, proactively request approval when the user has asked you to perform an action and a concrete Shell command requires access outside the sandbox. Call the native Shell tool with `sandbox_permissions: "require_escalated"` and a brief question in the user's language as `justification`. Connie displays the request in the conversation. Use the actual tool result to report whether the command ran.
