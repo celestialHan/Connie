@@ -74,7 +74,11 @@ WebSocket 升级时 Gorilla 清除 `Hijack` 继承的 HTTP 截止时间。升级
 
 ## 协作协议面（`/v1/collab` 与 `/v1/collab/workbench`）
 
-协作接口由 [协作 HTTP 处理器](../../internal/server/handler/collab_http.go) 分发。所有响应附 `X-Connie-Server-Epoch: <serverEpoch>`；`GET /v1/collab/wake` 固定返回 `409 not_ready`（`ws_wakeup=false`、`http_fallback=true`）。
+[`Server.ServeHTTP`](../../internal/server/handler/http.go) 继续在顶层按路径分流，分别处理 `/observe/v1`、`/v1/collab` 和 `/healthz` 等入口。协作接口由 [`serveCollab`](../../internal/server/handler/collab_http.go) 处理。所有协作响应附 `X-Connie-Server-Epoch: <serverEpoch>`；`GET /v1/collab/wake` 固定返回 `409 not_ready`（`ws_wakeup=false`、`http_fallback=true`）。
+
+- **路由登记**。[`registerCollabRoutes()`](../../internal/server/handler/collab_routes.go) 按声明顺序将各路径和方法对应的条目追加到有序列表。表长取实际条目数 `len(collabRoutes)`，登记时无需指定绝对槽号。迁移时保留了既有 86 条接口的顺序，新增接口追加到表尾。签发角色令牌时仍按表序生成 `commands` 列表。`model.Route.Path` 在对外表示和令牌中沿用 `:param` 格式，构建 chi 匹配表时转换为 `{param}`。
+- **HTTP 匹配**。`/v1/collab` 请求先经 `httpx.EscapedSegments` 校验路径段，再由 `github.com/go-chi/chi/v5`（`v5.5.0`）按方法和路径匹配。路径存在但方法不匹配时，匹配层返回 `405 method_not_allowed` 对应的错误；路径不存在时返回 `404 not_found` 对应的错误。chi 仅提供匹配结果，错误经既有鉴权流程后由 `Server.ServeHTTP` 统一写入响应。命中后的鉴权、事务处理及 JSON 响应或升级分发仍由 `serveCollab` 负责。
+- **HTTP 服务与 WebSocket 升级**。服务端继续使用标准库 [`http.Server`](../../internal/server/server.go)。chi 匹配 `GET /v1/collab/daemons/{daemon_id}/connect` 后，现有 [Daemon 连接处理器](../../internal/server/handler/collab_hub.go) 校验凭据并使用 `gorilla/websocket` 完成升级。
 
 ```mermaid
 flowchart LR
