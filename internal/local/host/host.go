@@ -230,7 +230,7 @@ func newRuntime(ctx context.Context, home, cwd, backend, role string, mock bool)
 	handshake, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	workspaceWrite := r.role == "router"
-	rpc, err := r.open(handshake, cwd, workspaceWrite, nil, nil, nil)
+	rpc, err := r.open(handshake, cwd, workspaceWrite, nil, nil, agentadapter.Notifications{})
 	if err != nil {
 		r.caps.Reason = "native_policy_unverified"
 		return r
@@ -373,7 +373,7 @@ func (r *Runtime) approvalPolicy(workspaceWrite bool) string {
 	return "never"
 }
 
-func (r *Runtime) open(ctx context.Context, cwd string, workspaceWrite bool, extraEnv []string, request agentadapter.Handler, notify agentadapter.Notification) (agentadapter.Session, error) {
+func (r *Runtime) open(ctx context.Context, cwd string, workspaceWrite bool, extraEnv []string, request agentadapter.Handler, events agentadapter.Notifications) (agentadapter.Session, error) {
 	args := []string{"app-server", "--listen", "stdio://"}
 	var shellHome string
 	if workspaceWrite {
@@ -397,7 +397,7 @@ func (r *Runtime) open(ctx context.Context, cwd string, workspaceWrite bool, ext
 		return nil, err
 	}
 	cmd.Env = append(cmd.Env, extraEnv...)
-	rpc, err := agentadapter.StartCodex(r.ctx, cmd, request, notify)
+	rpc, err := agentadapter.StartCodex(r.ctx, cmd, request, events)
 	if err != nil {
 		return nil, err
 	}
