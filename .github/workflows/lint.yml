@@ -31,7 +31,7 @@ jobs:
             tools: golangci-lint
           - item: web
             tools: biome
-          - item: docs-contracts
+          - item: docs
             go: true
             tools: lychee
           - item: security-workflow

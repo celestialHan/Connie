@@ -52,21 +52,9 @@ run_check() {
             biome check --config-path "$config/biome.json" --diagnostic-level=error \
                 .
             ;;
-        docs-contracts)
+        docs)
             check_links --offline
-            find contracts -type f -name '*.schema.json' -exec node -e '
-                const fs = require("node:fs");
-                for (const path of process.argv.slice(1)) {
-                    try { JSON.parse(fs.readFileSync(path, "utf8")); }
-                    catch (error) {
-                        console.error(`${path}: ${error.message}`);
-                        process.exitCode = 1;
-                    }
-                }
-            ' {} +
-            # The contract suite imports tests/integration/canonical-hash.mjs.
-            node --test tests/integration/contract-test.mjs
-            go test -mod=readonly ./internal/server/handler -run 'Test(FrozenHashVectors|FrozenMessageShapes|StrictRawJSON|FixtureAuthorizationAndGate)$'
+            go test -mod=readonly ./internal/server/handler -run 'Test(StrictRawJSON|FixtureAuthorizationAndGate|EventsCancelRaceAndRestart|TaskMappingAndEvidence)$'
             ;;
         security-workflow)
             require_tool gitleaks
@@ -81,7 +69,7 @@ run_check() {
             check_links
             ;;
         *)
-            printf 'Usage: %s [all|structure|go|web|docs-contracts|security-workflow|external-links]\n' "$0" >&2
+            printf 'Usage: %s [all|structure|go|web|docs|security-workflow|external-links]\n' "$0" >&2
             return 2
             ;;
     esac
@@ -90,7 +78,7 @@ run_check() {
 if [ "$#" -gt 1 ]; then
     run_check invalid
 elif [ "${1:-all}" = all ]; then
-    for check in structure go web docs-contracts security-workflow; do
+    for check in structure go web docs security-workflow; do
         run_check "$check"
     done
 else

@@ -74,7 +74,7 @@ WebSocket 升级时 Gorilla 清除 `Hijack` 继承的 HTTP 截止时间。升级
 
 ## 协作协议面（`/v1/collab` 与 `/v1/collab/workbench`）
 
-协作接口定义于 [contracts/collab-v1/index.schema.json](../../contracts/collab-v1/index.schema.json)，所有响应附 `X-Connie-Server-Epoch: <serverEpoch>`；`GET /v1/collab/wake` 固定返回 `409 not_ready`（`ws_wakeup=false`、`http_fallback=true`）。
+协作接口由 [协作 HTTP 处理器](../../internal/server/handler/collab_http.go) 分发。所有响应附 `X-Connie-Server-Epoch: <serverEpoch>`；`GET /v1/collab/wake` 固定返回 `409 not_ready`（`ws_wakeup=false`、`http_fallback=true`）。
 
 ```mermaid
 flowchart LR
@@ -213,7 +213,7 @@ flowchart TD
 
 ## F1 任务信封与模拟入口面
 
-F1 接口遵循 [contracts/v1.schema.json](../../contracts/v1.schema.json)，服务于模拟注入与外部执行端契约验证。整组路由仅在 `mock=true` 时挂载，关闭时普通请求返回 `404`。
+F1 接口由 [模拟入口处理器](../../internal/server/handler/mock) 提供，用于模拟注入与外部执行端验证。信封解码与校验见 [model/envelope.go](../../internal/server/model/envelope.go)。整组路由仅在 `mock=true` 时挂载，关闭时普通请求返回 `404`。
 
 - **线格式与规范化哈希（`model/envelope.go` 与 `internal/pkg/wirejson`）**：强制 `application/json`、`<= 1 MiB`、合法 UTF-8、最大深度 `16`、无重复键、安全无符号整数；按类型长度前缀编码计算 `DispatchHash` 与 `ConfirmationHash`。
 - **路由与模拟边界**：

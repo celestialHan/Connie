@@ -8,7 +8,7 @@
 
 引擎：`scripts/lint/` 里自写的小 Go 程序。规则在 [repository.json](repository.json)。
 
-根目录只允许 `contracts/`、`docs/`、`scripts/`、`cmd/`、`internal/`、`skills/`、`tests/`、`web/` 和 `.github/`。根上能放哪些文件也写死了。符号链接不能冒充这些目录或文件。本地缓存和数据库可以存在，但不能被 git 跟踪。
+根目录只允许 `docs/`、`scripts/`、`cmd/`、`internal/`、`skills/`、`tests/`、`web/` 和 `.github/`。根上能放哪些文件也写死了。符号链接不能冒充这些目录或文件。本地缓存和数据库可以存在，但不能被 git 跟踪。
 
 Go 参数命名也由 `scripts/lint/` 检查。函数、方法、接口方法、函数类型和函数字面量的参数必须具名，`_` 不算名字，返回值可匿名。检查直接解析仓库中的 Go 源文件，覆盖测试和带构建标签的文件，跳过 Git 元数据及本地专用目录。
 
@@ -38,13 +38,13 @@ Go 参数命名也由 `scripts/lint/` 检查。函数、方法、接口方法、
 
 本地：`sh scripts/lint.sh web`
 
-## 文档和契约
+## 文档
 
-引擎：lychee 0.24.2，配置在 [lychee.toml](lychee.toml)。再检查契约 JSON，并跑原有契约测试。
+引擎：lychee 0.24.2，配置在 [lychee.toml](lychee.toml)。
 
-PR 上只离线检查 Markdown 本地链接和锚点。外链单独每周一或手动跑：`sh scripts/lint.sh external-links`。
+PR 上离线检查 Markdown 本地链接和锚点，并运行模拟入口相关的 Go 行为测试。外链单独每周一或手动跑：`sh scripts/lint.sh external-links`。
 
-本地：`sh scripts/lint.sh docs-contracts`
+本地：`sh scripts/lint.sh docs`
 
 ## 安全和 CI 配置
 

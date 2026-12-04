@@ -38,7 +38,7 @@ func symlink(t *testing.T, target, path string) {
 
 func TestCheckRepository(t *testing.T) {
 	rules := repositoryRules{
-		Root:              entries{Files: []string{"README.md"}, Dirs: []string{".github", "contracts", "docs", "scripts", "cmd", "internal", "skills", "tests", "web"}},
+		Root:              entries{Files: []string{"README.md"}, Dirs: []string{".github", "docs", "scripts", "cmd", "internal", "skills", "tests", "web"}},
 		LocalIgnoredDirs:  []string{"node_modules"},
 		LocalIgnoredFiles: []string{"*.tmp"},
 		Managed: map[string]entries{
