@@ -79,29 +79,6 @@
           }
         }
       }
-    },
-    {
-      "includes": ["web/workbench.js"],
-      "linter": {
-        "rules": {
-          "complexity": {
-            "noExcessiveLinesPerFunction": "off"
-          },
-          "style": {
-            "noExcessiveLinesPerFile": "off"
-          }
-        }
-      }
-    },
-    {
-      "includes": ["web/workbench.test.mjs"],
-      "linter": {
-        "rules": {
-          "style": {
-            "noExcessiveLinesPerFile": "off"
-          }
-        }
-      }
     }
   ],
   "plugins": ["./no-raw-html.grit"]

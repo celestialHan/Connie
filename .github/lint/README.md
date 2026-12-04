@@ -40,7 +40,6 @@ Go 文件长度上限也由 `scripts/lint/` 检查，配置在 [file-limits.json
 - 开推荐规则，该用 `const` 的不能用 `var`
 - 禁止 `innerHTML`、`outerHTML`、`insertAdjacentHTML`、`document.write` / `writeln`
 - 长文件与长函数门禁（均设为 `error`）：JS 文件上限 500 行、JS 函数上限 100 行（`skipBlankLines: true`）；CSS 文件上限 800 行；JS 测试文件（`*.test.mjs` / `*-test.mjs`）文件上限 800 行且关闭函数上限；契约 JSON 不设硬上限
-- 过渡豁免：`web/workbench.js`（文件与函数上限）和 `web/workbench.test.mjs`（文件上限）目前在 `overrides` 中暂设为 `off`，待在途功能 PR 合入后再按当时行数钉棘轮
 - 观察页三个冻结文件不查，工作台要查
 
 本地：`sh scripts/lint.sh web`

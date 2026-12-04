@@ -506,9 +506,12 @@ textarea[readonly], #worker-name[readonly], #create-project-name[readonly] { bac
 .mention-meta { flex: 0 1 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mention-empty { padding: 8px 10px; }
 .composer-bar {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: end; gap: 8px;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px;
   padding: 4px 4px 4px 14px; border: 1px solid var(--border-control); border-radius: 27px;
   background: var(--bg-surface-raised);
+}
+.composer-bar:has(> .composer-choose-image) {
+  grid-template-columns: auto minmax(0, 1fr) auto; padding: 4px;
 }
 .composer-bar:focus-within { border-color: var(--focus-ring); box-shadow: 0 0 0 1px var(--focus-ring); }
 .composer-label { cursor: default; }
