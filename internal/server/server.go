@@ -106,12 +106,14 @@ func run(args []string, logger *slog.Logger, sessions func(generation string) Wo
 		app.RunIM(imCtx)
 	}()
 	defer func() { cancelIM(); <-imDone }()
+	router := app.HTTPRouter(instanceKey, stop)
+	web.RegisterAssets(router)
 	httpServer := &http.Server{
 		BaseContext: func(listener net.Listener) context.Context {
 			return space.WorkbenchListenerContext(context.Background(), listener.Addr())
 		},
 		ErrorLog: stdlog.New(httpErrorLog{logger}, "", 0),
-		Handler:  handler.Managed(web.Handler(app), instanceKey, stop), ConnContext: app.ConnContext, ReadHeaderTimeout: 5 * time.Second,
+		Handler:  router, ConnContext: app.ConnContext, ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 2 * time.Minute, WriteTimeout: 2 * time.Minute,
 		IdleTimeout: time.Minute,
 	}

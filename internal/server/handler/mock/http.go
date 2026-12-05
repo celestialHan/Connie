@@ -45,11 +45,6 @@ type Handler struct {
 	Transact  func(ctx context.Context, fn func(tx *sql.Tx) error) error
 }
 
-func Match(path string) bool {
-	return path == "/fixture/feishu" || strings.HasPrefix(path, "/fixture/tasks/") ||
-		path == "/v1/poll" || path == "/v1/events" || strings.HasPrefix(path, "/v1/artifacts/")
-}
-
 func fillTask(link *httpx.Link, task *mockservice.Task) {
 	link.FillTask(task.Target(), task.Thread, task.Turn, task.View.LastEventSeq)
 }
