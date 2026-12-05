@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"os"
 	"time"
 
 	"connie/internal/pkg/wirejson"
@@ -414,6 +412,7 @@ func (t *Task) checkSync(p model.Object) error {
 	}
 	return nil
 }
+
 func (s *Service) Manifest(tx *sql.Tx, t *Task, e model.Envelope) error {
 	p := e.Payload
 	if wirejson.Str(p, "content_hash") != t.Source.ContentHash {
@@ -498,6 +497,7 @@ type ReplyView struct {
 	ReplyRef  string  `json:"reply_ref"`
 	ResultRef *string `json:"result_ref"`
 }
+
 type TaskView struct {
 	Dispatch        model.Envelope         `json:"dispatch"`
 	Confirmation    model.ConfirmationView `json:"confirmation"`
@@ -507,6 +507,7 @@ type TaskView struct {
 	Result          *model.Envelope        `json:"result"`
 	Reply           ReplyView              `json:"reply"`
 }
+
 type Task struct {
 	View         TaskView
 	Source       model.Source
@@ -524,7 +525,9 @@ func (t *Task) State() string {
 	}
 	return *t.View.ExecutionState
 }
+
 func (t *Task) Target() model.Object { return wirejson.Obj(t.View.Dispatch.Payload, "target") }
+
 func (t *Task) Expire(now int64) bool {
 	gate := &t.View.Confirmation
 	if gate.State != "pending" || now < *gate.ExpiresAt {
@@ -533,6 +536,7 @@ func (t *Task) Expire(now int64) bool {
 	gate.State = "expired"
 	return true
 }
+
 func (t *Task) Record(e model.Envelope) {
 	byKey := t.Dedup[e.Type]
 	if byKey == nil {
@@ -541,6 +545,7 @@ func (t *Task) Record(e model.Envelope) {
 	}
 	byKey[wirejson.Str(e.Payload, "idempotency_key")] = e
 }
+
 func (t *Task) Replay(e model.Envelope) (bool, error) {
 	old, ok := t.Dedup[e.Type][wirejson.Str(e.Payload, "idempotency_key")]
 	if ok && !wirejson.Same(old.Payload, e.Payload) {
@@ -567,14 +572,6 @@ func SaveTask(tx *sql.Tx, t *Task) error {
 	return mockdal.SaveTask(tx, wirejson.Str(t.View.Dispatch.Payload, "task_id"), wirejson.JSONBytes(t))
 }
 
-type ArtifactStore interface {
-	Stage(reader io.Reader, expected model.Artifact) (string, error)
-	Publish(tx *sql.Tx, taskID, id string, artifact *model.Artifact, key string) (bool, error)
-	Remove(key string)
-	OpenVerified(artifact *model.Artifact) (*os.File, error)
-	PublishSeed(tx *sql.Tx, taskID, id string, input model.Seed) error
-}
-
 func (s *Service) Registered(executor, agent string) bool {
 	return s.Config.Registered(executor, agent)
 }
@@ -590,29 +587,4 @@ func (s *Service) ViewTask(tx *sql.Tx, id string, fillLink func(task *Task)) (Ta
 		err = SaveTask(tx, task)
 	}
 	return task.View, expired, err
-}
-
-func (s *Service) Artifact(tx *sql.Tx, taskID, artifactID, executor string, forUpload bool, fillLink func(task *Task)) (*model.Artifact, error) {
-	task, err := s.OwnedTask(tx, taskID, executor)
-	if err != nil {
-		return nil, err
-	}
-	fillLink(task)
-	if forUpload && !task.Eligible {
-		return nil, model.NotReady
-	}
-	return mockdal.LoadArtifact(tx, taskID, artifactID)
-}
-
-func (s *Service) OpenArtifact(a *model.Artifact) (*os.File, error) {
-	return s.Artifacts.OpenVerified(a)
-}
-func (s *Service) StageArtifact(r io.Reader, a model.Artifact) (string, error) {
-	return s.Artifacts.Stage(r, a)
-}
-func (s *Service) PublishArtifact(tx *sql.Tx, taskID, artifactID string, a *model.Artifact, key string) (bool, error) {
-	return s.Artifacts.Publish(tx, taskID, artifactID, a, key)
-}
-func (s *Service) DiscardArtifact(key string) {
-	s.Artifacts.Remove(key)
 }

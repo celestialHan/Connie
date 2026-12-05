@@ -1,0 +1,664 @@
+package handler
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"connie/internal/pkg/wirejson"
+	"connie/internal/server/dal"
+	"connie/internal/server/model"
+	"connie/internal/server/service"
+	"encoding/base64"
+	"fmt"
+	"mime/multipart"
+	"net/http"
+	"os"
+	"path/filepath"
+)
+
+func TestWorkbenchConversationQuotes(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	space := l.space
+	pmo := "/workbench" + space + "/messages"
+	worker := space + "/workers/" + l.workerID
+	workerMessages := "/workbench" + worker + "/messages"
+	cursorFor := func(field string, id any) any {
+		t.Helper()
+		log := l.call("GET", "/workbench"+space+"/log", "user-a", nil, 200)
+		for _, raw := range wirejson.List(log, "items") {
+			entry := raw.(Object)
+			if wirejson.Obj(entry, "data")[field] == id {
+				return entry["cursor"]
+			}
+		}
+		t.Fatalf("missing %s %v in conversation log", field, id)
+		return nil
+	}
+
+	original := l.write(pmo, "user-a", "original", Object{"text": "Review the logs"}, 202)
+	answer := l.write(space+"/messages/"+wirejson.Str(original, "message_id")+"/replies", l.router, "router-answer",
+		Object{"text": "这里有两条记录。\n" + strings.Repeat("详", 260)}, 202)
+	answerCursor := cursorFor("reply_id", answer["reply_id"])
+	body := Object{"text": "Please explain the second one", "reply_to_cursor": answerCursor}
+	followup := l.write(pmo, "user-a", "answer-followup", body, 202)
+	if !wirejson.Same(followup, l.write(pmo, "user-a", "answer-followup", body, 202)) {
+		t.Fatal("replay did not return the same quoted message")
+	}
+	quote := wirejson.Obj(followup, "reply_to")
+	if quote["cursor"] != answerCursor || !strings.HasPrefix(wirejson.Str(quote, "text"), "这里有两条记录。 详") ||
+		len([]rune(wirejson.Str(quote, "text"))) != 240 {
+		t.Fatal("invalid persisted Router excerpt", quote)
+	}
+	routerItem := wirejson.Obj(l.call("GET", space+"/inbox/"+wirejson.Str(followup, "delivery_id"), l.router, nil, 200), "data")
+	if !wirejson.Same(quote, wirejson.Obj(routerItem, "reply_to")) || routerItem["text"] != body["text"] {
+		t.Fatal("Router inbox lost the quote or modified the reply body")
+	}
+	l.write(workerMessages, "user-a", "router-source", body, 409)
+	l.write(pmo, "user-a", "unverified-excerpt", Object{"text": "reply", "reply_to": quote}, 400)
+
+	direct := l.write(worker+"/messages", l.router, "worker-original", Object{"text": "Inspect this task"}, 202)
+	workerCursor := cursorFor("work_id", direct["work_id"])
+	workerReply := Object{"text": "Inspect the latest version", "reply_to_cursor": workerCursor}
+	l.write(pmo, "user-a", "worker-source", workerReply, 409)
+	other := l.write(space+"/cooperative-registrations", "daemon-a", "different-quote-target", Object{
+		"session_id": "cs_other_quote", "cwd": "/workspace/project", "display_name": "Other quote target",
+		"registration_hash": service.Digest([]byte("other-quote-proof")),
+	}, 200)
+	l.write("/workbench"+space+"/workers/"+wirejson.Str(other, "worker_id")+"/messages",
+		"user-a", "cross-worker", workerReply, 409)
+	sent := l.write(workerMessages, "user-a", "worker-followup", workerReply, 202)
+	workerQuote := wirejson.Obj(sent, "reply_to")
+	if workerQuote["cursor"] != workerCursor || workerQuote["text"] != "Inspect this task" {
+		t.Fatal("wrong Worker quote", sent)
+	}
+	received := wirejson.Obj(l.call("GET", worker+"/inbox/"+wirejson.Str(sent, "work_id"), l.worker, nil, 200), "data")
+	if !wirejson.Same(workerQuote, wirejson.Obj(received, "reply_to")) {
+		t.Fatal("Worker inbox lost the quote")
+	}
+
+	var privateCursor any
+	for _, raw := range wirejson.List(l.call("GET", space+"/inbox", l.router, nil, 200), "items") {
+		entry := raw.(Object)
+		data := wirejson.Obj(entry, "data")
+		if data["source_work_id"] == sent["work_id"] {
+			privateCursor = entry["cursor"]
+			if !wirejson.Same(workerQuote, wirejson.Obj(data, "reply_to")) {
+				t.Fatal("private Router notification lost the context")
+			}
+		}
+	}
+	if privateCursor == nil {
+		t.Fatal("missing private Router notification")
+	}
+	l.write(pmo, "user-a", "private-source", Object{"text": "reply", "reply_to_cursor": privateCursor}, 409)
+	quotes := map[any]Object{followup["message_id"]: quote, sent["work_id"]: workerQuote}
+	for _, raw := range wirejson.List(l.call("GET", "/workbench"+space+"/log", "user-a", nil, 200), "items") {
+		data := wirejson.Obj(raw.(Object), "data")
+		for _, field := range []string{"message_id", "work_id"} {
+			if expected := quotes[data[field]]; expected != nil {
+				if !wirejson.Same(expected, wirejson.Obj(data, "reply_to")) {
+					t.Fatal("Workbench log lost the quote")
+				}
+				delete(quotes, data[field])
+			}
+		}
+	}
+	if len(quotes) != 0 {
+		t.Fatal("missing quoted Workbench messages")
+	}
+
+	task, work := l.task()
+	taskID := wirejson.Str(task, "task_id")
+	claim := l.write("/claims", "daemon-a", "quote-result-claim", Object{
+		"daemon_id": "daemon-a", "work_id": work["work_id"], "session_id": "terminal", "input_busy": false, "exclusive_turn": true,
+	}, 200)
+	claimID := wirejson.Str(claim, "claim_id")
+	evidence := Object{"task_id": taskID, "claim_id": claimID, "session_id": "terminal", "turn_id": "quote-turn"}
+	l.write("/claims/"+claimID+"/events", "daemon-a", "quote-result-start", Object{"seq": 1, "kind": "started", "evidence": evidence}, 200)
+	taskToken := wirejson.Str(l.write("/tokens", "daemon-a", "quote-result-token", Object{
+		"role": "worker", "session_id": "terminal", "space_id": strings.TrimPrefix(space, "/spaces/"), "task_id": taskID,
+		"claim_id": claimID, "cwd": "/workspace/project", "attach_proof_hash": service.Digest([]byte("proof")),
+	}, 200), "token")
+	evidence["state"] = "succeeded"
+	const summary = "Worker result to quote"
+	l.write(space+"/tasks/"+taskID+"/reports", taskToken, "quote-result-report",
+		Object{"seq": 1, "kind": "result", "summary": summary, "artifact_ids": []string{}, "evidence": evidence}, 200)
+	resultReply := l.write(workerMessages, "user-a", "quote-result-reply",
+		Object{"text": "Review this result again", "reply_to_cursor": cursorFor("summary", summary)}, 202)
+	if wirejson.Str(wirejson.Obj(resultReply, "reply_to"), "text") != summary {
+		t.Fatal("task result could not be quoted in its Worker conversation")
+	}
+
+	if _, err := l.app.db.Exec(`INSERT INTO collab_space(id,data)
+		SELECT 'other-quote-space', json_set(data,'$.space_id','other-quote-space') FROM collab_space WHERE id=?`,
+		strings.TrimPrefix(space, "/spaces/")); err != nil {
+		t.Fatal(err)
+	}
+	l.write("/workbench/spaces/other-quote-space/messages", "user-a", "cross-space-source", body, 409)
+}
+
+func TestWorkbenchDirectWorkerMessages(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	spaceID := strings.TrimPrefix(l.space, "/spaces/")
+	controlled := l.space + "/workers/" + l.workerID
+	register := l.write(l.space+"/cooperative-registrations", "daemon-a", "register-direct-target", Object{
+		"session_id": "cs_direct", "cwd": "/workspace/project", "display_name": "Direct target",
+		"registration_hash": service.Digest([]byte("direct-proof")),
+	}, 200)
+	cooperativeID := wirejson.Str(register, "worker_id")
+	cooperative := l.space + "/workers/" + cooperativeID
+	token := wirejson.Str(l.write("/tokens", "daemon-a", "issue-direct-target", Object{
+		"role": "worker", "attach_mode": "cooperative", "space_id": spaceID, "session_id": "cs_direct",
+		"membership_epoch": register["membership_epoch"], "registration_hash": service.Digest([]byte("direct-proof")),
+	}, 200), "token")
+	if _, err := l.app.db.Exec(`INSERT INTO collab_space(id,data)
+		SELECT 'different-space', json_set(data,'$.space_id','different-space') FROM collab_space WHERE id=?`, spaceID); err != nil {
+		t.Fatal(err)
+	}
+
+	path := "/workbench" + controlled + "/messages"
+	message := "Check this credential: Bearer " + l.worker
+	body := Object{"text": message}
+	l.write(path, "user-b", "non-owner", Object{"text": "denied"}, 403)
+	l.write(path, l.router, "wrong-role", Object{"text": "denied"}, 403)
+	l.write(controlled+"/messages", "user-a", "old-route", Object{"text": "denied"}, 403)
+	l.write("/workbench/spaces/different-space/workers/"+l.workerID+"/messages",
+		"user-a", "cross-space", Object{"text": "denied"}, 403)
+	l.write("/workbench"+l.space+"/workers/absent/messages", "user-a", "missing-worker", Object{"text": "denied"}, 403)
+	l.write(path, "user-a", "fake-sender", Object{"text": "denied", "sender_role": "router"}, 400)
+	crossOrigin := httptest.NewRequest("POST", "http://127.0.0.1"+collabURL+path,
+		bytes.NewReader(wirejson.JSONBytes(Object{"request_id": "cross-origin", "text": "denied"})))
+	crossOrigin.Header.Set("Origin", "http://localhost")
+	crossOrigin.Header.Set("Content-Type", "application/json")
+	crossOrigin.Header.Set("Authorization", "Bearer user-a")
+	recorder := httptest.NewRecorder()
+	l.app.ServeHTTP(recorder, crossOrigin)
+	l.expect(recorder, 403)
+	for _, workerPath := range []string{controlled, cooperative} {
+		l.write("/workbench"+workerPath+"/messages", "user-a", "too-large",
+			Object{"text": strings.Repeat("x", service.MaxCooperativeInboxItem)}, 413)
+	}
+	if overview := l.call("GET", "/workbench"+l.space, "user-a", nil, 200); overview["router_activity_state"] != "offline" {
+		t.Fatal(overview)
+	}
+	if _, err := l.app.db.Exec(`CREATE TRIGGER fail_direct_notice BEFORE INSERT ON collab_event
+		WHEN NEW.kind='worker_message_notice' BEGIN SELECT RAISE(ABORT, 'injected notice failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	l.write(path, "user-a", "direct", body, 503)
+	if _, err := l.app.db.Exec("DROP TRIGGER fail_direct_notice"); err != nil {
+		t.Fatal(err)
+	}
+	if items := wirejson.List(l.call("GET", controlled+"/inbox", l.worker, nil, 200), "items"); len(items) != 0 {
+		t.Fatal("Worker message was committed without the Router notice")
+	}
+
+	a := l.write(path, "user-a", "direct", body, 202)
+	if !wirejson.Same(a, l.write(path, "user-a", "direct", body, 202)) {
+		t.Fatal("retry changed the accepted message")
+	}
+	l.write(path, "user-a", "direct", Object{"text": "different"}, 409)
+	b := l.write("/workbench"+cooperative+"/messages", "user-a", "direct", body, 202)
+	if a["work_id"] == b["work_id"] || !wirejson.Has(a, "delivery_id") || wirejson.Has(b, "delivery_id") {
+		t.Fatal(a, b)
+	}
+
+	want := map[any]Object{}
+	for _, target := range []struct {
+		msg             Object
+		path, token, id string
+	}{
+		{a, controlled, l.worker, l.workerID},
+		{b, cooperative, token, cooperativeID},
+	} {
+		item := target.msg
+		if item["worker_id"] != target.id || item["space_id"] != spaceID || item["sender_role"] != "user" ||
+			item["kind"] != "message" || item["delivery_state"] != "queued" || strings.Contains(wirejson.Str(item, "text"), l.worker) {
+			t.Fatal("unexpected user response")
+		}
+		want[item["work_id"]] = item
+		itemPath := target.path + "/inbox/" + wirejson.Str(item, "work_id")
+		detail := wirejson.Obj(l.call("GET", itemPath, target.token, nil, 200), "data")
+		if detail["sender_role"] != "user" || detail["text"] != message || detail["inbox_worker_id"] != target.id ||
+			wirejson.Num(detail, "membership_epoch") < 1 {
+			t.Fatal("unexpected worker inbox detail")
+		}
+		l.write(itemPath+"/ack", target.token, "read", Object{}, 200)
+	}
+
+	notices := map[any]bool{}
+	for _, raw := range wirejson.List(l.call("GET", l.space+"/inbox", l.router, nil, 200), "items") {
+		entry := raw.(Object)
+		data := wirejson.Obj(entry, "data")
+		source := data["source_work_id"]
+		if entry["kind"] != "worker_message_notice" || notices[source] || want[source] == nil ||
+			data["text"] != message || data["worker_id"] != want[source]["worker_id"] ||
+			data["sender_role"] != "user" || data["sender_id"] != "owner" ||
+			data["notification_only"] != true || data["router_only"] != true {
+			t.Fatal("unexpected Router inbox notification")
+		}
+		notices[source] = true
+		path := l.space + "/inbox/" + wirejson.Str(data, "work_id")
+		l.call("GET", path, l.router, nil, 200)
+		l.write(path+"/ack", l.router, "read-notice", Object{}, 200)
+		l.write(l.space+"/messages/"+wirejson.Str(data, "work_id")+"/replies", l.router, "no-auto-reply", Object{"text": "denied"}, 404)
+	}
+	if len(notices) != 2 {
+		t.Fatalf("expected two Router notifications, got %d", len(notices))
+	}
+	count := 0
+	for _, raw := range wirejson.List(l.call("GET", "/workbench"+l.space+"/log", "user-a", nil, 200), "items") {
+		entry := raw.(Object)
+		data := wirejson.Obj(entry, "data")
+		if entry["kind"] == "worker_message_notice" || wirejson.Has(data, "source_work_id") || wirejson.Has(data, "sender_id") {
+			t.Fatal("Router inbox data leaked to the workbench")
+		}
+		if want[data["work_id"]] == nil {
+			continue
+		}
+		count++
+		if data["sender_role"] != "user" || data["delivery_state"] != "read" || strings.Contains(wirejson.Str(data, "text"), l.worker) {
+			t.Fatal("unexpected workbench projection")
+		}
+		for _, key := range []string{"cwd", "session_id", "thread_id", "inbox_worker_id", "target_role"} {
+			if wirejson.Has(data, key) {
+				t.Fatalf("unexpected public field %s", key)
+			}
+		}
+	}
+	if count != 2 {
+		t.Fatalf("expected two workbench messages, got %d", count)
+	}
+
+	// Verify that detaching and detached members can no longer receive new sends.
+	l.write(cooperative+"/detach", token, "leave", Object{}, 202)
+	l.write("/workbench"+cooperative+"/messages", "user-a", "after-leave", Object{"text": "denied"}, 409)
+	l.write(controlled+"/detach", l.worker, "leave", Object{}, 202)
+	l.write(path, "user-a", "during-leave", Object{"text": "denied"}, 409)
+	if _, err := l.app.db.Exec(`UPDATE collab_space SET data=json_set(data,'$.state','finished') WHERE id=?`, spaceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.app.db.Exec(`UPDATE collab_worker SET data=json_set(data,'$.state','attached') WHERE id=?`, l.workerID); err != nil {
+		t.Fatal(err)
+	}
+	l.write(path, "user-a", "after-finish", Object{"text": "denied"}, 409)
+}
+
+func TestUserMessageWorkerMentions(t *testing.T) {
+	l := newCollabL1(t)
+	l.setupSpace("-other")
+	foreign := l.workerID
+	l.setup()
+	spaceID := strings.TrimPrefix(l.space, "/spaces/")
+	register := func(session string) (Object, string) {
+		hash := service.Digest([]byte("proof-" + session))
+		member := l.write(l.space+"/cooperative-registrations", "daemon-a", "register-"+session, Object{
+			"session_id": session, "cwd": "/workspace/project", "display_name": session, "registration_hash": hash,
+		}, 200)
+		token := l.write("/tokens", "daemon-a", "issue-"+session, Object{
+			"role": "worker", "attach_mode": "cooperative", "space_id": spaceID, "session_id": session,
+			"membership_epoch": member["membership_epoch"], "registration_hash": hash,
+		}, 200)
+		return member, wirejson.Str(token, "token")
+	}
+	target, targetToken := register("cs_target")
+	other, otherToken := register("cs_other")
+	targetID := wirejson.Str(target, "worker_id")
+	targetInbox := l.space + "/workers/" + targetID + "/inbox"
+	otherInbox := l.space + "/workers/" + wirejson.Str(other, "worker_id") + "/inbox"
+	controlledInbox := l.space + "/workers/" + l.workerID + "/inbox"
+
+	for _, invalid := range []string{"missing-worker", foreign, "router-session", "owner"} {
+		rejected := l.write(l.space+"/messages", "user-a", "mention-"+invalid, Object{
+			"text": "must not be written", "mentions": []Object{{"worker_id": targetID}, {"worker_id": invalid}},
+		}, 400)
+		if rejected["code"] != "invalid_request" {
+			t.Fatal(rejected)
+		}
+	}
+	body := Object{"text": "请 @目标 和 @终端 看看", "mentions": []Object{
+		{"worker_id": targetID}, {"worker_id": l.workerID}, {"worker_id": targetID},
+	}}
+	path := "/workbench" + l.space + "/messages"
+	accepted := l.write(path, "user-a", "mention-request", body, 202)
+	if !wirejson.Same(accepted, l.write(path, "user-a", "mention-request", body, 202)) {
+		t.Fatal("mention replay changed the response")
+	}
+	wantMentions := []any{Object{"worker_id": targetID}, Object{"worker_id": l.workerID}}
+	if !wirejson.Same(accepted["mentions"], wantMentions) {
+		t.Fatal(accepted)
+	}
+	messageID := wirejson.Str(accepted, "message_id")
+	routerCopy := wirejson.Obj(l.call("GET", l.space+"/inbox/"+messageID, l.router, nil, 200), "data")
+	if routerCopy["target_role"] != "router" || !wirejson.Same(routerCopy["mentions"], wantMentions) {
+		t.Fatal(routerCopy)
+	}
+	for _, recipient := range []struct {
+		path, token, id string
+		epoch           any
+	}{
+		{targetInbox, targetToken, targetID, target["membership_epoch"]},
+		{controlledInbox, l.worker, l.workerID, json.Number("1")},
+	} {
+		page := l.call("GET", recipient.path, recipient.token, nil, 200)
+		items := wirejson.List(page, "items")
+		if len(items) != 1 {
+			t.Fatal(page)
+		}
+		copy := wirejson.Obj(items[0].(Object), "data")
+		if copy["mention_message_id"] != messageID || copy["text"] != body["text"] ||
+			copy["inbox_worker_id"] != recipient.id || copy["membership_epoch"] != recipient.epoch ||
+			copy["sender_role"] != "user" || wirejson.Has(copy, "mentions") {
+			t.Fatal(copy)
+		}
+		workID := wirejson.Str(copy, "work_id")
+		l.call("GET", recipient.path+"/"+workID, recipient.token, nil, 200)
+		l.call("GET", otherInbox+"/"+workID, otherToken, nil, 403)
+		l.call("GET", l.space+"/inbox/"+workID, l.router, nil, 403)
+		l.call("GET", recipient.path+"/"+messageID, recipient.token, nil, 403)
+	}
+	if page := l.call("GET", otherInbox, otherToken, nil, 200); len(wirejson.List(page, "items")) != 0 {
+		t.Fatal(page)
+	}
+	for _, token := range []string{"user-a", l.router} {
+		log := l.call("GET", l.space+"/log", token, nil, 200)
+		var count int
+		for _, item := range wirejson.List(log, "items") {
+			entry := wirejson.Obj(item.(Object), "data")
+			if entry["text"] == "must not be written" {
+				t.Fatal(entry)
+			}
+			if entry["text"] == body["text"] {
+				count++
+				if entry["message_id"] != messageID || !wirejson.Same(entry["mentions"], wantMentions) {
+					t.Fatal(entry)
+				}
+			}
+		}
+		if count != 1 {
+			t.Fatal(log)
+		}
+	}
+	l.call("GET", l.space+"/log", targetToken, nil, 403)
+}
+
+func TestCollabWorkerInboxRequiresRecipientAndEpoch(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	space := strings.TrimPrefix(l.space, "/spaces/")
+	workerPath := l.space + "/workers/" + l.workerID
+	legacy := []Object{
+		{"work_id": "cooperative-reply", "kind": "reply", "cooperative_worker_id": l.workerID, "membership_epoch": 1},
+		{"work_id": "controlled-task", "kind": "task", "task": Object{"worker_id": l.workerID}},
+		{"work_id": "controlled-reply", "kind": "reply", "worker_id": l.workerID, "target_role": "worker"},
+		{"work_id": "missing-epoch", "kind": "message", "inbox_worker_id": l.workerID},
+	}
+	for _, data := range legacy {
+		work := wirejson.Str(data, "work_id")
+		if _, err := l.app.db.Exec("INSERT INTO collab_event(space_id,stream,seq,kind,data) VALUES(?,?,1,?,?)",
+			space, "notice:"+work, data["kind"], string(wirejson.JSONBytes(data))); err != nil {
+			t.Fatal(err)
+		}
+		l.call("GET", workerPath+"/inbox/"+work, l.worker, nil, 403)
+		l.write(workerPath+"/inbox/"+work+"/ack", l.worker, "ack-"+work, Object{}, 403)
+	}
+	message := l.write(workerPath+"/messages", l.router, "current-message", Object{"text": "New message"}, 202)
+	inbox := l.call("GET", workerPath+"/inbox", l.worker, nil, 200)
+	items := wirejson.List(inbox, "items")
+	if len(items) != 1 || wirejson.Obj(items[0].(Object), "data")["work_id"] != message["work_id"] {
+		t.Fatal(inbox)
+	}
+}
+
+func TestCollabRouterInboxScopesMessagesAndAcknowledgements(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	path := l.space + "/inbox"
+	workerPath := l.space + "/workers/" + l.workerID
+	question := l.write(l.space+"/questions", l.worker, "question", Object{"text": "Worker question"}, 202)
+	message := l.write(l.space+"/messages", "user-a", "message", Object{"text": "User message"}, 202)
+	decision := l.write(l.space+"/decisions", l.router, "decision", Object{"question": "Continue?"}, 202)
+	reply := l.write(path+"/"+wirejson.Str(decision, "work_id")+"/replies", "user-a", "decision-reply", Object{"text": "Yes"}, 202)
+	private := l.write(workerPath+"/messages", l.router, "worker-message", Object{"text": "Worker only"}, 202)
+	entries := l.call("GET", path, l.router, nil, 200)
+	items := wirejson.List(entries, "items")
+	wantIDs := []any{question["work_id"], message["message_id"], reply["reply_id"]}
+	if len(items) != len(wantIDs) || entries["has_more"] != false {
+		t.Fatal(entries)
+	}
+	for i, value := range items {
+		if wirejson.Obj(value.(Object), "data")["work_id"] != wantIDs[i] {
+			t.Fatal(items)
+		}
+	}
+	after := wirejson.Num(items[0].(Object), "cursor")
+	if next := l.call("GET", fmt.Sprintf("%s?after=%d", path, after), l.router, nil, 200); len(wirejson.List(next, "items")) != 2 {
+		t.Fatal(next)
+	}
+	questionPath := path + "/" + wirejson.Str(question, "work_id")
+	l.call("GET", path, l.worker, nil, 403)
+	l.call("GET", path, "user-a", nil, 403)
+	l.call("GET", "/spaces/other/inbox", l.router, nil, 403)
+	l.call("GET", workerPath+"/inbox", l.router, nil, 403)
+	l.call("GET", path+"/"+wirejson.Str(private, "work_id"), l.router, nil, 403)
+	l.call("GET", workerPath+"/inbox/"+wirejson.Str(question, "work_id"), l.worker, nil, 403)
+	for _, request := range []string{"ack", "ack", "another-ack"} {
+		if ack := l.write(questionPath+"/ack", l.router, request, Object{}, 200); ack["state"] != "read" {
+			t.Fatal(ack)
+		}
+	}
+	l.write(path+"/"+wirejson.Str(private, "work_id")+"/ack", l.router, "ack", Object{}, 403)
+	entry := wirejson.Obj(l.call("GET", questionPath, l.router, nil, 200), "data")
+	if entry["read"] != true || entry["text"] != "Worker question" {
+		t.Fatal(entry)
+	}
+}
+
+func TestCollabWorkbenchDeliveryReceiptsRetainMessageAndReplyBindings(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	wb := "/workbench" + l.space
+	msg := l.write(wb+"/messages", "user-a", "message-delivery", Object{"text": "message"}, 202)
+	question := l.write(l.space+"/questions", l.worker, "worker-question-delivery", Object{"text": "please answer"}, 202)
+	reply := l.write(wb+"/inbox/"+wirejson.Str(question, "work_id")+"/replies", "user-a", "reply-delivery", Object{"text": "answer"}, 202)
+	work := l.call("GET", "/daemons/daemon-a/work", "daemon-a", nil, 200)
+	targets := map[string]Object{}
+	for _, row := range wirejson.List(work, "items") {
+		item := row.(Object)
+		targets[wirejson.Str(item, "work_id")] = item
+	}
+	if targets[wirejson.Str(msg, "message_id")]["target_role"] != "router" ||
+		targets[wirejson.Str(reply, "reply_id")]["target_role"] != "worker" || targets[wirejson.Str(reply, "reply_id")]["worker_id"] != l.workerID {
+		t.Fatal("incorrect work routing")
+	}
+	url := "/daemons/daemon-a/receipts"
+	for _, record := range []Object{msg, reply} {
+		key := wirejson.Str(record, "delivery_id")
+		body := Object{"work_id": key, "delivery_state": "delivered", "receipt_id": "receipt-" + key, "session_id": "terminal"}
+		if record["message_id"] != nil {
+			body["session_id"], body["claim_id"] = "router-session", l.wakeClaim
+		}
+		l.write(url, "user-a", "user-cannot-issue", body, 403)
+		l.write(url, "daemon-a", "record-"+key, body, 200)
+		l.write(url, "daemon-a", "record-"+key, body, 200)
+	}
+	answer := l.write(l.space+"/messages/"+wirejson.Str(msg, "message_id")+"/replies", l.router, "router-answer", Object{"text": "done"}, 202)
+	replyPath := l.space + "/messages/" + wirejson.Str(msg, "message_id") + "/replies"
+	replay := l.write(replyPath, l.router, "router-answer", Object{"text": "done"}, 202)
+	if replay["reply_id"] != answer["reply_id"] {
+		t.Fatal("idempotent retry returned a new reply")
+	}
+	conflict := l.write(replyPath, l.router, "other-answer", Object{"text": "duplicate"}, 409)
+	if conflict["code"] != "event_conflict" {
+		t.Fatal(model.Conflict)
+	}
+	if answer["item_id"] != msg["message_id"] {
+		t.Fatal(answer)
+	}
+	found := map[string]Object{}
+	for _, row := range wirejson.List(l.call("GET", wb+"/log", "user-a", nil, 200), "items") {
+		event := row.(Object)
+		if event["kind"] == "delivery_receipt" {
+			data := wirejson.Obj(event, "data")
+			key := wirejson.Str(data, "delivery_id")
+			if found[key] != nil {
+				t.Fatal("duplicate receipt", key)
+			}
+			found[key] = data
+		}
+	}
+	if len(found) != 2 || found[wirejson.Str(msg, "delivery_id")]["message_id"] != msg["message_id"] ||
+		found[wirejson.Str(reply, "delivery_id")]["item_id"] != question["work_id"] {
+		t.Fatal("missing associated receipt", found)
+	}
+}
+
+func TestCollabMessageImages(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	png, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jX1cAAAAASUVORK5CYII=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(path, bearer, metadata string, code int, images ...[]byte) Object {
+		t.Helper()
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		if err := writer.WriteField("message", metadata); err != nil {
+			t.Fatal(err)
+		}
+		for _, image := range images {
+			part, err := writer.CreateFormFile("images", "../../private.png")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := part.Write(image); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		res := l.request(http.MethodPost, collabURL+path, bearer, writer.FormDataContentType(), body.Bytes())
+		l.expect(res, code)
+		out, err := dal.CollabObject(res.Body.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	path := l.space + "/messages"
+	const metadata = `{"request_id":"image-message"}`
+	message := send("/workbench"+path, "user-a", metadata, 202, png)
+	var key string
+	if err := l.app.db.QueryRow("SELECT storage_key FROM collab_message_attachment").Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(key, "attachment-") || filepath.Base(key) != key {
+		t.Fatalf("invalid key %q", key)
+	}
+	if err := l.app.db.QueryRow("SELECT bytes FROM collab_message_attachment").Scan(new([]byte)); err == nil {
+		t.Fatal("legacy bytes column is present")
+	}
+	imagePath := filepath.Join(l.messageAttachments, key)
+	info, err := os.Stat(imagePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0400 {
+		t.Fatalf("image file permissions = %o", info.Mode().Perm())
+	}
+	assertOnlyImage := func() {
+		t.Helper()
+		entries, err := os.ReadDir(l.messageAttachments)
+		if err != nil || len(entries) != 1 || entries[0].Name() != key {
+			t.Fatalf("unexpected staged files %v: %v", entries, err)
+		}
+	}
+	assertOnlyImage()
+	if replay := send(path, "user-a", metadata, 202, png); !wirejson.Same(replay, message) {
+		t.Fatal("retry changed message or image IDs")
+	}
+	assertOnlyImage()
+	image := wirejson.List(message, "images")[0].(Object)
+	if wirejson.Str(message, "text") != "" || wirejson.Str(image, "media_type") != "image/png" ||
+		wirejson.Num(image, "size") != int64(len(png)) || wirejson.Str(image, "hash") != service.Digest(png) || len(image) != 4 {
+		t.Fatalf("unexpected metadata: %v", message)
+	}
+	updatedPNG := append(bytes.Clone(png), 0)
+	send(path, "user-a", metadata, 409, updatedPNG)
+	assertOnlyImage()
+
+	// Fail after image rows were inserted, once before COMMIT and once at COMMIT.
+	if _, err := l.app.db.Exec(`
+CREATE TABLE test_image_parent (id INTEGER PRIMARY KEY);
+CREATE TABLE test_image_child (id INTEGER REFERENCES test_image_parent(id) DEFERRABLE INITIALLY DEFERRED);
+CREATE TRIGGER fail_image_request BEFORE INSERT ON collab_request
+WHEN NEW.request_id = 'image-rollback'
+BEGIN SELECT RAISE(ABORT, 'test rollback'); END;
+CREATE TRIGGER fail_image_commit BEFORE INSERT ON collab_request
+WHEN NEW.request_id = 'image-commit-failure'
+BEGIN INSERT INTO test_image_child VALUES (1); END;`); err != nil {
+		t.Fatal(err)
+	}
+	for _, requestID := range []string{"image-rollback", "image-commit-failure"} {
+		send(path, "user-a", fmt.Sprintf(`{"request_id":%q}`, requestID), 503, png, png)
+		assertOnlyImage()
+	}
+	send(path, "user-a", `{"request_id":"invalid-image","text":"caption"}`, 400, []byte("<svg></svg>"))
+	send(path, "user-a", `{"request_id":"count"}`, 413, png, png, png, png, png)
+	large := make([]byte, 4<<20)
+	copy(large, png)
+	send(path, "user-a", `{"request_id":"size"}`, 413, append(bytes.Clone(large), 0))
+	send(path, "user-a", `{"request_id":"total"}`, 413, large, large, png)
+	send(path+"/missing/replies", l.router, `{"request_id":"multipart-reply","text":"answer"}`, 400, png)
+	send(l.space+"/inbox/missing/replies", "user-a", `{"request_id":"user-reply","text":"answer"}`, 400, png)
+	l.write(path, "user-a", "empty", Object{"text": ""}, 400)
+
+	suffix := "/" + wirejson.Str(message, "message_id") + "/images/" + wirejson.Str(image, "image_id")
+	for _, tc := range []struct{ path, token string }{
+		{path + suffix, "user-a"}, {path + suffix, "daemon-a"}, {"/workbench" + path + suffix, "user-a"},
+	} {
+		got := l.request("GET", collabURL+tc.path, tc.token, "", nil)
+		l.expect(got, 200)
+		if got.Header().Get("Content-Type") != "image/png" || !bytes.Equal(got.Body.Bytes(), png) ||
+			got.Header().Get("X-Content-Type-Options") != "nosniff" || got.Header().Get("Cross-Origin-Resource-Policy") != "same-origin" {
+			t.Fatalf("incorrect binary response: %v", got.Header())
+		}
+	}
+	l.expect(l.request("GET", collabURL+"/workbench"+path+suffix, "daemon-a", "", nil), 403)
+	for _, token := range []string{"user-b", "daemon-b", l.router, ""} {
+		l.expect(l.request("GET", collabURL+path+suffix, token, "", nil), 403)
+	}
+	l.expect(l.request("GET", collabURL+path+strings.Replace(suffix, wirejson.Str(message, "message_id"), "different-message", 1), "user-a", "", nil), 404)
+	log := l.call("GET", "/workbench"+l.space+"/log", "user-a", nil, 200)
+	var found bool
+	for _, value := range wirejson.List(log, "items") {
+		data := wirejson.Obj(value.(Object), "data")
+		if wirejson.Str(data, "message_id") == wirejson.Str(message, "message_id") {
+			found = wirejson.Same(data["images"], message["images"])
+		}
+	}
+	if !found {
+		t.Fatal("message image metadata missing from log")
+	}
+	var rows int
+	if err := l.app.db.QueryRow("SELECT count(*) FROM collab_message_attachment").Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("unexpected stored image count %d: %v", rows, err)
+	}
+	if err := os.Remove(imagePath); err != nil {
+		t.Fatal(err)
+	}
+	l.expect(l.request("GET", collabURL+path+suffix, "user-a", "", nil), 503)
+	for _, damaged := range [][]byte{updatedPNG, bytes.Repeat([]byte{'x'}, len(png))} {
+		if err := os.WriteFile(imagePath, damaged, 0600); err != nil {
+			t.Fatal(err)
+		}
+		l.expect(l.request("GET", collabURL+path+suffix, "user-a", "", nil), 503)
+	}
+}
