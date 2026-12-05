@@ -17,11 +17,16 @@ flowchart TB
     APP --> CFG --> OPEN
   end
 
-  subgraph HTTPLayers["三层 HTTP 处理链"]
-    L1["1. handler.Managed (internal/server/handler/managed.go: /_connie/shutdown | /workbench/host.json | /healthz HMAC)"]
-    L2["2. web.Handler (web/assets.go: 精确白名单挂载 /workbench/* 与 /observe/* + CSP)"]
-    L3["3. Server.ServeHTTP (internal/server/handler/http.go: no-store 头 / 观察 Cookie 隔离 / 路径路由与错误映射)"]
-    L1 --> L2 --> L3
+  subgraph HTTPLayers["HTTP 接入与路由"]
+    HTTP["标准库 http.Server（监听与连接管理）"]
+    CHI["顶层 chi（登记并匹配全部 HTTP 入口）"]
+    MANAGED["受管停机与宿主模式"]
+    STATIC["工作台与观察页静态资源"]
+    HEALTH["健康检查（受管实例证明 → SQLite 和目录探针）"]
+    HTTP --> CHI
+    CHI --> MANAGED
+    CHI --> STATIC
+    CHI --> HEALTH
   end
 
   subgraph Domains["正式业务、测试契约与暂留观察域"]
@@ -38,10 +43,10 @@ flowchart TB
     SLOG["结构化脱敏日志 (internal/pkg/slogx 与 Server 领域日志适配)"]
   end
 
-  OPEN --> L3
-  L3 --> COLLAB
-  L3 --> F1
-  L3 --> OBS
+  OPEN --> HTTP
+  CHI --> COLLAB
+  CHI --> F1
+  CHI --> OBS
   COLLAB --> SDB
   COLLAB --> ATTACHMENTS
   F1 --> SDB
@@ -64,25 +69,27 @@ flowchart TB
 
 ### HTTP 处理器分层与连接级防护
 
-`http.Server` 配置 `ReadHeaderTimeout=5s`、`ReadTimeout=2m`、`WriteTimeout=2m`、`IdleTimeout=1m`，运行时错误经 `httpErrorLog` 统一脱敏记为 `http.runtime_error`。三层处理器职责如下：
+`http.Server` 配置 `ReadHeaderTimeout=5s`、`ReadTimeout=2m`、`WriteTimeout=2m`、`IdleTimeout=1m`，运行时错误经 `httpErrorLog` 统一脱敏记为 `http.runtime_error`。
 
-1. **`handler.Managed`（仅受管模式启用）**：处理 `POST /_connie/shutdown`（校验 `X-Connie-Challenge` 与 `X-Connie-Shutdown` HMAC 后触发 10s 优雅停机）、`GET /workbench/host.json`（返回 `host_mode`），并为携带挑战头的 `GET /healthz` 附加 `X-Connie-Instance` HMAC 证明。
-2. **`web.Handler`** 按精确路径提供观察页和工作台的嵌入 HTML、CSS、JS，以及工作台的 Codex 和 Claude Code SVG 头像。资源请求须为 `GET`，且无查询串和请求体。响应设置 CSP、`Cache-Control: no-store`、`nosniff` 和 `no-referrer`。工作台 HTML 的 CSP 允许加载同源图片。
-3. **`Server.ServeHTTP`**：统一注入 `Cache-Control: no-store`，按前缀分流至 `/observe/v1`、`/v1/collab`、`/healthz`（执行 SQLite `PingContext` 与制品和配图目录写删探针）。配置开启 `mock=true` 时再独立挂载 `/fixture/*`、`/v1/poll`、`/v1/events` 与 `/v1/artifacts/*`；携带观察页 Cookie `__Host-connie_observer` 的请求访问协作、F1 或模拟路由一律返回 `403`。
+- [顶层 chi 路由](../../internal/server/handler/http.go) 按转义后的路径匹配。分别登记 `/observe/v1`、`/v1/collab` 及各自的子路径，并保留 API 响应的 `Cache-Control: no-store` 和 JSON 错误格式。
+- [受管入口](../../internal/server/handler/managed.go) 在受管模式下启用。`POST /_connie/shutdown` 和 `GET /workbench/host.json` 匹配后按完整 `RequestURI` 核对，带查询串或仅带问号的请求按未命中处理。停机入口验证挑战与 HMAC 后触发 10 秒优雅停机，宿主模式入口返回 `host_mode`。
+- `GET /healthz` 在受管模式下收到合法挑战时，先附加 `X-Connie-Instance` HMAC 证明，再执行 SQLite `PingContext` 及制品和配图目录的写删探针。
+- [静态资源](../../web/assets.go) 将观察页和工作台的嵌入资源白名单逐项登记为精确路径。仅接受无查询串和请求体的 `GET`，响应保留 CSP、`Cache-Control: no-store`、`nosniff` 和 `no-referrer`。工作台 HTML 的 CSP 允许加载同源图片。
+- 仅在 `mock=true` 时登记 `/fixture/feishu`、`/fixture/tasks/*`、`/v1/poll`、`/v1/events` 和 `/v1/artifacts/*`。模拟业务处理前拒绝观察页 Cookie `__Host-connie_observer`。其余未命中的 `/fixture/` 和 `/v1/` 子路径也沿用该 Cookie 隔离规则。
 
 WebSocket 升级时 Gorilla 清除 `Hijack` 继承的 HTTP 截止时间。升级后的读写截止时间由帧循环管理。停机时 Server 关闭内存 Hub 中的连接。
 
 ## 协作协议面（`/v1/collab` 与 `/v1/collab/workbench`）
 
-[`Server.ServeHTTP`](../../internal/server/handler/http.go) 继续在顶层按路径分流，分别处理 `/observe/v1`、`/v1/collab` 和 `/healthz` 等入口。协作接口由 [`serveCollab`](../../internal/server/handler/collab_http.go) 处理。所有协作响应附 `X-Connie-Server-Epoch: <serverEpoch>`；`GET /v1/collab/wake` 固定返回 `409 not_ready`（`ws_wakeup=false`、`http_fallback=true`）。
+顶层 chi 匹配协作入口后，将请求交给 [`serveCollab`](../../internal/server/handler/collab_http.go)。所有协作响应附 `X-Connie-Server-Epoch: <serverEpoch>`；`GET /v1/collab/wake` 固定返回 `409 not_ready`（`ws_wakeup=false`、`http_fallback=true`）。
 
 - **路由登记**。[`registerCollabRoutes()`](../../internal/server/handler/collab_routes.go) 按声明顺序将各路径和方法对应的条目追加到有序列表。表长取实际条目数 `len(collabRoutes)`，登记时无需指定绝对槽号。迁移时保留了既有 86 条接口的顺序，新增接口追加到表尾。签发角色令牌时仍按表序生成 `commands` 列表。`model.Route.Path` 在对外表示和令牌中沿用 `:param` 格式，构建 chi 匹配表时转换为 `{param}`。
-- **HTTP 匹配**。`/v1/collab` 请求先经 `httpx.EscapedSegments` 校验路径段，再由 `github.com/go-chi/chi/v5`（`v5.5.0`）按方法和路径匹配。路径存在但方法不匹配时，匹配层返回 `405 method_not_allowed` 对应的错误；路径不存在时返回 `404 not_found` 对应的错误。chi 仅提供匹配结果，错误经既有鉴权流程后由 `Server.ServeHTTP` 统一写入响应。命中后的鉴权、事务处理及 JSON 响应或升级分发仍由 `serveCollab` 负责。
+- **HTTP 匹配**。`/v1/collab` 请求先经 `httpx.EscapedSegments` 校验路径段，再由 `github.com/go-chi/chi/v5`（`v5.5.0`）按方法和路径匹配。路径存在但方法不匹配时，匹配层返回 `405 method_not_allowed` 对应的错误；路径不存在时返回 `404 not_found` 对应的错误。协作处理器先计算匹配结果，再检查观察页 Cookie。携带该 Cookie 的请求沿用原有的 `403` 响应，路由错误经既有鉴权流程后由 HTTP 处理层写入响应。命中后的鉴权、事务处理及 JSON 响应或升级分发仍由 `serveCollab` 负责。
 - **HTTP 服务与 WebSocket 升级**。服务端继续使用标准库 [`http.Server`](../../internal/server/server.go)。chi 匹配 `GET /v1/collab/daemons/{daemon_id}/connect` 后，现有 [Daemon 连接处理器](../../internal/server/handler/collab_hub.go) 校验凭据并使用 `gorilla/websocket` 完成升级。
 
 ```mermaid
 flowchart LR
-  REQ["/v1/collab/* 请求"] --> CCHK["阻断观察 Cookie · 路由匹配与回环 Workbench 判定 · 请求体解码"]
+  REQ["/v1/collab/* 请求"] --> CCHK["路由匹配 → 观察 Cookie 检查 → 回环 Workbench 判定与请求体解码"]
   subgraph Tx["SQLite 单写事务"]
     AUTH["1. authenticate (引导/短时凭据或回环 user)"]
     PATH["2. authorizePath (空间/目录范围/命令白名单)"]
