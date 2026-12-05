@@ -1,13 +1,5 @@
 {
   "go_max_lines": 600,
   "go_test_max_lines": 1000,
-  "ratchet": {
-    "internal/cli/home/instance.go": 662,
-    "internal/local/daemon/daemon.go": 1039,
-    "internal/local/host/host.go": 749,
-    "internal/local/host/native.go": 629,
-    "internal/server/handler/collab_test.go": 2971,
-    "internal/server/service/member/collab.go": 1049,
-    "internal/server/service/mock/task.go": 618
-  }
+  "ratchet": {}
 }

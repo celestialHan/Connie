@@ -12,7 +12,7 @@
 
 Go 参数命名也由 `scripts/lint/` 检查。函数、方法、接口方法、函数类型和函数字面量的参数必须具名，`_` 不算名字，返回值可匿名。检查直接解析仓库中的 Go 源文件，覆盖测试和带构建标签的文件，跳过 Git 元数据及本地专用目录。
 
-Go 文件长度上限也由 `scripts/lint/` 检查，配置在 [file-limits.json](file-limits.json)。非测试 Go 源文件上限 600 行，`_test.go` 上限 1000 行（按 `wc -l` 换行数统计）；文件头匹配 `^// Code generated .* DO NOT EDIT\.$` 的生成文件自动豁免；契约 JSON、fixture 和文档不受此限。存量超限文件按当前行数登记在 `ratchet` 中执行只降不升的棘轮约束：超 1 行即失败，行数低于钉死值时会报错提示同步下调或移除条目。
+Go 文件长度上限也由 `scripts/lint/` 检查，配置在 [file-limits.json](file-limits.json)。非测试 Go 源文件上限 600 行，`_test.go` 上限 1000 行（按 `wc -l` 换行数统计）；文件头匹配 `^// Code generated .* DO NOT EDIT\.$` 的生成文件自动豁免；契约 JSON、fixture 和文档不受此限。当前 `ratchet` 为空，所有非生成 Go 文件均受默认上限约束。检查器仍支持在 `ratchet` 中登记存量超限文件并执行只降不升的约束：超过登记行数即失败，行数下降时会提示下调或移除条目。
 
 本地：`sh scripts/lint.sh structure`，也是 `sh scripts/lint.sh all` 的第一项。
 
