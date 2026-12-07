@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"sync"
@@ -32,16 +31,15 @@ func (s *Server) IMBindingActive(ctx context.Context, b model.IMBinding) (bool, 
 }
 
 func (s *Server) imCall(ctx context.Context, b model.IMBinding, input *model.CollabInput, use func(request *service.Request, binding model.Object) error) error {
-	return s.transact(ctx, func(tx *sql.Tx) error {
-		space, binding, err := s.imProjects.AuthorizeBinding(tx, b)
+	request := s.newCollabRequest(input)
+	return s.transactCollab(ctx, request, func() error {
+		space, binding, err := s.imProjects.AuthorizeBinding(request.Tx, b)
 		if err != nil {
 			return err
 		}
 		input.Space = space
 		input.Params = map[string]string{"space": b.SpaceID}
 		input.Auth = model.Object{"role": "user", "subject": wirejson.Str(space, "owner_id")}
-		request := s.newCollabRequest(input)
-		request.Begin(tx, s.now().UnixMilli())
 		return use(request, binding)
 	})
 }

@@ -17,6 +17,7 @@ import (
 
 	"connie/internal/pkg/textnorm"
 	"connie/internal/pkg/wirejson"
+	"connie/internal/server/dal"
 	"connie/internal/server/model"
 )
 
@@ -27,9 +28,35 @@ type State struct {
 	Activity     func(daemon string) (string, string)
 	QueryContext func(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 
+	WakeupEnabled     bool
+	WakeupDeclaration *bool
+	WakeupTargets     map[string]struct{}
+
 	Tx *sql.Tx
 	*model.CollabInput
 }
+
+func (s *State) MarkWorkAvailable(daemon string) {
+	if daemon == "" || !s.WakeupEnabled {
+		return
+	}
+	if s.WakeupTargets == nil {
+		s.WakeupTargets = make(map[string]struct{})
+	}
+	s.WakeupTargets[daemon] = struct{}{}
+}
+
+// MarkQueuedTasks targets a space or a newly released Worker within it.
+func (s *State) MarkQueuedTasks(worker string) {
+	if !s.WakeupEnabled || !wirejson.Enum("ready", "running")(s.Space["state"]) {
+		return
+	}
+	var pending bool
+	if err := dal.HasQueuedControlledTask(s.Tx, wirejson.Str(s.Space, "space_id"), worker).Scan(&pending); err == nil && pending {
+		s.MarkWorkAvailable(wirejson.Str(s.Space, "daemon_id"))
+	}
+}
+
 type Object = model.Object
 
 const CollabTTL = 30 * time.Minute

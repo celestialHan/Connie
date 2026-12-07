@@ -142,6 +142,9 @@ func (c *Request) Attach() (model.Object, error) {
 	if wirejson.Str(c.Space, "state") == "awaiting_attach" {
 		return w, c.Dependencies.SaveSpace("ready")
 	}
+	if existing["state"] == "detached" {
+		c.MarkQueuedTasks(key)
+	}
 	return w, nil
 }
 

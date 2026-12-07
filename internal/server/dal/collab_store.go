@@ -8,6 +8,14 @@ import (
 	"connie/internal/server/model"
 )
 
+// ResetDaemonWakeupCapabilities awaits a fresh declaration in this Server generation.
+func ResetDaemonWakeupCapabilities(tx *sql.Tx) error {
+	_, err := tx.Exec(`UPDATE collab_daemon
+		SET data=json_set(data,'$.ws_wakeup',json('false'),'$.http_fallback',json('true'))
+		WHERE json_type(data,'$.ws_wakeup') IS NOT 'false' OR json_type(data,'$.http_fallback') IS NOT 'true'`)
+	return err
+}
+
 func InitializeCollab(tx *sql.Tx) error {
 	_, err := tx.Exec(`
 CREATE TABLE IF NOT EXISTS collab_space(id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL);
@@ -225,10 +233,10 @@ const InboxRead = `EXISTS (SELECT 1 FROM collab_event ack WHERE ack.stream='coop
   AND ack.seq=1 AND ack.kind='read' AND ack.space_id=e.space_id
   AND json_extract(ack.data,'$.item_id')=json_extract(e.data,'$.work_id'))`
 
-func AppendEvent(tx *sql.Tx, stream, kind, space string, seq int64, data wirejson.Object) (wirejson.Object, error) {
+func AppendEvent(tx *sql.Tx, stream, kind, space string, seq int64, data wirejson.Object) (wirejson.Object, bool, error) {
 	var last int64
 	if err := tx.QueryRow("SELECT COALESCE(MAX(seq),0) FROM collab_event WHERE stream=?", stream).Scan(&last); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if seq == 0 {
 		seq = last + 1
@@ -238,16 +246,16 @@ func AppendEvent(tx *sql.Tx, stream, kind, space string, seq int64, data wirejso
 		var prior string
 		err := tx.QueryRow("SELECT data FROM collab_event WHERE stream=? AND seq=? AND kind=?", stream, seq, kind).Scan(&prior)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && prior != string(wirejson.JSONBytes(data)) {
-			return nil, model.EventConflict
+			return nil, false, model.EventConflict
 		}
-		return reply, err
+		return reply, false, err
 	}
 	if seq != last+1 {
-		return nil, model.SequenceGap
+		return nil, false, model.SequenceGap
 	}
 	_, err := tx.Exec("INSERT INTO collab_event(space_id,stream,seq,kind,data) VALUES(?,?,?,?,?)", space, stream, seq, kind, wirejson.JSONBytes(data))
 	reply["last_seq"] = seq
-	return reply, err
+	return reply, err == nil, err
 }
 
 func InsertMessageAttachment(tx *sql.Tx, space, message, id string, image model.MessageImage) error {

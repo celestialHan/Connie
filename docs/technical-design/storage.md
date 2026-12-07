@@ -22,7 +22,7 @@ Server 与本机端各自维护独立的 SQLite 数据库与受限目录，两�
    - `collab_artifact`：协同任务制品表，同时保存制品元数据 JSON 与上传后的原始字节 `bytes`（`BLOB`）。
    - `collab_token`：Daemon 签发的短时角色凭据表，以凭据明文的 SHA-256 摘要为主键，保存角色、`server_epoch`、`membership_epoch`/`router_epoch`、`expires_at`、授权 `scope` 与允许的路由命令列表。
    - `collab_request`：协作 `POST` 写请求持久幂等表，按请求主体摘要、路由操作与 `request_id` 保存请求体哈希、HTTP 状态码与原始响应 JSON（签发凭据时响应仅存 `nonce`）。
-   - `collab_daemon`：Daemon 通过 `/capabilities` 申报的宿主模式、工具列表与执行能力快照。
+   - `collab_daemon`：Daemon 通过 `/capabilities` 申报的宿主模式、工具列表与执行能力快照。仅当 Daemon 申报支持且 Server 开关启用时保存 `ws_wakeup=true`，缺省为 false，`http_fallback` 固定为 true。Server 启动时重置旧快照的提示能力，由 Daemon 建连后的新声明刷新。该字段表示纳入尽力提示机制，在线状态仍由连接投影给出。
    - `collab_retained_registration`：自主协作会话已使用过的 `(daemon_id, session_id, registration_hash)` 集合，防止旧登记密钥被同一逻辑会话重用。
 
 2. **任务信封与外围校验实体（F1 / Observer / Feishu，`internal/server/dal/mock/schema.go`、`internal/server/dal/observer.go`、`internal/server/dal/feishu.go`）**：
@@ -51,7 +51,7 @@ Server 与本机端各自维护独立的 SQLite 数据库与受限目录，两�
 
 - **Server 聊天附件文件（`--message-attachments` 目录）**：由 `internal/server/dal/message_attachments.go` 管理的 `attachment-*` 只读（`0400`）普通文件，对应 `collab_message_attachment.storage_key`。当前仅持久化 PNG、JPEG、GIF、WebP 会话图片。
 - **Server F1 制品文件（`--artifacts` 目录）**：由 `internal/server/dal/mock/artifacts.go` 管理的 `blob-*` 只读（`0400`）普通文件，对应 `artifact.storage_key`。
-- **Server 内存态 Daemon 连接表（`collabHub`）**：按 `daemon_id` 保存当前 WebSocket 句柄。进程重启后从空表开始。
+- **Server 内存态 Daemon 连接表（`collabHub`）**：按 `daemon_id` 保存当前 WebSocket 句柄。每个已协商连接最多保留一个待发提示标记，Daemon 同样在内存中合并待扫描标记。进程重启后从空表开始。沿用现有表结构，无需持久提示队列、确认记录或游标。
 - **Server 内存态观察快照（`observerState`）**：观察页登录会话、`t_<sha256>` 任务快照与 HMAC 续页句柄仅保存在 Server 进程内存中，不落盘。
 - **本机 `$CONNIE_HOME` 私有文件**：
   - `config/identity.json`：本机受管 `user`、`control` 密钥与 `daemon_id`。
@@ -504,7 +504,7 @@ erDiagram
 | `collab_artifact` | `task_id TEXT NOT NULL`<br>`id TEXT NOT NULL`<br>`metadata TEXT NOT NULL`<br>`bytes BLOB` | `PRIMARY KEY(task_id, id)` | `metadata`：`{"artifact_id": "string", "task_id": "string", "hash": "64-hex", "size": 1024, "type": "text/plain"}`（`bytes` 未上传前为 `NULL`） |
 | `collab_token` | `id TEXT PRIMARY KEY NOT NULL`（Bearer 明文 SHA-256）<br>`data TEXT NOT NULL` | `PRIMARY KEY(id)` | `data`：`{"role": "router\|worker", "subject", "daemon_id", "owner_id", "space_id", "grant_id", "controller", "expires_at", "scope", "commands": [...], "server_epoch"?, "create_request"?, "attach_mode"?, "membership_epoch"?, "session_id"?, "session_name"?, "cwd"?, "attach_proof_hash"?, "task_id"?, "claim_id"?, "router_epoch"?}` |
 | `collab_request` | `subject TEXT NOT NULL`<br>`operation TEXT NOT NULL`<br>`request_id TEXT NOT NULL`<br>`hash TEXT NOT NULL`<br>`status INTEGER NOT NULL`<br>`response TEXT NOT NULL` | `PRIMARY KEY(subject, operation, request_id)` | `operation`：`["<route_path>", {"<param>": "<val>"}]`；`response`：接口原始响应 JSON（`tokens` 路由仅存 `{"nonce", "expires_at", "server_epoch"?}`） |
-| `collab_daemon` | `id TEXT PRIMARY KEY NOT NULL`<br>`data TEXT NOT NULL` | `PRIMARY KEY(id)` | `data`：`{"tools": ["codex"], "host_mode": "real\|mock", "ws_wakeup": false, "http_fallback": true, "resume": bool, "orphan_reconcile": bool, "visible_spawn": bool, "background_spawn": bool, "bind_existing": bool, "input_busy": bool, "exclusive_turn": bool, "steer_supported": bool}` |
+| `collab_daemon` | `id TEXT PRIMARY KEY NOT NULL`<br>`data TEXT NOT NULL` | `PRIMARY KEY(id)` | `data`：`{"tools": ["codex"], "host_mode": "real\|mock", "ws_wakeup": bool, "http_fallback": true, "resume": bool, "orphan_reconcile": bool, "visible_spawn": bool, "background_spawn": bool, "bind_existing": bool, "input_busy": bool, "exclusive_turn": bool, "steer_supported": bool}` |
 | `collab_retained_registration` | `daemon_id TEXT NOT NULL`<br>`session_id TEXT NOT NULL`<br>`registration_hash TEXT NOT NULL` | `PRIMARY KEY(daemon_id, session_id, registration_hash)` | 无 JSON 字段（纯标量防重用表） |
 
 #### 2. F1 任务信封、观察页分区与飞书防重放实体（`internal/server/dal/mock/schema.go`、`internal/server/dal/observer.go`）

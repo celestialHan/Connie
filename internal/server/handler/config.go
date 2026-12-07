@@ -16,6 +16,7 @@ import (
 )
 
 type Config struct {
+	wakeup    bool
 	collab    map[string]Object // bootstrap bearer digest to verified registration
 	mock      bool
 	fixture   string
@@ -44,6 +45,7 @@ func ParseConfig(raw []byte) (Config, error) {
 		"artifact_media_types": wirejson.Array(service.ValidMediaType),
 	}
 	optional := map[string]wirejson.Rule{
+		"collab_ws_wakeup":         wirejson.Boolean,
 		"collab_credentials":       wirejson.Array(service.Registration),
 		"confirmation_ttl_seconds": wirejson.Integer(1, 1800),
 		"input_seeds": wirejson.Array(func(v any) bool {
@@ -55,7 +57,7 @@ func ParseConfig(raw []byte) (Config, error) {
 	}
 	o := v.(Object)
 	c := Config{
-		mock: o["mock"].(bool), fixture: wirejson.Str(o, "fixture_bearer"), ttl: 600 * time.Second,
+		wakeup: o["collab_ws_wakeup"] == true, mock: o["mock"].(bool), fixture: wirejson.Str(o, "fixture_bearer"), ttl: 600 * time.Second,
 		executors: map[string]string{}, agents: map[string][]string{}, sources: map[string]model.Source{},
 		media: map[string]bool{}, seeds: map[string]model.Seed{},
 	}

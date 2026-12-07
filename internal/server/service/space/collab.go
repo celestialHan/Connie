@@ -85,8 +85,24 @@ func (c *Request) UserCreatedSpace() bool {
 }
 
 func (c *Request) SaveSpace(state string) error {
+	prior := wirejson.Str(c.Space, "state")
 	c.Space["state"] = state
-	return dal.CollabSave(c.Tx, dal.Spaces, wirejson.Str(c.Space, "space_id"), c.Space)
+	if err := dal.CollabSave(c.Tx, dal.Spaces, wirejson.Str(c.Space, "space_id"), c.Space); err != nil {
+		return err
+	}
+	taskClaimable := wirejson.Enum("ready", "running")
+	if !taskClaimable(prior) && taskClaimable(state) {
+		c.MarkQueuedTasks("")
+	}
+	active := wirejson.Enum("running", "waiting_user", "unknown")
+	if c.WakeupEnabled && (prior != "ready" && state == "ready" || active(prior) && !active(state)) {
+		daemon := wirejson.Str(c.Space, "daemon_id")
+		var pending bool
+		if err := dal.HasReadyRouterWake(c.Tx, daemon).Scan(&pending); err == nil && pending {
+			c.MarkWorkAvailable(daemon)
+		}
+	}
+	return nil
 }
 
 func (c *Request) SpaceOperation() (model.Object, error) {

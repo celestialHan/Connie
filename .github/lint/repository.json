@@ -283,7 +283,8 @@
       "dirs": ["testserver"],
       "files": [
         "install-script.test.mjs",
-        "lifecycle_test.go"
+        "lifecycle_test.go",
+        "wakeup_test.go"
       ]
     }
   },

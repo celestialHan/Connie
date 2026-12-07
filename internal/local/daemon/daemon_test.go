@@ -715,3 +715,57 @@ func testCooperativeQuestion(t *testing.T, d *Daemon, request sessionCommand, me
 	}
 	t.Fatal("answer missing from Worker inbox")
 }
+
+func TestCycleTriggersMergeAndRetainWorkArrivingDuringCycle(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ticks := make(chan time.Time, 1)
+	wakeup := make(chan struct{}, 1)
+	entered, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- runCycles(ctx, nil, ticks, wakeup, func() {
+			entered <- struct{}{}
+			<-release
+		})
+	}()
+	next := func() {
+		t.Helper()
+		select {
+		case <-entered:
+		case <-time.After(time.Second):
+			t.Fatal("expected a Cycle")
+		}
+	}
+	next()
+	for range 20 {
+		select {
+		case wakeup <- struct{}{}:
+		default:
+		}
+	}
+	ticks <- time.Now()
+	select {
+	case <-entered:
+		t.Fatal("concurrent Cycle")
+	default:
+	}
+	release <- struct{}{}
+	next()
+	release <- struct{}{}
+	select {
+	case <-entered:
+		t.Fatal("pending tick and repeated hints should have merged")
+	case <-time.After(20 * time.Millisecond):
+	}
+	wakeup <- struct{}{}
+	next() // No tick was supplied for this early scan.
+	release <- struct{}{}
+	ticks <- time.Now()
+	next() // No hints were supplied for the fallback scan.
+	cancel()
+	release <- struct{}{}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

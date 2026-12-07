@@ -1,11 +1,13 @@
 package handler
 
 import (
+	"log/slog"
 	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"connie/internal/pkg/slogx"
 	"connie/internal/pkg/wirejson"
 	"connie/internal/server/model"
 	"connie/internal/server/service"
@@ -24,6 +26,7 @@ type collabPeer struct {
 	conn    *websocket.Conn
 	order   uint64
 	closing sync.Once
+	wakeup  chan struct{}
 }
 
 func (p *collabPeer) close(code int, reason string) {
@@ -31,6 +34,15 @@ func (p *collabPeer) close(code int, reason string) {
 		_ = p.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(daemonCloseTimeout))
 		_ = p.conn.Close()
 	})
+}
+
+type wakeupDeclaration struct {
+	order   uint64
+	enabled bool
+}
+
+type wakeupCounters struct {
+	attempts, sent, merged, noPeer, unavailable, writeFailed atomic.Uint64
 }
 
 type collabHub struct {
@@ -42,8 +54,47 @@ type collabHub struct {
 	// Keep the latest accepted order even after its connection leaves.
 	accepted map[string]uint64
 	// Only unexpected disconnects can establish unreachability.
-	lostAt map[string]time.Time
-	closed bool
+	lostAt       map[string]time.Time
+	closed       bool
+	declarations map[string]wakeupDeclaration
+	wakeup       wakeupCounters
+}
+
+func (h *collabHub) declare(daemon string, order uint64, enabled bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.declarations == nil {
+		h.declarations = make(map[string]wakeupDeclaration)
+	}
+	if order > h.declarations[daemon].order {
+		h.declarations[daemon] = wakeupDeclaration{order: order, enabled: enabled}
+	}
+}
+
+// notify only marks the current peer. Socket I/O belongs to the writer loop.
+func (h *collabHub) notify(daemon string) {
+	h.wakeup.attempts.Add(1)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	peer := h.peers[daemon]
+	switch {
+	case peer == nil:
+		h.wakeup.noPeer.Add(1)
+	case peer.wakeup == nil || !h.declarations[daemon].enabled:
+		h.wakeup.unavailable.Add(1)
+	default:
+		select {
+		case peer.wakeup <- struct{}{}:
+		default:
+			h.wakeup.merged.Add(1)
+		}
+	}
+}
+
+func (h *collabHub) canSend(daemon string, peer *collabPeer) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.peers[daemon] == peer && h.declarations[daemon].enabled
 }
 
 func (h *collabHub) register(daemon string, peer *collabPeer) bool {
@@ -116,6 +167,7 @@ func (h *collabHub) CloseAll(reason string) {
 	h.peers = nil
 	h.accepted = nil
 	h.lostAt = nil
+	h.declarations = nil
 	h.mu.Unlock()
 
 	var closed sync.WaitGroup
@@ -161,7 +213,14 @@ func (c *collabCall) connectDaemon(w http.ResponseWriter, r *http.Request, start
 	// the order before writing the handshake so late registration cannot
 	// replace a newer connection.
 	order := c.s.collabHub.order.Add(1)
-	conn, err := upgrader.Upgrade(w, r, w.Header())
+	version := r.Header.Values(wirejson.WakeupVersionHeader)
+	negotiated := c.s.config.wakeup && len(version) == 1 && version[0] == wirejson.WakeupVersion
+	headers := w.Header()
+	if negotiated {
+		headers = headers.Clone()
+		headers.Set(wirejson.WakeupVersionHeader, wirejson.WakeupVersion)
+	}
+	conn, err := upgrader.Upgrade(w, r, headers)
 	if err != nil {
 		if rejected {
 			return model.Invalid
@@ -174,9 +233,12 @@ func (c *collabCall) connectDaemon(w http.ResponseWriter, r *http.Request, start
 	c.logRequest("upgrade", nil, http.StatusSwitchingProtocols, started)
 	defer c.logRequest("disconnect", nil, http.StatusSwitchingProtocols, started)
 	peer := &collabPeer{conn: conn, order: order}
+	if negotiated {
+		peer.wakeup = make(chan struct{}, 1)
+	}
 	if c.s.collabHub.register(daemon, peer) {
 		defer func() { _ = conn.Close() }()
-		lost, expired := peer.serve(expires, c.s.now)
+		lost, expired := peer.serve(expires, c.s.now, func() error { return c.s.sendWakeup(daemon, peer) })
 		c.s.collabHub.remove(daemon, peer, lost, c.s.now)
 		if expired {
 			peer.close(4004, "credential_expired")
@@ -185,7 +247,24 @@ func (c *collabCall) connectDaemon(w http.ResponseWriter, r *http.Request, start
 	return nil
 }
 
-func (p *collabPeer) serve(expires int64, now func() time.Time) (lost, expired bool) {
+func (s *Server) sendWakeup(daemon string, peer *collabPeer) error {
+	if !s.config.wakeup || !s.collabHub.canSend(daemon, peer) {
+		return nil
+	}
+	if err := peer.conn.SetWriteDeadline(time.Now().Add(daemonWriteTimeout)); err != nil {
+		s.collabHub.wakeup.writeFailed.Add(1)
+		return err
+	}
+	if err := peer.conn.WriteMessage(websocket.TextMessage, []byte(wirejson.WorkAvailable)); err != nil {
+		s.collabHub.wakeup.writeFailed.Add(1)
+		slogx.Emit(s.logger, slog.LevelDebug, "server", "daemon.wakeup_write_failed")
+		return err
+	}
+	s.collabHub.wakeup.sent.Add(1)
+	return nil
+}
+
+func (p *collabPeer) serve(expires int64, now func() time.Time, sendWakeup func() error) (lost, expired bool) {
 	var expiry <-chan time.Time
 	if expires != 0 {
 		timer := time.NewTimer(time.UnixMilli(expires).Sub(now()))
@@ -208,15 +287,34 @@ func (p *collabPeer) serve(expires int64, now func() time.Time) (lost, expired b
 		}
 	}()
 	ticker := time.NewTicker(daemonPingInterval)
+	ping := func() error {
+		return p.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(daemonWriteTimeout))
+	}
 	defer ticker.Stop()
+	return p.serveWrites(done, expiry, ticker.C, ping, sendWakeup)
+}
+
+func (p *collabPeer) serveWrites(done <-chan error, expiry, ticks <-chan time.Time, ping, sendWakeup func() error) (lost, expired bool) {
 	for {
 		select {
 		case err := <-done:
 			return !websocket.IsCloseError(err, websocket.CloseNormalClosure), false
 		case <-expiry:
 			return false, true
-		case <-ticker.C:
-			if p.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(daemonWriteTimeout)) != nil {
+		case <-ticks:
+			if ping() != nil {
+				return true, false
+			}
+		case <-p.wakeup:
+			// If both are ready, the outer select may pick the hint.
+			select {
+			case <-ticks:
+				if ping() != nil {
+					return true, false
+				}
+			default:
+			}
+			if sendWakeup() != nil {
 				return true, false
 			}
 		}

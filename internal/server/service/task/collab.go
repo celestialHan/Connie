@@ -191,7 +191,13 @@ func (c *Request) ReleaseTask(t model.Object) error {
 	if wirejson.Str(c.Space, "state") == "unknown" {
 		return c.SettleTaskUnknown()
 	}
-	return c.Dependencies.SettleSpace()
+	if err := c.Dependencies.SettleSpace(); err != nil {
+		return err
+	}
+	if t["execution_mode"] != collab.Cooperative {
+		c.MarkQueuedTasks(wirejson.Str(w, "worker_id"))
+	}
+	return nil
 }
 
 func (c *Request) Artifact() (model.Object, error) {
@@ -262,10 +268,12 @@ func (c *Request) Control() (model.Object, error) {
 		if slices.Contains(tools, "codex") {
 			caps["tools"] = []string{"codex"}
 		}
-		caps["ws_wakeup"], caps["http_fallback"] = false, true
+		enabled := c.WakeupEnabled && caps["ws_wakeup"] == true
+		caps["ws_wakeup"], caps["http_fallback"] = enabled, true
 		if err := dal.CollabSave(c.Tx, dal.Daemons, daemon, caps); err != nil {
 			return nil, err
 		}
+		c.WakeupDeclaration = &enabled
 		caps["cooperative_attach_v1"] = true
 		return caps, nil
 	case "daemons/:daemon/receipts":

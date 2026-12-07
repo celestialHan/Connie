@@ -24,6 +24,18 @@ func AttachedWorkerCount(tx *sql.Tx, space string) *sql.Row {
 	return tx.QueryRow(`SELECT count(*) FROM collab_worker WHERE json_extract(data,'$.space_id')=? AND json_extract(data,'$.state')='attached'`, space)
 }
 
+// HasReadyRouterWake checks for previously queued work when a space becomes
+// ready or a Daemon frees a slot under its concurrent Router limit.
+func HasReadyRouterWake(tx *sql.Tx, daemon string) *sql.Row {
+	return tx.QueryRow(`SELECT EXISTS(
+		SELECT 1 FROM collab_event e JOIN collab_space s ON s.id=e.space_id
+		WHERE e.kind='wake' AND json_extract(e.data,'$.daemon_id')=?
+		AND json_extract(s.data,'$.state')='ready' AND json_extract(s.data,'$.deleted_at') IS NULL
+		AND COALESCE(json_extract(e.data,'$.notification_only'),0)=0
+		AND NOT EXISTS(SELECT 1 FROM collab_claim cl WHERE json_extract(cl.data,'$.work_id')=json_extract(e.data,'$.work_id'))
+	)`, daemon)
+}
+
 func HasRouterWake(tx *sql.Tx, space string, claim string) *sql.Row {
 	return tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM collab_event
 		WHERE space_id=? AND kind='wake' AND COALESCE(json_extract(data,'$.notification_only'),0)=0

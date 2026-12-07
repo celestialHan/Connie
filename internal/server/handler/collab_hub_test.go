@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"connie/internal/pkg/wirejson"
 	"connie/internal/server/dal"
+	"connie/internal/server/model"
 	"connie/internal/server/service"
 	"github.com/gorilla/websocket"
 )
@@ -241,7 +243,7 @@ func TestHubRejectsLateHandshakeAfterDisconnect(t *testing.T) {
 	if err := newerClient.Close(); err != nil {
 		t.Fatal(err)
 	}
-	lost, expired := newer.serve(0, now)
+	lost, expired := newer.serve(0, now, nil)
 	if !lost || expired {
 		t.Fatalf("expected unexpected disconnect, got lost=%v expired=%v", lost, expired)
 	}
@@ -425,4 +427,131 @@ func waitDaemonActivity(t *testing.T, app *Server, want string) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatalf("daemon-a did not become %s", want)
+}
+
+func TestWakeupVersionNegotiation(t *testing.T) {
+	for _, scenario := range []struct {
+		name, version      string
+		enabled, confirmed bool
+	}{
+		{"old-server-old-daemon", "", false, false},
+		{"old-server-new-daemon", "1", false, false},
+		{"new-server-old-daemon", "", true, false},
+		{"new-server-new-daemon", "1", true, true},
+		{"unsupported", "2", true, false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			l := newCollabL1(t)
+			l.config.wakeup = scenario.enabled
+			l.reopen()
+			_, listener := startDaemonTestServer(t, l.app, time.Second)
+			dialer := websocket.Dialer{NetDialContext: listener.dial}
+			headers := http.Header{"Authorization": {"Bearer daemon-a"}}
+			if scenario.version != "" {
+				headers.Set(wirejson.WakeupVersionHeader, scenario.version)
+			}
+			conn, reply, err := dialer.DialContext(t.Context(), "ws://localhost"+collabURL+"/daemons/daemon-a/connect", headers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			defer reply.Body.Close()
+			if version := reply.Header.Get(wirejson.WakeupVersionHeader); (version == "1") != scenario.confirmed {
+				t.Fatalf("unexpected confirmation %q", version)
+			}
+		})
+	}
+}
+
+func TestWakeupHubCoalescesWithoutWaitingForWriter(t *testing.T) {
+	hub := &collabHub{peers: map[string]*collabPeer{
+		"daemon-a": {wakeup: make(chan struct{}, 1)},
+		"daemon-b": {wakeup: make(chan struct{}, 1)},
+		"legacy":   {},
+	}}
+	for daemon := range hub.peers {
+		hub.declare(daemon, 1, true)
+	}
+	for range 100 {
+		hub.notify("daemon-a")
+	}
+	hub.notify("legacy")
+	hub.notify("disconnected")
+	if len(hub.peers["daemon-a"].wakeup) != 1 || len(hub.peers["daemon-b"].wakeup) != 0 {
+		t.Fatal("expected one pending hint, scoped to daemon-a")
+	}
+	if hub.wakeup.merged.Load() != 99 || hub.wakeup.noPeer.Load() != 1 || hub.wakeup.unavailable.Load() != 1 {
+		t.Fatal("unexpected notification counters")
+	}
+	hub.declare("daemon-a", 3, false)
+	hub.declare("daemon-a", 2, true)
+	if hub.canSend("daemon-a", hub.peers["daemon-a"]) {
+		t.Fatal("stale declaration re-enabled wakeup")
+	}
+}
+
+func TestWakeupCommitAndRollback(t *testing.T) {
+	l := newCollabL1(t)
+	l.config.wakeup = true
+	l.reopen()
+	l.setup()
+	hub := &l.app.collabHub
+	a, b := &collabPeer{wakeup: make(chan struct{}, 1)}, &collabPeer{wakeup: make(chan struct{}, 1)}
+	// These synthetic peers have no socket writer.
+	hub.peers = map[string]*collabPeer{"daemon-a": a, "daemon-b": b}
+	hub.declare("daemon-b", 1, true)
+	defer func() { hub.peers = nil }()
+	l.write(l.space+"/messages", "user-a", "committed-message", Object{"text": "Review this"}, 202)
+	if len(a.wakeup) != 1 || len(b.wakeup) != 0 {
+		t.Fatal("expected exactly one hint for the space's daemon")
+	}
+	<-a.wakeup
+	request := l.app.newCollabRequest(&model.CollabInput{})
+	rollback := errors.New("rollback")
+	err := l.app.transactCollab(t.Context(), request, func() error {
+		_, err := request.Event("notice:rolled-back", "message", strings.TrimPrefix(l.space, "/spaces/"), 1,
+			Object{"work_id": "rolled-back", "daemon_id": "daemon-a"})
+		if err != nil {
+			return err
+		}
+		if len(a.wakeup) != 0 {
+			t.Fatal("hint before commit")
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) || len(a.wakeup) != 0 {
+		t.Fatalf("rollback returned %v with %d hints", err, len(a.wakeup))
+	}
+	// A saturated writer cannot delay the HTTP operation or overfill its queue.
+	a.wakeup <- struct{}{}
+	l.write(l.space+"/messages", "user-a", "saturated-writer", Object{"text": "Still accepted"}, 202)
+	if len(a.wakeup) != 1 || len(b.wakeup) != 0 {
+		t.Fatal("unexpected pending hints with a saturated writer")
+	}
+}
+
+func TestWakeupWriterPrioritizesDuePingUnderLoad(t *testing.T) {
+	peer := &collabPeer{wakeup: make(chan struct{}, 1)}
+	tick := make(chan time.Time, 1)
+	var pings, hints int
+	tick <- time.Now()
+	peer.wakeup <- struct{}{}
+	lost, expired := peer.serveWrites(nil, nil, tick, func() error {
+		pings++
+		return nil
+	}, func() error {
+		hints++
+		if pings != hints {
+			t.Fatalf("sent hint %d with only %d due pings sent", hints, pings)
+		}
+		if hints == 100 {
+			return errors.New("hint write failed")
+		}
+		tick <- time.Now()
+		peer.wakeup <- struct{}{}
+		return nil
+	})
+	if !lost || expired || pings != 100 || hints != 100 {
+		t.Fatalf("unexpected outcome: lost=%t expired=%t pings=%d hints=%d", lost, expired, pings, hints)
+	}
 }

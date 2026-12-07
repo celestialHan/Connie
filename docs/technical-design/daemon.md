@@ -100,11 +100,11 @@ flowchart TB
 
 ## Daemon 主循环：扫描、对账恢复、工作处理与出站队列
 
-`Daemon.Run` 获取 `run/go-daemon.lock` 后打开 `data/daemon.db`，装配无代理/无压缩 `HTTP` 客户端与 `host.Runtime`，每 `500 ms` 互斥执行一轮 `Daemon.Cycle`：
+`Daemon.Run` 获取 `run/go-daemon.lock` 后打开 `data/daemon.db`，装配无代理/无压缩 `HTTP` 客户端与 `host.Runtime`，每 `500 ms` 定时调度一轮 `Daemon.Cycle`。WS 提示和连接成功也请求扫描。两种触发进入同一个互斥循环，空闲时立即开始，开始时消费已有标记，运行中到达的触发合并成至多一轮后续扫描。
 
 ```mermaid
 flowchart TD
-  START(["500 ms Tick (Daemon.Cycle)"]) --> READY{"ready == false?"}
+  START(["500 ms Tick / WS 扫描触发"]) --> READY{"初始化或刷新能力?"}
   READY -- "是" --> CAPS["探测 Host.Probe() 并上报 POST /capabilities"]
   READY -- "否" --> SCAN
   CAPS --> SCAN["1. scan: 从 checkpoint 分页拉取 /work 并展开 detail_cursor"]
@@ -123,7 +123,9 @@ flowchart TD
 
 Daemon 在后台向配置的 Server 建立 `GET /v1/collab/daemons/{daemon_id}/connect` WebSocket 连接，沿用 Server 的 HTTP 或 HTTPS 对应的 `ws` 或 `wss`，使用 `Authorization: Bearer <daemon_token>`。握手超时为 10 秒，读空闲超时为 75 秒，收到 Ping 时刷新读截止时间，并以 5 秒写超时回复 Pong。
 
-连接成功后清零重试计数。临时断连按 1 秒至 30 秒的指数退避加抖动重连；收到关闭码 `4005`（Server 停机）时按 200 毫秒快速重连。握手返回 `403`、连接被替换（`4002`）或凭据到期（`4004`）时停止重连并记录诊断。Daemon 自身停机时发送 `1000 client_shutdown` 并关闭连接。工作扫描、认领和回执仍由 HTTP 主循环处理。
+Daemon 请求 `X-Connie-Wakeup-Version: 1`，仅在 101 响应确认同一版本时解析文本提示。读循环只接受 `{"type":"work_available"}` 并标记待扫描。未知类型、字段或格式错误限频记录，超过 1024 字节读限制时按连接错误处理。未确认版本时继续保活与 HTTP 工作。
+
+连接成功后清零重试计数，并请求一轮扫描与刷新能力。Daemon 声明 `ws_wakeup=true` 表示实现版本 1 接收与调度，`http_fallback` 始终为 `true`。临时断连按 1 秒至 30 秒的指数退避加抖动重连；收到关闭码 `4005`（Server 停机）时按 200 毫秒快速重连。握手返回 `403`、连接被替换（`4002`）或凭据到期（`4004`）时停止重连并记录诊断。Daemon 自身停机时发送 `1000 client_shutdown` 并关闭连接。工作扫描、认领和回执仍由 HTTP 主循环处理。
 
 ### 重启后恢复策略
 

@@ -1,11 +1,13 @@
 package handler
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"connie/internal/server/httpx"
 	"connie/internal/server/model"
@@ -169,5 +171,29 @@ func TestCollabMatchEscapedSegments(t *testing.T) {
 	}
 	if call.Route.Path != "spaces/:space/tasks/:task" || call.Params["space"] != "a/b" || call.Params["task"] != "%2F" {
 		t.Fatalf("route = %q, params = %v", call.Route.Path, call.Params)
+	}
+}
+
+func TestDaemonUpgradeRejectsRequestBody(t *testing.T) {
+	l := newCollabL1(t)
+	req := httptest.NewRequest(http.MethodGet, collabURL+"/daemons/daemon-a/connect", strings.NewReader(`{"token":"synthetic"}`))
+	req.Header.Set("Authorization", "Bearer daemon-a")
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Sec-WebSocket-Version", "13")
+	req.Header.Set("Sec-WebSocket-Key", base64.StdEncoding.EncodeToString(make([]byte, 16)))
+	_, listener := startDaemonTestServer(t, l.app, time.Second)
+	transport := &http.Transport{DialContext: listener.dial}
+	defer transport.CloseIdleConnections()
+	req.URL.Scheme, req.URL.Host = "http", "connie.invalid"
+	req.RequestURI = ""
+	client := &http.Client{Transport: transport, Timeout: time.Second}
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("upgrade with body: got HTTP %d", res.StatusCode)
 	}
 }

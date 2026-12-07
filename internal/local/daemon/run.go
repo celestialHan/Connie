@@ -18,6 +18,7 @@ import (
 	"connie/internal/local/localstore"
 	"connie/internal/pkg/privatefs"
 	"connie/internal/pkg/slogx"
+	"github.com/gorilla/websocket"
 )
 
 func Run(ctx context.Context, home, origin, socket, instance, backend string, mock bool) error {
@@ -189,9 +190,16 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 		slogx.Emit(logger, slog.LevelInfo, "daemon", "daemon.stopped")
 	}()
 	presenceDone := make(chan struct{})
+	wakeup := make(chan struct{}, 1)
 	go func() {
 		defer close(presenceDone)
-		d.maintainPresence(ctx, logger)
+		dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
+		d.maintainPresence(ctx, logger, &dialer, func() {
+			select {
+			case wakeup <- struct{}{}:
+			default:
+			}
+		})
 	}()
 	defer func() {
 		cancel()
@@ -210,21 +218,39 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 	}
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
-	for {
+	return runCycles(ctx, served, tick.C, wakeup, func() {
 		ready := d.Ready()
 		if err = d.Cycle(ctx); err != nil && ctx.Err() == nil {
 			slogx.Emit(logger, slog.LevelWarn, "daemon", "daemon.failed", "reason", "unavailable")
 		} else if err == nil && !ready {
 			slogx.Emit(logger, slog.LevelInfo, "daemon", "daemon.ready")
 		}
+	})
+}
+
+func runCycles(ctx context.Context, served <-chan error, tick <-chan time.Time, wakeup <-chan struct{}, cycle func()) error {
+	for ctx.Err() == nil {
+		// Consume both pending sources before entering the next serial Cycle.
+		// A hint received during Cycle stays in the channel for the next round.
+		select {
+		case <-tick:
+		default:
+		}
+		select {
+		case <-wakeup:
+		default:
+		}
+		cycle()
 		select {
 		case <-ctx.Done():
 			return nil
 		case err := <-served:
 			return err
-		case <-tick.C:
+		case <-tick:
+		case <-wakeup:
 		}
 	}
+	return nil
 }
 
 func (d *Daemon) cooperativeControl(ctx context.Context, command sessionCommand) (any, int) {

@@ -162,7 +162,7 @@ func TestCollabL1HTTP(t *testing.T) {
 	l := newCollabL1(t)
 	l.setup()
 	out := l.call("GET", "/wake", l.worker, nil, 409)
-	if wirejson.Str(out, "code") != "not_ready" || out["ws_wakeup"] != false || out["http_fallback"] != true {
+	if !wirejson.Same(out, Object{"code": "not_ready", "message": model.NotReady.Message, "ws_wakeup": false, "http_fallback": true}) {
 		t.Fatal(out)
 	}
 	l.write(l.space+"/decisions", l.router, "decision", Object{"question": "continue?"}, 202)
@@ -755,5 +755,27 @@ func TestControlledTokenCannotCrossMembershipEpoch(t *testing.T) {
 	l.call("GET", l.space, next, nil, 200)
 	if got := l.write(detach, next, "same-detach-id", Object{}, 202); got["membership_epoch"] != current["membership_epoch"] || got["state"] != "detached" {
 		t.Fatal(got)
+	}
+}
+
+func TestQueuedTaskWakeupOnWorkerRelease(t *testing.T) {
+	l := newCollabL1(t)
+	l.config.wakeup = true
+	l.reopen()
+	l.setup()
+	task, work := l.task()
+	cl := l.write("/claims", "daemon-a", "claim-first", Object{
+		"daemon_id": "daemon-a", "work_id": work["work_id"], "session_id": "terminal", "input_busy": false, "exclusive_turn": true,
+	}, 200)
+	claim := wirejson.Str(cl, "claim_id")
+	events := "/claims/" + claim + "/events"
+	evidence := Object{"task_id": task["task_id"], "session_id": "terminal", "claim_id": claim, "turn_id": "turn"}
+	l.write(events, "daemon-a", "start-first", Object{"seq": 1, "kind": "started", "evidence": evidence}, 200)
+	l.write(l.space+"/tasks", l.router, "dispatch-next", Object{"worker_id": l.workerID, "instruction": "Next", "scope": l.scope}, 202)
+	before := l.app.collabHub.wakeup.attempts.Load()
+	evidence["state"] = "succeeded"
+	l.write(events, "daemon-a", "stop-first", Object{"seq": 2, "kind": "stopped", "evidence": evidence}, 200)
+	if got := l.app.collabHub.wakeup.attempts.Load(); got != before+1 {
+		t.Fatalf("releasing Worker with a queued task should hint once, got %d attempts after %d", got, before)
 	}
 }

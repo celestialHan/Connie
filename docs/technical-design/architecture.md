@@ -67,7 +67,7 @@ flowchart TB
   OBS -. "HTTPS + 独立 Cookie (/observe/v1/*，需宿主注入策略)" .-> API
   FIX -. "HTTP (/fixture/*, /v1/poll, /v1/events, /v1/artifacts/*)" .-> API
   DMN -- "HTTP 轮询工作、认领、事件回执与凭据签发 (/v1/collab/*)" --> API
-  DMN -- "WebSocket 保活 (/v1/collab/daemons/{daemon_id}/connect)" --> API
+  DMN -- "WebSocket 保活与尽力提示 (/v1/collab/daemons/{daemon_id}/connect)" --> API
   CLI -- "HTTP 角色与用户请求 (/v1/collab/*)" --> API
   IM -- "项目绑定、用户消息与回复日志" --> API
   IM -- "渠道事件与消息 API" --> IMPLATFORM["IM 平台"]
@@ -81,6 +81,8 @@ flowchart TB
 ## 业务核心流程图
 
 ### 收件箱与会话提醒
+
+`wake` 是持久化的 Router 启动或再唤醒工作项。Server 提交可获取工作后，可通过已有 Daemon WebSocket 发出 `work_available`，促使 Daemon 提前扫描 HTTP 工作页。会话提醒属于独立的投递流程，由 Daemon 按工作内容通知宿主会话读取收件箱。
 
 Router 和 Worker 共用 Server 收件箱的入箱、分页、详情和已读确认逻辑。发送方按角色或成员 ID 寻址。Server 先持久化正文，Daemon 再通过宿主适配器提醒目标会话读取。会话来源和适配器能力只影响提醒与执行方式。
 
@@ -179,6 +181,9 @@ sequenceDiagram
   S-->>D: space_id
   D->>S: 挂载初始成员（受控 attachments 或自主 cooperative-registrations）并触发 wake
   S-->>D: 空间进入 ready，写入 notice:wake 事件
+  opt 双端已协商提示
+    S-->>D: 提交后发送 work_available，提前触发 HTTP 扫描
+  end
 
   D->>S: GET /v1/collab/daemons/{id}/work
   S-->>D: 返回待认领 wake 工作项

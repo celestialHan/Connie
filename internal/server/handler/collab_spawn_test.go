@@ -501,3 +501,29 @@ func TestCollabSpawnRequiresBackgroundCapability(t *testing.T) {
 	l.write(route, "daemon-a", "background-caps", Object{"capabilities": caps}, 200)
 	l.write("/claims", "daemon-a", "background-claim", claim, 200)
 }
+
+func TestSpawnWakeupStartsOnApproval(t *testing.T) {
+	l := newCollabL1(t)
+	l.config.wakeup = true
+	l.reopen()
+	l.setup()
+	hub := &l.app.collabHub
+	before := hub.wakeup.attempts.Load()
+	spawn := l.write(l.space+"/spawns", l.router, "wake-spawn", Object{
+		"role": "reviewer", "cwd": "/workspace/project", "tool": "codex", "reason": "review",
+	}, 202)
+	if hub.wakeup.attempts.Load() != before {
+		t.Fatal("pending approval is not available to the Daemon")
+	}
+	key := wirejson.Str(spawn, "spawn_id")
+	view := l.call("GET", l.space+"/spawns/"+key, l.worker, nil, 200)
+	path := "/approvals/" + key
+	l.write(path, "user-a", "wake-approval", Object{"decision": "approve", "binding_hash": view["binding_hash"]}, 200)
+	if hub.wakeup.attempts.Load() != before+1 || hub.wakeup.noPeer.Load() == 0 {
+		t.Fatal("durable approval should attempt a hint even when the Daemon is offline")
+	}
+	l.write(path, "user-a", "wake-approval", Object{"decision": "approve", "binding_hash": view["binding_hash"]}, 200)
+	if hub.wakeup.attempts.Load() != before+1 {
+		t.Fatal("idempotent approval replay attempted a second hint")
+	}
+}

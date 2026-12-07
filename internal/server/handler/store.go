@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"connie/internal/pkg/slogx"
+	"connie/internal/pkg/wirejson"
 	"connie/internal/server/dal"
 	mockdal "connie/internal/server/dal/mock"
 	imhttp "connie/internal/server/handler/im"
@@ -140,12 +141,38 @@ func (s *Server) initialize(existing *bool) error {
 	return s.transact(context.Background(), func(tx *sql.Tx) error {
 		var err error
 		*existing, err = dal.Initialize(tx, s.config.agents)
-		return err
+		if err != nil {
+			return err
+		}
+		return dal.ResetDaemonWakeupCapabilities(tx)
 	})
 }
 
 func (s *Server) probeStorage() error {
 	return errors.Join(dal.ProbeWritable(s.dir), dal.ProbeWritable(s.messageAttachments.Dir))
+}
+
+func (s *Server) transactCollab(ctx context.Context, request *service.Request, apply func() error) error {
+	var order uint64
+	err := s.transact(ctx, func(tx *sql.Tx) error {
+		request.Begin(tx, s.now().UnixMilli())
+		if err := apply(); err != nil {
+			return err
+		}
+		if request.WakeupDeclaration != nil {
+			order = s.collabHub.order.Add(1)
+		}
+		return nil
+	})
+	if err == nil && request.WakeupEnabled {
+		if declared := request.WakeupDeclaration; declared != nil {
+			s.collabHub.declare(wirejson.Str(request.Auth, "daemon_id"), order, *declared)
+		}
+		for daemon := range request.WakeupTargets {
+			s.collabHub.notify(daemon)
+		}
+	}
+	return err
 }
 
 func (s *Server) transact(ctx context.Context, fn func(tx *sql.Tx) error) error {

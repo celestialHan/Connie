@@ -30,6 +30,24 @@ func CreateCollabArtifact(tx *sql.Tx, task string, artifactID any, metadata []by
 	return tx.Exec("INSERT INTO collab_artifact(task_id,id,metadata) VALUES(?,?,?)", task, artifactID, metadata)
 }
 
+// HasQueuedControlledTask checks scheduling gates that can change after dispatch.
+func HasQueuedControlledTask(tx *sql.Tx, space, worker string) *sql.Row {
+	return tx.QueryRow(`SELECT EXISTS(
+		SELECT 1 FROM collab_task t JOIN collab_worker w ON w.id=json_extract(t.data,'$.worker_id')
+		WHERE json_extract(t.data,'$.space_id')=? AND (?='' OR w.id=?)
+		AND json_extract(t.data,'$.state')='accepted' AND json_extract(t.data,'$.claim_id')=''
+		AND COALESCE(json_extract(t.data,'$.cancel_requested'),0)=0
+		AND COALESCE(json_extract(t.data,'$.execution_mode'),'controlled')!='cooperative'
+		AND COALESCE(json_extract(w.data,'$.attach_mode'),'controlled')!='cooperative'
+		AND json_extract(w.data,'$.state')='attached'
+		AND (json_type(t.data,'$.membership_epoch') IS NULL OR
+			json_extract(t.data,'$.membership_epoch')=COALESCE(json_extract(w.data,'$.membership_epoch'),1))
+		AND NOT EXISTS(SELECT 1 FROM collab_task active
+			WHERE json_extract(active.data,'$.worker_id')=w.id AND json_extract(active.data,'$.claim_id')!=''
+			AND json_extract(active.data,'$.state') IN ('accepted','running','unknown'))
+	)`, space, worker, worker)
+}
+
 func CooperativeQueue(tx *sql.Tx, worker any) ([]wirejson.Object, error) {
 	return CollabRows(tx, `SELECT data FROM collab_task WHERE json_extract(data,'$.worker_id')=?
  AND json_extract(data,'$.execution_mode')='cooperative' AND json_extract(data,'$.state')='accepted'

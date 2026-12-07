@@ -25,7 +25,6 @@ import (
 )
 
 type collaboration interface {
-	Begin(tx *sql.Tx, now int64)
 	Authenticate() error
 	AuthorizePath() error
 	Execute() (model.Object, error)
@@ -44,6 +43,7 @@ func (s *Server) newCollabRequest(input *model.CollabInput) *service.Request {
 		return s.collabHub.activity(id, s.now)
 	}, s.db.QueryContext)
 	request.IMProjects = s.imProjects
+	request.WakeupEnabled = s.config.wakeup
 	return request
 }
 
@@ -116,8 +116,7 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 		stage = "authenticate"
 	}
 	var rejection error
-	err := s.transact(r.Context(), func(tx *sql.Tx) error {
-		c.Begin(tx, s.now().UnixMilli())
+	err := s.transactCollab(r.Context(), request, func() error {
 		if localUser {
 			c.Auth = Object{"role": "user", "subject": "local-user"}
 		} else if err := c.Authenticate(); err != nil {

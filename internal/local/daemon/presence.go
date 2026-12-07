@@ -11,22 +11,29 @@ import (
 
 	"connie/internal/local/collabclient"
 	"connie/internal/pkg/slogx"
+	"connie/internal/pkg/wirejson"
 	"github.com/gorilla/websocket"
 )
 
 const presenceIdleTimeout = 75 * time.Second
 
-func (d *Daemon) maintainPresence(ctx context.Context, logger *slog.Logger) {
+func (d *Daemon) maintainPresence(ctx context.Context, logger *slog.Logger, dialer *websocket.Dialer, requestScan func()) {
 	scheme, authority, _ := strings.Cut(d.HTTP.Origin(), "://")
 	address := "ws" + strings.TrimPrefix(strings.ToLower(scheme), "http") + "://" + authority + collabclient.Route("daemons", d.ID, "connect")
-	headers := http.Header{"Authorization": {"Bearer " + d.Token}}
-	dialer := websocket.Dialer{Proxy: nil, HandshakeTimeout: 10 * time.Second}
+	headers := http.Header{
+		"Authorization":              {"Bearer " + d.Token},
+		wirejson.WakeupVersionHeader: {wirejson.WakeupVersion},
+	}
 	attempts := 0
 	for ctx.Err() == nil {
 		conn, response, err := dialer.DialContext(ctx, address, headers)
 		if err == nil {
 			attempts = 0
-			err = readPresence(ctx, conn)
+			d.refreshCapabilities.Store(true)
+			requestScan()
+			version := response.Header.Values(wirejson.WakeupVersionHeader)
+			negotiated := len(version) == 1 && version[0] == wirejson.WakeupVersion
+			err = readPresence(ctx, conn, logger, negotiated, requestScan)
 		}
 		if response != nil {
 			_ = response.Body.Close()
@@ -72,7 +79,7 @@ func logDaemonPresence(logger *slog.Logger, reason string) {
 	slogx.Emit(logger, slog.LevelWarn, "daemon", "daemon.presence_stopped", "reason", reason)
 }
 
-func readPresence(ctx context.Context, conn *websocket.Conn) error {
+func readPresence(ctx context.Context, conn *websocket.Conn, logger *slog.Logger, negotiated bool, requestScan func()) error {
 	stopped := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		defer close(stopped)
@@ -98,10 +105,22 @@ func readPresence(ctx context.Context, conn *websocket.Conn) error {
 		}
 		return conn.WriteControl(websocket.PongMessage, []byte(payload), time.Now().Add(5*time.Second))
 	})
+	var lastInvalid time.Time
 	for {
-		if _, _, err := conn.ReadMessage(); err != nil {
+		kind, payload, err := conn.ReadMessage()
+		if err != nil {
 			return err
 		}
-		_ = refresh("")
+		if !negotiated {
+			_ = refresh("")
+			continue
+		}
+		if kind == websocket.TextMessage && wirejson.IsWorkAvailable(payload) {
+			slogx.Emit(logger, slog.LevelDebug, "daemon", "daemon.wakeup_received")
+			requestScan()
+		} else if time.Since(lastInvalid) >= time.Minute {
+			lastInvalid = time.Now()
+			slogx.Emit(logger, slog.LevelWarn, "daemon", "daemon.wakeup_invalid")
+		}
 	}
 }

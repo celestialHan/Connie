@@ -36,6 +36,8 @@ type Daemon struct {
 	workerRetryAt   map[string]time.Time
 	taskRecoveryAt  map[string]time.Time
 	codexHome       string
+
+	refreshCapabilities atomic.Bool
 }
 
 func (d *Daemon) request(ctx context.Context, method, path string, body any, limit int, out any) error {
@@ -78,15 +80,19 @@ func (d *Daemon) Cycle(ctx context.Context) error {
 	if runtime, ok := d.Host.(interface{ RetryRouterReplies() }); ok {
 		runtime.RetryRouterReplies()
 	}
-	if !d.ready.Load() {
+	refresh := d.refreshCapabilities.Swap(false)
+	if !d.ready.Load() || refresh {
 		c := d.Host.Probe()
-		caps := object{"ws_wakeup": false, "http_fallback": true, "resume": c.Resume,
+		caps := object{"ws_wakeup": true, "http_fallback": true, "resume": c.Resume,
 			"orphan_reconcile": c.Resume || c.Exclusive, "visible_spawn": c.Visible, "background_spawn": c.BackgroundSpawn,
 			"bind_existing":   c.BindExisting,
 			"steer_supported": c.Steer, "exclusive_turn": c.Exclusive, "input_busy": c.InputBusy,
 			"tools": []string{"codex"}, "host_mode": d.Mode}
 		if err := d.post(ctx, d.path()+"/capabilities", identity.ID(), object{"capabilities": caps}, nil); err != nil {
-			return err
+			if !d.ready.Load() {
+				return err
+			}
+			d.refreshCapabilities.Store(true)
 		}
 	}
 	scan, err := d.Store.Scan()
