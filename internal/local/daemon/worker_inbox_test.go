@@ -37,6 +37,17 @@ func TestRouterInboxReminderReplyAndResult(t *testing.T) {
 			}
 		})
 	}
+	t.Run("question", func(t *testing.T) {
+		item := work{ID: "item-id", Space: "space-id", Kind: "question", Text: "Which directory?"}
+		prompt := routerInboxReminder(item)
+		if !strings.HasPrefix(prompt, expectedCollaborationHeader(item.Space)+"\n\n"+item.Text+"\n\n") ||
+			!strings.Contains(prompt, "Read the question item with connie inbox --space space-id --item item-id --json") ||
+			!strings.Contains(prompt, "connie inbox --space space-id --ack item-id --json") ||
+			!strings.Contains(prompt, "connie reply --space space-id --message item-id --text ") ||
+			strings.Contains(prompt, executeInboxAssignment) {
+			t.Fatalf("unexpected reminder: %q", prompt)
+		}
+	})
 }
 
 func TestManagedInboxReminderScopesAssignmentAuthorization(t *testing.T) {
