@@ -66,7 +66,7 @@ func (h *collabHub) declare(daemon string, order uint64, enabled bool) {
 	if h.declarations == nil {
 		h.declarations = make(map[string]wakeupDeclaration)
 	}
-	if order > h.declarations[daemon].order {
+	if current, exists := h.declarations[daemon]; !exists || order > current.order {
 		h.declarations[daemon] = wakeupDeclaration{order: order, enabled: enabled}
 	}
 }

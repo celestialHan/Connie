@@ -167,6 +167,9 @@ func (s *Server) transactCollab(ctx context.Context, request *service.Request, a
 	if err == nil && request.WakeupEnabled {
 		if declared := request.WakeupDeclaration; declared != nil {
 			s.collabHub.declare(wirejson.Str(request.Auth, "daemon_id"), order, *declared)
+		} else if request.RestoreWakeupDeclaration {
+			// A replay has order zero so any fresh declaration takes precedence.
+			s.collabHub.declare(wirejson.Str(request.Auth, "daemon_id"), 0, true)
 		}
 		for daemon := range request.WakeupTargets {
 			s.collabHub.notify(daemon)

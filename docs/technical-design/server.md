@@ -126,7 +126,7 @@ flowchart LR
 
 内存 Hub 按 `daemon_id` 保存连接及最近一次接受的握手序号。同 ID 的更新握手替换并关闭旧连接。即使连接已断开，序号小于或等于最近接受序号的握手仍被拒绝。替换和拒绝均使用 `4002 daemon_replaced`。凭据到期关闭对应连接（`4004 credential_expired`），停机关闭所有连接（`4005 service_shutdown`）并清空已接受的序号。Server 每 20 秒发送 Ping，收到 Pong 后将读截止时间延后 60 秒，Ping 写超时为 5 秒。握手和断连使用协作请求日志，通过 `daemon_id_hash` 关联。
 
-Server 启动配置 `collab_ws_wakeup` 默认关闭。受管部署在 `$CONNIE_HOME/config/server.json` 配置此布尔值，独立部署使用当前 Server 配置文件。重启 Server 应用修改。启用后，Server 在请求仅带一个 `X-Connie-Wakeup-Version: 1` 时于 101 响应回显该头。缺头或版本不支持时连接继续保活。当前连接协商成功且本代 Daemon 已申报支持时，Server 可发送单向文本帧 `{"type":"work_available"}`。每个连接合并保留一个待发标记。写循环优先发送到期的 Ping，提示也使用 5 秒写超时，写失败进入连接故障处理。读限制为 1024 字节。客户端数据帧没有业务语义。开启时，返回 `ws_wakeup=true` 的能力幂等回放也会在事务提交后恢复内存 Hub 的声明。
+Server 启动配置 `collab_ws_wakeup` 默认关闭。受管部署在 `$CONNIE_HOME/config/server.json` 配置此布尔值，独立部署使用当前 Server 配置文件。重启 Server 应用修改。启用后，Server 在请求仅带一个 `X-Connie-Wakeup-Version: 1` 时于 101 响应回显该头。缺头或版本不支持时连接继续保活。当前连接协商成功且本代 Daemon 已申报支持时，Server 可发送单向文本帧 `{"type":"work_available"}`。每个连接合并保留一个待发标记。写循环优先发送到期的 Ping，提示也使用 5 秒写超时，写失败进入连接故障处理。读限制为 1024 字节。客户端数据帧没有业务语义。开启时，返回 `ws_wakeup=true` 的能力幂等回放在事务提交后仅为本代 Server 的内存 Hub 补建缺失的 Daemon 声明（例如重启后）。本代已生效的声明优先，包括停用声明。
 
 工作台的 `activity_state` 只返回 `online` 或 `offline`。自主协作和受控成员处于 `attached` 或 `detaching` 时，跟随所属 Daemon 的 WebSocket 连接状态。连接健康时返回 `online`。心跳失败或意外断开后立即返回 `offline`，从 Server 检测到失效起满 30 秒且仍未重连时才附加 `activity_reason: daemon_unreachable`，成员记录保留。重连或同 ID 替换成功后恢复在线并清除计时。已 `detached`、未知挂载状态、缺少 Daemon 标识、从未连上、认证失败、凭据到期或服务关机重启时，返回离线且原因缺省。
 

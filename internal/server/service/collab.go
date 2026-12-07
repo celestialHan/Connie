@@ -189,9 +189,7 @@ func (c *Request) Execute() (model.Object, error) {
 			if !c.WakeupEnabled {
 				out["ws_wakeup"], out["http_fallback"] = false, true
 			} else if out["ws_wakeup"] == true {
-				// Replay can reestablish the declaration after a Server restart.
-				enabled := true
-				c.WakeupDeclaration = &enabled
+				c.RestoreWakeupDeclaration = true
 			}
 		}
 		if c.Route.Path == "tokens" {

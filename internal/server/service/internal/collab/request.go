@@ -28,9 +28,10 @@ type State struct {
 	Activity     func(daemon string) (string, string)
 	QueryContext func(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 
-	WakeupEnabled     bool
-	WakeupDeclaration *bool
-	WakeupTargets     map[string]struct{}
+	WakeupEnabled            bool
+	WakeupDeclaration        *bool
+	RestoreWakeupDeclaration bool
+	WakeupTargets            map[string]struct{}
 
 	Tx *sql.Tx
 	*model.CollabInput

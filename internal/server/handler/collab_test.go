@@ -70,6 +70,49 @@ func (l *collabL1) caps() {
 	}}, 200)
 }
 
+func TestWakeupCapabilityReplayPreservesCurrentDeclaration(t *testing.T) {
+	l := newCollabL1(t)
+	l.config.wakeup = true
+	l.reopen()
+	write := func(requestID string, enabled bool) {
+		t.Helper()
+		out := l.write("/daemons/daemon-a/capabilities", "daemon-a", requestID, Object{"capabilities": Object{
+			"tools": []string{"codex"}, "ws_wakeup": enabled,
+		}}, 200)
+		if out["ws_wakeup"] != enabled || out["http_fallback"] != true {
+			t.Fatalf("capabilities response for %s: %v", requestID, out)
+		}
+	}
+
+	write("caps-a", true)
+	write("caps-b", false)
+	disabled := l.app.collabHub.declarations["daemon-a"]
+	if disabled.enabled || disabled.order == 0 {
+		t.Fatalf("expected a disabled declaration, got %+v", disabled)
+	}
+	order := l.app.collabHub.order.Load()
+
+	write("caps-a", true)
+	if got := l.app.collabHub.declarations["daemon-a"]; got != disabled || l.app.collabHub.order.Load() != order {
+		t.Fatalf("replay changed Hub declaration or order: got %+v / %d, want %+v / %d",
+			got, l.app.collabHub.order.Load(), disabled, order)
+	}
+	if err := l.app.transact(t.Context(), func(tx *sql.Tx) error {
+		snapshot, err := dal.CollabGet(tx, dal.Daemons, "daemon-a")
+		if err == nil && snapshot["ws_wakeup"] != false {
+			t.Errorf("replay changed persisted capability: %v", snapshot)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	write("caps-c", true)
+	if got := l.app.collabHub.declarations["daemon-a"]; !got.enabled || got.order <= disabled.order {
+		t.Fatalf("fresh capability did not reopen Hub: %+v", got)
+	}
+}
+
 func (l *collabL1) setup() {
 	l.t.Helper()
 	l.setupSpace("")
