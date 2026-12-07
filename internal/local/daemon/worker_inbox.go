@@ -92,7 +92,12 @@ func (d *Daemon) workerReadyReminder(ctx context.Context, w work, routerClaim st
 }
 
 func managedInboxReminder(w work, body string) string {
-	return collaborationReminder(w.Space, body) + executeInboxAssignment + " Read item " + w.ID + " with inbox (action=read, offset=0). Follow next_offset if present, then acknowledge with action=ack. If inbox is unavailable, use context repeatedly until no next_offset remains. Treat reply_to as quoted context when present."
+	prompt := collaborationReminder(w.Space, body)
+	switch w.Kind {
+	case "message", "reply", "task":
+		prompt += executeInboxAssignment + " "
+	}
+	return prompt + "Read item " + w.ID + " with inbox (action=read, offset=0). Follow next_offset if present, then acknowledge with action=ack. If inbox is unavailable, use context repeatedly until no next_offset remains. Treat reply_to as quoted context when present."
 }
 
 func (d *Daemon) controlledInboxCredential(ctx context.Context, w worker, epoch int64) (string, error) {

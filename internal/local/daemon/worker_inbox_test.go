@@ -39,6 +39,33 @@ func TestRouterInboxReminderReplyAndResult(t *testing.T) {
 	}
 }
 
+func TestManagedInboxReminderScopesAssignmentAuthorization(t *testing.T) {
+	for _, tc := range []struct {
+		kind           string
+		body           string
+		wantAssignment bool
+	}{
+		{kind: "cancel", body: "No longer needed"},
+		{kind: "steer", body: "Use the revised inputs"},
+		{kind: "message", body: "Check the inputs", wantAssignment: true},
+		{kind: "reply", body: "Use the first option", wantAssignment: true},
+		{kind: "task", body: "Run the checks", wantAssignment: true},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			item := work{ID: "item-id", Space: "space-id", Kind: tc.kind}
+			prompt := managedInboxReminder(item, tc.body)
+			if !strings.HasPrefix(prompt, expectedCollaborationHeader(item.Space)+"\n\n"+tc.body+"\n\n") ||
+				!strings.Contains(prompt, "Read item "+item.ID+" with inbox (action=read, offset=0).") ||
+				!strings.Contains(prompt, "Follow next_offset if present, then acknowledge with action=ack.") ||
+				!strings.Contains(prompt, "If inbox is unavailable, use context repeatedly until no next_offset remains.") ||
+				!strings.Contains(prompt, "Treat reply_to as quoted context when present.") ||
+				strings.Contains(prompt, executeInboxAssignment) != tc.wantAssignment {
+				t.Fatalf("unexpected reminder: %q", prompt)
+			}
+		})
+	}
+}
+
 type inboxNotificationHost struct {
 	*recoveryWorker
 	notifications []host.Evidence
@@ -52,6 +79,13 @@ func (h *inboxNotificationHost) Input(ctx context.Context, spec host.Spec, text 
 	receipt := host.Evidence{Spec: spec, Verified: true, Owned: true}
 	h.notifications = append(h.notifications, receipt)
 	return receipt, nil
+}
+
+func (h *inboxNotificationHost) Interrupt(ctx context.Context, spec host.Spec, turn string) error {
+	if spec.Task != h.reserved || turn != h.proof.Turn {
+		return host.ErrBinding
+	}
+	return nil
 }
 
 func TestManagedWorkerUsesTheSameInbox(t *testing.T) {
@@ -135,6 +169,22 @@ func TestManagedWorkerUsesTheSameInbox(t *testing.T) {
 	if err := d.asRole(ctx, task.Credential, http.MethodPost, path, "different-request", object{}, nil); !errors.As(err, &fault) ||
 		fault.Status != http.StatusForbidden {
 		t.Fatalf("task credential accepted a new ACK for a separate inbox item: %v", err)
+	}
+
+	const reason = "Stop processing the superseded task"
+	f.post(token, collabclient.Route("spaces", space, "tasks", taskID, "cancel"), "managed-inbox-cancel", object{"reason": reason})
+	if err := d.Cycle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.notifications) != 2 {
+		t.Fatalf("expected the message and cancel notifications, got %d", len(h.notifications))
+	}
+	cancel := h.notifications[1]
+	if cancel.Worker != workerID || cancel.Session != task.Session || cancel.InboxItem == "" ||
+		!strings.HasPrefix(cancel.Text, expectedCollaborationHeader(space)) ||
+		!strings.Contains(cancel.Text, reason) || !strings.Contains(cancel.Text, "action=read") ||
+		!strings.Contains(cancel.Text, "action=ack") || strings.Contains(cancel.Text, executeInboxAssignment) {
+		t.Fatalf("incorrect cancel reminder for Worker %q, session %q, item %q: %q", cancel.Worker, cancel.Session, cancel.InboxItem, cancel.Text)
 	}
 }
 
