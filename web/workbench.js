@@ -13,7 +13,7 @@ import { initializeProjectReaders, initializeSession } from './workbench/session
 export { routeHash, routeState, parseRoute, returnRoute } from './workbench/routing.js';
 export {
   memberStatus, memberAgent, memberUser, memberGroups, pinBottomThreshold, isPinnedToBottom, completionNote,
-  associateConversationEvents, memberName, mentionQuery, mentionCandidates, applyMention, parseLinkSegments, safeHttpHref,
+  associateConversationEvents, memberName, mentionQuery, mentionCandidates, applyMention, mentionSegments, parseLinkSegments, safeHttpHref,
 } from './workbench/domain.js';
 export { requestGate, readState, listState, createAPI, loadView } from './workbench/api.js';
 export { createSpaceErrorMessage } from './workbench/constants.js';

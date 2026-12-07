@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mentionSegments, routeHash } from '../workbench.js';
+import { base, composerInputs, deferred, flush, hasClass, response, workbench } from './test-helpers.mjs';
+
+test('mention segments preserve text and use the longest matching structured mention', () => {
+  const short = { worker_id: 'short', session_name: 'Code' };
+  const long = { worker_id: 'long', session_name: 'Code Review' };
+  const duplicate = { ...short, worker_id: 'duplicate' };
+  const mentions = [short, long, duplicate].map(({ worker_id }) => ({ worker_id }));
+  const body = '@Code Review，@someone\n@Code @Codex https://example.test/@Code';
+  assert.deepEqual(mentionSegments(body, mentions, [short, long, duplicate]), [
+    { text: '@Code Review', worker: long },
+    { text: '，@someone\n@Code @Codex https://example.test/@Code' },
+  ]);
+  assert.deepEqual(mentionSegments('@Code @Codex', mentions, [short]), [
+    { text: '@Code', worker: short }, { text: ' @Codex' },
+  ]);
+  assert.deepEqual(mentionSegments('@Code', undefined, [short]), [{ text: '@Code' }]);
+});
+
+test('PMO and Worker message bubbles render member chips inline with regular text and a URL', async t => {
+  const workers = [
+    { worker_id: 'target', session_name: '目标', display_name: '备用名', tool: 'codex', state: 'attached' },
+    { worker_id: 'terminal', display_name: '终端', tool: 'unknown-tool', state: 'attached' },
+  ];
+  const url = 'https://example.test/@目标?q=1&x=2';
+  const suffix = ' 看看 ' + url + '\n原样保留 @未提及';
+  const text = '请 @目标 和 @终端' + suffix;
+  const mentions = workers.map(({ worker_id }) => ({ worker_id }));
+  const events = [
+    { cursor: 1, kind: 'message', data: { message_id: 'pmo-message', text, mentions } },
+    { cursor: 2, kind: 'message', data: { worker_id: 'target', work_id: 'router-work', sender_role: 'router', text, mentions } },
+    { cursor: 3, kind: 'message', data: { worker_id: 'target', work_id: 'user-work', sender_role: 'user', text, mentions } },
+  ];
+  const wb = await workbench(t, {
+    fetch: path => {
+      if (path === '/spaces/space-a/workers') return response({ workers });
+      if (path.startsWith('/spaces/space-a/log')) return response({ items: events });
+    },
+  });
+  const bodies = () => [...wb.ids.main.walk()].filter(node =>
+    hasClass(node, 'prose') && hasClass(node.parentNode, 'chat-bubble'));
+  const assertChips = body => {
+    assert.equal(body.textContent, text);
+    const [prefix, target, middle, terminal, ...rest] = body.childNodes;
+    assert.equal(prefix.textContent, '请 ');
+    assert.equal(middle.textContent, ' 和 ');
+    assert.equal(rest.map(node => node.textContent).join(''), suffix);
+    assert.equal([...body.walk()].filter(node => hasClass(node, 'message-mention')).length, 2);
+    assert.ok(hasClass(target, 'message-mention'));
+    assert.equal(target.textContent, '@目标');
+    assert.equal(target.querySelectorAll('img')[0].attributes.get('src'), '/workbench/agent-icons/codex.svg');
+    assert.ok(hasClass(terminal, 'message-mention'));
+    assert.equal(terminal.textContent, '@终端');
+    assert.equal(terminal.querySelectorAll('img').length, 0);
+    assert.equal(terminal.querySelectorAll('svg')[0].attributes.get('aria-hidden'), 'true');
+  };
+  assert.equal(bodies().length, 1);
+  assertChips(bodies()[0]);
+  await wb.goto(routeHash({ ...base, workerId: 'target' }));
+  assert.equal(bodies().length, 2);
+  bodies().forEach(assertChips);
+});
+
+test('PMO message keeps its mention chip during submission and acknowledgement', async t => {
+  const save = deferred();
+  const workers = [{ worker_id: 'w-new', session_name: '验收会话', tool: 'codex', state: 'attached' }];
+  const wb = await workbench(t, {
+    fetch: (path, options) => {
+      if (path === '/spaces/space-a/workers') return response({ workers });
+      if (path.endsWith('/messages') && options.method === 'POST') return save.promise;
+    },
+  });
+  const field = composerInputs(wb.ids.main).find(node => node.attributes.get('aria-label') === '消息内容');
+  field.focus();
+  field.textContent = '@验';
+  field.setSelectionRange(2, 2);
+  field.dispatchEvent(new Event('input'));
+  const enter = () => field.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'Enter' }));
+  enter();
+  assert.equal(field.textContent, '@验收会话 ');
+  enter();
+  await flush();
+  const nodes = () => [...wb.ids.main.walk()];
+  const chips = () => nodes().filter(node => hasClass(node, 'message-mention')).map(node => node.textContent);
+  assert.ok(nodes().some(node => hasClass(node, 'chat-bubble') && node.dataset.deliveryState === 'submitting'));
+  assert.deepEqual(chips(), ['@验收会话']);
+  save.resolve(response({ space_id: 'space-a', message_id: 'mention-msg' }, 202));
+  await flush();
+  assert.deepEqual(chips(), ['@验收会话']);
+});

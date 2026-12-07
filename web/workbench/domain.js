@@ -231,6 +231,34 @@ export function parseLinkSegments(value) {
   return segments;
 }
 
+export function mentionSegments(body, mentions, workers) {
+  if (typeof body !== 'string' || !mentions?.length) return [{ text: body }];
+  const ids = new Set(mentions.map(mention => mention.worker_id));
+  const byLabel = new Map();
+  for (const worker of workers) {
+    if (!ids.has(worker.worker_id)) continue;
+    const label = '@' + memberName(worker);
+    // The message has no offsets to distinguish members with identical names.
+    byLabel.set(label, byLabel.has(label) ? null : worker);
+  }
+  if (!byLabel.size) return [{ text: body }];
+  const labels = [...byLabel.keys()].sort((a, b) => b.length - a.length);
+  const segments = [];
+  let end = 0;
+  for (const { index } of body.matchAll(/@/g)) {
+    if (index < end || (index > 0 && /\S/.test(body[index - 1]))) continue;
+    const label = labels.find(value => body.startsWith(value, index) &&
+      !/^[\p{L}\p{M}\p{N}_]/u.test(body.slice(index + value.length)));
+    const worker = byLabel.get(label);
+    if (!worker) continue;
+    if (index > end) segments.push({ text: body.slice(end, index) });
+    segments.push({ text: label, worker });
+    end = index + label.length;
+  }
+  if (end < body.length || !segments.length) segments.push({ text: body.slice(end) });
+  return segments;
+}
+
 export function mentionQuery(value, cursor = typeof value === 'string' ? value.length : 0) {
   if (typeof value !== 'string') return null;
   const caret = Math.max(0, Math.min(cursor, value.length));
