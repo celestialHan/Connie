@@ -389,7 +389,7 @@ func (d *Daemon) dispatch(ctx context.Context, w work) error {
 		spec.MemberEpoch = max(worker.Epoch, 1)
 	}
 	if w.InboxWorker != "" {
-		spec.InboxItem, spec.Text = w.ID, managedInboxReminder(w.ID)+" Follow the task instructions and the session's command approval policy, then call report when finished."
+		spec.InboxItem, spec.Text = w.ID, managedInboxReminder(w, task.Text)+" Follow the task instructions and the session's command approval policy, then call report when finished."
 	}
 	// A claiming row guarantees Start has never been called. Once starting
 	// is durable, losing the acknowledgement requires host reconciliation.

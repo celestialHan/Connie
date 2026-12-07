@@ -62,7 +62,10 @@ func TestManagedWorkerUsesTheSameInbox(t *testing.T) {
 	}
 	notification := h.notifications[0]
 	if notification.InboxItem != item || notification.Session != runtime.binding.Session ||
-		!strings.Contains(notification.Text, inboxReminder) || strings.Contains(notification.Text, "Message body") {
+		!strings.HasPrefix(notification.Text, "This is a Connie collaboration message from space "+space+".") ||
+		!strings.Contains(notification.Text, "Message body in the inbox") ||
+		!strings.Contains(notification.Text, "Carry out clearly assigned work directly. Do not ask the user whether to proceed.") ||
+		!strings.Contains(notification.Text, "action=ack") {
 		t.Fatalf("incorrect reminder %q", notification.Text)
 	}
 	read := func(proof host.Evidence, item, action string) (json.RawMessage, error) {
@@ -87,7 +90,10 @@ func TestManagedWorkerUsesTheSameInbox(t *testing.T) {
 	}
 	task := runtime.proof
 	if runtime.starts != 1 || task.Task != taskID || task.InboxItem == "" ||
-		!strings.Contains(task.Text, inboxReminder) || strings.Contains(task.Text, "run controlled task") {
+		!strings.HasPrefix(task.Text, "This is a Connie collaboration message from space "+space+".") ||
+		!strings.Contains(task.Text, "run controlled task") ||
+		!strings.Contains(task.Text, "Carry out clearly assigned work directly. Do not ask the user whether to proceed.") ||
+		!strings.Contains(task.Text, "action=ack") {
 		t.Fatalf("unexpected task start %q", task.Text)
 	}
 	body, err = read(task, task.InboxItem, "read")
@@ -181,7 +187,10 @@ func TestDirectWorkerMessageNotifiesRouterWithoutABoundReply(t *testing.T) {
 			continue
 		}
 		if notice.ReplyMessageID != "" || !strings.Contains(notice.Text, "for your awareness only") ||
-			!strings.Contains(notice.Text, "--ack") || strings.Contains(notice.Text, "Direct message for the Worker") {
+			!strings.Contains(notice.Text, "--ack") || !strings.Contains(notice.Text, "Direct message for the Worker") ||
+			!strings.HasPrefix(notice.Text, "This is a Connie collaboration message from space "+space+".") ||
+			!strings.Contains(notice.Text, "Do not forward it or reply to it.") ||
+			strings.Contains(notice.Text, executeInboxAssignment) {
 			t.Fatalf("incorrect Router reminder: %+v", notice.Spec)
 		}
 		routerNotifications++
@@ -240,7 +249,8 @@ func TestWorkerCommandNoticeDeliveredAsDedicatedRouterReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	if h.reviewed.ApprovalReview != approvalID || h.reviewed.Work != notice.ID || h.reviewed.ReplyMessageID != "" ||
-		!strings.Contains(h.prompt, h.request.Command) || !strings.Contains(h.prompt, "Create a sample file.") {
+		!strings.Contains(h.prompt, h.request.Command) || !strings.Contains(h.prompt, "Create a sample file.") ||
+		strings.Contains(h.prompt, executeInboxAssignment) {
 		t.Fatalf("unexpected Router review: %+v, %s", h.reviewed, h.prompt)
 	}
 	h.request = host.CommandApproval{}

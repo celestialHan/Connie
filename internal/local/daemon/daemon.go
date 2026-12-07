@@ -429,7 +429,7 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 		spec.ApprovalReview, text = w.Approval, review
 	case w.InboxWorker != "":
 		spec.InboxItem = w.ID
-		text = managedInboxReminder(w.ID)
+		text = managedInboxReminder(w, inboxBody(w.Text, w.Instruction, w.Reason))
 	case w.Kind == "worker_ready":
 		spec.InboxItem, text = w.SourceItem, d.workerReadyReminder(ctx, w, target.Claim)
 	case routerInbox:
@@ -437,9 +437,7 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 		if w.SourceItem != "" {
 			spec.InboxItem = w.SourceItem
 		}
-		if len(images) == 0 {
-			text = routerInboxReminder(w)
-		}
+		text = routerInboxReminder(w)
 		if w.Kind == "message" && !w.Notification {
 			spec.ReplyMessageID = w.ID
 		}

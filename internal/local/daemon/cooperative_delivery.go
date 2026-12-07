@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"connie/internal/local/agentadapter"
 	"connie/internal/local/collabclient"
@@ -24,16 +25,19 @@ type cooperativeInboxItem struct {
 	Cursor int64
 	Kind   string
 	Data   struct {
-		Work   string `json:"work_id"`
-		Space  string `json:"space_id"`
-		Worker string `json:"inbox_worker_id"`
-		Epoch  int64  `json:"membership_epoch"`
-		State  string `json:"delivery_state"`
-		Read   bool   `json:"read"`
-		Task   struct {
-			ID     string `json:"task_id"`
-			State  string
-			Cancel bool `json:"cancel_requested"`
+		Work           string `json:"work_id"`
+		Space          string `json:"space_id"`
+		Worker         string `json:"inbox_worker_id"`
+		Epoch          int64  `json:"membership_epoch"`
+		State          string `json:"delivery_state"`
+		Read           bool   `json:"read"`
+		DetailRequired bool   `json:"detail_required"`
+		Text, Reason   string
+		Task           struct {
+			ID          string `json:"task_id"`
+			Instruction string
+			State       string
+			Cancel      bool `json:"cancel_requested"`
 		}
 	}
 }
@@ -109,13 +113,15 @@ func (d *Daemon) deliverMemberInbox(ctx context.Context, member membership, thre
 		})
 	}
 	var page struct{ Items []cooperativeInboxItem }
-	path := collabclient.Route("spaces", member.Space, "workers", member.ID, "inbox") + "?after=" + strconv.FormatInt(cursor, 10)
+	path := collabclient.Route("spaces", member.Space, "workers", member.ID, "inbox")
+	var token string
 	for _, refresh := range []bool{false, true} {
 		d.mu.Lock()
 		creds, err := d.coopRole(ctx, member, "", "", refresh)
 		d.mu.Unlock()
 		if err == nil {
-			err = d.asRole(ctx, creds.Token, http.MethodGet, path, "", nil, &page)
+			token = creds.Token
+			err = d.asRole(ctx, token, http.MethodGet, path+"?after="+strconv.FormatInt(cursor, 10), "", nil, &page)
 		}
 		var fault *collabclient.HTTPError
 		switch {
@@ -129,14 +135,48 @@ func (d *Daemon) deliverMemberInbox(ctx context.Context, member membership, thre
 		}
 		break
 	}
-	start, remind := cursor, false
+	start := cursor
+	var prompt strings.Builder
+	header := collaborationMessage(member.Space)
+	prompt.WriteString(header)
+	inbox := "connie inbox --session " + member.Session
+	instructions := "\n\nRead inbox items with " + inbox + " --item ITEM_ID --json and acknowledge them with " +
+		inbox + " --ack ITEM_ID --json. Claim assigned tasks as required. " + executeInboxAssignment
+	// Codex queue takes the prompt in one argument. Leave room below the Linux
+	// per-argument limit and deliver the remaining items on the next poll.
+	const maxPromptBytes = 120 * 1024
+	const truncated = "\n[Read the full body in the inbox before acting.]"
 	for _, item := range page.Items {
-		entry := item.Data
-		if item.Cursor <= cursor || entry.Space != member.Space ||
-			entry.Worker != member.ID || entry.Epoch != member.Epoch || !sessionID.MatchString(entry.Work) {
+		if !item.matches(member, cursor) {
 			return host.ErrBinding
 		}
-		remind = remind || item.needsReminder()
+		if item.Data.DetailRequired && !item.Data.Read && item.Data.State != "read" {
+			var detail cooperativeInboxItem
+			if err := d.asRole(ctx, token, http.MethodGet, path+"/"+item.Data.Work, "", nil, &detail); err != nil {
+				return err
+			}
+			if !detail.matches(member, cursor) || detail.Cursor != item.Cursor || detail.Data.Work != item.Data.Work || detail.Kind != item.Kind {
+				return host.ErrBinding
+			}
+			item = detail
+		}
+		if item.needsReminder() {
+			label := "\n\n" + item.Kind + " (" + item.Data.Work + "):\n"
+			body := strings.ReplaceAll(inboxBody(item.Data.Text, item.Data.Task.Instruction, item.Data.Reason), "\x00", "\\u0000")
+			budget := maxPromptBytes - prompt.Len() - len(label) - len(instructions)
+			if len(body) > budget {
+				if prompt.Len() > len(header) {
+					break
+				}
+				end := budget - len(truncated)
+				for !utf8.RuneStart(body[end]) {
+					end--
+				}
+				body = body[:end] + truncated
+			}
+			prompt.WriteString(label)
+			prompt.WriteString(body)
+		}
 		cursor = item.Cursor
 	}
 	if cursor == start {
@@ -147,9 +187,9 @@ func (d *Daemon) deliverMemberInbox(ctx context.Context, member membership, thre
 	if err := save(cursor); err != nil {
 		return err
 	}
-	if remind {
-		prompt := inboxReminder + " Run connie inbox --session " + member.Session + " --json to read them."
-		if err := queue(ctx, thread, prompt); err != nil {
+	if prompt.Len() > len(header) {
+		prompt.WriteString(instructions)
+		if err := queue(ctx, thread, prompt.String()); err != nil {
 			if errors.Is(err, host.ErrUnavailable) {
 				return errors.Join(err, save(start))
 			}
@@ -157,6 +197,12 @@ func (d *Daemon) deliverMemberInbox(ctx context.Context, member membership, thre
 		}
 	}
 	return nil
+}
+
+func (item cooperativeInboxItem) matches(member membership, cursor int64) bool {
+	entry := item.Data
+	return item.Cursor > cursor && entry.Space == member.Space &&
+		entry.Worker == member.ID && entry.Epoch == member.Epoch && sessionID.MatchString(entry.Work)
 }
 
 func (item cooperativeInboxItem) needsReminder() bool {

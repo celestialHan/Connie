@@ -212,7 +212,7 @@ func TestMockRouterAcrossServerAndDaemonRestart(t *testing.T) {
 	}
 	var form bytes.Buffer
 	writer := multipart.NewWriter(&form)
-	if err := writer.WriteField("message", `{"request_id":"image-only"}`); err != nil {
+	if err := writer.WriteField("message", `{"request_id":"image-message","text":"Describe the attached image."}`); err != nil {
 		t.Fatal(err)
 	}
 	part, err := writer.CreateFormFile("images", "sample.png")
@@ -249,9 +249,11 @@ func TestMockRouterAcrossServerAndDaemonRestart(t *testing.T) {
 	if err != nil || next.State != "running" || next.Claim != first.Claim || next.Session != first.Session || next.Seq != first.Seq+1 || firstEpoch == d.epoch {
 		t.Fatalf("same-host recovery failed: first=%+v next=%+v err=%v", first, next, err)
 	}
-	if recorded.spec.ReplyMessageID != message.ID || recorded.text != "" || len(recorded.images) != 1 ||
+	if recorded.spec.ReplyMessageID != message.ID || !strings.HasPrefix(recorded.text, "This is a Connie collaboration message from space "+space+".") ||
+		!strings.Contains(recorded.text, "Describe the attached image.") || !strings.Contains(recorded.text, executeInboxAssignment) ||
+		!strings.Contains(recorded.text, "--ack "+message.ID) || len(recorded.images) != 1 ||
 		recorded.images[0].MediaType != "image/png" || !bytes.Equal(recorded.images[0].Bytes, png) {
-		t.Fatalf("image-only Router input did not contain the original bytes: %+v", recorded.spec)
+		t.Fatalf("Router input did not contain the reminder and original image: %+v, %q", recorded.spec, recorded.text)
 	}
 	recovered := host.New(t.Context(), "", "", "app-server", true)
 	defer recovered.Close()
@@ -514,7 +516,9 @@ func testRouterWriteback(t *testing.T, d *Daemon, app http.Handler, userToken, r
 			t.Fatal(err)
 		}
 		if testHost.spec.ReplyMessageID != message.ID || !strings.Contains(testHost.text, "--item "+message.ID+" --json") ||
-			strings.Contains(testHost.text, "ask "+mode) {
+			!strings.Contains(testHost.text, "ask "+mode) ||
+			!strings.HasPrefix(testHost.text, "This is a Connie collaboration message from space "+router.Space+".") ||
+			!strings.Contains(testHost.text, executeInboxAssignment) {
 			t.Fatalf("incorrect PMO reminder: %+v, %q", testHost.spec, testHost.text)
 		}
 		var entry object
@@ -684,7 +688,8 @@ func testCooperativeQuestion(t *testing.T, d *Daemon, request sessionCommand, me
 	h := d.Host.(*replyTestHost)
 	if h.spec.ReplyMessageID != "" || !strings.Contains(h.text, "connie inbox --space "+member.Space+" --item "+question.ID) ||
 		!strings.Contains(h.text, "connie reply --space "+member.Space+" --message "+question.ID) ||
-		strings.Contains(h.text, "What directory?") {
+		!strings.Contains(h.text, "What directory?") ||
+		!strings.HasPrefix(h.text, "This is a Connie collaboration message from space "+member.Space+".") {
 		t.Fatalf("incorrect question reminder: %q", h.text)
 	}
 	var answer work

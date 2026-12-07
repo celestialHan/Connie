@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"connie/internal/local/agentadapter"
 	"connie/internal/local/collabclient"
@@ -105,7 +106,10 @@ func TestCooperativeInboxDeliversToOriginalCodexThread(t *testing.T) {
 		}
 	}
 	if len(prompts) != 1 || !strings.Contains(prompts[0], "connie inbox --session "+member.Session) ||
-		strings.Contains(prompts[0], "New direct message") || strings.Contains(prompts[0], "Use the approved workspace.") {
+		!strings.HasPrefix(prompts[0], "This is a Connie collaboration message from space "+space+".") ||
+		!strings.Contains(prompts[0], "New direct message") || !strings.Contains(prompts[0], "Use the approved workspace.") ||
+		!strings.Contains(prompts[0], "No longer needed") || !strings.Contains(prompts[0], "--ack ITEM_ID") ||
+		!strings.Contains(prompts[0], executeInboxAssignment) {
 		t.Fatalf("unexpected prompts: %v", prompts)
 	}
 	var inbox struct{ Items []cooperativeInboxItem }
@@ -123,7 +127,25 @@ func TestCooperativeInboxDeliversToOriginalCodexThread(t *testing.T) {
 	}
 	dispatch("task-only")
 	if err := flush(queue); err != nil || len(prompts) != 2 ||
-		!strings.Contains(prompts[1], "connie inbox --session "+member.Session) {
+		!strings.Contains(prompts[1], "connie inbox --session "+member.Session) ||
+		!strings.HasPrefix(prompts[1], "This is a Connie collaboration message from space "+space+".") ||
+		!strings.Contains(prompts[1], "Check the project") || !strings.Contains(prompts[1], executeInboxAssignment) {
 		t.Fatalf("task-only reminder for an external working directory: %v, %v", prompts, err)
 	}
+
+	fixture.post(routerToken, messagePath, "before-large", object{"text": "Before the large message"})
+	fixture.post(routerToken, messagePath, "large", object{"text": "Large message starts here. " + strings.Repeat("协", 45000)})
+	fixture.post(routerToken, messagePath, "after-large", object{"text": "After the large message"})
+	for range 4 {
+		if err := flush(queue); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(prompts) != 5 || !strings.Contains(prompts[2], "Before the large message") ||
+		!strings.Contains(prompts[3], "Large message starts here.") || len(prompts[3]) > 120*1024 ||
+		!strings.Contains(prompts[3], "Read the full body in the inbox before acting.") || !utf8.ValidString(prompts[3]) ||
+		!strings.Contains(prompts[4], "After the large message") {
+		t.Fatalf("expected three ordered reminders for the large page, got %d total", len(prompts))
+	}
+
 }

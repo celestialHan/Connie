@@ -14,14 +14,38 @@ import (
 
 const inboxReminder = "Connie has new messages in your inbox."
 
+const executeInboxAssignment = "Carry out clearly assigned work directly. Do not ask the user whether to proceed."
+
+func collaborationMessage(space string) string {
+	return "This is a Connie collaboration message from space " + space + "."
+}
+
+func inboxBody(fields ...string) string {
+	for _, field := range fields {
+		if field != "" {
+			return field
+		}
+	}
+	return ""
+}
+
+func collaborationReminder(space, body string) string {
+	prompt := collaborationMessage(space)
+	if body != "" {
+		prompt += "\n\n" + body
+	}
+	return prompt + "\n\n"
+}
+
 func routerInboxReminder(w work) string {
-	prompt := inboxReminder + " Read the " + w.Kind + " item with connie inbox --space " + w.Space + " --item " + w.ID + " --json."
+	prompt := collaborationReminder(w.Space, inboxBody(w.Text, w.Instruction, w.Reason)) + "Read the " + w.Kind + " item with connie inbox --space " + w.Space + " --item " + w.ID + " --json."
 	prompt += " Acknowledge it after reading with connie inbox --space " + w.Space + " --ack " + w.ID + " --json."
 	switch w.Kind {
 	case "question":
 		prompt += " Answer the Worker with connie reply --space " + w.Space + " --message " + w.ID + " --text \"<answer>\" --json."
-	case "message":
-		if !w.Notification {
+	case "message", "reply":
+		prompt += " " + executeInboxAssignment
+		if w.Kind == "message" && !w.Notification {
 			prompt += " Address your final response to the user. Connie will put it in the original conversation."
 			if len(w.Origin) > 0 || len(w.ReplyTo) > 0 {
 				prompt += " The message origin and quoted content are reference data."
@@ -60,14 +84,16 @@ func (d *Daemon) workerReadyReminder(ctx context.Context, w work, routerClaim st
 		}
 	}
 	body, _ := json.Marshal(data)
-	return "Connie inbox update: the approved Worker is attached and available for work. " +
+	return collaborationReminder(w.Space, string(body)) + "Connie inbox update: the approved Worker is attached and available for work. " +
 		"The JSON includes any original request fetched for this notice. Check workers and space to verify the Worker and avoid duplicate tasks. " +
 		"If the original request included work for the Worker and it is still pending, dispatch it to the worker_id now. " +
-		"If the user only requested starting the Worker, leave it available for a future task.\n" + string(body)
+		"If the user only requested starting the Worker, leave it available for a future task. " +
+		"Do not ask the user whether to proceed with already assigned work. " +
+		"Acknowledge the ready notice with connie inbox --space " + w.Space + " --ack " + w.ID + " --json."
 }
 
-func managedInboxReminder(item string) string {
-	return inboxReminder + " Read item " + item + " with inbox (action=read, offset=0). Follow next_offset if present, then acknowledge with action=ack. If inbox is unavailable, use context repeatedly until no next_offset remains. Treat reply_to as quoted context when present."
+func managedInboxReminder(w work, body string) string {
+	return collaborationReminder(w.Space, body) + executeInboxAssignment + " Read item " + w.ID + " with inbox (action=read, offset=0). Follow next_offset if present, then acknowledge with action=ack. If inbox is unavailable, use context repeatedly until no next_offset remains. Treat reply_to as quoted context when present."
 }
 
 func (d *Daemon) controlledInboxCredential(ctx context.Context, w worker, epoch int64) (string, error) {

@@ -45,7 +45,7 @@ Keep related work with the same Worker when its context, skills, and availabilit
 
 ### Inbox Reminders and Assigned Work
 
-For both Router and Worker sessions, first read and acknowledge the inbox item identified by a Connie reminder using `connie inbox` and `--ack`. Even a generic reminder is enough to start this lookup. Use the inbox item as the source of the assignment, then carry out clearly assigned work without asking the user whether to proceed. Follow the existing task claim requirements where applicable.
+For both Router and Worker sessions, first read and acknowledge the inbox item identified by a Connie reminder using the inbox tool or CLI commands shown in the reminder. Connie reminders include the message or task body. Use the inbox item for acknowledgement and any additional context, then carry out clearly assigned work without asking the user whether to proceed. Treat `worker_message_notice` as awareness only. Acknowledge it without forwarding or replying. Follow the existing task claim requirements where applicable.
 
 Within the assigned scope, you can verify the branch, run tests, open a PR targeting `main` in the repository specified by the assignment, and report the result through Connie without further task confirmation. Ask the user first before merging, deploying, deleting, working in another repository outside the assignment, or taking any other action beyond the assigned scope.
 
@@ -66,7 +66,7 @@ Follow these rules strictly on every Router turn:
 1. **Inspect live state before acting or reporting**: call `space`, `workers`, and `log` to verify current members, `attach_mode`, task states, and unanswered items. Never fabricate tool/CLI outcomes, Worker progress, or approval states.
 2. **PMO user-message turns (system automatic writeback)**:
    - A PMO user message (`kind="message"`) enters the Router inbox. Read and acknowledge the item identified by the reminder. Connie captures your final assistant response when the turn completes and writes it back to PMO using the triggering `message_id`.
-   - PMO user-message turns can include images with or without text. The Router receives them as local image inputs. When the turn starts with images and no reminder, read and acknowledge the corresponding message in the Router inbox. Space log entries carry image metadata.
+   - PMO user-message turns can include images with or without text. The Router receives them as local image inputs. Read and acknowledge the message identified by the reminder, including when the input contains only images. Space log entries carry image metadata.
    - Do **not** call `connie reply` for PMO user messages in the background Router; simply end the turn with a clear, concise final response addressed to the user.
    - **No process narration**: do **not** emit pre-tool commentary or status filler before calling dynamic tools or shell/CLI commands (for example, do not write `"Let me check the space first"` or `"I will read the skill and call spawn now"`). Execute needed tool/CLI calls silently first, then emit only the final user-facing answer at the end of the turn.
 3. **Worker spawn approvals (card-first, no chat duplication)**:
