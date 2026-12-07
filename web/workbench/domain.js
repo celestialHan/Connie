@@ -118,6 +118,8 @@ const trailingUrlPunctuation = new Set(['.', ',', ';', ':', '!', '?', "'"]);
 const balancedUrlClosers = new Map([[')', '('], [']', '['], ['}', '{']]);
 // biome-ignore lint/suspicious/noControlCharactersInRegex: Exclude ASCII control characters from URL matches.
 const urlCandidatePattern = /https?:\/\/[^\s<>"'`\\|^\u0000-\u001f\u007f\u2000-\u206f\u3000-\u303f\uff00-\uffef]+/gi;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: Keep URL token boundaries when checking an authority continuation.
+const authorityContinuationPattern = /[\u3002\uff0e\uff61][^\s<>"'`\\|^@/?#\u0000-\u001f\u007f]+[/?#][^\s<>"'`\\|^\u0000-\u001f\u007f\u2000-\u206f\u3000-\u303f\uff00-\uffef]*/y;
 const asciiUrlAuthorityPattern = /^(?:[A-Za-z0-9._~-]+(?::[A-Za-z0-9._~-]*)?@)?(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)(?::\d{1,5})?$/;
 function hasUnmatchedTrailingCloser(value, end, opener, closer) {
   let depth = 0;
@@ -173,10 +175,19 @@ export function safeHttpHref(raw) {
   return raw.replace(/^https?:/i, scheme => scheme.toLowerCase());
 }
 
+function hasExtendedHostname(raw, extended) {
+  try {
+    return new URL(extended).hostname.replace(/\.+$/, '') !== new URL(raw).hostname;
+  } catch {
+    return false;
+  }
+}
+
 export function parseLinkSegments(value) {
   if (typeof value !== 'string' || !value) return [];
   const segments = [];
   let cursor = 0;
+  let skippedUntil = 0;
   const pushText = chunk => {
     if (!chunk) return;
     const prev = segments.at(-1);
@@ -185,6 +196,7 @@ export function parseLinkSegments(value) {
   };
   for (const match of value.matchAll(urlCandidatePattern)) {
     const start = match.index;
+    if (start < skippedUntil) continue;
     const raw = match[0];
     const prevChar = start > 0 ? value[start - 1] : '';
     if (prevChar && /[A-Za-z0-9._+@-]/.test(prevChar)) continue;
@@ -197,6 +209,19 @@ export function parseLinkSegments(value) {
     if (!hasValidAsciiAuthority(trimmed)) continue;
     const href = safeHttpHref(trimmed);
     if (!href) continue;
+
+    // A Unicode dot followed by a host label and URL suffix can change the destination.
+    if (!/[/?#]/.test(raw.slice(raw.indexOf('://') + 3))) {
+      authorityContinuationPattern.lastIndex = start + raw.length;
+      const continuation = authorityContinuationPattern.exec(value);
+      if (continuation) {
+        const extended = raw + continuation[0];
+        if (hasExtendedHostname(href, extended)) {
+          skippedUntil = start + extended.length;
+          continue;
+        }
+      }
+    }
 
     if (start > cursor) pushText(value.slice(cursor, start));
     segments.push({ type: 'link', text: trimmed, href });

@@ -5893,6 +5893,29 @@ test('linkify helpers detect http/https URLs safely, exclude dangerous schemes a
     { type: 'text', value: 'bad https://example.com:123456/a ok ' },
     { type: 'link', text: 'https://example.com/ok', href: 'https://example.com/ok' },
   ]);
+  const asciiHostLink = { type: 'link', text: 'https://example.com', href: 'https://example.com' };
+  for (const separator of ['．', '。', '｡']) {
+    for (const suffix of ['/a', '?q=1', '#section']) {
+      const literal = `https://example.com${separator}测试${suffix}`;
+      assert.equal(new URL(literal).host, 'example.com.xn--0zwm56d');
+      assert.notEqual(new URL(literal).host, new URL(asciiHostLink.href).host);
+      assert.deepEqual(parseLinkSegments(literal), [{ type: 'text', value: literal }]);
+    }
+    assert.deepEqual(parseLinkSegments(`见 https://example.com${separator}`), [
+      { type: 'text', value: '见 ' },
+      asciiHostLink,
+      { type: 'text', value: separator },
+    ]);
+  }
+  assert.deepEqual(parseLinkSegments('请看https://example.com。还有'), [
+    { type: 'text', value: '请看' },
+    asciiHostLink,
+    { type: 'text', value: '。还有' },
+  ]);
+  assert.deepEqual(parseLinkSegments('bad https://example.com。测试/a ok https://example.com/ok'), [
+    { type: 'text', value: 'bad https://example.com。测试/a ok ' },
+    { type: 'link', text: 'https://example.com/ok', href: 'https://example.com/ok' },
+  ]);
 
   // Bracket trimming checks opener/closer pairing rather than raw character totals across (), [], and {}.
   assert.deepEqual(parseLinkSegments('https://example.com/a)(b)'), [
