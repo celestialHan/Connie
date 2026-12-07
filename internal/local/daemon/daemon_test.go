@@ -160,7 +160,7 @@ func TestOutboxPermanentConflictAndIndependentRetry(t *testing.T) {
 	}
 }
 
-func TestMockRouterAcrossServerAndDaemonRestart(t *testing.T) {
+func TestDaemonServerIntegrationMockRouterAcrossServerAndDaemonRestart(t *testing.T) {
 	s := setupStore(t)
 	home := t.TempDir()
 	userToken, daemonToken := "user-test", "daemon-test"
@@ -270,7 +270,7 @@ func TestMockRouterAcrossServerAndDaemonRestart(t *testing.T) {
 	}
 }
 
-func TestCooperativeDaemonAgainstServer(t *testing.T) {
+func TestDaemonServerIntegrationCooperativeDaemonAgainstServer(t *testing.T) {
 	s := setupStore(t)
 	home := t.TempDir()
 	userToken, daemonToken := "user-test", "daemon-test"

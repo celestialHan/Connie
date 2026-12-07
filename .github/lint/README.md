@@ -4,7 +4,7 @@
 
 工具版本锁在 [tools.lock.json](tools.lock.json)。每次 PR 或推到 `main` 跑前五项；外链检查要联网，所以只在每周一或手动时跑。
 
-PR 和推送到 `main` 时，[单测工作流](../workflows/unit-tests.yml)也会运行 `npm test` 和 `npm run test:go`。
+PR 和推送到 `main` 时，[测试工作流](../workflows/unit-tests.yml)分别报告工作台单测、Go 单测、Go 集成测试和安装器集成测试。对应的本地命令是 `npm test`、`npm run test:go`、`npm run test:go:integration` 和 `npm run test:installer:integration`。Go 单测和集成测试均启用竞态检测。Go 集成测试包含 `tests/integration/` 下的黑盒生命周期测试和 Daemon 包内使用 Server 的跨组件测试。
 
 ## 目录结构
 
