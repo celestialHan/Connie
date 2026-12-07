@@ -55,7 +55,7 @@ test('mention segments respect hyphenated names and support repeated mentions of
 test('mention segments preserve single-word prefixes before hyphen and name punctuation', () => {
   const short = { worker_id: 'short', session_name: 'Code' };
   const mentions = [{ worker_id: 'short' }];
-  for (const suffix of ['-(Team)', '-.Team', '-·Team', '--Team', '-_Team', '-)Team']) {
+  for (const suffix of ['-(Team)', '-.Team', '-·Team', '--Team', '-_Team', '-)Team', '- Team', '-', '-  Team']) {
     const prefix = '@Code' + suffix + ' / ';
     for (const mentionList of [mentions, [...mentions, { worker_id: 'long' }]]) {
       assert.deepEqual(mentionSegments(prefix + '@Code', mentionList, [short]), [
@@ -65,7 +65,7 @@ test('mention segments preserve single-word prefixes before hyphen and name punc
   }
 });
 
-test('mention segments protect a historical name before a later match for a renamed member', () => {
+test('mention segments protect a historical name regardless of mention order', () => {
   const short = { worker_id: 'short', session_name: 'Code' };
   const renamed = { worker_id: 'long', session_name: 'Renamed' };
   const mentions = [{ worker_id: 'long' }, { worker_id: 'short' }];
@@ -73,9 +73,25 @@ test('mention segments protect a historical name before a later match for a rena
     { text: '@Code Review / ' }, { text: '@Renamed', worker: renamed },
     { text: ' / ' }, { text: '@Code', worker: short },
   ]);
+  assert.deepEqual(mentionSegments('@Renamed / @Code Review / @Code', mentions, [short, renamed]), [
+    { text: '@Renamed', worker: renamed }, { text: ' / @Code Review / ' }, { text: '@Code', worker: short },
+  ]);
+  assert.deepEqual(mentionSegments('@Code / @Code Review / @Renamed', mentions, [short, renamed]), [
+    { text: '@Code', worker: short }, { text: ' / @Code Review / ' }, { text: '@Renamed', worker: renamed },
+  ]);
   assert.deepEqual(mentionSegments('@Renamed / @Code and @Code', mentions, [short, renamed]), [
     { text: '@Renamed', worker: renamed }, { text: ' / ' },
     { text: '@Code', worker: short }, { text: ' and ' }, { text: '@Code', worker: short },
+  ]);
+});
+
+test('mention segments preserve a historical hyphenated name after a multiword match', () => {
+  const short = { worker_id: 'short', session_name: 'Code Review' };
+  const renamed = { worker_id: 'long', session_name: 'Renamed' };
+  const mentions = [{ worker_id: 'long' }, { worker_id: 'short' }];
+  assert.deepEqual(mentionSegments('@Code Review-Team / @Renamed / @Code Review', mentions, [short, renamed]), [
+    { text: '@Code Review-Team / ' }, { text: '@Renamed', worker: renamed },
+    { text: ' / ' }, { text: '@Code Review', worker: short },
   ]);
 });
 

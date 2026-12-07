@@ -248,7 +248,9 @@ export function mentionSegments(body, mentions, workers) {
   if (!byLabel.size) return [{ text: body }];
   const labels = [...byLabel.keys()].sort((a, b) => b.length - a.length);
   const matches = [];
-  const lastMatchByID = new Map();
+  const matchedIDs = new Set();
+  const standaloneLabels = new Set();
+  const nameContinuation = /^\p{White_Space}*[\p{L}\p{M}\p{N}_.·()-]/u;
   let matchEnd = 0;
   for (const { index } of body.matchAll(/@/g)) {
     if (index < matchEnd || (index > 0 && /\S/.test(body[index - 1]))) continue;
@@ -258,24 +260,28 @@ export function mentionSegments(body, mentions, workers) {
     matchEnd = index + label.length;
     const worker = byLabel.get(label);
     if (!worker) continue;
-    // Preserve a hyphenated word when only its first part matches a current name.
-    if (!/\s/.test(label) && /^-[\p{L}\p{M}\p{N}_.·()-]/u.test(body.slice(matchEnd))) continue;
-    matches.push({ index, label, worker });
-    lastMatchByID.set(worker.worker_id, index);
+    const suffix = body.slice(matchEnd);
+    // A single-word label can be the prefix of a name containing or ending in a hyphen.
+    if (!/\s/.test(label) && /^-[\p{L}\p{M}\p{N}_.·()\s-]/u.test(suffix)) continue;
+    const canContinueName = nameContinuation.test(suffix);
+    matches.push({ index, label, worker, suffix, canContinueName });
+    matchedIDs.add(worker.worker_id);
+    if (!canContinueName) standaloneLabels.add(label);
   }
-  const hasUnmatchedMention = lastMatchByID.size < ids.size;
-  const matchedIDs = new Set();
+  const hasUnmatchedMention = matchedIDs.size < ids.size;
   const segments = [];
   let end = 0;
-  for (const { index, label, worker } of matches) {
-    const suffix = body.slice(index + label.length);
-    matchedIDs.add(worker.worker_id);
-    // A later match for this member leaves room for this text to be a historical name.
-    // Keep the existing hyphen boundary for multiword labels when all IDs match.
-    const hasLaterMatch = lastMatchByID.get(worker.worker_id) > index;
-    const mayExtendHistoricalName = hasUnmatchedMention ||
-      (hasLaterMatch && matchedIDs.size < ids.size && !(suffix.startsWith('-') && /\s/.test(label)));
-    if (mayExtendHistoricalName && /^\p{White_Space}*[\p{L}\p{M}\p{N}_.·()-]/u.test(suffix)) continue;
+  for (const { index, label, worker, suffix, canContinueName } of matches) {
+    if (canContinueName && hasUnmatchedMention) continue;
+    // With multiple IDs, a standalone occurrence can account for this label anywhere in the body.
+    // Check for a complete name-shaped fragment so prose joining two mentions stays renderable.
+    if (canContinueName && ids.size > 1 && standaloneLabels.has(label) &&
+        /^[\p{White_Space}\p{L}\p{M}\p{N}_.·()-]+(?:\/|$)/u.test(suffix)) {
+      // Keep the longest current name before a hyphen when its shorter prefix is also mentioned.
+      const hasShorterMention = suffix.startsWith('-') &&
+        [...standaloneLabels].some(shorter => label.startsWith(shorter + ' '));
+      if (!hasShorterMention) continue;
+    }
     if (index > end) segments.push({ text: body.slice(end, index) });
     segments.push({ text: label, worker });
     end = index + label.length;
