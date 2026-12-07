@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"sync"
 	"time"
 
 	"connie/internal/pkg/slogx"
@@ -33,6 +35,8 @@ type Options struct {
 	WorkbenchRouterApproval func(ctx context.Context, space string, body Object) (Object, int)
 }
 type Server struct {
+	routerOnce              sync.Once
+	router                  http.Handler
 	serverEpoch             string
 	observer                observerState
 	collabHub               collabHub

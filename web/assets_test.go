@@ -8,12 +8,16 @@ import (
 	"path"
 	"strings"
 	"testing"
+
+	"github.com/go-chi/chi/v5"
 )
 
 func TestWorkbenchAndObserverAssets(t *testing.T) {
-	handler := Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := chi.NewRouter()
+	RegisterAssets(handler)
+	handler.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "fallback", http.StatusNotFound)
-	}))
+	})
 	for _, asset := range []struct{ path, file, mediaType string }{
 		{"/workbench/", "workbench.html", "text/html; charset=utf-8"},
 		{"/workbench/workbench.css", "workbench.css", "text/css; charset=utf-8"},

@@ -24,48 +24,6 @@ import (
 	"connie/internal/server/service"
 )
 
-type collabRoute = model.Route
-
-var collabRoutes = registerCollabRoutes()
-
-func registerCollabRoutes() []model.Route {
-	// Preserve route order for the command list issued with role tokens.
-	routes := make([]model.Route, 86)
-	space.Register(routes)
-	member.Register(routes)
-	task.Register(routes)
-	return routes
-}
-
-func matchCollab(method string, segments []string) (collabRoute, map[string]string, error) {
-	err := error(model.NotFound)
-	for _, route := range collabRoutes {
-		if route.Path == "" {
-			continue
-		}
-		parts := strings.Split(route.Path, "/")
-		if len(parts) != len(segments) {
-			continue
-		}
-		params := map[string]string{}
-		for i, part := range parts {
-			if strings.HasPrefix(part, ":") {
-				params[part[1:]] = segments[i]
-			} else if part != segments[i] {
-				params = nil
-				break
-			}
-		}
-		if params != nil {
-			if route.Method == method {
-				return route, params, nil
-			}
-			err = model.WrongMethod
-		}
-	}
-	return collabRoute{}, nil, err
-}
-
 type collaboration interface {
 	Begin(tx *sql.Tx, now int64)
 	Authenticate() error

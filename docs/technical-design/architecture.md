@@ -19,9 +19,10 @@ flowchart TB
   end
 
   subgraph ServerProc["协调服务端进程 (connie server)"]
-    MH["受管控制包装层 (handler.Managed)"]
-    WH["静态资源包装层 (web.Handler)"]
-    API["HTTP 路由 (handler: /v1/collab, /observe/v1, /healthz)"]
+    API["http.Server 与顶层 chi 路由"]
+    MH["受管停机与宿主模式"]
+    WH["静态资源白名单"]
+    HANDLER["协作、观察 API 与健康检查"]
     SDB[("Server SQLite (server.db)")]
     SATTACH[("聊天附件目录 (--message-attachments/attachment-*)")]
     SART[("F1 制品目录 (artifacts/blob-*)")]
@@ -32,7 +33,9 @@ flowchart TB
     IMDB[("适配器收发状态")]
     IM --> DOMAIN
     IM --> IMDB
-    MH --> WH --> API --> DOMAIN --> DATA --> SDB
+    API --> MH
+    API --> WH
+    API --> HANDLER --> DOMAIN --> DATA --> SDB
     API --> MOCK --> DOMAIN
     DATA --> SART
     DATA --> SATTACH
@@ -53,16 +56,16 @@ flowchart TB
     COOP --> CLI
     CLI -- "Unix Socket (/control, Bearer user)" --> DMN
     CLI -. "启停门禁与进程身份核验" .-> DMN
-    CLI -. "启停门禁与 HMAC 挑战" .-> MH
+    CLI -. "启停门禁与 HMAC 挑战" .-> API
     DMN --> DDB
     DMN --> HR
     HR -- "Router 宿主适配器" --> ROUTER
     HR -- "Worker 宿主适配器" --> WORKER
   end
 
-  WB -- "HTTP (/v1/collab/workbench/*, /workbench/host.json)" --> MH
-  OBS -. "HTTPS + 独立 Cookie (/observe/v1/*，需宿主注入策略)" .-> MH
-  FIX -. "HTTP (/fixture/*, /v1/poll, /v1/events, /v1/artifacts/*)" .-> MOCK
+  WB -- "HTTP (/v1/collab/workbench/*, /workbench/host.json)" --> API
+  OBS -. "HTTPS + 独立 Cookie (/observe/v1/*，需宿主注入策略)" .-> API
+  FIX -. "HTTP (/fixture/*, /v1/poll, /v1/events, /v1/artifacts/*)" .-> API
   DMN -- "HTTP 轮询工作、认领、事件回执与凭据签发 (/v1/collab/*)" --> API
   DMN -- "WebSocket 保活 (/v1/collab/daemons/{daemon_id}/connect)" --> API
   CLI -- "HTTP 角色与用户请求 (/v1/collab/*)" --> API

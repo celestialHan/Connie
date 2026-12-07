@@ -20,6 +20,35 @@ import (
 	mockservice "connie/internal/server/service/mock"
 )
 
+func TestObserverCookieRoutingPrecedence(t *testing.T) {
+	l := newCollabL1(t)
+	for _, tc := range []struct {
+		method, path, bearer string
+		status               int
+	}{
+		{"GET", "/v1/collab/spaces", "user-a", 200},
+		{"GET", "/v1/collab/missing", "user-a", 404},
+		{"CUSTOM", "/v1/collab/spaces", "user-a", 405},
+		{"GET", "/v1/poll?executor_id=pc-1&agent_id=codex-1", "executor", 200},
+		{"POST", "/fixture/feishu", "", 401},
+		{"GET", "/v1/missing", "", 404},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			if tc.bearer != "" {
+				req.Header.Set("Authorization", "Bearer "+tc.bearer)
+			}
+			w := httptest.NewRecorder()
+			l.app.ServeHTTP(w, req)
+			l.expect(w, tc.status)
+			req.Header.Set("Cookie", observerCookie+"=test")
+			w = httptest.NewRecorder()
+			l.app.ServeHTTP(w, req)
+			l.expect(w, 403)
+		})
+	}
+}
+
 func TestTransportBoundariesWithoutDatabase(t *testing.T) {
 	d := fixtureEnvelope(t, "msg-dispatch-2")
 	r := &testServer{t: t, app: &Server{config: Config{mock: true, fixture: "fixture"}}}
@@ -28,7 +57,7 @@ func TestTransportBoundariesWithoutDatabase(t *testing.T) {
 	r.expect(r.request("POST", "/fixture/feishu", "fixture", "text/plain", wirejson.JSONBytes(d)), 415)
 	r.expect(r.request("POST", "/fixture/feishu", "fixture", "application/json", []byte(`{"version":1,"\u0076ersion":1}`)), 400)
 	r.expect(r.request("POST", "/fixture/feishu", "fixture", "application/json", bytes.Repeat([]byte(" "), model.MaxEnvelope+1)), 413)
-	r.app.mockRoutes = nil
+	r.app = &Server{}
 	r.post("/fixture/feishu", "fixture", d, 404)
 	r.expect(r.request("GET", "/fixture/tasks/task-2", "fixture", "", nil), 404)
 	segments, err := httpx.EscapedSegments("/v1/artifacts/%2E/a%2Fb%252Fc")
