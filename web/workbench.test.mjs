@@ -3,11 +3,12 @@ import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   applyMention, approvalMachine, approvalPhase, clampRailWidth, completionNote, createAPI, createSpaceErrorMessage,
-  isPinnedToBottom, listState, loadView, memberAgent, memberGroups, memberName, memberStatus, memberUser,
-  mentionCandidates, mentionQuery, normalizeTheme, parseRailWidth, parseRoute, pinBottomThreshold,
-  railCollapsedWidth, railCompactDefaultWidth, railDefaultForViewport, railDefaultWidth, railKeyStep,
-  railMaxWidth, railMaxWidthCap, railMinMainWidth, railMinWidth, railWidthStep, railWidthStorageKey,
-  requestGate, resolveTheme, returnRoute, routeHash, routeState, startWorkbench, themeStorageKey,
+  domPositionToTextOffset, isPinnedToBottom, listState, loadView, memberAgent, memberGroups, memberName, memberStatus,
+  memberUser, mentionCandidates, mentionQuery, normalizeTheme, parseLinkSegments, parseRailWidth, parseRoute,
+  pinBottomThreshold, railCollapsedWidth, railCompactDefaultWidth, railDefaultForViewport, railDefaultWidth, railKeyStep,
+  railMaxWidth, railMaxWidthCap, railMinMainWidth, railMinWidth, railWidthStep, railWidthStorageKey, readEditorText,
+  requestGate, resolveTheme, returnRoute, routeHash, routeState, safeHttpHref, startWorkbench, textOffsetToDomPosition,
+  themeStorageKey,
 } from './workbench.js';
 
 const serverId = 'http://127.0.0.1:8080';
@@ -820,10 +821,10 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
       assert.ok(entryWith('检查完毕').attributes['aria-label'].startsWith('Router 回复'));
       const answeredQuestion = [...entryWith('需要复查吗？').walk()];
       assert.ok(!entryWith('需要复查吗？').textContent.includes('已回复'));
-      assert.equal(answeredQuestion.some(element => element.tag === 'form' || element.tag === 'textarea'), false);
+      assert.equal(answeredQuestion.some(element => element.tag === 'form' || classIs(element, 'composer-input') || element.tag === 'textarea'), false);
       assert.equal(answeredQuestion.some(element => classIs(element, 'badge')), false);
       const decision = [...entryWith('确认范围？').walk()];
-      assert.ok(decision.some(element => element.tag === 'textarea'));
+      assert.ok(decision.some(element => classIs(element, 'composer-input') && element.attributes.contenteditable === 'true'));
       assert.ok(decision.some(element => classIs(element, 'form-actions')));
     });
     await t.test('every bubble omits event records and task results retain the task link', () => {
@@ -1020,10 +1021,10 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
 
     await t.test('polling synchronizes PMO, tasks and member rail without interrupting editing or reading', async () => {
       await show({ tab: 'pmo' });
-      const editor = () => [...get('main').walk()].find(element => element.tag === 'textarea');
+      const editor = () => [...get('main').walk()].find(element => classIs(element, 'composer-input'));
       const draft = editor();
       draft.focus();
-      draft.value = '正在写的草稿';
+      draft.textContent = '正在写的草稿';
       draft.setSelectionRange(1, 4, 'backward');
       draft.scrollTop = 12;
       draft.listeners.input();
@@ -1041,7 +1042,7 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
       assert.match(get('main').textContent, /后台收到的新消息/);
       assert.match(get('main').textContent, /后台收到的申请/);
       assert.equal(document.activeElement, editor());
-      assert.equal(editor().value, '正在写的草稿');
+      assert.equal(editor().textContent, '正在写的草稿');
       assert.deepEqual([editor().selectionStart, editor().selectionEnd, editor().selectionDirection], [1, 4, 'backward']);
       assert.deepEqual([editor().scrollTop, projectScroll().scrollLeft, projectScroll().scrollTop], [12, 7, 320]);
       const unchanged = editor();
@@ -1066,14 +1067,14 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
 
       await show({ tab: 'pmo' });
       const resumed = editor();
-      assert.equal(resumed.value, '正在写的草稿');
+      assert.equal(resumed.textContent, '正在写的草稿');
       resumed.focus();
       const log = paths['/spaces/space-a/log?after=0'];
       intercept = path => path.endsWith('/log?after=0') && response(null, 503);
       await poll();
       assert.match(get('main').textContent, /同步失败/);
       assert.equal(document.activeElement, editor());
-      assert.equal(editor().value, '正在写的草稿');
+      assert.equal(editor().textContent, '正在写的草稿');
       intercept = undefined;
       await poll(4000);
       assert.doesNotMatch(get('main').textContent, /同步失败/);
@@ -1291,6 +1292,7 @@ class TestNode extends EventTarget {
 }
 
 const hasClass = (node, name) => Boolean(node?.attributes?.get?.('class')?.split(' ').includes(name));
+const composerInputs = root => [...root.walk()].filter(node => hasClass(node, 'composer-input'));
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => Promise.withResolvers();
 
@@ -1545,7 +1547,7 @@ test('PMO keeps the message editor across live updates and sends Enter only afte
       ? response({ space_id: 'space-a', message_id: 'mixed-message' }, 202)
       : undefined,
   });
-  const editor = () => wb.ids.main.querySelectorAll('textarea').find(node => node.attributes.get('aria-label') === '消息内容');
+  const editor = () => composerInputs(wb.ids.main).find(node => node.attributes.get('aria-label') === '消息内容');
   const messages = () => wb.calls.filter(call => call.path.endsWith('/messages') && call.options.method === 'POST');
   const pressEnter = (field, init = {}) => field.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), {
     key: 'Enter', ...init,
@@ -1553,12 +1555,13 @@ test('PMO keeps the message editor across live updates and sends Enter only afte
   const field = editor();
   const form = wb.ids.main.querySelectorAll('form').at(-1);
   const send = form.querySelectorAll('button').find(node => node.attributes.get('type') === 'submit');
-  assert.equal(field.attributes.get('rows'), '1');
+  assert.equal(field.attributes.get('contenteditable'), 'true');
+  assert.equal(field.attributes.get('aria-multiline'), 'true');
   assert.equal(send.attributes.get('aria-label'), '发送消息');
   assert.equal(send.querySelectorAll('svg').length, 1);
   assert.equal(send.disabled, true);
   field.focus();
-  field.value = '中文 English';
+  field.textContent = '中文 English';
   field.dispatchEvent(new Event('input'));
   assert.equal(send.disabled, false);
   wb.log.push({ cursor: 2, kind: 'message', data: { message_id: 'new-activity', text: '实时更新' } });
@@ -1566,7 +1569,7 @@ test('PMO keeps the message editor across live updates and sends Enter only afte
   assert.match(wb.ids.main.textContent, /实时更新/);
   assert.equal(editor(), field);
   assert.equal(wb.doc.activeElement, field);
-  assert.equal(field.value, '中文 English');
+  assert.equal(field.textContent, '中文 English');
 
   assert.equal(pressEnter(field, { shiftKey: true }), true);
   assert.equal(pressEnter(field, { ctrlKey: true }), true);
@@ -1575,7 +1578,7 @@ test('PMO keeps the message editor across live updates and sends Enter only afte
   assert.equal(pressEnter(field, { isComposing: true }), true);
   field.dispatchEvent(new Event('compositionend'));
   assert.equal(pressEnter(field), true);
-  field.value += '\n第二行';
+  field.textContent = field.textContent + '\n第二行';
   field.dispatchEvent(new Event('input'));
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(messages().length, 0);
@@ -1586,7 +1589,7 @@ test('PMO keeps the message editor across live updates and sends Enter only afte
   assert.equal(pressEnter(field), false);
   await flush();
   assert.deepEqual(messages().map(call => JSON.parse(call.options.body).text), ['中文 English\n第二行']);
-  assert.equal(editor().value, '');
+  assert.equal(editor().textContent, '');
 });
 
 test('empty project list lands on the workbench fallback page without fake projects and exposes create project', async t => {
@@ -1805,8 +1808,8 @@ test('a newer Workbench reply clears the waiting indicator left by earlier Workb
   });
   const waiting = () => [...wb.ids.main.walk()].some(node => hasClass(node, 'reply-wait'));
   const form = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
-  const [area] = form.querySelectorAll('textarea');
-  area.value = submitted.data.text;
+  const [area] = composerInputs(form);
+  area.textContent = submitted.data.text;
   area.dispatchEvent(new Event('input'));
   form.dispatchEvent(new Event('submit', { cancelable: true }));
   await flush();
@@ -1892,15 +1895,15 @@ test('deep links, history back/forward, reload and legacy links restore state ho
   await wb.goto(routeHash({ ...base, tab: 'pmo' }));
   assert.equal(wb.location.hash, '#/p/space-a');
   assert.ok(wb.calls.length > beforeBack);
-  const editor = wb.ids.main.querySelectorAll('textarea').at(-1);
-  editor.value = '仅内存草稿';
+  const editor = composerInputs(wb.ids.main).at(-1);
+  editor.textContent = '仅内存草稿';
   editor.dispatchEvent(new Event('input'));
 
   // Forward to task detail (with history.state) and back preserves in-memory draft without replaying POSTs.
   await wb.goto(taskPath, fromState);
   assert.ok(wb.ids['task-drawer'].querySelectorAll('a').some(link => link.textContent.includes('返回会话')));
   await wb.goto(routeHash({ ...base, tab: 'pmo' }));
-  assert.equal(wb.ids.main.querySelectorAll('textarea').at(-1).value, '仅内存草稿');
+  assert.equal(composerInputs(wb.ids.main).at(-1).textContent, '仅内存草稿');
   assert.equal(wb.calls.some(call => call.options.method === 'POST'), false);
 
   // Legacy tab/pmo, tab/tasks, tab/settings, tab/router, and removed tabs normalize to new paths.
@@ -1970,7 +1973,7 @@ test('deep links, history back/forward, reload and legacy links restore state ho
 
   // Reloading in a fresh workbench instance restores route from hash and clears prior memory drafts.
   const reloaded = await workbench(t, { hash: routeHash({ ...base, tab: 'pmo' }) });
-  assert.equal(reloaded.ids.main.querySelectorAll('textarea').at(-1).value, '');
+  assert.equal(composerInputs(reloaded.ids.main).at(-1).textContent, '');
   assert.equal(reloaded.calls.some(call => call.options.method === 'POST'), false);
 });
 
@@ -2241,8 +2244,8 @@ test('a write interrupts an in-flight poll and foreground catch-up waits for the
     if (path === '/spaces') return read?.promise;
   } });
   const form = wb.ids.main.querySelectorAll('form').at(-1);
-  const [area] = form.querySelectorAll('textarea');
-  area.value = '发送内容';
+  const [area] = composerInputs(form);
+  area.textContent = '发送内容';
   area.dispatchEvent(new Event('input'));
   read = deferred();
   post = deferred();
@@ -2357,7 +2360,7 @@ test('PMO anchors the approval card in the conversation through pending and appr
   assert.doesNotMatch(stream().textContent, /等待宿主接收/);
   assert.equal(wb.scroll.contains(stream()), true);
   assert.equal(wb.scroll.contains(wb.ids.main.querySelectorAll('nav')[0]), false);
-  assert.equal(wb.scroll.contains(wb.ids.main.querySelectorAll('textarea').at(-1)), false);
+  assert.equal(wb.scroll.contains(composerInputs(wb.ids.main).at(-1)), false);
 
   pending = false;
   wb.log.push({ cursor: 4, kind: 'spawn', data: { spawn_id: spawn.spawn_id } },
@@ -2489,8 +2492,8 @@ test('removing a drafted reply refreshes the timeline and unacted approval expir
     if (path === '/spaces/space-a/spawns/spawn-a') return response({ ...spawn, ticket_state: 'expired' });
   } });
   const main = wb.ids.main;
-  const [reply, message] = main.querySelectorAll('textarea');
-  reply.value = '仍在编辑的回复';
+  const [reply, message] = composerInputs(main);
+  reply.textContent = '仍在编辑的回复';
   reply.dispatchEvent(new Event('input'));
   reply.focus();
   const buttons = () => main.querySelectorAll('button').map(button => button.textContent);
@@ -2501,8 +2504,8 @@ test('removing a drafted reply refreshes the timeline and unacted approval expir
   expired = true;
   wb.log.splice(0, 1, { cursor: 2, kind: 'message', data: { text: '下一轮的新记录' } });
   await wb.tick();
-  assert.equal(main.querySelectorAll('textarea').length, 1);
-  assert.equal(main.querySelectorAll('textarea')[0].dataset.focus, message.dataset.focus);
+  assert.equal(composerInputs(main).length, 1);
+  assert.equal(composerInputs(main)[0].dataset.focus, message.dataset.focus);
   assert.equal(main.contains(reply), false);
   assert.match(main.textContent, /下一轮的新记录/);
   assert.match(main.textContent, /Router 请求创建新的 Worker已过期/);
@@ -2930,8 +2933,8 @@ test('appearance switcher resolves light/dark/system, reacts to OS changes, and 
   assert.equal(wb.doc.documentElement.dataset.theme, 'dark');
 
   // Typing a draft does not pollute localStorage.
-  const editor = wb.ids.main.querySelectorAll('textarea').at(-1);
-  editor.value = '草稿不进本地存储';
+  const editor = composerInputs(wb.ids.main).at(-1);
+  editor.textContent = '草稿不进本地存储';
   editor.dispatchEvent(new Event('input'));
   assert.deepEqual([...wb.storage.keys()], ['connie-workbench-theme']);
 
@@ -3117,17 +3120,17 @@ test('create project flow from empty fallback validates input, posts only reques
   assert.equal(wb.ids.main.querySelectorAll('h1')[0].textContent, '构建多 Agent 协同工作台');
   assert.doesNotMatch(wb.ids.main.textContent, /就绪/);
   assert.doesNotMatch(wb.ids.main.textContent, /协调员|暂无会话记录/);
-  const composer = wb.ids.main.querySelectorAll('textarea').find(field => field.attributes.get('aria-label') === '消息内容');
+  const composer = composerInputs(wb.ids.main).find(field => field.attributes.get('aria-label') === '消息内容');
   assert.ok(composer);
   composer.focus();
-  composer.value = '先帮我梳理一下要做的事';
+  composer.textContent = '先帮我梳理一下要做的事';
   composer.dispatchEvent(new Event('input'));
   const beforeReveal = wb.calls.length;
   await wb.runTimer(1000);
   assert.match(wb.ids.main.textContent, /嗨，我是这个项目的协调员/);
   assert.equal(wb.calls.length, beforeReveal);
   assert.equal(wb.doc.activeElement, composer);
-  assert.equal(composer.value, '先帮我梳理一下要做的事');
+  assert.equal(composer.textContent, '先帮我梳理一下要做的事');
 });
 
 test('project settings confirms deletion, retries the same request, and returns to the workbench', async t => {
@@ -3514,7 +3517,7 @@ test('PMO composer supports accessible @ member mention from existing workers wi
     },
   });
 
-  const editor = () => wb.ids.main.querySelectorAll('textarea').find(node => node.attributes.get('aria-label') === '消息内容');
+  const editor = () => composerInputs(wb.ids.main).find(node => node.attributes.get('aria-label') === '消息内容');
   const listbox = () => [...wb.ids.main.walk()].find(node => node.attributes.get('role') === 'listbox');
   const options = () => [...listbox().walk()].filter(node => node.attributes.get('role') === 'option');
   const messages = () => wb.calls.filter(call => call.path.endsWith('/messages') && call.options.method === 'POST');
@@ -3537,7 +3540,7 @@ test('PMO composer supports accessible @ member mention from existing workers wi
 
   // Typing @ opens accessible listbox populated directly from existing project workers.
   field.focus();
-  field.value = '请 @';
+  field.textContent = '请 @';
   field.setSelectionRange(3, 3);
   field.dispatchEvent(new Event('input'));
   assert.equal(listbox().hidden, false);
@@ -3551,13 +3554,13 @@ test('PMO composer supports accessible @ member mention from existing workers wi
   assert.deepEqual(options().map(opt => opt.attributes.get('aria-selected')), ['true', 'false', 'false']);
 
   // Filtering narrows candidates by name or user; no match shows concise empty state.
-  field.value = '请 @bob';
+  field.textContent = '请 @bob';
   field.setSelectionRange(6, 6);
   field.dispatchEvent(new Event('input'));
   assert.equal(options().length, 1);
   assert.match(options()[0].textContent, /后端会话/);
 
-  field.value = '请 @不存在';
+  field.textContent = '请 @不存在';
   field.setSelectionRange(6, 6);
   field.dispatchEvent(new Event('input'));
   assert.equal(options().length, 0);
@@ -3570,14 +3573,14 @@ test('PMO composer supports accessible @ member mention from existing workers wi
   assert.equal(esc.defaultPrevented, true);
   assert.equal(listbox().hidden, true);
   assert.equal(field.attributes.get('aria-expanded'), 'false');
-  assert.equal(field.value, '请 @不存在');
+  assert.equal(field.textContent, '请 @不存在');
   assert.equal(messages().length, 0);
 
   // Removing @ and typing a fresh @ reopens; ArrowDown + Enter selects member without submitting.
-  field.value = '请 ';
+  field.textContent = '请 ';
   field.setSelectionRange(2, 2);
   field.dispatchEvent(new Event('input'));
-  field.value = '请 @';
+  field.textContent = '请 @';
   field.setSelectionRange(3, 3);
   field.dispatchEvent(new Event('input'));
   assert.equal(listbox().hidden, false);
@@ -3592,7 +3595,7 @@ test('PMO composer supports accessible @ member mention from existing workers wi
   assert.equal(keydown(field, 'ArrowDown').defaultPrevented, true);
   const selectEnter = keydown(field, 'Enter');
   assert.equal(selectEnter.defaultPrevented, true);
-  assert.equal(field.value, '请 @后端会话 ');
+  assert.equal(field.textContent, '请 @后端会话 ');
   assert.equal(field.selectionStart, 8);
   assert.equal(listbox().hidden, true);
   assert.equal(messages().length, 0);
@@ -3600,37 +3603,37 @@ test('PMO composer supports accessible @ member mention from existing workers wi
   // Delete inside the token removes it as a unit, then reselect the Worker.
   field.setSelectionRange(5, 5);
   assert.equal(keydown(field, 'Delete').defaultPrevented, true);
-  assert.equal(field.value, '请  ');
-  field.value = '请 @bob';
+  assert.equal(field.textContent, '请  ');
+  field.textContent = '请 @bob';
   field.setSelectionRange(6, 6);
   field.dispatchEvent(new Event('input'));
   options()[0].dispatchEvent(new Event('click'));
   assert.equal(keydown(field, 'Backspace').defaultPrevented, true);
-  assert.equal(field.value, '请 ');
-  field.value += '@bob';
+  assert.equal(field.textContent, '请 ');
+  field.textContent += '@bob';
   field.setSelectionRange(6, 6);
   field.dispatchEvent(new Event('input'));
   options()[0].dispatchEvent(new Event('click'));
 
   // Mouse click selects another member and writes readable fallback name (never 64-char hash).
-  field.value += '和 @';
-  field.setSelectionRange(field.value.length, field.value.length);
+  field.textContent = field.textContent + '和 @';
+  field.setSelectionRange(field.textContent.length, field.textContent.length);
   field.dispatchEvent(new Event('input'));
   assert.equal(listbox().hidden, false);
   options()[2].dispatchEvent(new Event('click'));
-  assert.equal(field.value, '请 @后端会话 和 @成员 #abcdef ');
-  assert.ok(!field.value.includes(hashId));
+  assert.equal(field.textContent, '请 @后端会话 和 @成员 #abcdef ');
+  assert.ok(!field.textContent.includes(hashId));
   assert.equal(listbox().hidden, true);
 
   // Mentioning the same Worker twice preserves both tokens and sends one ID.
-  field.value += '@bob';
-  field.setSelectionRange(field.value.length, field.value.length);
+  field.textContent += '@bob';
+  field.setSelectionRange(field.textContent.length, field.textContent.length);
   field.dispatchEvent(new Event('input'));
   options()[0].dispatchEvent(new Event('click'));
 
   // Live worker updates from polling immediately reflect in an open mention menu (same workers source).
-  field.value += '@';
-  field.setSelectionRange(field.value.length, field.value.length);
+  field.textContent = field.textContent + '@';
+  field.setSelectionRange(field.textContent.length, field.textContent.length);
   field.dispatchEvent(new Event('input'));
   workers = [{ worker_id: 'w-new', session_name: '验收会话', display_name: 'carol', tool: 'codex', activity_state: 'online' }];
   await wb.tick();
@@ -3650,7 +3653,7 @@ test('PMO composer supports accessible @ member mention from existing workers wi
 
   // Select the newly polled worker, then press Enter with menu closed to send the message.
   options()[0].dispatchEvent(new Event('click'));
-  assert.equal(field.value, '请 @后端会话 和 @成员 #abcdef @后端会话 @验收会话 ');
+  assert.equal(field.textContent, '请 @后端会话 和 @成员 #abcdef @后端会话 @验收会话 ');
   assert.equal(listbox().hidden, true);
   const sendEnter = keydown(field, 'Enter');
   assert.equal(sendEnter.defaultPrevented, true);
@@ -3668,7 +3671,7 @@ test('PMO composer supports accessible @ member mention from existing workers wi
   await wb.tick();
   const midField = editor();
   midField.focus();
-  midField.value = '请 @前端会话 看一下';
+  midField.textContent = '请 @前端会话 看一下';
   midField.setSelectionRange(4, 4);
   midField.dispatchEvent(new Event('click'));
   assert.equal(listbox().hidden, false);
@@ -3678,7 +3681,7 @@ test('PMO composer supports accessible @ member mention from existing workers wi
   );
   assert.equal(keydown(midField, 'ArrowDown').defaultPrevented, true);
   assert.equal(keydown(midField, 'Enter').defaultPrevented, true);
-  assert.equal(midField.value, '请 @前台会话 看一下');
+  assert.equal(midField.textContent, '请 @前台会话 看一下');
   assert.equal(midField.selectionStart, 8);
   assert.equal(midField.selectionEnd, 8);
   assert.equal(listbox().hidden, true);
@@ -3688,7 +3691,7 @@ test('PMO composer supports accessible @ member mention from existing workers wi
   workers = [];
   await wb.tick();
   const nextField = editor();
-  nextField.value = '@';
+  nextField.textContent = '@';
   nextField.setSelectionRange(1, 1);
   nextField.dispatchEvent(new Event('input'));
   assert.equal(listbox().hidden, false);
@@ -4234,7 +4237,7 @@ test('non-interactive layout containers omit tabindex and avoid focus outlines w
     'main[tabindex="-1"]:focus-visible',
     '.approval[tabindex="-1"]:focus',
     '.approval[tabindex="-1"]:focus-visible',
-    '.composer-bar textarea',
+    '.composer-bar .composer-input',
   ]));
 });
 
@@ -4256,18 +4259,18 @@ test('PMO quotes a message in the composer and persists the quote with the reply
     },
   });
   const form = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
-  const area = () => form().querySelectorAll('textarea')[0];
+  const area = () => composerInputs(form())[0];
   const quote = () => form().querySelectorAll('blockquote')[0];
   const reply = () => wb.ids.main.querySelectorAll('button').find(button => button.dataset.focus === 'quote-message:2');
-  area().value = '再解释一下第二条';
+  area().textContent = '再解释一下第二条';
   area().dispatchEvent(new Event('input'));
   reply().dispatchEvent(new Event('click'));
   assert.equal(quote().textContent, '找到两条记录。');
-  assert.equal(area().value, '再解释一下第二条');
+  assert.equal(area().textContent, '再解释一下第二条');
   assert.equal(wb.doc.activeElement, area());
   form().querySelectorAll('button').find(button => button.textContent === '取消引用').dispatchEvent(new Event('click'));
   assert.equal(quote(), undefined);
-  assert.equal(area().value, '再解释一下第二条');
+  assert.equal(area().textContent, '再解释一下第二条');
   reply().dispatchEvent(new Event('click'));
   form().dispatchEvent(new Event('submit', { cancelable: true }));
   assert.deepEqual(sent, { request_id: sent.request_id, text: '再解释一下第二条', reply_to_cursor: 2 });
@@ -4303,7 +4306,7 @@ test('PMO send renders user bubble and waiting dots optimistically, transitions 
   const waiting = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'reply-wait'));
   const retries = () => [...wb.ids.main.walk()].filter(node => hasClass(node, 'chat-retry'));
   const form = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
-  const [area] = form.querySelectorAll('textarea');
+  const [area] = composerInputs(form);
   const send = form.querySelectorAll('button').find(node => node.attributes.get('type') === 'submit');
 
   assert.match(stream().textContent, /暂无会话记录/);
@@ -4312,12 +4315,12 @@ test('PMO send renders user bubble and waiting dots optimistically, transitions 
   // Submitting immediately shows the user bubble and left-side loading bubble before POST resolves.
   pendingPost = deferred();
   area.focus();
-  area.value = '请帮我核对进度';
+  area.textContent = '请帮我核对进度';
   area.dispatchEvent(new Event('input'));
   assert.equal(send.disabled, false);
   form.dispatchEvent(new Event('submit', { cancelable: true }));
 
-  assert.equal(area.value, '');
+  assert.equal(area.textContent, '');
   assert.equal(send.disabled, true);
   assert.equal(wb.doc.activeElement, area);
   assert.deepEqual(wb.delays(), []);
@@ -4387,10 +4390,10 @@ test('PMO send failure hides waiting dots, shows an accessible left-side red ret
   const retries = () => [...wb.ids.main.walk()].filter(node => hasClass(node, 'chat-retry'));
   const postCalls = () => wb.calls.filter(call => call.path === '/spaces/space-a/messages' && call.options.method === 'POST');
   const form = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
-  const [area] = form.querySelectorAll('textarea');
+  const [area] = composerInputs(form);
 
   pendingPost = deferred();
-  area.value = '重试这条消息';
+  area.textContent = '重试这条消息';
   area.dispatchEvent(new Event('input'));
   form.dispatchEvent(new Event('submit', { cancelable: true }));
 
@@ -4406,7 +4409,8 @@ test('PMO send failure hides waiting dots, shows an accessible left-side red ret
 
   assert.equal(waiting(), undefined);
   assert.equal(form.querySelectorAll('p').filter(node => !node.hidden).length, 0);
-  assert.equal(area.readOnly, false);
+  assert.equal(area.attributes.get('contenteditable'), 'true');
+  assert.equal(area.attributes.get('aria-readonly'), undefined);
   assert.equal(userBubbles('重试这条消息').length, 1);
   assert.equal(retries().length, 1);
   const retryBtn = retries()[0];
@@ -4487,11 +4491,11 @@ test('PMO send unknown outcome never poses as delivered, reconciles realistic /l
   const retries = () => [...wb.ids.main.walk()].filter(node => hasClass(node, 'chat-retry'));
   const postCalls = () => wb.calls.filter(call => call.path === '/spaces/space-a/messages' && call.options.method === 'POST');
   const pmoForm = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
-  const [pmoArea] = pmoForm.querySelectorAll('textarea');
+  const [pmoArea] = composerInputs(pmoForm);
 
   // Network error yields unknown: waiting dots disappear, unknown badge is shown, and retry reuses request_id.
   pendingPost = deferred();
-  pmoArea.value = '网络超时消息';
+  pmoArea.textContent = '网络超时消息';
   pmoArea.dispatchEvent(new Event('input'));
   pmoForm.dispatchEvent(new Event('submit', { cancelable: true }));
   assert.ok(waiting());
@@ -4533,7 +4537,7 @@ test('PMO send unknown outcome never poses as delivered, reconciles realistic /l
 
   // A second message whose realistic /log event omits request_id still reconciles without duplicating bubbles.
   pendingPost = deferred();
-  pmoArea.value = '按真实投影去重';
+  pmoArea.textContent = '按真实投影去重';
   pmoArea.dispatchEvent(new Event('input'));
   pmoForm.dispatchEvent(new Event('submit', { cancelable: true }));
   assert.ok(JSON.parse(postCalls()[2].options.body).request_id);
@@ -4565,9 +4569,9 @@ test('PMO send unknown outcome never poses as delivered, reconciles realistic /l
   // Inline reply composer inside a question card keeps its own failure flow without optimistic bubbles or retry icons.
   const replyForm = [...stream().walk()].find(node => node.localName === 'form' && hasClass(node, 'composer'));
   assert.ok(replyForm);
-  const [replyArea] = replyForm.querySelectorAll('textarea');
+  const [replyArea] = composerInputs(replyForm);
   pendingReply = deferred();
-  replyArea.value = '确认继续';
+  replyArea.textContent = '确认继续';
   replyArea.dispatchEvent(new Event('input'));
   replyForm.dispatchEvent(new Event('submit', { cancelable: true }));
   assert.equal(waiting(), undefined);
@@ -4579,7 +4583,7 @@ test('PMO send unknown outcome never poses as delivered, reconciles realistic /l
   assert.equal(retries().length, 0);
   const updatedReplyForm = [...stream().walk()].find(node => node.localName === 'form' && hasClass(node, 'composer'));
   assert.match(updatedReplyForm.textContent, /读取失败/);
-  assert.equal(updatedReplyForm.querySelectorAll('textarea')[0].value, '确认继续');
+  assert.equal(composerInputs(updatedReplyForm)[0].textContent, '确认继续');
 });
 
 test('PMO unknown POST reconciles against realistic /log without request_id, clears retry and announcement, and survives tab/space switches', async t => {
@@ -4620,8 +4624,8 @@ test('PMO unknown POST reconciles against realistic /log without request_id, cle
   const retries = () => [...wb.ids.main.walk()].filter(node => hasClass(node, 'chat-retry'));
   const submitMessage = text => {
     const form = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
-    const [area] = form.querySelectorAll('textarea');
-    area.value = text;
+    const [area] = composerInputs(form);
+    area.textContent = text;
     area.dispatchEvent(new Event('input'));
     form.dispatchEvent(new Event('submit', { cancelable: true }));
   };
@@ -4737,8 +4741,8 @@ test('PMO optimistic reconciliation never merges two independent sends with iden
   const retries = () => [...wb.ids.main.walk()].filter(node => hasClass(node, 'chat-retry'));
   const submitMessage = text => {
     const form = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
-    const [area] = form.querySelectorAll('textarea');
-    area.value = text;
+    const [area] = composerInputs(form);
+    area.textContent = text;
     area.dispatchEvent(new Event('input'));
     form.dispatchEvent(new Event('submit', { cancelable: true }));
   };
@@ -4980,8 +4984,8 @@ test('PMO reconciliation and waiting dots ignore Worker messages (#41) and their
   const waiting = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'reply-wait'));
   const submitMessage = text => {
     const form = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
-    const [area] = form.querySelectorAll('textarea');
-    area.value = text;
+    const [area] = composerInputs(form);
+    area.textContent = text;
     area.dispatchEvent(new Event('input'));
     form.dispatchEvent(new Event('submit', { cancelable: true }));
   };
@@ -5178,7 +5182,7 @@ test('conversation bubbles omit informational delivery and reply badges while ke
   // Already-replied question hides its reply composer without rendering an informational badge.
   const answeredBubble = entryOf('旧问题已答复？');
   assert.equal(answeredBubble.querySelectorAll('form').length, 0);
-  assert.equal(answeredBubble.querySelectorAll('textarea').length, 0);
+  assert.equal(composerInputs(answeredBubble).length, 0);
 
   // Failure, unknown, and unsupported badges plus delivery reason captions remain visible.
   const failedBubble = entryOf('投递失败消息');
@@ -5202,19 +5206,20 @@ test('conversation bubbles omit informational delivery and reply badges while ke
   const openDecision = entryOf('是否执行发布？');
   assert.deepEqual(badgesOf(openDecision), []);
   const [replyForm] = openDecision.querySelectorAll('form');
-  const [replyArea] = replyForm.querySelectorAll('textarea');
+  const [replyArea] = composerInputs(replyForm);
   const [replyBtn] = replyForm.querySelectorAll('button');
   assert.equal(replyBtn.textContent, '发送回复');
-  replyArea.value = '同意发布';
+  replyArea.textContent = '同意发布';
   replyArea.dispatchEvent(new Event('input'));
   replyForm.dispatchEvent(new Event('submit', { cancelable: true }));
   await flush();
 
   const retryDecision = entryOf('是否执行发布？');
   const [retryForm] = retryDecision.querySelectorAll('form');
-  const [retryArea] = retryForm.querySelectorAll('textarea');
+  const [retryArea] = composerInputs(retryForm);
   const [retryBtn] = retryForm.querySelectorAll('button');
-  assert.equal(retryArea.readOnly, true);
+  assert.equal(retryArea.attributes.get('contenteditable'), 'false');
+  assert.equal(retryArea.attributes.get('aria-readonly'), 'true');
   assert.equal(retryBtn.textContent, '重试相同提交');
   assert.match(retryDecision.textContent, /提交结果未知/);
   const firstReplyCall = wb.calls.findLast(call => call.path === '/spaces/space-a/inbox/dec-open/replies');
@@ -5228,7 +5233,7 @@ test('conversation bubbles omit informational delivery and reply badges while ke
   // Even before the log refresh adds the reply event, the replied decision hides its composer without showing "已回复".
   const repliedDecisionBeforeLog = entryOf('是否执行发布？');
   assert.equal(repliedDecisionBeforeLog.querySelectorAll('form').length, 0);
-  assert.equal(repliedDecisionBeforeLog.querySelectorAll('textarea').length, 0);
+  assert.equal(composerInputs(repliedDecisionBeforeLog).length, 0);
   assert.deepEqual(badgesOf(repliedDecisionBeforeLog), []);
   assert.doesNotMatch(repliedDecisionBeforeLog.textContent, /已回复/);
 
@@ -5236,15 +5241,15 @@ test('conversation bubbles omit informational delivery and reply badges while ke
   await wb.tick();
   const repliedDecisionAfterLog = entryOf('是否执行发布？');
   assert.equal(repliedDecisionAfterLog.querySelectorAll('form').length, 0);
-  assert.equal(repliedDecisionAfterLog.querySelectorAll('textarea').length, 0);
+  assert.equal(composerInputs(repliedDecisionAfterLog).length, 0);
   assert.deepEqual(badgesOf(repliedDecisionAfterLog), []);
   assert.deepEqual(badgesOf(entryOf('同意发布')), []);
   assert.doesNotMatch(wb.ids.main.textContent, /等待成员确认|已提醒成员|成员已确认接收|已回复/);
 
   // Bottom PMO composer renders an optimistic bubble with a left-side retry button and unverified badge on unknown submission.
   const pmoForm = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
-  const [pmoArea] = pmoForm.querySelectorAll('textarea');
-  pmoArea.value = '重试底栏消息';
+  const [pmoArea] = composerInputs(pmoForm);
+  pmoArea.textContent = '重试底栏消息';
   pmoArea.dispatchEvent(new Event('input'));
   pmoForm.dispatchEvent(new Event('submit', { cancelable: true }));
   await flush();
@@ -5515,7 +5520,7 @@ test('Worker timeline associates tasks, replies and receipts before filtering an
   assert.ok(entry('更早的答复'));
   assert.equal(entry('此前提问').querySelectorAll('form').length, 0);
   const form = replyForm();
-  form.querySelectorAll('textarea')[0].value = '答复一次';
+  composerInputs(form)[0].textContent = '答复一次';
   form.dispatchEvent(new Event('submit', { cancelable: true }));
   await wb.goto(routeHash(base));
   assert.match(main.textContent, /待答复问题/);
@@ -5565,30 +5570,31 @@ test('Worker drafts and uncertain sends stay scoped when responses arrive after 
     },
   });
   const form = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
-  const area = () => form().querySelectorAll('textarea')[0];
+  const area = () => composerInputs(form())[0];
   const quote = () => form().querySelectorAll('blockquote')[0]?.textContent;
   const selectQuote = cursor => wb.ids.main.querySelectorAll('button').find(button => button.dataset.focus === 'quote-message:' + cursor)
     .dispatchEvent(new Event('click'));
-  const type = value => { area().value = value; area().dispatchEvent(new Event('input')); };
+  const type = value => { area().textContent = value; area().dispatchEvent(new Event('input')); };
   const send = () => form().dispatchEvent(new Event('submit', { cancelable: true }));
-  assert.equal(area().attributes.get('placeholder'), '发给A 会话');
-  assert.equal(area().attributes.get('role'), undefined);
+  assert.equal(area().attributes.get('data-placeholder'), '发给A 会话');
+  assert.equal(area().attributes.get('role'), 'textbox');
+  assert.equal(area().attributes.get('aria-haspopup'), undefined);
   type('@B 会话');
   selectQuote(11);
   assert.equal(quote(), 'A 的引用来源');
   assert.equal(form().querySelectorAll('div').some(node => hasClass(node, 'mention-menu')), false);
   send();
   await wb.goto(hash('worker-b'));
-  assert.equal(area().value, '');
+  assert.equal(area().textContent, '');
   assert.equal(quote(), undefined);
   selectQuote(12);
   type('B 的草稿');
   first.reject(new Error('network timeout'));
   await flush();
-  assert.equal(area().value, 'B 的草稿');
+  assert.equal(area().textContent, 'B 的草稿');
   assert.doesNotMatch(wb.ids.main.textContent, /提交结果未知|@B 会话/);
   await wb.goto(hash('worker-a'));
-  assert.equal(area().value, '@B 会话');
+  assert.equal(area().textContent, '@B 会话');
   assert.equal(quote(), 'A 的引用来源');
   assert.match(wb.ids.main.textContent, /提交结果未知/);
   send();
@@ -5596,10 +5602,10 @@ test('Worker drafts and uncertain sends stay scoped when responses arrive after 
   assert.deepEqual(requests[1], requests[0]);
   assert.equal(requests[0].reply_to_cursor, 11);
   assert.match(wb.ids.main.textContent, /@B 会话.*已入箱/s);
-  assert.equal(area().value, '');
+  assert.equal(area().textContent, '');
   assert.equal(quote(), undefined);
   await wb.goto(hash('worker-b'));
-  assert.equal(area().value, 'B 的草稿');
+  assert.equal(area().textContent, 'B 的草稿');
   assert.equal(quote(), 'B 的引用来源');
   workers[1].state = 'detached';
   await wb.tick();
@@ -5715,7 +5721,7 @@ test('PMO selects and pastes image previews, removes individual images, and send
     },
   });
   const form = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
-  const field = () => form().querySelectorAll('textarea')[0];
+  const field = () => composerInputs(form())[0];
   const byLabel = label => [...form().walk()].find(node => node.attributes.get('aria-label') === label);
   const previews = () => form().querySelectorAll('img');
   const paste = (files, items = []) => field().dispatchEvent(Object.assign(new Event('paste', { cancelable: true }),
@@ -5723,7 +5729,7 @@ test('PMO selects and pastes image previews, removes individual images, and send
   const enter = () => field().dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'Enter' }));
 
   assert.ok(byLabel('添加图片'));
-  assert.equal(field().attributes.has('required'), false);
+  assert.equal(field().attributes.has('aria-required'), false);
   assert.equal(paste([new File(['text'], 'text.txt', { type: 'text/plain' })]), false);
   assert.match(form().textContent, /请选择 PNG/);
   assert.equal(previews().length, 0);
@@ -5753,11 +5759,12 @@ test('PMO selects and pastes image previews, removes individual images, and send
   wb.ids.main.querySelectorAll('button').find(button => button.dataset.focus === 'quote-message:1')
     .dispatchEvent(new Event('click'));
   assert.equal(previews().length, 1);
-  field().value = '说明';
+  field().textContent = '说明';
   field().dispatchEvent(new Event('input'));
   enter();
   await flush();
-  assert.equal(field().readOnly, false);
+  assert.equal(field().attributes.get('contenteditable'), 'true');
+  assert.equal(field().attributes.get('aria-readonly'), undefined);
   assert.equal(previews().length, 0);
   const retry = [...wb.ids.main.walk()].find(node => hasClass(node, 'chat-retry'));
   assert.match(retry.attributes.get('aria-label'), /结果待核实/);
@@ -5770,36 +5777,39 @@ test('PMO selects and pastes image previews, removes individual images, and send
   assert.equal(messages[2].draft.reply_to_cursor, source.cursor);
   assert.deepEqual(messages[2].files.map(file => file.name), ['sample.png']);
   assert.equal(previews().length, 0);
-  assert.equal(field().value, '');
+  assert.equal(field().textContent, '');
 });
 
 test('PMO mixed paste inserts caption at selection even when files are rejected', async t => {
   const wb = await workbench(t);
   const form = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
-  const [area] = form.querySelectorAll('textarea');
+  const [area] = composerInputs(form);
   const paste = (caption, files) => area.dispatchEvent(Object.assign(new Event('paste', { cancelable: true }),
     { clipboardData: { files, getData: type => type === 'text/plain' ? caption : '' } }));
   const png = new File(['image'], 'sample.png', { type: 'image/png' });
   const txt = new File(['text'], 'sample.txt', { type: 'text/plain' });
-  area.value = 'before OLD after';
+  area.textContent = 'before OLD after';
   area.dispatchEvent(new Event('input'));
   area.setSelectionRange(7, 10);
 
-  // The browser handles insertion when no file is present.
-  assert.equal(paste('plain', []), true);
-  assert.equal(area.value, 'before OLD after');
+  // Plain-text paste without files is intercepted by the contenteditable editor to insert plain text only.
+  assert.equal(paste('plain', []), false);
+  assert.equal(area.textContent, 'before plain after');
+  assert.equal(area.selectionStart, 12);
+  assert.equal(area.selectionEnd, 12);
+  area.setSelectionRange(7, 12);
   assert.equal(paste('caption', [txt]), false);
-  assert.equal(area.value, 'before caption after');
+  assert.equal(area.textContent, 'before caption after');
   assert.equal(area.selectionStart, 14);
   assert.equal(area.selectionEnd, 14);
   assert.equal(form.querySelectorAll('img').length, 0);
   assert.match(form.textContent, /请选择 PNG/);
 
   assert.equal(paste(' and image', [png]), false);
-  assert.equal(area.value, 'before caption and image after');
+  assert.equal(area.textContent, 'before caption and image after');
   assert.equal(form.querySelectorAll('img').length, 1);
   assert.equal(paste(' plus text', [png, png, png, png]), false);
-  assert.equal(area.value, 'before caption and image plus text after');
+  assert.equal(area.textContent, 'before caption and image plus text after');
   assert.equal(form.querySelectorAll('img').length, 1);
   assert.match(form.textContent, /最多发送 4 张图片/);
   const send = form.querySelectorAll('button').find(node => node.attributes.get('type') === 'submit');
@@ -5824,4 +5834,508 @@ test('PMO user bubble shows an application placeholder when one image fails to l
   assert.ok(placeholders[0].hidden);
   assert.ok(!placeholders[1].hidden);
   assert.equal(placeholders[1].textContent, '图片加载失败');
+});
+
+test('linkify helpers detect http/https URLs safely, exclude dangerous schemes and trailing punctuation, and preserve @ mentions and newlines', () => {
+  assert.equal(safeHttpHref('https://example.com/docs'), 'https://example.com/docs');
+  assert.equal(safeHttpHref('http://127.0.0.1:8080/workbench/#/p/space-a'), 'http://127.0.0.1:8080/workbench/#/p/space-a');
+  assert.equal(safeHttpHref('http://[::1]:8080/health'), 'http://[::1]:8080/health');
+  assert.equal(safeHttpHref('HTTPS://Example.COM/Path?a=1#sec'), 'https://Example.COM/Path?a=1#sec');
+  for (const unsafe of [
+    'javascript:alert(1)',
+    'JAVASCRIPT:void(0)',
+    'data:text/html,<script>alert(1)</script>',
+    'vbscript:msgbox(1)',
+    'file:///etc/passwd',
+    'ftp://files.example.com/a.tar.gz',
+    'mailto:ops@example.com',
+    '//example.com/path',
+    'example.com/path',
+    'https://',
+    'http://-bad.example.com',
+    'http://example.com:99999',
+    'https://example.com:123456/a',
+  ]) {
+    assert.equal(safeHttpHref(unsafe), null, unsafe);
+  }
+
+  // Trailing English/Chinese punctuation, unbalanced closing brackets, and newlines stay outside links while balanced parentheses stay inside.
+  const punctuated = '请看（https://example.com/zh），以及 (https://en.wikipedia.org/wiki/Foo_(bar)).\n还有 https://example.com/a, https://example.com/b?';
+  const segments = parseLinkSegments(punctuated);
+  assert.deepEqual(segments, [
+    { type: 'text', value: '请看（' },
+    { type: 'link', text: 'https://example.com/zh', href: 'https://example.com/zh' },
+    { type: 'text', value: '），以及 (' },
+    { type: 'link', text: 'https://en.wikipedia.org/wiki/Foo_(bar)', href: 'https://en.wikipedia.org/wiki/Foo_(bar)' },
+    { type: 'text', value: ').\n还有 ' },
+    { type: 'link', text: 'https://example.com/a', href: 'https://example.com/a' },
+    { type: 'text', value: ', ' },
+    { type: 'link', text: 'https://example.com/b', href: 'https://example.com/b' },
+    { type: 'text', value: '?' },
+  ]);
+  assert.equal(segments.map(seg => seg.type === 'link' ? seg.text : seg.value).join(''), punctuated);
+
+  // Overlong/invalid ports and IDN/non-ASCII hosts must not be truncated into shorter valid links.
+  for (const untruncatable of [
+    'https://example.com:123456/a',
+    'https://example.com:99999/a',
+    'https://example.com.测试/a',
+    'https://www.中国',
+    'https://www.bücher.de',
+    'https://例子.测试/path',
+  ]) {
+    assert.deepEqual(parseLinkSegments(untruncatable), [{ type: 'text', value: untruncatable }], untruncatable);
+  }
+  assert.deepEqual(parseLinkSegments('bad https://example.com:123456/a ok https://example.com/ok'), [
+    { type: 'text', value: 'bad https://example.com:123456/a ok ' },
+    { type: 'link', text: 'https://example.com/ok', href: 'https://example.com/ok' },
+  ]);
+  const asciiHostLink = { type: 'link', text: 'https://example.com', href: 'https://example.com' };
+  for (const separator of ['．', '。', '｡']) {
+    for (const suffix of ['/a', '?q=1', '#section']) {
+      const literal = `https://example.com${separator}测试${suffix}`;
+      assert.equal(new URL(literal).host, 'example.com.xn--0zwm56d');
+      assert.notEqual(new URL(literal).host, new URL(asciiHostLink.href).host);
+      assert.deepEqual(parseLinkSegments(literal), [{ type: 'text', value: literal }]);
+    }
+    const userinfoLiteral = `${asciiHostLink.text}${separator}测试@other.example/a`;
+    assert.equal(new URL(userinfoLiteral).host, 'other.example');
+    assert.deepEqual(parseLinkSegments(userinfoLiteral), [{ type: 'text', value: userinfoLiteral }]);
+    for (const delimiter of [',', ';', ' ']) {
+      for (const scheme of ['http', 'https']) {
+        const nextUrl = `${scheme}://third.example/x`;
+        assert.deepEqual(parseLinkSegments(`${userinfoLiteral}${delimiter}${nextUrl}`), [
+          { type: 'text', value: userinfoLiteral + delimiter },
+          { type: 'link', text: nextUrl, href: nextUrl },
+        ]);
+      }
+    }
+    for (const scheme of ['http', 'https']) {
+      const nextUrl = `${scheme}://other.example/a`;
+      assert.deepEqual(parseLinkSegments(`${asciiHostLink.text}${separator}${nextUrl}`), [
+        asciiHostLink,
+        { type: 'text', value: separator },
+        { type: 'link', text: nextUrl, href: nextUrl },
+      ]);
+    }
+    assert.deepEqual(parseLinkSegments(`见 https://example.com${separator}`), [
+      { type: 'text', value: '见 ' },
+      asciiHostLink,
+      { type: 'text', value: separator },
+    ]);
+  }
+  assert.deepEqual(parseLinkSegments('请看https://example.com。还有'), [
+    { type: 'text', value: '请看' },
+    asciiHostLink,
+    { type: 'text', value: '。还有' },
+  ]);
+  assert.deepEqual(parseLinkSegments('bad https://example.com。测试/a ok https://example.com/ok'), [
+    { type: 'text', value: 'bad https://example.com。测试/a ok ' },
+    { type: 'link', text: 'https://example.com/ok', href: 'https://example.com/ok' },
+  ]);
+
+  // Bracket trimming checks opener/closer pairing rather than raw character totals across (), [], and {}.
+  assert.deepEqual(parseLinkSegments('https://example.com/a)(b)'), [
+    { type: 'link', text: 'https://example.com/a)(b)', href: 'https://example.com/a)(b)' },
+  ]);
+  assert.deepEqual(parseLinkSegments('(https://example.com/a)(b))'), [
+    { type: 'text', value: '(' },
+    { type: 'link', text: 'https://example.com/a)(b)', href: 'https://example.com/a)(b)' },
+    { type: 'text', value: ')' },
+  ]);
+  assert.deepEqual(parseLinkSegments('https://en.wikipedia.org/wiki/Foo_(bar)'), [
+    { type: 'link', text: 'https://en.wikipedia.org/wiki/Foo_(bar)', href: 'https://en.wikipedia.org/wiki/Foo_(bar)' },
+  ]);
+  assert.deepEqual(parseLinkSegments('https://example.com/a)'), [
+    { type: 'link', text: 'https://example.com/a', href: 'https://example.com/a' },
+    { type: 'text', value: ')' },
+  ]);
+  assert.deepEqual(parseLinkSegments('https://example.com/a][b]'), [
+    { type: 'link', text: 'https://example.com/a][b]', href: 'https://example.com/a][b]' },
+  ]);
+  assert.deepEqual(parseLinkSegments('[https://example.com/a][b]]'), [
+    { type: 'text', value: '[' },
+    { type: 'link', text: 'https://example.com/a][b]', href: 'https://example.com/a][b]' },
+    { type: 'text', value: ']' },
+  ]);
+  assert.deepEqual(parseLinkSegments('https://example.com/a]'), [
+    { type: 'link', text: 'https://example.com/a', href: 'https://example.com/a' },
+    { type: 'text', value: ']' },
+  ]);
+  assert.deepEqual(parseLinkSegments('https://example.com/a}{b}'), [
+    { type: 'link', text: 'https://example.com/a}{b}', href: 'https://example.com/a}{b}' },
+  ]);
+  assert.deepEqual(parseLinkSegments('{https://example.com/a}{b}}'), [
+    { type: 'text', value: '{' },
+    { type: 'link', text: 'https://example.com/a}{b}', href: 'https://example.com/a}{b}' },
+    { type: 'text', value: '}' },
+  ]);
+  assert.deepEqual(parseLinkSegments('https://example.com/a}'), [
+    { type: 'link', text: 'https://example.com/a', href: 'https://example.com/a' },
+    { type: 'text', value: '}' },
+  ]);
+  assert.deepEqual(parseLinkSegments('[http://[::1]]'), [
+    { type: 'text', value: '[' },
+    { type: 'link', text: 'http://[::1]', href: 'http://[::1]' },
+    { type: 'text', value: ']' },
+  ]);
+
+  // Dangerous schemes (including ones wrapping http/https) and protocol-less text remain plain text.
+  const unsafeText = '别点 javascript:alert(1) javascript:https://evil.example/ data:text/html,https://evil.example/ file:///tmp/a example.com/raw foohttps://example.com';
+  assert.deepEqual(parseLinkSegments(unsafeText), [{ type: 'text', value: unsafeText }]);
+
+  // @ mentions and URLs containing @ do not break each other.
+  assert.deepEqual(parseLinkSegments('@前端会话 请看 https://example.com/@alice/pr/44'), [
+    { type: 'text', value: '@前端会话 请看 ' },
+    { type: 'link', text: 'https://example.com/@alice/pr/44', href: 'https://example.com/@alice/pr/44' },
+  ]);
+  assert.deepEqual(parseLinkSegments('@https://example.com'), [{ type: 'text', value: '@https://example.com' }]);
+  assert.equal(mentionQuery('请看 https://example.com/@alice', 29), null);
+  assert.deepEqual(mentionQuery('请看 https://example.com/docs @前', 30), { start: 28, end: 30, query: '前' });
+
+  // Editor DOM plain-text extraction and caret offset mapping handle <a>, <br>, sentinel <br>, <div>, and NBSP consistently.
+  const doc = new EventTarget();
+  const root = new TestNode('div', doc);
+  const link = new TestNode('a', doc);
+  link.setAttribute('href', 'https://example.com');
+  link.append('https://example.com');
+  const sentinel = new TestNode('br', doc);
+  sentinel.setAttribute('data-composer-sentinel', 'true');
+  root.append('看\u00a0', link, '\n', sentinel);
+  assert.equal(readEditorText(root), '看 https://example.com\n');
+  assert.equal(domPositionToTextOffset(root, link.childNodes[0], 5), 7);
+  assert.equal(domPositionToTextOffset(root, root, 3), 22);
+  assert.deepEqual(textOffsetToDomPosition(root, 7), { node: link.childNodes[0], offset: 5 });
+  assert.deepEqual(textOffsetToDomPosition(root, 22), { node: root.childNodes[2], offset: 1 });
+
+  const blockRoot = new TestNode('div', doc);
+  const line1 = new TestNode('div', doc);
+  line1.append('第一行');
+  const line2 = new TestNode('div', doc);
+  line2.append(new TestNode('br', doc));
+  const line3 = new TestNode('div', doc);
+  line3.append('第三行');
+  blockRoot.append(line1, line2, line3);
+  assert.equal(readEditorText(blockRoot), '第一行\n\n第三行');
+
+  const emptyBrRoot = new TestNode('div', doc);
+  emptyBrRoot.append(new TestNode('br', doc));
+  assert.equal(readEditorText(emptyBrRoot), '');
+});
+
+test('all conversation bubbles render http/https URLs as safe links while leaving dangerous protocols as plain text', async t => {
+  const events = [
+    {
+      cursor: 1,
+      kind: 'message',
+      data: {
+        message_id: 'msg-link-1',
+        text: '请看 https://example.com/user-doc，以及 javascript:alert(1) 和 data:text/html,<script>x</script>',
+      },
+    },
+    {
+      cursor: 2,
+      kind: 'reply',
+      data: {
+        item_id: 'msg-link-1',
+        work_id: 'reply-link-1',
+        text: '已核对（http://127.0.0.1:8080/workbench/#/p/space-a）。\n详情见 https://example.com/router?ok=1!',
+      },
+    },
+    {
+      cursor: 3,
+      kind: 'message',
+      data: {
+        work_id: 'wmsg-link-1',
+        worker_id: 'worker-a',
+        text: 'Worker 请查收 https://example.com/worker-task.',
+        delivery_state: 'queued',
+      },
+    },
+    {
+      cursor: 4,
+      kind: 'question',
+      data: {
+        work_id: 'q-link-1',
+        question: '是否采用 (https://example.com/spec_(v2))？不要访问 file:///etc/passwd 或 example.com',
+      },
+    },
+    {
+      cursor: 5,
+      kind: 'decision',
+      data: {
+        work_id: 'd-link-1',
+        question: '请确认发布单 https://example.com/release/44，谢谢',
+      },
+    },
+    {
+      cursor: 6,
+      kind: 'result',
+      data: {
+        task_id: 'task-a',
+        summary: '任务摘要见 https://example.com/report/1；产物已就绪。',
+      },
+    },
+    {
+      cursor: 7,
+      kind: 'blocked',
+      data: {
+        task_id: 'task-a',
+        reason: '缺少权限，详见 https://example.com/perm-guide',
+      },
+    },
+    {
+      cursor: 8,
+      kind: 'spawn_requested',
+      data: {
+        spawn_id: 'spawn-link-1',
+        reason: '执行脚本见 https://example.com/runbook',
+      },
+    },
+  ];
+  let pendingPost;
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: (path, options) => {
+      if (path.startsWith('/spaces/space-a/log')) return response({ items: events });
+      if (path === '/approvals') {
+        return response({
+          items: [{
+            spawn_id: 'spawn-link-1',
+            space_id: 'space-a',
+            state: 'pending',
+            binding_hash: 'binding-link',
+            role: '脚本会话',
+            reason: '执行脚本见 https://example.com/runbook',
+          }],
+        });
+      }
+      if (path === '/spaces/space-a/messages' && options.method === 'POST') return pendingPost.promise;
+    },
+  });
+
+  const stream = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'chat-stream'));
+  const inlineLinks = root => [...root.walk()].filter(node => node.localName === 'a' && hasClass(node, 'inline-link'));
+  const assertSafeLinks = (node, expected) => {
+    const links = inlineLinks(node);
+    assert.deepEqual(
+      links.map(link => [
+        link.textContent,
+        link.attributes.get('href'),
+        link.attributes.get('target'),
+        link.attributes.get('rel'),
+      ]),
+      expected.map(([text, href = text]) => [text, href, '_blank', 'noopener noreferrer']),
+    );
+    assert.equal([...node.walk()].some(el => el.localName === 'script'), false);
+  };
+
+  const bubbleWith = snippet => [...stream().walk()].find(node =>
+    node.localName === 'article' && (hasClass(node, 'chat-bubble') || hasClass(node, 'approval')) && node.textContent.includes(snippet));
+
+  assertSafeLinks(bubbleWith('user-doc'), [['https://example.com/user-doc']]);
+  assert.ok(bubbleWith('user-doc').textContent.includes('javascript:alert(1)'));
+  assert.ok(bubbleWith('user-doc').textContent.includes('data:text/html,<script>x</script>'));
+
+  assertSafeLinks(bubbleWith('已核对'), [
+    ['http://127.0.0.1:8080/workbench/#/p/space-a'],
+    ['https://example.com/router?ok=1'],
+  ]);
+  const workerSummary = bubbleWith('查看 主会话 A 的会话');
+  assert.ok(workerSummary);
+  assert.equal(
+    workerSummary.querySelectorAll('a').some(link => link.attributes.get('href') === '#/p/space-a/w/worker-a'),
+    true,
+  );
+  assertSafeLinks(bubbleWith('是否采用'), [['https://example.com/spec_(v2)']]);
+  assertSafeLinks(bubbleWith('请确认发布单'), [['https://example.com/release/44']]);
+  assertSafeLinks(bubbleWith('任务摘要见'), [['https://example.com/report/1']]);
+  assertSafeLinks(bubbleWith('缺少权限'), [['https://example.com/perm-guide']]);
+  assertSafeLinks(bubbleWith('执行脚本见'), [['https://example.com/runbook']]);
+
+  // Task result card still keeps its separate route link "查看任务" alongside inline links.
+  const resultLinks = bubbleWith('任务摘要见').querySelectorAll('a');
+  assert.equal(resultLinks.some(link => link.textContent === '查看任务' && link.attributes.get('href') === '#/p/space-a/tasks/task-a'), true);
+
+  // Optimistic submitting bubble and failed/unknown retry bubble also linkify http/https URLs safely.
+  const form = [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
+  const [area] = composerInputs(form);
+  pendingPost = deferred();
+  area.textContent = '乐观发送 https://example.com/optimistic，别点 javascript:alert(2)';
+  area.dispatchEvent(new Event('input'));
+  form.dispatchEvent(new Event('submit', { cancelable: true }));
+
+  const submittingBubble = bubbleWith('乐观发送');
+  assert.equal(submittingBubble.attributes.get('data-delivery-state'), 'submitting');
+  assertSafeLinks(submittingBubble, [['https://example.com/optimistic']]);
+
+  pendingPost.reject(new Error('network drop'));
+  await flush();
+  const retryBubble = bubbleWith('乐观发送');
+  assert.equal(retryBubble.attributes.get('data-delivery-state'), 'unknown');
+  assertSafeLinks(retryBubble, [['https://example.com/optimistic']]);
+
+  // Worker conversation view renders the full Worker message body with safe http/https links.
+  await wb.goto(routeHash({ ...base, workerId: 'worker-a' }));
+  assertSafeLinks(bubbleWith('Worker 请查收'), [['https://example.com/worker-task']]);
+
+  const css = readFileSync(new URL('./workbench.css', import.meta.url), 'utf8');
+  assert.match(css, /\.inline-link\s*\{[^}]*color:\s*var\(--accent\);/);
+  assert.match(css, /\.inline-link:hover\s*\{\s*color:\s*var\(--accent-hover\);\s*\}/);
+});
+
+test('bottom composer and inline reply composer render clickable http/https links, preserve @ mentions/IME/shortcuts/drafts, and submit plain text only', async t => {
+  const opened = [];
+  const originalOpen = Object.getOwnPropertyDescriptor(globalThis, 'open');
+  Object.defineProperty(globalThis, 'open', {
+    configurable: true,
+    value: (url, target, features) => { opened.push({ url, target, features }); },
+  });
+  t.after(() => {
+    if (originalOpen) Object.defineProperty(globalThis, 'open', originalOpen);
+    else delete globalThis.open;
+  });
+
+  const events = [{ cursor: 1, kind: 'question', data: { work_id: 'q-reply-link', question: '请提供链接' } }];
+  const workers = [
+    { worker_id: 'w-frontend', session_name: '前端会话', display_name: 'alice', tool: 'codex', state: 'attached', activity_state: 'online' },
+  ];
+  let pendingReply;
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: (path, options) => {
+      if (path.startsWith('/spaces/space-a/log')) return response({ items: events });
+      if (path === '/spaces/space-a/workers') return response({ workers });
+      if (path === '/spaces/space-a/messages' && options.method === 'POST') {
+        return response({ space_id: 'space-a', message_id: 'msg-sent-link' }, 202);
+      }
+      if (path === '/spaces/space-a/inbox/q-reply-link/replies' && options.method === 'POST') {
+        return pendingReply.promise;
+      }
+    },
+  });
+
+  const pmoForm = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer'));
+  const pmoInput = () => composerInputs(pmoForm())[0];
+  const listbox = () => [...wb.ids.main.walk()].find(node => node.attributes.get('role') === 'listbox');
+  const options = () => [...listbox().walk()].filter(node => node.attributes.get('role') === 'option');
+  const postMessages = () => wb.calls.filter(call => call.path === '/spaces/space-a/messages' && call.options.method === 'POST');
+  const postReplies = () => wb.calls.filter(call => call.path === '/spaces/space-a/inbox/q-reply-link/replies' && call.options.method === 'POST');
+  const keydown = (node, key, init = {}) => {
+    const event = Object.assign(new Event('keydown', { cancelable: true }), { key, ...init });
+    node.dispatchEvent(event);
+    return event;
+  };
+
+  // Bottom PMO composer linkifies http/https URLs while keeping dangerous protocols as plain text.
+  const field = pmoInput();
+  field.focus();
+  field.textContent = '请看 https://example.com/docs，忽略 javascript:alert(1) 和 data:text/html,hi';
+  field.setSelectionRange(field.textContent.length, field.textContent.length);
+  field.dispatchEvent(new Event('input'));
+
+  const links = field.querySelectorAll('a');
+  assert.equal(links.length, 1);
+  assert.equal(links[0].textContent, 'https://example.com/docs');
+  assert.equal(links[0].attributes.get('href'), 'https://example.com/docs');
+  assert.equal(links[0].attributes.get('target'), '_blank');
+  assert.equal(links[0].attributes.get('rel'), 'noopener noreferrer');
+
+  // Clicking the link inside the editable composer opens it safely in a new tab.
+  const linkClick = new Event('click', { cancelable: true });
+  links[0].dispatchEvent(linkClick);
+  assert.equal(linkClick.defaultPrevented, true);
+  assert.deepEqual(opened, [{ url: 'https://example.com/docs', target: '_blank', features: 'noopener,noreferrer' }]);
+
+  // Switching tabs and returning restores the draft with its clickable link intact.
+  await wb.goto(routeHash({ ...base, tab: 'tasks' }));
+  await wb.goto(routeHash({ ...base, tab: 'pmo' }));
+  const restoredField = pmoInput();
+  assert.equal(restoredField.textContent, '请看 https://example.com/docs，忽略 javascript:alert(1) 和 data:text/html,hi');
+  assert.equal(restoredField.querySelectorAll('a').length, 1);
+  assert.equal(restoredField.querySelectorAll('a')[0].attributes.get('href'), 'https://example.com/docs');
+
+  // Paste inserts plain text only (no HTML), linkifies pasted URLs, and beforeinput insertLineBreak appends newline cleanly.
+  restoredField.focus();
+  restoredField.setSelectionRange(restoredField.textContent.length, restoredField.textContent.length);
+  const lineBreak = Object.assign(new Event('beforeinput', { cancelable: true }), { inputType: 'insertLineBreak' });
+  restoredField.dispatchEvent(lineBreak);
+  assert.equal(lineBreak.defaultPrevented, true);
+  assert.equal(readEditorText(restoredField), '请看 https://example.com/docs，忽略 javascript:alert(1) 和 data:text/html,hi\n');
+
+  const pasteEvent = Object.assign(new Event('paste', { cancelable: true }), {
+    clipboardData: {
+      getData: type => type === 'text/plain' ? '第二行 http://localhost:8080/log @' : '<b>evil</b>',
+    },
+  });
+  restoredField.dispatchEvent(pasteEvent);
+  assert.equal(pasteEvent.defaultPrevented, true);
+  assert.equal(restoredField.querySelectorAll('b').length, 0);
+  assert.deepEqual(
+    restoredField.querySelectorAll('a').map(link => link.attributes.get('href')),
+    ['https://example.com/docs', 'http://localhost:8080/log'],
+  );
+
+  // @ mention menu still opens beside links, inserts cleanly, and preserves every link.
+  assert.equal(listbox().hidden, false);
+  assert.equal(options().length, 1);
+  assert.equal(keydown(restoredField, 'Enter').defaultPrevented, true);
+  assert.equal(listbox().hidden, true);
+  assert.equal(postMessages().length, 0);
+  assert.deepEqual(
+    restoredField.querySelectorAll('a').map(link => link.attributes.get('href')),
+    ['https://example.com/docs', 'http://localhost:8080/log'],
+  );
+  assert.match(readEditorText(restoredField), /@前端会话 $/);
+
+  // Shift+Enter and IME composition Enter do not submit prematurely.
+  assert.equal(keydown(restoredField, 'Enter', { shiftKey: true }).defaultPrevented, false);
+  restoredField.dispatchEvent(new Event('compositionstart'));
+  assert.equal(keydown(restoredField, 'Enter', { isComposing: true }).defaultPrevented, false);
+  restoredField.dispatchEvent(new Event('compositionend'));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(postMessages().length, 0);
+
+  // Pressing Enter submits pure plain text (zero HTML tags) and clears the editor.
+  assert.equal(keydown(restoredField, 'Enter').defaultPrevented, true);
+  await flush();
+  assert.equal(postMessages().length, 1);
+  const postedText = JSON.parse(postMessages()[0].options.body).text;
+  assert.equal(postedText, '请看 https://example.com/docs，忽略 javascript:alert(1) 和 data:text/html,hi\n第二行 http://localhost:8080/log @前端会话');
+  assert.doesNotMatch(postedText, /<a\b|<br\b/i);
+  assert.equal(readEditorText(pmoInput()), '');
+  assert.equal(pmoInput().querySelectorAll('a').length, 0);
+
+  // Inline reply composer under a question card also linkifies http/https URLs and submits plain text only.
+  const stream = () => [...wb.ids.main.walk()].find(node => hasClass(node, 'chat-stream'));
+  const replyForm = () => [...stream().walk()].find(node => node.localName === 'form' && hasClass(node, 'composer'));
+  const replyField = composerInputs(replyForm())[0];
+  replyField.focus();
+  replyField.textContent = '参考 https://example.com/reply-doc。不要用 javascript:void(0)';
+  replyField.dispatchEvent(new Event('input'));
+
+  const replyLinks = replyField.querySelectorAll('a');
+  assert.equal(replyLinks.length, 1);
+  assert.equal(replyLinks[0].attributes.get('href'), 'https://example.com/reply-doc');
+  assert.equal(replyLinks[0].attributes.get('target'), '_blank');
+  assert.equal(replyLinks[0].attributes.get('rel'), 'noopener noreferrer');
+
+  replyLinks[0].dispatchEvent(new Event('click', { cancelable: true }));
+  assert.equal(opened.at(-1).url, 'https://example.com/reply-doc');
+
+  pendingReply = deferred();
+  replyForm().dispatchEvent(new Event('submit', { cancelable: true }));
+  assert.equal(postReplies().length, 1);
+  const replyPayload = JSON.parse(postReplies()[0].options.body);
+  assert.equal(replyPayload.text, '参考 https://example.com/reply-doc。不要用 javascript:void(0)');
+  assert.doesNotMatch(replyPayload.text, /<a\b|<br\b/i);
+
+  // While submitting, the inline reply composer is read-only yet keeps displaying its link.
+  const submittingReplyField = composerInputs(replyForm())[0];
+  assert.equal(submittingReplyField.attributes.get('contenteditable'), 'false');
+  assert.equal(submittingReplyField.attributes.get('aria-readonly'), 'true');
+  assert.equal(submittingReplyField.querySelectorAll('a')[0].attributes.get('href'), 'https://example.com/reply-doc');
+
+  pendingReply.resolve(response({ reply_id: 'r-link-1', item_id: 'q-reply-link', space_id: 'space-a' }, 202));
+  await flush();
 });
