@@ -107,10 +107,18 @@ func TestCooperativeInboxDeliversToOriginalCodexThread(t *testing.T) {
 	}
 	if len(prompts) != 1 || !strings.Contains(prompts[0], "connie inbox --session "+member.Session) ||
 		!strings.HasPrefix(prompts[0], expectedCollaborationHeader(space)) ||
-		!strings.Contains(prompts[0], "New direct message") || !strings.Contains(prompts[0], "Use the approved workspace.") ||
-		!strings.Contains(prompts[0], "No longer needed") || !strings.Contains(prompts[0], "--ack ITEM_ID") ||
-		!strings.Contains(prompts[0], executeInboxAssignment) {
+		!strings.Contains(prompts[0], "--item ITEM_ID --json") || !strings.Contains(prompts[0], "--ack ITEM_ID") {
 		t.Fatalf("unexpected prompts: %v", prompts)
+	}
+	sections := strings.Split(prompts[0], "\n\n")
+	if len(sections) != 6 ||
+		!strings.HasPrefix(sections[1], "reply (") || !strings.HasSuffix(sections[1], "\nUse the approved workspace.\n"+executeInboxAssignment) ||
+		!strings.HasPrefix(sections[2], "message (") || !strings.HasSuffix(sections[2], "\nNew direct message\n"+executeInboxAssignment) ||
+		!strings.HasPrefix(sections[3], "task (") || !strings.HasSuffix(sections[3], "\nCheck the project\n"+executeInboxAssignment) ||
+		!strings.HasPrefix(sections[4], "cancel (") || !strings.HasSuffix(sections[4], "):\nNo longer needed") ||
+		strings.Contains(sections[4], executeInboxAssignment) || strings.Contains(sections[5], executeInboxAssignment) ||
+		!strings.HasPrefix(sections[5], "Read inbox items with ") {
+		t.Fatalf("expected authorization alongside each assignment and shared read/ack after the cancel: %q", prompts[0])
 	}
 	var inbox struct{ Items []cooperativeInboxItem }
 	path := collabclient.Route("spaces", space, "workers", member.ID, "inbox")
@@ -148,4 +156,13 @@ func TestCooperativeInboxDeliversToOriginalCodexThread(t *testing.T) {
 		t.Fatalf("expected three ordered reminders for the large page, got %d total", len(prompts))
 	}
 
+	cancelOnly := dispatch("cancel-only")
+	fixture.post(routerToken, collabclient.Route("spaces", space, "tasks", cancelOnly, "cancel"), "cancel-only-reason", object{"reason": "Stop this task"})
+	if err := flush(queue); err != nil || len(prompts) != 6 ||
+		!strings.HasPrefix(prompts[5], expectedCollaborationHeader(space)) ||
+		!strings.Contains(prompts[5], "\n\ncancel (") || !strings.Contains(prompts[5], "\nStop this task\n\n") ||
+		!strings.Contains(prompts[5], "--item ITEM_ID --json") || !strings.Contains(prompts[5], "--ack ITEM_ID --json") ||
+		strings.Contains(prompts[5], executeInboxAssignment) {
+		t.Fatalf("unexpected cancel-only reminder: %d prompts, %v", len(prompts), err)
+	}
 }

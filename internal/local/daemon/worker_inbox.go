@@ -88,7 +88,6 @@ func (d *Daemon) workerReadyReminder(ctx context.Context, w work, routerClaim st
 		"The JSON includes any original request fetched for this notice. Check workers and space to verify the Worker and avoid duplicate tasks. " +
 		"If the original request included work for the Worker and it is still pending, dispatch it to the worker_id now. " +
 		"If the user only requested starting the Worker, leave it available for a future task. " +
-		"Do not ask the user whether to proceed with already assigned work. " +
 		"Acknowledge the ready notice with connie inbox --space " + w.Space + " --ack " + w.ID + " --json."
 }
 

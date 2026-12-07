@@ -141,7 +141,7 @@ func (d *Daemon) deliverMemberInbox(ctx context.Context, member membership, thre
 	prompt.WriteString(header)
 	inbox := "connie inbox --session " + member.Session
 	instructions := "\n\nRead inbox items with " + inbox + " --item ITEM_ID --json and acknowledge them with " +
-		inbox + " --ack ITEM_ID --json. Claim assigned tasks as required. " + executeInboxAssignment
+		inbox + " --ack ITEM_ID --json. Claim assigned tasks as required."
 	// Codex queue takes the prompt in one argument. Leave room below the Linux
 	// per-argument limit and deliver the remaining items on the next poll.
 	const maxPromptBytes = 120 * 1024
@@ -163,7 +163,12 @@ func (d *Daemon) deliverMemberInbox(ctx context.Context, member membership, thre
 		if item.needsReminder() {
 			label := "\n\n" + item.Kind + " (" + item.Data.Work + "):\n"
 			body := strings.ReplaceAll(inboxBody(item.Data.Text, item.Data.Task.Instruction, item.Data.Reason), "\x00", "\\u0000")
-			budget := maxPromptBytes - prompt.Len() - len(label) - len(instructions)
+			var assignment string
+			switch item.Kind {
+			case "message", "reply", "task":
+				assignment = "\n" + executeInboxAssignment
+			}
+			budget := maxPromptBytes - prompt.Len() - len(label) - len(assignment) - len(instructions)
 			if len(body) > budget {
 				if prompt.Len() > len(header) {
 					break
@@ -176,6 +181,7 @@ func (d *Daemon) deliverMemberInbox(ctx context.Context, member membership, thre
 			}
 			prompt.WriteString(label)
 			prompt.WriteString(body)
+			prompt.WriteString(assignment)
 		}
 		cursor = item.Cursor
 	}
