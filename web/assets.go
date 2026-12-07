@@ -8,7 +8,7 @@ import (
 )
 
 //go:embed index.html app.css app.js workbench.html workbench.css workbench.js agent-icons/codex.svg agent-icons/claude.svg agent-icons/trae.svg
-//go:embed workbench/routing.js workbench/domain.js workbench/api.js workbench/constants.js
+//go:embed workbench/*.js
 var assets embed.FS
 
 type assetEntry struct {
@@ -16,19 +16,39 @@ type assetEntry struct {
 }
 
 var assetPaths = map[string]assetEntry{
-	"/observe/":                         {"index.html", "text/html; charset=utf-8"},
-	"/observe/app.css":                  {"app.css", "text/css; charset=utf-8"},
-	"/observe/app.js":                   {"app.js", "text/javascript; charset=utf-8"},
-	"/workbench/":                       {"workbench.html", "text/html; charset=utf-8"},
-	"/workbench/workbench.css":          {"workbench.css", "text/css; charset=utf-8"},
-	"/workbench/workbench.js":           {"workbench.js", "text/javascript; charset=utf-8"},
-	"/workbench/agent-icons/codex.svg":  {"agent-icons/codex.svg", "image/svg+xml"},
-	"/workbench/agent-icons/claude.svg": {"agent-icons/claude.svg", "image/svg+xml"},
-	"/workbench/agent-icons/trae.svg":   {"agent-icons/trae.svg", "image/svg+xml"},
-	"/workbench/workbench/routing.js":   {"workbench/routing.js", "text/javascript; charset=utf-8"},
-	"/workbench/workbench/domain.js":    {"workbench/domain.js", "text/javascript; charset=utf-8"},
-	"/workbench/workbench/api.js":       {"workbench/api.js", "text/javascript; charset=utf-8"},
-	"/workbench/workbench/constants.js": {"workbench/constants.js", "text/javascript; charset=utf-8"},
+	"/observe/":                                  {"index.html", "text/html; charset=utf-8"},
+	"/observe/app.css":                           {"app.css", "text/css; charset=utf-8"},
+	"/observe/app.js":                            {"app.js", "text/javascript; charset=utf-8"},
+	"/workbench/":                                {"workbench.html", "text/html; charset=utf-8"},
+	"/workbench/workbench.css":                   {"workbench.css", "text/css; charset=utf-8"},
+	"/workbench/workbench.js":                    {"workbench.js", "text/javascript; charset=utf-8"},
+	"/workbench/agent-icons/codex.svg":           {"agent-icons/codex.svg", "image/svg+xml"},
+	"/workbench/agent-icons/claude.svg":          {"agent-icons/claude.svg", "image/svg+xml"},
+	"/workbench/agent-icons/trae.svg":            {"agent-icons/trae.svg", "image/svg+xml"},
+	"/workbench/workbench/api.js":                {"workbench/api.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/appearance.js":         {"workbench/appearance.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/approval.js":           {"workbench/approval.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/composer-editor.js":    {"workbench/composer-editor.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/composer-mentions.js":  {"workbench/composer-mentions.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/composer.js":           {"workbench/composer.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/constants.js":          {"workbench/constants.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/conversation-cards.js": {"workbench/conversation-cards.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/conversation.js":       {"workbench/conversation.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/deliveries.js":         {"workbench/deliveries.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/dialogs.js":            {"workbench/dialogs.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/dom.js":                {"workbench/dom.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/domain.js":             {"workbench/domain.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/editor-dom.js":         {"workbench/editor-dom.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/editor-selection.js":   {"workbench/editor-selection.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/members.js":            {"workbench/members.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/polling.js":            {"workbench/polling.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/preferences.js":        {"workbench/preferences.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/render.js":             {"workbench/render.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/routing.js":            {"workbench/routing.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/session-picker.js":     {"workbench/session-picker.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/session-state.js":      {"workbench/session-state.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/settings.js":           {"workbench/settings.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/tasks.js":              {"workbench/tasks.js", "text/javascript; charset=utf-8"},
 }
 
 // RegisterAssets registers the exact asset paths on the server router.
