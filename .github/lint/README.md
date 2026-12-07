@@ -1,8 +1,10 @@
 # Connie 代码检查
 
-本地和 CI 用同一条命令：`sh scripts/lint.sh all`
+本地运行 `sh scripts/lint.sh all`，Lint 工作流按检查项分别运行同一脚本。
 
 工具版本锁在 [tools.lock.json](tools.lock.json)。每次 PR 或推到 `main` 跑前五项；外链检查要联网，所以只在每周一或手动时跑。
+
+PR 和推送到 `main` 时，[单测工作流](../workflows/unit-tests.yml)也会运行 `npm test` 和 `npm run test:go`。
 
 ## 目录结构
 
