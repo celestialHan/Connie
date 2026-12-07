@@ -250,6 +250,7 @@ export function mentionSegments(body, mentions, workers) {
   const matches = [];
   const matchedIDs = new Set();
   const standaloneLabels = new Set();
+  const lastMatchByLabel = new Map();
   const nameContinuation = /^\p{White_Space}*[\p{L}\p{M}\p{N}_.·()-]/u;
   let matchEnd = 0;
   for (const { index } of body.matchAll(/@/g)) {
@@ -262,10 +263,11 @@ export function mentionSegments(body, mentions, workers) {
     if (!worker) continue;
     const suffix = body.slice(matchEnd);
     // A single-word label can be the prefix of a name containing or ending in a hyphen.
-    if (!/\s/.test(label) && /^-[\p{L}\p{M}\p{N}_.·()\s-]/u.test(suffix)) continue;
+    if (!/\s/.test(label) && /^-(?:[\p{L}\p{M}\p{N}_.·()\s-]|$)/u.test(suffix)) continue;
     const canContinueName = nameContinuation.test(suffix);
     matches.push({ index, label, worker, suffix, canContinueName });
     matchedIDs.add(worker.worker_id);
+    lastMatchByLabel.set(label, index);
     if (!canContinueName) standaloneLabels.add(label);
   }
   const hasUnmatchedMention = matchedIDs.size < ids.size;
@@ -273,10 +275,11 @@ export function mentionSegments(body, mentions, workers) {
   let end = 0;
   for (const { index, label, worker, suffix, canContinueName } of matches) {
     if (canContinueName && hasUnmatchedMention) continue;
-    // With multiple IDs, a standalone occurrence can account for this label anywhere in the body.
+    // A standalone occurrence or a later match can account for this label.
     // Check for a complete name-shaped fragment so prose joining two mentions stays renderable.
-    if (canContinueName && ids.size > 1 && standaloneLabels.has(label) &&
-        /^[\p{White_Space}\p{L}\p{M}\p{N}_.·()-]+(?:\/|$)/u.test(suffix)) {
+    if (canContinueName && ids.size > 1 &&
+        (standaloneLabels.has(label) || lastMatchByLabel.get(label) > index) &&
+        /^\p{White_Space}*[\p{L}\p{M}\p{N}_.·()-][\p{White_Space}\p{L}\p{M}\p{N}_.·()-]*(?:[\/,;.!:]|$)/u.test(suffix)) {
       // Keep the longest current name before a hyphen when its shorter prefix is also mentioned.
       const hasShorterMention = suffix.startsWith('-') &&
         [...standaloneLabels].some(shorter => label.startsWith(shorter + ' '));

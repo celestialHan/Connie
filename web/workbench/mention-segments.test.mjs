@@ -55,6 +55,10 @@ test('mention segments respect hyphenated names and support repeated mentions of
 test('mention segments preserve single-word prefixes before hyphen and name punctuation', () => {
   const short = { worker_id: 'short', session_name: 'Code' };
   const mentions = [{ worker_id: 'short' }];
+  assert.deepEqual(mentionSegments('@Code-', mentions, [short]), [{ text: '@Code-' }]);
+  assert.deepEqual(mentionSegments('@Code / @Code-', mentions, [short]), [
+    { text: '@Code', worker: short }, { text: ' / @Code-' },
+  ]);
   for (const suffix of ['-(Team)', '-.Team', '-·Team', '--Team', '-_Team', '-)Team', '- Team', '-', '-  Team']) {
     const prefix = '@Code' + suffix + ' / ';
     for (const mentionList of [mentions, [...mentions, { worker_id: 'long' }]]) {
@@ -72,6 +76,21 @@ test('mention segments protect a historical name regardless of mention order', (
   assert.deepEqual(mentionSegments('@Code Review / @Renamed / @Code', mentions, [short, renamed]), [
     { text: '@Code Review / ' }, { text: '@Renamed', worker: renamed },
     { text: ' / ' }, { text: '@Code', worker: short },
+  ]);
+  for (const separator of [',', ';', '.', '!', ':']) {
+    const prefix = '@Code Review' + separator + ' ';
+    assert.deepEqual(mentionSegments(prefix + '@Renamed / @Code', mentions, [short, renamed]), [
+      { text: prefix }, { text: '@Renamed', worker: renamed },
+      { text: ' / ' }, { text: '@Code', worker: short },
+    ]);
+  }
+  assert.deepEqual(mentionSegments('@Code Review / @Renamed / @Code hello', mentions, [short, renamed]), [
+    { text: '@Code Review / ' }, { text: '@Renamed', worker: renamed },
+    { text: ' / ' }, { text: '@Code', worker: short }, { text: ' hello' },
+  ]);
+  assert.deepEqual(mentionSegments('@Renamed / @Code / @Code hello', mentions, [short, renamed]), [
+    { text: '@Renamed', worker: renamed }, { text: ' / ' },
+    { text: '@Code', worker: short }, { text: ' / @Code hello' },
   ]);
   assert.deepEqual(mentionSegments('@Renamed / @Code Review / @Code', mentions, [short, renamed]), [
     { text: '@Renamed', worker: renamed }, { text: ' / @Code Review / ' }, { text: '@Code', worker: short },
