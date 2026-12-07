@@ -5901,6 +5901,17 @@ test('linkify helpers detect http/https URLs safely, exclude dangerous schemes a
       assert.notEqual(new URL(literal).host, new URL(asciiHostLink.href).host);
       assert.deepEqual(parseLinkSegments(literal), [{ type: 'text', value: literal }]);
     }
+    const userinfoLiteral = `${asciiHostLink.text}${separator}测试@other.example/a`;
+    assert.equal(new URL(userinfoLiteral).host, 'other.example');
+    assert.deepEqual(parseLinkSegments(userinfoLiteral), [{ type: 'text', value: userinfoLiteral }]);
+    for (const scheme of ['http', 'https']) {
+      const nextUrl = `${scheme}://other.example/a`;
+      assert.deepEqual(parseLinkSegments(`${asciiHostLink.text}${separator}${nextUrl}`), [
+        asciiHostLink,
+        { type: 'text', value: separator },
+        { type: 'link', text: nextUrl, href: nextUrl },
+      ]);
+    }
     assert.deepEqual(parseLinkSegments(`见 https://example.com${separator}`), [
       { type: 'text', value: '见 ' },
       asciiHostLink,

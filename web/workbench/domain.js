@@ -119,7 +119,7 @@ const balancedUrlClosers = new Map([[')', '('], [']', '['], ['}', '{']]);
 // biome-ignore lint/suspicious/noControlCharactersInRegex: Exclude ASCII control characters from URL matches.
 const urlCandidatePattern = /https?:\/\/[^\s<>"'`\\|^\u0000-\u001f\u007f\u2000-\u206f\u3000-\u303f\uff00-\uffef]+/gi;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: Keep URL token boundaries when checking an authority continuation.
-const authorityContinuationPattern = /[\u3002\uff0e\uff61][^\s<>"'`\\|^@/?#\u0000-\u001f\u007f]+[/?#][^\s<>"'`\\|^\u0000-\u001f\u007f\u2000-\u206f\u3000-\u303f\uff00-\uffef]*/y;
+const authorityContinuationPattern = /[\u3002\uff0e\uff61](?!https?:\/\/)[^\s<>"'`\\|^/?#\u0000-\u001f\u007f]+[/?#][^\s<>"'`\\|^\u0000-\u001f\u007f\u2000-\u206f\u3000-\u303f\uff00-\uffef]*/iy;
 const asciiUrlAuthorityPattern = /^(?:[A-Za-z0-9._~-]+(?::[A-Za-z0-9._~-]*)?@)?(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)(?::\d{1,5})?$/;
 function hasUnmatchedTrailingCloser(value, end, opener, closer) {
   let depth = 0;
@@ -210,7 +210,7 @@ export function parseLinkSegments(value) {
     const href = safeHttpHref(trimmed);
     if (!href) continue;
 
-    // A Unicode dot followed by a host label and URL suffix can change the destination.
+    // A Unicode dot inside the authority can change the destination, including through userinfo.
     if (!/[/?#]/.test(raw.slice(raw.indexOf('://') + 3))) {
       authorityContinuationPattern.lastIndex = start + raw.length;
       const continuation = authorityContinuationPattern.exec(value);
