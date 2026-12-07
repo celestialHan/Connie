@@ -14,7 +14,6 @@ import (
 	"connie/internal/local/agentadapter"
 	"connie/internal/local/collabclient"
 	"connie/internal/local/host"
-	"connie/internal/local/identity"
 	"connie/internal/local/localstore"
 )
 
@@ -37,7 +36,8 @@ type Daemon struct {
 	taskRecoveryAt  map[string]time.Time
 	codexHome       string
 
-	refreshCapabilities atomic.Bool
+	refreshCapabilities  atomic.Bool
+	capabilitiesInFlight atomic.Bool
 }
 
 func (d *Daemon) request(ctx context.Context, method, path string, body any, limit int, out any) error {
@@ -80,20 +80,19 @@ func (d *Daemon) Cycle(ctx context.Context) error {
 	if runtime, ok := d.Host.(interface{ RetryRouterReplies() }); ok {
 		runtime.RetryRouterReplies()
 	}
-	refresh := d.refreshCapabilities.Swap(false)
-	if !d.ready.Load() || refresh {
-		c := d.Host.Probe()
-		caps := object{"ws_wakeup": true, "http_fallback": true, "resume": c.Resume,
-			"orphan_reconcile": c.Resume || c.Exclusive, "visible_spawn": c.Visible, "background_spawn": c.BackgroundSpawn,
-			"bind_existing":   c.BindExisting,
-			"steer_supported": c.Steer, "exclusive_turn": c.Exclusive, "input_busy": c.InputBusy,
-			"tools": []string{"codex"}, "host_mode": d.Mode}
-		if err := d.post(ctx, d.path()+"/capabilities", identity.ID(), object{"capabilities": caps}, nil); err != nil {
-			if !d.ready.Load() {
-				return err
-			}
-			d.refreshCapabilities.Store(true)
+	if !d.Ready() {
+		d.refreshCapabilities.Swap(false)
+		if err := d.declareCapabilities(ctx); err != nil {
+			return err
 		}
+	} else if !d.capabilitiesInFlight.Load() && d.refreshCapabilities.Swap(false) {
+		// Keep reconnect declarations off the scan path and coalesce reconnects
+		// that occur while a declaration is in flight.
+		d.capabilitiesInFlight.Store(true)
+		go func() {
+			defer d.capabilitiesInFlight.Store(false)
+			_ = d.declareCapabilities(ctx)
+		}()
 	}
 	scan, err := d.Store.Scan()
 	if err != nil {

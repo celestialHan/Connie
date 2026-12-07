@@ -4,11 +4,15 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"connie/internal/local/collabclient"
+	"connie/internal/pkg/slogx"
 	"connie/internal/pkg/wirejson"
 	"connie/tests/integration/testserver"
 	"github.com/gorilla/websocket"
@@ -54,10 +58,20 @@ func TestPresenceNegotiationReconnectAndStop(t *testing.T) {
 	d := &Daemon{ID: "daemon-a", Token: "daemon-test", HTTP: collabclient.NewWithClient("http://connie.invalid", nil)}
 	dialer := websocket.Dialer{NetDialContext: listener.DialContext, HandshakeTimeout: time.Second}
 	scans := make(chan struct{}, 8)
+	home := t.TempDir()
+	logDir := filepath.Join(home, "logs")
+	if err := os.Chmod(home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(logDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	logFile := &slogx.ManagedLog{Path: filepath.Join(logDir, "daemon.log")}
+	logger := slog.New(slog.NewJSONHandler(logFile, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		d.maintainPresence(ctx, slog.New(slog.DiscardHandler), &dialer, func() { scans <- struct{}{} })
+		d.maintainPresence(ctx, logger, &dialer, func() { scans <- struct{}{} })
 	}()
 	nextScan := func() {
 		t.Helper()
@@ -115,5 +129,28 @@ func TestPresenceNegotiationReconnectAndStop(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("replacement did not stop reconnects")
+	}
+	raw, err := os.ReadFile(logFile.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := slogx.ReadLogs(ctx, home, "daemon", 10, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for event, level := range map[string]string{"daemon.wakeup_invalid": "WARN", "daemon.wakeup_received": "DEBUG"} {
+		if strings.Count(string(raw), `"event":"`+event+`"`) != 1 {
+			t.Fatalf("expected one raw %s event: %s", event, raw)
+		}
+		found := false
+		for _, entry := range entries {
+			if entry["event"] == event && entry["level"] == level {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("missing %s %s in connie logs reader: %v", level, event, entries)
+		}
 	}
 }

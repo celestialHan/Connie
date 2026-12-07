@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"connie/internal/local/collabclient"
+	"connie/internal/local/identity"
 	"connie/internal/pkg/slogx"
 	"connie/internal/pkg/wirejson"
 	"github.com/gorilla/websocket"
@@ -67,6 +68,15 @@ func (d *Daemon) maintainPresence(ctx context.Context, logger *slog.Logger, dial
 		case <-timer.C:
 		}
 	}
+}
+
+func (d *Daemon) declareCapabilities(ctx context.Context) error {
+	c := d.Host.Probe()
+	caps := object{"ws_wakeup": true, "http_fallback": true, "resume": c.Resume,
+		"orphan_reconcile": c.Resume || c.Exclusive, "visible_spawn": c.Visible, "background_spawn": c.BackgroundSpawn,
+		"bind_existing": c.BindExisting, "steer_supported": c.Steer, "exclusive_turn": c.Exclusive, "input_busy": c.InputBusy,
+		"tools": []string{"codex"}, "host_mode": d.Mode}
+	return d.post(ctx, d.path()+"/capabilities", identity.ID(), object{"capabilities": caps}, nil)
 }
 
 func presenceRetryDelay(attempts int) time.Duration {

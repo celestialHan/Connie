@@ -185,8 +185,14 @@ func (c *Request) Execute() (model.Object, error) {
 			}
 			return collab.PublicFields(w, "worker_id", "state", "membership_epoch"), nil
 		}
-		if c.Route.Path == "daemons/:daemon/capabilities" && !c.WakeupEnabled {
-			out["ws_wakeup"], out["http_fallback"] = false, true
+		if c.Route.Path == "daemons/:daemon/capabilities" {
+			if !c.WakeupEnabled {
+				out["ws_wakeup"], out["http_fallback"] = false, true
+			} else if out["ws_wakeup"] == true {
+				// Replay can reestablish the declaration after a Server restart.
+				enabled := true
+				c.WakeupDeclaration = &enabled
+			}
 		}
 		if c.Route.Path == "tokens" {
 			return c.DeliverToken(out)

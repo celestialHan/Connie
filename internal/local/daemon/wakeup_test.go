@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,7 +24,7 @@ func TestDaemonDiscoversWorkWithHintAndWithOnlyTick(t *testing.T) {
 			name = "hint-before-tick"
 		}
 		t.Run(name, func(t *testing.T) {
-			d, listener := wakeupTestDaemon(t, enabled)
+			d, listener, _ := wakeupTestDaemon(t, enabled)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			wakeup := make(chan struct{}, 1)
@@ -99,7 +101,125 @@ func TestDaemonDiscoversWorkWithHintAndWithOnlyTick(t *testing.T) {
 	}
 }
 
-func wakeupTestDaemon(t *testing.T, enabled bool) (*Daemon, *testserver.PipeListener) {
+func TestReconnectCapabilityFailureDoesNotDelayWorkScans(t *testing.T) {
+	d, listener, app := wakeupTestDaemon(t, false)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	connected := make(chan net.Conn, 2)
+	scans := make(chan struct{}, 2)
+	done := make(chan struct{})
+	refreshStarted := make(chan struct{}, 1)
+	releaseRefresh := make(chan struct{})
+	var refreshes, workScans atomic.Int32
+	var delayRefresh atomic.Bool
+	d.HTTP = localTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == d.path()+"/capabilities" && delayRefresh.Load() {
+			refreshes.Add(1)
+			select {
+			case refreshStarted <- struct{}{}:
+			default:
+			}
+			select {
+			case <-releaseRefresh:
+			case <-r.Context().Done():
+				return
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == d.path()+"/work" {
+			workScans.Add(1)
+		}
+		app.ServeHTTP(w, r)
+	}))
+	defer func() {
+		cancel()
+		<-done
+	}()
+	dialer := websocket.Dialer{HandshakeTimeout: time.Second, NetDialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := listener.DialContext(ctx, network, address)
+		if err == nil {
+			connected <- conn
+		}
+		return conn, err
+	}}
+	go func() {
+		defer close(done)
+		d.maintainPresence(ctx, slog.New(slog.DiscardHandler), &dialer, func() { scans <- struct{}{} })
+	}()
+	awaitScan := func() net.Conn {
+		t.Helper()
+		select {
+		case <-scans:
+			return <-connected
+		case <-ctx.Done():
+			t.Fatal("connection did not request a scan")
+			return nil
+		}
+	}
+	cycle := func() {
+		t.Helper()
+		deadline, stop := context.WithTimeout(ctx, 2*time.Second)
+		defer stop()
+		if err := d.Cycle(deadline); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := awaitScan()
+	cycle()
+	if !d.Ready() {
+		t.Fatal("daemon did not become ready")
+	}
+	var project struct {
+		ID string `json:"space_id"`
+	}
+	if err := d.asRole(ctx, "user-test", http.MethodPost, collabclient.Route("spaces"), "create", object{"name": "Reconnect test"}, &project); err != nil {
+		t.Fatal(err)
+	}
+	delayRefresh.Store(true)
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	awaitScan()
+	run := make(chan error, 1)
+	go func() { run <- d.Cycle(ctx) }()
+	select {
+	case <-refreshStarted:
+	case <-ctx.Done():
+		t.Fatal("reconnect did not refresh capabilities")
+	}
+	select {
+	case err := <-run:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("reconnect scan blocked on capabilities")
+	}
+	router, found, err := d.get(localstore.Router, project.ID)
+	if err != nil || !found || router.State != "running" {
+		t.Fatalf("pending work did not start during refresh: %+v, %v", router, err)
+	}
+	before := workScans.Load()
+	cycle()
+	if workScans.Load() <= before {
+		t.Fatal("another Cycle did not scan while refresh was blocked")
+	}
+	close(releaseRefresh)
+	for d.capabilitiesInFlight.Load() {
+		select {
+		case <-ctx.Done():
+			t.Fatal("failed refresh did not finish")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	before = workScans.Load()
+	cycle()
+	if workScans.Load() <= before || refreshes.Load() != 1 || d.capabilitiesInFlight.Load() {
+		t.Fatal("failed refresh affected a subsequent Cycle")
+	}
+}
+
+func wakeupTestDaemon(t *testing.T, enabled bool) (*Daemon, *testserver.PipeListener, http.Handler) {
 	t.Helper()
 	root := t.TempDir()
 	scope := object{"directories": []string{root}, "actions": []string{"edit"}}
@@ -129,5 +249,5 @@ func wakeupTestDaemon(t *testing.T, enabled bool) (*Daemon, *testserver.PipeList
 		runtime.Close()
 	})
 	d := &Daemon{Store: setupStore(t), Host: runtime, HTTP: localTransport(app), ID: "daemon-a", Token: "daemon-test", Mode: "mock"}
-	return d, listener
+	return d, listener, app
 }

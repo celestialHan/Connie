@@ -96,3 +96,23 @@ func TestSafeLogPreservesCooperativeReminderEvents(t *testing.T) {
 		}
 	}
 }
+
+func TestSafeLogPreservesWakeupEvents(t *testing.T) {
+	for _, scenario := range []struct{ component, event, level string }{
+		{"daemon", "daemon.wakeup_received", "DEBUG"},
+		{"daemon", "daemon.wakeup_invalid", "WARN"},
+		{"server", "daemon.wakeup_write_failed", "DEBUG"},
+	} {
+		raw, err := json.Marshal(map[string]string{
+			"event": scenario.event, "level": scenario.level, "token": "private",
+			"headers": "private", "url": "private", "payload": "private", "client_address": "private",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry := safeLog(scenario.component, raw)
+		if entry["event"] != scenario.event || entry["level"] != scenario.level || len(entry) != 3 {
+			t.Fatalf("unexpected wakeup log: %v", entry)
+		}
+	}
+}

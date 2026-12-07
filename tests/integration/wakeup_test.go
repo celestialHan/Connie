@@ -42,9 +42,8 @@ func (a wakeupAPI) call(path, bearer string, body wirejson.Object) wirejson.Obje
 	return out
 }
 
-func startWakeupAPI(t *testing.T, enabled bool) (wakeupAPI, *testserver.PipeListener) {
+func startWakeupAPI(t *testing.T, root string, enabled bool) (wakeupAPI, *testserver.PipeListener) {
 	t.Helper()
-	root := t.TempDir()
 	config := wirejson.Object{
 		"mock": false, "fixture_bearer": "fixture", "executors": []any{},
 		"mock_sources": []any{}, "artifact_media_types": []string{"text/plain"}, "collab_ws_wakeup": enabled,
@@ -85,7 +84,7 @@ func TestWakeupCompatibilityAndHTTPFallback(t *testing.T) {
 		{"new-server-disconnect-after-commit", true, true, true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			api, listener := startWakeupAPI(t, scenario.server)
+			api, listener := startWakeupAPI(t, t.TempDir(), scenario.server)
 			caps := wirejson.Object{"tools": []string{"codex"}, "resume": true, "orphan_reconcile": true, "http_fallback": false}
 			if scenario.daemon {
 				caps["ws_wakeup"] = true
@@ -119,6 +118,40 @@ func TestWakeupCompatibilityAndHTTPFallback(t *testing.T) {
 			completeWakeupTestWork(t, api, wirejson.Str(message, "message_id"))
 		})
 	}
+}
+
+func TestWakeupCapabilityReplayAfterRestart(t *testing.T) {
+	root := t.TempDir()
+	path := wakeupDaemonPath + "/capabilities"
+	body := wirejson.Object{"request_id": "caps", "capabilities": wirejson.Object{"tools": []string{"codex"}, "ws_wakeup": true}}
+	t.Run("before restart", func(t *testing.T) {
+		api, _ := startWakeupAPI(t, root, true)
+		if out := api.call(path, "daemon-token", body); out["ws_wakeup"] != true || out["http_fallback"] != true {
+			t.Fatal(out)
+		}
+	})
+	t.Run("after restart", func(t *testing.T) {
+		api, listener := startWakeupAPI(t, root, true)
+		if out := api.call(path, "daemon-token", body); out["ws_wakeup"] != true || out["http_fallback"] != true {
+			t.Fatal(out)
+		}
+		_, hints, _ := connectWakeupTestDaemon(t, listener, true, true)
+		api.call("/v1/collab/spaces", "user-token", wirejson.Object{"request_id": "create", "name": "Work after restart"})
+		select {
+		case frame := <-hints:
+			if frame != wirejson.WorkAvailable {
+				t.Fatalf("unexpected frame %q", frame)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("replayed capability did not restore wakeup hints")
+		}
+	})
+	t.Run("after restart with wakeup disabled", func(t *testing.T) {
+		api, _ := startWakeupAPI(t, root, false)
+		if out := api.call(path, "daemon-token", body); out["ws_wakeup"] != false || out["http_fallback"] != true {
+			t.Fatal(out)
+		}
+	})
 }
 
 func connectWakeupTestDaemon(t *testing.T, listener *testserver.PipeListener, advertise, negotiated bool) (*websocket.Conn, <-chan string, <-chan struct{}) {
