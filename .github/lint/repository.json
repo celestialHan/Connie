@@ -215,7 +215,8 @@
       "dirs": [],
       "files": [
         "lint.yml",
-        "release.yml"
+        "release.yml",
+        "unit-tests.yml"
       ]
     },
     "docs": {
