@@ -253,11 +253,13 @@ export function mentionSegments(body, mentions, workers) {
   for (const { index } of body.matchAll(/@/g)) {
     if (index < matchEnd || (index > 0 && /\S/.test(body[index - 1]))) continue;
     const label = labels.find(value => body.startsWith(value, index) &&
-      !/^[\p{L}\p{M}\p{N}_-]/u.test(body.slice(index + value.length)));
+      !/^[\p{L}\p{M}\p{N}_]/u.test(body.slice(index + value.length)));
     if (!label) continue;
     matchEnd = index + label.length;
     const worker = byLabel.get(label);
     if (!worker) continue;
+    // Preserve a hyphenated word when only its first part matches a current name.
+    if (!/\s/.test(label) && /^-[\p{L}\p{M}\p{N}_]/u.test(body.slice(matchEnd))) continue;
     matches.push({ index, label, worker });
     matchedIDs.add(worker.worker_id);
   }
@@ -265,8 +267,9 @@ export function mentionSegments(body, mentions, workers) {
   const segments = [];
   let end = 0;
   for (const { index, label, worker } of matches) {
+    const suffix = body.slice(index + label.length);
     // An unmatched ID may belong to a historical name extending this label.
-    if (hasUnmatchedMention && /^[ \t]+[\p{L}\p{M}\p{N}_]/u.test(body.slice(index + label.length))) continue;
+    if (hasUnmatchedMention && /^\p{White_Space}*[\p{L}\p{M}\p{N}_.·()-]/u.test(suffix)) continue;
     if (index > end) segments.push({ text: body.slice(end, index) });
     segments.push({ text: label, worker });
     end = index + label.length;

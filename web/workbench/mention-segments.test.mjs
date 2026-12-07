@@ -52,6 +52,41 @@ test('mention segments respect hyphenated names and support repeated mentions of
   ]);
 });
 
+test('mention segments keep unresolved historical name continuations as text', () => {
+  const short = { worker_id: 'short', session_name: 'Code' };
+  const mentions = [{ worker_id: 'long' }, { worker_id: 'short' }];
+  for (const suffix of [' (Review)', '.Review', '·Review', '(Review)', ')Review', '_Review', '-Review',
+    '\u00A0Review', '\u3000Review', '\nReview', ' -Review', ' .Review', ' ·Review', ' )Review']) {
+    const prefix = '@Code' + suffix + ' / ';
+    assert.deepEqual(mentionSegments(prefix + '@Code', mentions, [short]), [
+      { text: prefix }, { text: '@Code', worker: short },
+    ], JSON.stringify(suffix));
+  }
+  assert.deepEqual(mentionSegments('@Code / @Code， @Code @Missing', mentions, [short]), [
+    { text: '@Code', worker: short }, { text: ' / ' },
+    { text: '@Code', worker: short }, { text: '， ' },
+    { text: '@Code', worker: short }, { text: ' @Missing' },
+  ]);
+});
+
+test('mention segments keep the longest current name before a hyphen suffix', () => {
+  const short = { worker_id: 'short', session_name: 'Code' };
+  const long = { worker_id: 'long', session_name: 'Code Review' };
+  const team = { worker_id: 'team', session_name: 'Code Review-Team' };
+  const mentions = [{ worker_id: 'long' }, { worker_id: 'short' }];
+  const body = '@Code Review-Team / @Code Review / @Code';
+  const tail = [{ text: '@Code Review', worker: long }, { text: ' / ' }, { text: '@Code', worker: short }];
+  assert.deepEqual(mentionSegments(body, mentions, [short, long]), [
+    { text: '@Code Review', worker: long }, { text: '-Team / ' }, ...tail,
+  ]);
+  assert.deepEqual(mentionSegments(body, mentions, [short, long, team]), [
+    { text: '@Code Review-Team / ' }, ...tail,
+  ]);
+  assert.deepEqual(mentionSegments(body, [...mentions, { worker_id: 'team' }], [short, long]), [
+    { text: '@Code Review-Team / ' }, ...tail,
+  ]);
+});
+
 test('PMO and Worker message bubbles render member chips inline with regular text and a URL', async t => {
   const workers = [
     { worker_id: 'target', session_name: '目标', display_name: '备用名', tool: 'codex', state: 'attached' },
