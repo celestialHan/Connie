@@ -197,20 +197,7 @@ export async function workbench(t, {
     },
   };
   if (browserGlobals) {
-    // Exercise the default dependencies with the same receiver checks as browser APIs.
-    const functions = { setTimeout: runtime.setTimer, clearTimeout: runtime.clearTimer, fetch: runtime.fetcher };
-    const originals = Object.fromEntries(Object.keys(functions).map(key => [key, globalThis[key]]));
-    for (const [key, fn] of Object.entries(functions)) {
-      globalThis[key] = function (...args) {
-        assert.equal(this, globalThis, `${key} requires the browser global receiver`);
-        return fn(...args);
-      };
-    }
-    try {
-      startWorkbench({ now: runtime.now });
-    } finally {
-      Object.assign(globalThis, originals);
-    }
+    startWithBrowserGlobals(runtime);
   } else {
     startWorkbench(runtime);
   }
@@ -250,6 +237,23 @@ export async function workbench(t, {
       await flush();
     },
   };
+}
+
+function startWithBrowserGlobals(runtime) {
+  // Exercise the default dependencies with the same receiver checks as browser APIs.
+  const functions = { setTimeout: runtime.setTimer, clearTimeout: runtime.clearTimer, fetch: runtime.fetcher };
+  const originals = Object.fromEntries(Object.keys(functions).map(key => [key, globalThis[key]]));
+  for (const [key, fn] of Object.entries(functions)) {
+    globalThis[key] = function (...args) {
+      assert.equal(this, globalThis, `${key} requires the browser global receiver`);
+      return fn(...args);
+    };
+  }
+  try {
+    startWorkbench({ now: runtime.now });
+  } finally {
+    Object.assign(globalThis, originals);
+  }
 }
 
 function setupMedia(doc, window, prefersDark, initialViewportWidth) {
