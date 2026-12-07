@@ -231,6 +231,89 @@ export function parseLinkSegments(value) {
   return segments;
 }
 
+export function mentionSegments(body, mentions, workers) {
+  if (typeof body !== 'string' || !mentions?.length) return [{ text: body }];
+  const ids = new Set(mentions.map(mention => mention.worker_id));
+  const byLabel = new Map();
+  for (const worker of workers) {
+    const label = '@' + memberName(worker);
+    if (!ids.has(worker.worker_id)) {
+      // A longer current name still defines a boundary without a mention ID.
+      if (!byLabel.has(label)) byLabel.set(label, undefined);
+      continue;
+    }
+    // The message has no offsets to distinguish members with identical names.
+    byLabel.set(label, byLabel.get(label) === undefined ? worker : null);
+  }
+  if (!byLabel.size) return [{ text: body }];
+  const labels = [...byLabel.keys()].sort((a, b) => b.length - a.length);
+  const links = [];
+  let offset = 0;
+  for (const segment of parseLinkSegments(body)) {
+    if (segment.type === 'link') {
+      links.push({ start: offset, end: offset + segment.text.length });
+      offset += segment.text.length;
+    } else {
+      offset += segment.value.length;
+    }
+  }
+  const matches = [];
+  const matchedIDs = new Set();
+  const standaloneLabels = new Set();
+  const standaloneLabelsWithoutLink = new Set();
+  const lastMatchByLabel = new Map();
+  const nameContinuation = /^\p{White_Space}*[\p{L}\p{M}\p{N}_.·()-]/u;
+  let matchEnd = 0;
+  let linkIndex = 0;
+  for (const { index } of body.matchAll(/@/g)) {
+    if (index < matchEnd || (index > 0 && /\S/.test(body[index - 1]))) continue;
+    while (links[linkIndex]?.end <= index) linkIndex++;
+    const nextLink = links[linkIndex];
+    const label = labels.find(value => body.startsWith(value, index) &&
+      (!nextLink || index + value.length <= nextLink.start) &&
+      !/^[\p{L}\p{M}\p{N}_]/u.test(body.slice(index + value.length)));
+    if (!label) continue;
+    matchEnd = index + label.length;
+    const worker = byLabel.get(label);
+    if (!worker) continue;
+    const suffix = body.slice(matchEnd);
+    // A single-word label can be the prefix of a name containing or ending in a hyphen.
+    if (!/\s/.test(label) && /^-(?:[\p{L}\p{M}\p{N}_.·()\s-]|$)/u.test(suffix)) continue;
+    // A URL immediately after the label cannot be a continuation of the member name.
+    const followedByLink = nextLink && /^\p{White_Space}*$/u.test(body.slice(matchEnd, nextLink.start));
+    const canContinueName = !followedByLink && nameContinuation.test(suffix);
+    matches.push({ index, label, worker, suffix, canContinueName });
+    matchedIDs.add(worker.worker_id);
+    lastMatchByLabel.set(label, index);
+    if (!canContinueName) {
+      standaloneLabels.add(label);
+      if (!followedByLink) standaloneLabelsWithoutLink.add(label);
+    }
+  }
+  const hasUnmatchedMention = matchedIDs.size < ids.size;
+  const segments = [];
+  let end = 0;
+  for (const { index, label, worker, suffix, canContinueName } of matches) {
+    if (canContinueName && hasUnmatchedMention) continue;
+    // A standalone occurrence or a later match can account for this label.
+    // Check for a complete name-shaped fragment so prose joining two mentions stays renderable.
+    if (canContinueName && ids.size > 1 &&
+        (standaloneLabels.has(label) || lastMatchByLabel.get(label) > index) &&
+        /^\p{White_Space}*[\p{L}\p{M}\p{N}_.·()-][\p{White_Space}\p{L}\p{M}\p{N}_.·()-]*(?:[\/,;.!:，。？、：．｡]|$)/u.test(suffix)) {
+      // Keep the longest current name before a hyphen when its shorter prefix is also mentioned.
+      // URL adjacency alone does not establish this shorter name boundary.
+      const hasShorterMention = suffix.startsWith('-') &&
+        [...standaloneLabelsWithoutLink].some(shorter => label.startsWith(shorter + ' '));
+      if (!hasShorterMention) continue;
+    }
+    if (index > end) segments.push({ text: body.slice(end, index) });
+    segments.push({ text: label, worker });
+    end = index + label.length;
+  }
+  if (end < body.length || !segments.length) segments.push({ text: body.slice(end) });
+  return segments;
+}
+
 export function mentionQuery(value, cursor = typeof value === 'string' ? value.length : 0) {
   if (typeof value !== 'string') return null;
   const caret = Math.max(0, Math.min(cursor, value.length));

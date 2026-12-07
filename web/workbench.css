@@ -387,6 +387,12 @@ main { min-width: 0; padding: 20px 32px 40px; overflow-wrap: anywhere; }
 @keyframes reply-dot { 0%, 65%, 100% { opacity: .45; } 30% { opacity: 1; transform: translateY(-2px); } }
 .chat-bubble > .meta { gap: 6px; align-items: baseline; }
 .chat-bubble > .prose { color: var(--ink-1); }
+.message-mention {
+  display: inline-flex; align-items: center; max-width: 100%; vertical-align: baseline;
+  padding-inline: 2px 6px; border: 1px solid var(--border-hairline-strong); border-radius: var(--radius-lg);
+  background: var(--bg-surface-raised); color: var(--accent); font-weight: 600;
+}
+.message-mention > span:last-child { min-width: 0; }
 .chat-bubble > .badge { justify-self: start; }
 .chat-bubble .badge { font-size: 11px; line-height: 16px; padding: 1px 6px; color: var(--ink-3); }
 .chat-bubble .composer { padding: 8px; box-shadow: none; }

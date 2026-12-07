@@ -3,7 +3,8 @@ import { approvalPhase } from './approval.js';
 import { composer } from './composer.js';
 import { eventNames, notices, routerReplyOutcomeLabels, stateLabels } from './constants.js';
 import { submitPmoMessage } from './deliveries.js';
-import { memberName, safeLabel } from './domain.js';
+import { memberName, mentionSegments, safeLabel } from './domain.js';
+import { agentAvatar } from './members.js';
 import { whileWriting } from './polling.js';
 import { render } from './render.js';
 import { directWorker, validID } from './routing.js';
@@ -68,6 +69,15 @@ export function gitHubAuthHint(workbench, body) {
     }, 'GitHub 命令行授权指南'));
 }
 
+function messageBody(workbench, body, mentions) {
+  if (!body) return null;
+  if (!mentions?.length) return workbench.linkifiedText(body);
+  const parts = mentionSegments(body, mentions, workbench.workerList());
+  return workbench.text(parts.flatMap(part => part.worker
+    ? [workbench.make('span', { class: 'message-mention' }, agentAvatar(workbench, part.worker.tool), workbench.make('span', {}, part.text))]
+    : workbench.linkifyNodes(part.text)));
+}
+
 function messageImages(workbench, sources) {
   if (!sources?.length) return null;
   return workbench.make('div', { class: 'message-images' }, sources.map((src, index) => {
@@ -121,7 +131,7 @@ export function eventCard(workbench, event, allowReply, replied, chatRole, { sum
     summary
       ? workbench.routeLink('查看 ' + workbench.nameOf(workerId) + ' 的会话', { ...workbench.base(), workerId },
         { class: 'action', 'data-focus': 'worker-message:' + event.cursor })
-      : [messageImages(workbench, images), body && workbench.linkifiedText(body)],
+      : [messageImages(workbench, images), messageBody(workbench, body, data.mentions)],
     !summary && (routerReply || ['result', 'blocked', 'failed'].includes(event.kind)) && gitHubAuthHint(workbench, body),
     !summary && (!workbench.route.workerId || userDirect) && [
       delivery && workbench.badge(data.delivery_state, delivery),
@@ -154,7 +164,7 @@ export function eventCard(workbench, event, allowReply, replied, chatRole, { sum
 
 export function optimisticUserEntry(workbench, deliveryKey, record, { writable, replied, receipts }) {
   const localImages = record.selection?.map(({ url }) => url);
-  const body = record.body.text && workbench.linkifiedText(record.body.text);
+  const body = messageBody(workbench, record.body.text, record.body.mentions);
   if (record.state === 'submitting') {
     return workbench.make('article', {
       class: 'stack entry chat-bubble chat-user',
@@ -173,6 +183,7 @@ export function optimisticUserEntry(workbench, deliveryKey, record, { writable, 
       data: {
         ...record.response,
         text: record.response?.text ?? record.body.text,
+        mentions: record.response?.mentions ?? record.body.mentions,
         reply_to: record.response?.reply_to ?? record.quote,
         delivery_state: effectiveState,
         delivery_reason: answered ? undefined : receipt?.delivery_reason,
