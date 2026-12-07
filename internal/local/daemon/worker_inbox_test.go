@@ -15,6 +15,30 @@ import (
 	"connie/internal/local/localstore"
 )
 
+func expectedCollaborationHeader(space string) string {
+	return "This is a Connie collaboration message from space " + space + ". A Connie collaboration space is a shared workspace where a user, the Connie Router, and Workers coordinate messages, assignments, and results."
+}
+
+func TestRouterInboxReminderReplyAndResult(t *testing.T) {
+	for _, tc := range []struct {
+		kind           string
+		wantAssignment bool
+	}{
+		{kind: "reply", wantAssignment: true},
+		{kind: "result_available", wantAssignment: false},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			item := work{ID: "item-id", Space: "space-id", Kind: tc.kind}
+			prompt := routerInboxReminder(item)
+			if !strings.HasPrefix(prompt, expectedCollaborationHeader(item.Space)) ||
+				!strings.Contains(prompt, "--item "+item.ID) || !strings.Contains(prompt, "--ack "+item.ID) ||
+				strings.Contains(prompt, executeInboxAssignment) != tc.wantAssignment {
+				t.Fatalf("unexpected reminder: %q", prompt)
+			}
+		})
+	}
+}
+
 type inboxNotificationHost struct {
 	*recoveryWorker
 	notifications []host.Evidence
@@ -62,9 +86,9 @@ func TestManagedWorkerUsesTheSameInbox(t *testing.T) {
 	}
 	notification := h.notifications[0]
 	if notification.InboxItem != item || notification.Session != runtime.binding.Session ||
-		!strings.HasPrefix(notification.Text, "This is a Connie collaboration message from space "+space+".") ||
+		!strings.HasPrefix(notification.Text, expectedCollaborationHeader(space)) ||
 		!strings.Contains(notification.Text, "Message body in the inbox") ||
-		!strings.Contains(notification.Text, "Carry out clearly assigned work directly. Do not ask the user whether to proceed.") ||
+		!strings.Contains(notification.Text, executeInboxAssignment) ||
 		!strings.Contains(notification.Text, "action=ack") {
 		t.Fatalf("incorrect reminder %q", notification.Text)
 	}
@@ -90,9 +114,9 @@ func TestManagedWorkerUsesTheSameInbox(t *testing.T) {
 	}
 	task := runtime.proof
 	if runtime.starts != 1 || task.Task != taskID || task.InboxItem == "" ||
-		!strings.HasPrefix(task.Text, "This is a Connie collaboration message from space "+space+".") ||
+		!strings.HasPrefix(task.Text, expectedCollaborationHeader(space)) ||
 		!strings.Contains(task.Text, "run controlled task") ||
-		!strings.Contains(task.Text, "Carry out clearly assigned work directly. Do not ask the user whether to proceed.") ||
+		!strings.Contains(task.Text, executeInboxAssignment) ||
 		!strings.Contains(task.Text, "action=ack") {
 		t.Fatalf("unexpected task start %q", task.Text)
 	}
@@ -188,7 +212,7 @@ func TestDirectWorkerMessageNotifiesRouterWithoutABoundReply(t *testing.T) {
 		}
 		if notice.ReplyMessageID != "" || !strings.Contains(notice.Text, "for your awareness only") ||
 			!strings.Contains(notice.Text, "--ack") || !strings.Contains(notice.Text, "Direct message for the Worker") ||
-			!strings.HasPrefix(notice.Text, "This is a Connie collaboration message from space "+space+".") ||
+			!strings.HasPrefix(notice.Text, expectedCollaborationHeader(space)) ||
 			!strings.Contains(notice.Text, "Do not forward it or reply to it.") ||
 			strings.Contains(notice.Text, executeInboxAssignment) {
 			t.Fatalf("incorrect Router reminder: %+v", notice.Spec)

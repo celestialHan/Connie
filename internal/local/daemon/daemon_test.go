@@ -249,7 +249,7 @@ func TestMockRouterAcrossServerAndDaemonRestart(t *testing.T) {
 	if err != nil || next.State != "running" || next.Claim != first.Claim || next.Session != first.Session || next.Seq != first.Seq+1 || firstEpoch == d.epoch {
 		t.Fatalf("same-host recovery failed: first=%+v next=%+v err=%v", first, next, err)
 	}
-	if recorded.spec.ReplyMessageID != message.ID || !strings.HasPrefix(recorded.text, "This is a Connie collaboration message from space "+space+".") ||
+	if recorded.spec.ReplyMessageID != message.ID || !strings.HasPrefix(recorded.text, expectedCollaborationHeader(space)) ||
 		!strings.Contains(recorded.text, "Describe the attached image.") || !strings.Contains(recorded.text, executeInboxAssignment) ||
 		!strings.Contains(recorded.text, "--ack "+message.ID) || len(recorded.images) != 1 ||
 		recorded.images[0].MediaType != "image/png" || !bytes.Equal(recorded.images[0].Bytes, png) {
@@ -517,7 +517,7 @@ func testRouterWriteback(t *testing.T, d *Daemon, app http.Handler, userToken, r
 		}
 		if testHost.spec.ReplyMessageID != message.ID || !strings.Contains(testHost.text, "--item "+message.ID+" --json") ||
 			!strings.Contains(testHost.text, "ask "+mode) ||
-			!strings.HasPrefix(testHost.text, "This is a Connie collaboration message from space "+router.Space+".") ||
+			!strings.HasPrefix(testHost.text, expectedCollaborationHeader(router.Space)) ||
 			!strings.Contains(testHost.text, executeInboxAssignment) {
 			t.Fatalf("incorrect PMO reminder: %+v, %q", testHost.spec, testHost.text)
 		}
@@ -689,7 +689,8 @@ func testCooperativeQuestion(t *testing.T, d *Daemon, request sessionCommand, me
 	if h.spec.ReplyMessageID != "" || !strings.Contains(h.text, "connie inbox --space "+member.Space+" --item "+question.ID) ||
 		!strings.Contains(h.text, "connie reply --space "+member.Space+" --message "+question.ID) ||
 		!strings.Contains(h.text, "What directory?") ||
-		!strings.HasPrefix(h.text, "This is a Connie collaboration message from space "+member.Space+".") {
+		!strings.HasPrefix(h.text, expectedCollaborationHeader(member.Space)) ||
+		!strings.Contains(h.text, "--ack "+question.ID) || strings.Contains(h.text, executeInboxAssignment) {
 		t.Fatalf("incorrect question reminder: %q", h.text)
 	}
 	var answer work

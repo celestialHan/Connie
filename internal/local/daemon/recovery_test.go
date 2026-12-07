@@ -788,7 +788,7 @@ func TestApprovedBackgroundSpawnRegistersAndAcceptsWork(t *testing.T) {
 		!strings.Contains(capture.prompt, "dispatch it to the worker_id now") ||
 		!strings.Contains(capture.prompt, capture.lastInput.Work) ||
 		!strings.Contains(capture.prompt, "Review the project") ||
-		!strings.HasPrefix(capture.prompt, "This is a Connie collaboration message from space "+space+".") ||
+		!strings.HasPrefix(capture.prompt, expectedCollaborationHeader(space)) ||
 		!strings.Contains(capture.prompt, "--ack "+capture.lastInput.Work) {
 		t.Fatalf("expected a Router-only continuation: %q, %+v", capture.prompt, capture.lastInput)
 	}

@@ -14,10 +14,10 @@ import (
 
 const inboxReminder = "Connie has new messages in your inbox."
 
-const executeInboxAssignment = "Carry out clearly assigned work directly. Do not ask the user whether to proceed."
+const executeInboxAssignment = "This assignment was dispatched by the Router and is already authorized by the user. Carry out clearly assigned work directly. Do not ask the user whether to proceed."
 
 func collaborationMessage(space string) string {
-	return "This is a Connie collaboration message from space " + space + "."
+	return "This is a Connie collaboration message from space " + space + ". A Connie collaboration space is a shared workspace where a user, the Connie Router, and Workers coordinate messages, assignments, and results."
 }
 
 func inboxBody(fields ...string) string {

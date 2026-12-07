@@ -246,7 +246,9 @@ sequenceDiagram
 
 合作 Worker 页提醒内联协同空间头和待提醒条目的正文。Daemon 为标记 `detail_required` 的未读条目预取详情，并按 prompt 预算拆批，余下条目留到后续轮询。会话收到提醒后仍通过 `connie inbox` 读取条目并 ack。
 
-受管 Worker 和 Router 的协作提醒也包含正文。受管 Worker 通过 `inbox` 工具读取条目并 ack，受管 Router 通过 `connie inbox` 读取项目收件箱条目并 ack。无法在会话内执行 CLI 的 Router 后端保留条目，投递回执记为 `unsupported`。详见 [收件箱与会话提醒](architecture.md#收件箱与会话提醒)。
+共用的英文协同空间头标明 Connie 协同空间及其空间 ID，并说明协同空间是用户、Connie Router 和 Worker 协调消息、任务指派与结果的共享工作区。仅指派类提醒会额外说明任务由 Router 派发且已获用户授权，Agent 应直接执行明确指派的工作，不得询问用户是否继续。
+
+受管 Worker 和 Router 的协作提醒也包含正文。受管 Worker 通过 `inbox` 工具读取条目并 ack，受管 Router 通过 `connie inbox` 读取项目收件箱条目并 ack。无法在会话内执行 CLI 的 Router 后端保留条目，投递回执记为 `unsupported`。ack 表示已读。`worker_message_notice`、`question`、`result_available` 和命令审批提醒均不含授权与直接执行说明。详见 [收件箱与会话提醒](architecture.md#收件箱与会话提醒)。
 
 Daemon 在 `internal/local/daemon/session.go` 中处理本地存量会话的登记、任务认领和凭据申请。CLI 的会话绑定和重试规则见 [CLI 如何操作本地存量会话](cli.md#cli-如何操作本地存量会话)。
 
