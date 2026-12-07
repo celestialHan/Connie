@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mentionSegments, routeHash } from '../workbench.js';
+import { mentionSegments, parseLinkSegments, routeHash } from '../workbench.js';
 import { base, composerInputs, deferred, flush, hasClass, response, workbench } from './test-helpers.mjs';
 
 test('mention segments preserve text and use the longest matching structured mention', () => {
@@ -17,6 +17,41 @@ test('mention segments preserve text and use the longest matching structured men
     { text: '@Code', worker: short }, { text: ' @Codex' },
   ]);
   assert.deepEqual(mentionSegments('@Code', undefined, [short]), [{ text: '@Code' }]);
+});
+
+test('mention segments preserve a URL that overlaps a multiword member name', () => {
+  const long = { worker_id: 'long', session_name: 'Code https' };
+  const short = { worker_id: 'short', session_name: 'Code' };
+  const mentions = [{ worker_id: 'long' }];
+  const url = 'https://example.test/docs';
+  const body = '@Code ' + url;
+  const link = { type: 'link', text: url, href: url };
+  const parts = mentionSegments(body, mentions, [long]);
+  assert.deepEqual(parts, [{ text: body }]);
+  assert.deepEqual(parseLinkSegments(parts[0].text).filter(part => part.type === 'link'), [link]);
+
+  const fallback = mentionSegments(body, [...mentions, { worker_id: 'short' }], [short, long]);
+  assert.deepEqual(fallback, [{ text: '@Code', worker: short }, { text: ' ' + url }]);
+  assert.deepEqual(parseLinkSegments(fallback[1].text).filter(part => part.type === 'link'), [link]);
+
+  assert.deepEqual(mentionSegments('@Code https', mentions, [long]), [
+    { text: '@Code https', worker: long },
+  ]);
+});
+
+test('mention segments coexist with links and preserve mentions inside URLs as link text', () => {
+  const short = { worker_id: 'short', session_name: 'Code' };
+  const mentions = [{ worker_id: 'short' }];
+  for (const [text, url] of [
+    [' see https://example.test/docs and done', 'https://example.test/docs'],
+    [' https://example.test/@Code', 'https://example.test/@Code'],
+  ]) {
+    const parts = mentionSegments('@Code' + text, mentions, [short]);
+    assert.deepEqual(parts, [{ text: '@Code', worker: short }, { text }]);
+    assert.deepEqual(parseLinkSegments(parts[1].text).filter(part => part.type === 'link'), [
+      { type: 'link', text: url, href: url },
+    ]);
+  }
 });
 
 test('mention segments preserve historical longer names after member deletion or rename', () => {
@@ -77,12 +112,12 @@ test('mention segments protect a historical name regardless of mention order', (
     { text: '@Code Review / ' }, { text: '@Renamed', worker: renamed },
     { text: ' / ' }, { text: '@Code', worker: short },
   ]);
-  for (const separator of [',', ';', '.', '!', ':']) {
+  for (const separator of [',', ';', '.', '!', ':', '，', '。', '？', '、', '：', '．', '｡']) {
     const prefix = '@Code Review' + separator + ' ';
     assert.deepEqual(mentionSegments(prefix + '@Renamed / @Code', mentions, [short, renamed]), [
       { text: prefix }, { text: '@Renamed', worker: renamed },
       { text: ' / ' }, { text: '@Code', worker: short },
-    ]);
+    ], separator);
   }
   assert.deepEqual(mentionSegments('@Code Review / @Renamed / @Code hello', mentions, [short, renamed]), [
     { text: '@Code Review / ' }, { text: '@Renamed', worker: renamed },
