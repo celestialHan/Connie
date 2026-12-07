@@ -180,10 +180,9 @@ export function finishRailDrag(workbench, { commit = true } = {}) {
   workbench.railDrag = null;
   workbench.lastRailPointerEvent = undefined;
   setRailResizing(workbench, false);
-  globalThis.removeEventListener?.('pointermove', onRailPointerMove.bind(null, workbench));
-  globalThis.removeEventListener?.('pointerup', onRailPointerUp.bind(null, workbench));
-  globalThis.removeEventListener?.('pointercancel', onRailPointerCancel.bind(null, workbench));
-  globalThis.removeEventListener?.('blur', onRailWindowBlur.bind(null, workbench));
+  for (const [type, listener] of Object.entries(workbench.railDragListeners)) {
+    globalThis.removeEventListener?.(type, listener);
+  }
   if (active.pointerId !== undefined) {
     try {
       if (workbench.railResize?.hasPointerCapture?.(active.pointerId)) {
@@ -241,10 +240,15 @@ function onRailPointerDown(workbench, event) {
     try { workbench.railResize?.setPointerCapture?.(event.pointerId); }
     catch { /* ignore synthetic or unsupported pointer capture */ }
   }
-  globalThis.addEventListener?.('pointermove', onRailPointerMove.bind(null, workbench));
-  globalThis.addEventListener?.('pointerup', onRailPointerUp.bind(null, workbench));
-  globalThis.addEventListener?.('pointercancel', onRailPointerCancel.bind(null, workbench));
-  globalThis.addEventListener?.('blur', onRailWindowBlur.bind(null, workbench));
+  workbench.railDragListeners ??= {
+    pointermove: onRailPointerMove.bind(null, workbench),
+    pointerup: onRailPointerUp.bind(null, workbench),
+    pointercancel: onRailPointerCancel.bind(null, workbench),
+    blur: onRailWindowBlur.bind(null, workbench),
+  };
+  for (const [type, listener] of Object.entries(workbench.railDragListeners)) {
+    globalThis.addEventListener?.(type, listener);
+  }
 }
 
 function resetRailWidth(workbench) {

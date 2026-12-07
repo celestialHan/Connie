@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
@@ -430,6 +431,37 @@ test('member rail width helpers enforce 4px grid, viewport-aware bounds, and str
   assert.equal(parseRailWidth('560'), 560);
   for (const invalid of ['', '   ', 'abc', '320px', '-200', '0', '52', '179', '561', '9999', 'NaN', 'Infinity', '1e2', null, undefined, 320]) {
     assert.equal(parseRailWidth(invalid), null, String(invalid));
+  }
+});
+
+test('member rail drag removes the same global listeners on release, cancel, and blur', async t => {
+  const wb = await workbench(t, { viewportWidth: 1440 });
+  const handle = wb.ids['rail-resize'];
+  const pointer = (type, clientX) => Object.assign(new Event(type), { pointerId: 1, button: 0, clientX });
+  const types = ['pointermove', 'pointerup', 'pointercancel', 'blur'];
+  // The harness forwards global listener methods to wb.window.
+  const listenerCounts = () => types.map(type => getEventListeners(wb.window, type).length);
+  const baseline = listenerCounts();
+  const add = t.mock.method(globalThis, 'addEventListener');
+  const remove = t.mock.method(globalThis, 'removeEventListener');
+
+  for (const endType of ['pointerup', 'pointerup', 'pointercancel', 'blur']) {
+    add.mock.resetCalls();
+    remove.mock.resetCalls();
+    handle.dispatchEvent(pointer('pointerdown', 272));
+    assert.deepEqual(listenerCounts(), baseline.map(count => count + 1));
+    assert.equal(add.mock.callCount(), types.length);
+    wb.window.dispatchEvent(pointer('pointermove', 320));
+    wb.window.dispatchEvent(endType === 'blur' ? new Event('blur') : pointer(endType, 320));
+
+    assert.equal(remove.mock.callCount(), types.length);
+    for (const type of types) {
+      const added = add.mock.calls.find(call => call.arguments[0] === type);
+      const removed = remove.mock.calls.find(call => call.arguments[0] === type);
+      assert.equal(typeof added?.arguments[1], 'function', `${type} registered`);
+      assert.strictEqual(removed?.arguments[1], added.arguments[1], `${endType} removes the registered ${type} listener`);
+    }
+    assert.deepEqual(listenerCounts(), baseline, `listener counts after ${endType}`);
   }
 });
 
