@@ -229,17 +229,26 @@ sequenceDiagram
     D->>D: 校验逻辑会话 ID、原生线程和工作目录
     D->>S: 按成员和代次读取下一页收件箱
     S-->>D: 返回收件箱条目
+    opt 未读条目标记 detail_required
+      D->>S: 预取条目详情
+      S-->>D: 返回条目详情
+    end
+    D->>D: 按 prompt 预算拆批
     D->>D: 保存本机投递游标
-    D-->>A: 用 codex queue 为本页待处理条目发一条提醒
+    D-->>A: 用 codex queue 发出内联正文的提醒
   end
   A->>D: 通过 CLI 获取短时成员凭据
-  A->>S: 用 connie inbox 读取正文并确认已读
+  A->>S: 用 connie inbox 执行协议 read/ack
   A->>D: 通过 CLI 请求认领任务
   D->>S: 核对登记目录后认领
   A->>S: 用任务凭据汇报进度和结果
 ```
 
-受管 Worker 通过宿主提醒和 `inbox` 工具读取条目。受管 Router 通过会话提醒和 `connie inbox` 读取项目收件箱。无法在会话内执行 CLI 的 Router 后端保留条目，投递回执记为 `unsupported`。详见 [收件箱与会话提醒](architecture.md#收件箱与会话提醒)。
+合作 Worker 页提醒内联协同空间头和待提醒条目的正文。Daemon 为标记 `detail_required` 的未读条目预取详情，并按 prompt 预算拆批，余下条目留到后续轮询。页尾统一引导会话通过 `connie inbox` 读取条目并 ack。`cancel` 保留正文并适用同一 read/ack 指引。
+
+共用的英文协同空间头标明 Connie 协同空间及其空间 ID，并说明协同空间是用户、Connie Router 和 Worker 协调消息、任务指派与结果的共享工作区。授权与直接执行说明仅紧跟指派条目（`message`、`reply` 和已接受的 `task`），告知 Agent 工作由 Router 派发且已获用户授权，应直接执行明确指派的工作。混合页中的 `cancel` 条目和共用页尾均不包含该说明。
+
+受管 Worker 和 Router 的协作提醒可以包含正文。受管 Worker 通过 `inbox` 工具读取条目并 ack，受管 Router 通过 `connie inbox` 读取项目收件箱条目并 ack。无法在会话内执行 CLI 的 Router 后端保留条目，投递回执记为 `unsupported`。ack 表示已读。`worker_message_notice`、`question`、`result_available` 和命令审批提醒均不含授权与直接执行说明。详见 [收件箱与会话提醒](architecture.md#收件箱与会话提醒)。
 
 Daemon 在 `internal/local/daemon/session.go` 中处理本地存量会话的登记、任务认领和凭据申请。CLI 的会话绑定和重试规则见 [CLI 如何操作本地存量会话](cli.md#cli-如何操作本地存量会话)。
 

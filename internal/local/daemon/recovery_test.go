@@ -785,9 +785,15 @@ func TestApprovedBackgroundSpawnRegistersAndAcceptsWork(t *testing.T) {
 		t.Fatalf("new Worker status: %d %+v", code, status)
 	}
 	if capture.lastInput.InboxItem != original || capture.lastInput.ReplyMessageID != "" ||
-		!strings.Contains(capture.prompt, "dispatch it to the worker_id now") ||
+		!strings.Contains(capture.prompt, "Check workers and space to verify the Worker and avoid duplicate tasks.") ||
+		!strings.Contains(capture.prompt, "If the original request included work for the Worker and it is still pending, dispatch it to the worker_id now.") ||
+		!strings.Contains(capture.prompt, "If the user only requested starting the Worker, leave it available for a future task.") ||
+		strings.Contains(capture.prompt, executeInboxAssignment) ||
+		strings.Contains(capture.prompt, "Do not ask the user whether to proceed with already assigned work.") ||
 		!strings.Contains(capture.prompt, capture.lastInput.Work) ||
-		!strings.Contains(capture.prompt, "Review the project") {
+		!strings.Contains(capture.prompt, "Review the project") ||
+		!strings.HasPrefix(capture.prompt, expectedCollaborationHeader(space)) ||
+		!strings.Contains(capture.prompt, "--ack "+capture.lastInput.Work) {
 		t.Fatalf("expected a Router-only continuation: %q, %+v", capture.prompt, capture.lastInput)
 	}
 	var notice struct {

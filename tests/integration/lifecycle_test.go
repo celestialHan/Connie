@@ -248,13 +248,19 @@ func TestSyntheticRouterCLIProcess(t *testing.T) {
 			turns++
 			turnID := "fixture-turn-" + strconv.Itoa(turns)
 			text := frame.Params.Input[0].Text
-			if strings.HasPrefix(text, "Connie has new messages in your inbox. Read the question item") {
-				_, rest, _ := strings.Cut(text, " --item ")
+			if _, instructions, found := strings.Cut(text, "Read the question item with connie inbox"); found {
+				_, rest, _ := strings.Cut(instructions, " --item ")
 				question, _, _ := strings.Cut(rest, " ")
 				if !shell || question == "" || os.Getenv("CONNIE_SPACE_ID") == "" || os.Getenv("CONNIE_HOME") != "" ||
 					os.Getenv("CONNIE_USER_TOKEN") != "" || os.Getenv("CONNIE_ROUTER_TOKEN") != "" ||
 					!filepath.IsAbs(os.Getenv("CONNIE_ROUTER_SOCKET")) || len(os.Getenv("CONNIE_ROUTER_SESSION")) != 32 {
 					os.Exit(3)
+				}
+				space := os.Getenv("CONNIE_SPACE_ID")
+				if !strings.HasPrefix(text, "This is a Connie collaboration message from space "+space+". ") ||
+					!strings.Contains(instructions, "connie inbox --space "+space+" --ack "+question+" --json") ||
+					!strings.Contains(instructions, "connie reply --space "+space+" --message "+question+" --text ") {
+					os.Exit(4)
 				}
 				raw, err := exec.Command("connie", "inbox", "--item", question, "--json").Output()
 				var item struct {
@@ -262,7 +268,7 @@ func TestSyntheticRouterCLIProcess(t *testing.T) {
 					Data struct{ Text string }
 				}
 				if err != nil || json.Unmarshal(raw, &item) != nil || item.Kind != "question" ||
-					item.Data.Text == "" || strings.Contains(text, item.Data.Text) {
+					item.Data.Text == "" || !strings.Contains(text, item.Data.Text) {
 					os.Exit(4)
 				}
 				if err := exec.Command("connie", "inbox", "--ack", question, "--json").Run(); err != nil {

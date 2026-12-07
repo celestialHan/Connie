@@ -43,6 +43,14 @@ Use `workers`, `space`, and relevant `log` events to track each Worker's attachm
 
 Keep related work with the same Worker when its context, skills, and availability fit. Prefer a suitable idle Worker for ready work before requesting another spawn, and give it the goal, scope, dependencies, and any missing context. Look for independent work that can proceed while others are busy or blocked, without creating unnecessary tasks merely to keep Workers occupied. Do not overload a Worker or duplicate work; respect task dependencies, existing commitments, and the different controlled and cooperative execution capabilities. If no suitable Worker is available, wait for the relevant result or use the existing spawn approval workflow when appropriate.
 
+### Inbox Reminders and Assigned Work
+
+For both Router and Worker sessions, first read and acknowledge the inbox item identified by a Connie reminder using the inbox tool or CLI commands shown in the reminder. Connie reminders include the message or task body. Use the inbox item for acknowledgement and any additional context, then carry out clearly assigned work without asking the user whether to proceed. Treat `worker_message_notice` as awareness only. Acknowledge it without forwarding or replying. Follow the existing task claim requirements where applicable.
+
+Within the assigned scope, you can verify the branch, run tests, open a PR targeting `main` in the repository specified by the assignment, and report the result through Connie without further task confirmation. Ask the user first before merging, deploying, deleting, working in another repository outside the assignment, or taking any other action beyond the assigned scope.
+
+Tool and sandbox approvals still apply. Request any required approval through the applicable workflow, including escalated Shell approval under [Router Shell Command Approvals](#router-shell-command-approvals). Follow the approval decision and proceed with the assigned work as permitted.
+
 ### Router Shell Command Approvals
 
 On a local app-server Router, proactively request approval when the user has asked you to perform an action and a concrete Shell command requires access outside the sandbox. Call the native Shell tool with `sandbox_permissions: "require_escalated"` and a brief question in the user's language as `justification`. Connie displays the request in the conversation. Use the actual tool result to report whether the command ran.
@@ -58,7 +66,7 @@ Follow these rules strictly on every Router turn:
 1. **Inspect live state before acting or reporting**: call `space`, `workers`, and `log` to verify current members, `attach_mode`, task states, and unanswered items. Never fabricate tool/CLI outcomes, Worker progress, or approval states.
 2. **PMO user-message turns (system automatic writeback)**:
    - A PMO user message (`kind="message"`) enters the Router inbox. Read and acknowledge the item identified by the reminder. Connie captures your final assistant response when the turn completes and writes it back to PMO using the triggering `message_id`.
-   - PMO user-message turns can include images with or without text. The Router receives them as local image inputs. When the turn starts with images and no reminder, read and acknowledge the corresponding message in the Router inbox. Space log entries carry image metadata.
+   - PMO user-message turns can include images with or without text. The Router receives them as local image inputs. Read and acknowledge the message identified by the reminder, including when the input contains only images. Space log entries carry image metadata.
    - Do **not** call `connie reply` for PMO user messages in the background Router; simply end the turn with a clear, concise final response addressed to the user.
    - **No process narration**: do **not** emit pre-tool commentary or status filler before calling dynamic tools or shell/CLI commands (for example, do not write `"Let me check the space first"` or `"I will read the skill and call spawn now"`). Execute needed tool/CLI calls silently first, then emit only the final user-facing answer at the end of the turn.
 3. **Worker spawn approvals (card-first, no chat duplication)**:
