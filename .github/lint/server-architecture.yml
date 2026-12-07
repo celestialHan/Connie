@@ -1,0 +1,49 @@
+version: 3
+exclude: [scripts]
+components:
+  server: {in: internal/server}
+  feishuRuntime: {in: internal/server/handler/im/feishuim}
+  handler: {in: "internal/server/handler/**"}
+  service: {in: "internal/server/service/**"}
+  dal: {in: "internal/server/dal/**"}
+  model: {in: internal/server/model}
+  httpx: {in: internal/server/httpx}
+  foundation:
+    in:
+      - internal/pkg/privatefs
+      - internal/pkg/process
+      - internal/pkg/slogx
+      - internal/pkg/sqlitecheck
+      - internal/pkg/textnorm
+      - internal/pkg/wirejson
+  frontend: {in: web}
+  outsideServer: {in: ["cmd/**", "internal/cli/**", "internal/local/**", "internal/pkg/**", "tests/**", "skills/**"]}
+vendors:
+  sqlite: {in: [modernc.org/sqlite, modernc.org/sqlite/lib]}
+  websocket: {in: github.com/gorilla/websocket}
+  router: {in: github.com/go-chi/chi/v5}
+  feishu: {in: [github.com/larksuite/oapi-sdk-go/v3, "github.com/larksuite/oapi-sdk-go/v3/**"]}
+deps:
+  server:
+    mayDependOn: [handler, feishuRuntime, model, foundation, frontend]
+  handler:
+    # File-level DAL exceptions are limited by depguard and forbidcalls.
+    mayDependOn: [handler, service, dal, model, httpx, foundation]
+    canUse: [websocket, router]
+  feishuRuntime:
+    mayDependOn: [model, foundation]
+    canUse: [feishu, sqlite]
+  service:
+    # Remove the DAL edge when the last storage exception exits.
+    mayDependOn: [service, dal, model, foundation]
+  dal:
+    mayDependOn: [dal, model, foundation]
+    canUse: [sqlite]
+  model:
+    mayDependOn: [foundation]
+  httpx:
+    mayDependOn: [model, foundation]
+  # The architecture gate governs the server. These packages have their own rules.
+  foundation: {anyProjectDeps: true, anyVendorDeps: true}
+  frontend: {anyProjectDeps: true, anyVendorDeps: true}
+  outsideServer: {anyProjectDeps: true, anyVendorDeps: true}

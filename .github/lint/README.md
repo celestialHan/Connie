@@ -2,7 +2,7 @@
 
 本地运行 `sh scripts/lint.sh all`，Lint 工作流按检查项分别运行同一脚本。
 
-工具版本锁在 [tools.lock.json](tools.lock.json)。每次 PR 或推到 `main` 跑前五项；外链检查要联网，所以只在每周一或手动时跑。
+工具版本锁在 [tools.lock.json](tools.lock.json)。每次 PR 或推到 `main` 运行本页除外链检查以外的各项；外链检查要联网，所以只在每周一或手动时跑。
 
 PR 和推送到 `main` 时，[单测工作流](../workflows/unit-tests.yml)也会运行 `npm test` 和 `npm run test:go`。
 
@@ -29,9 +29,26 @@ Go 文件长度上限也由 `scripts/lint/` 检查，配置在 [file-limits.json
 - nolintlint：`//nolint` 是否写对
 - copyloopvar：多余的循环变量拷贝
 - funlen：函数长度上限 120 行 / 80 语句（`ignore-comments: true`）；按 `generated: strict` 自动跳过生成文件，豁免 `_test.go`；存量超限函数按 `path + text` 精确登记豁免并启用 `warn-unused: true`
+- depguard：限制 handler 和 service 下逐文件导入 DAL，豁免文件见[分层例外台账](server-layering-exceptions.md)
 - gofmt：格式
 
 本地：`sh scripts/lint.sh go`
+
+## 协调服务端分层
+
+本地入口为 `sh scripts/lint.sh architecture`，也包含在 `all` 和 PR/main 的 Lint 矩阵中。确认 PATH 上有锁定版本的 go-arch-lint 和 golangci-lint。首次运行前用联网环境填充缓存。
+
+```sh
+go mod download
+go -C scripts/lint/forbidcalls mod download
+sh scripts/lint.sh architecture
+```
+
+- [go-arch-lint](server-architecture.yml) 检查当前组件的依赖方向和能识别的注入关系。过渡期组件图允许 handler 和 service 依赖 DAL，文件范围由 depguard 收紧。
+- [forbidcalls](forbidcalls.yml) 只分析 handler 和 service 树中的 DAL 符号引用，包含改名 import 和函数取值。独立工具模块把 CLI 固定在 v0.4.0，由脚本按 `-mod=readonly` 构建并使用。优化或迁移代码时同步维护[例外台账](server-layering-exceptions.md)和两份文件白名单。
+- `scripts/lint/testdata/layering` 是独立样例模块。脚本先检查工作树，再在临时目录用同一套配置验证接口注入与观察读取，逐项载入 `*.go.fixture` 反例并核对诊断。主模块的 `go test ./...` 不编译反例。
+
+静态检查无法证明每次调用都经过指定接口。同包访问 `Server.db`、调用 `s.transact` 或借助额外接口断言，仍需要代码审查。Go 编译器负责外部包对未导出实现的可见性约束。forbidcalls v0.4.0 的符号遍历覆盖选择器和空白导入，点导入由 depguard 阻断。
 
 ## 前端
 

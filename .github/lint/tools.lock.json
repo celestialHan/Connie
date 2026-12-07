@@ -9,6 +9,16 @@
       "binary": "golangci-lint"
     }
   },
+  "go-arch-lint": {
+    "version": "1.19.3",
+    "tag": "v1.19.3",
+    "linux-amd64": {
+      "filename": "go-arch-lint_1.19.3_linux_amd64.tar.gz",
+      "url": "https://github.com/fe3dback/go-arch-lint/releases/download/v1.19.3/go-arch-lint_1.19.3_linux_amd64.tar.gz",
+      "sha256": "fe51282173046a0f2d6f97a5d54505bef7e85fbb2090d411e74cbc8a31182db5",
+      "binary": "go-arch-lint"
+    }
+  },
   "biome": {
     "version": "2.6.9",
     "tag": "@biomejs/biome@2.6.9",

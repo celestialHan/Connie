@@ -33,7 +33,7 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 
 迭代时先跑最小相关检查，高风险或跨模块改动须扩大回归范围；汇报结果时如实说明实际执行了哪些命令以及哪些检查未运行。
 
-在仓库根目录运行 `sh scripts/lint.sh all`。可将 `all` 替换为 `structure`、`go`、`web`、`docs` 或 `security-workflow` 单独验证。`structure` 同时检查 Go 参数命名，包括测试与各平台源码。`external-links` 单独联网运行。规则总览见 [Lint 维护指南](.github/lint/README.md)，工具版本见 [tools.lock.json](.github/lint/tools.lock.json)。本地入口使用 PATH 上的锁定版本和已缓存的 Go 依赖。
+在仓库根目录运行 `sh scripts/lint.sh all`。可将 `all` 替换为 `structure`、`go`、`architecture`、`web`、`docs` 或 `security-workflow` 单独验证。`structure` 同时检查 Go 参数命名，包括测试与各平台源码。`external-links` 单独联网运行。规则总览见 [Lint 维护指南](.github/lint/README.md)，工具版本见 [tools.lock.json](.github/lint/tools.lock.json)。本地入口使用 PATH 上的锁定版本和已缓存的 Go 依赖。
 
 PR 和推送到 `main` 时，CI 会运行 [Lint（lint.yml）](.github/workflows/lint.yml)及[单测工作流（unit-tests.yml）](.github/workflows/unit-tests.yml)。单测工作流分别执行 `npm test` 和 `npm run test:go`。
 
@@ -41,6 +41,7 @@ PR 和推送到 `main` 时，CI 会运行 [Lint（lint.yml）](.github/workflows
 
 | 改动范围 | 推荐检查命令 |
 | --- | --- |
+| 协调服务端依赖与分层门禁 | `sh scripts/lint.sh architecture` |
 | Go 实现（`cmd/`、`internal/`） | `npm run test:go`（覆盖全部 Go 包和黑盒测试） |
 | 工作台和安装器 | `npm test` |
 | 工作台前端（`web/`） | `node --check web/workbench.js && node --test --test-isolation=none web/workbench.test.mjs` |

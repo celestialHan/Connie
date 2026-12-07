@@ -1,0 +1,8 @@
+package dal
+
+import (
+	_ "connie/internal/local/fixture"
+	_ "connie/internal/server/handler"
+	_ "connie/internal/server/handler/im/feishuim"
+	_ "connie/internal/server/service"
+)

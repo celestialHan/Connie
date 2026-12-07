@@ -10,7 +10,49 @@ linters:
     - nolintlint
     - copyloopvar
     - funlen
+    - depguard
   settings:
+    depguard:
+      rules:
+        server-storage:
+          files:
+            - "**/internal/server/{handler,service}/**"
+            - "!**/internal/server/handler/boundaries_test.go"
+            - "!**/internal/server/handler/collab_http.go"
+            - "!**/internal/server/handler/collab_hub_test.go"
+            - "!**/internal/server/handler/collab_im.go"
+            - "!**/internal/server/handler/collab_messages_test.go"
+            - "!**/internal/server/handler/collab_project_test.go"
+            - "!**/internal/server/handler/collab_test.go"
+            - "!**/internal/server/handler/collab_workbench_test.go"
+            - "!**/internal/server/handler/observer_read.go"
+            - "!**/internal/server/handler/store.go"
+            - "!**/internal/server/service/collab.go"
+            - "!**/internal/server/service/collab_store.go"
+            - "!**/internal/server/service/collab_user.go"
+            - "!**/internal/server/service/im/feishu.go"
+            - "!**/internal/server/service/im/project.go"
+            - "!**/internal/server/service/member/collab.go"
+            - "!**/internal/server/service/member/collab_cooperative.go"
+            - "!**/internal/server/service/member/collab_membership.go"
+            - "!**/internal/server/service/member/collab_spawn.go"
+            - "!**/internal/server/service/member/collab_user.go"
+            - "!**/internal/server/service/member/collab_work.go"
+            - "!**/internal/server/service/mock/artifact.go"
+            - "!**/internal/server/service/mock/task.go"
+            - "!**/internal/server/service/space/collab.go"
+            - "!**/internal/server/service/space/collab_inbox.go"
+            - "!**/internal/server/service/space/collab_user.go"
+            - "!**/internal/server/service/space/conversation_quote.go"
+            - "!**/internal/server/service/space/message_images.go"
+            - "!**/internal/server/service/task/collab.go"
+            - "!**/internal/server/service/task/collab_cooperative.go"
+            - "!**/internal/server/service/task/collab_user.go"
+          deny:
+            - pkg: connie/internal/server/dal$
+              desc: use the storage contract; see server-layering-exceptions.md
+            - pkg: connie/internal/server/dal/
+              desc: use the storage contract; see server-layering-exceptions.md
     funlen:
       lines: 120
       statements: 80

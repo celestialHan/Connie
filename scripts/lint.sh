@@ -14,7 +14,11 @@ require_tool() {
         exit 1
     }
     expected=$(node -p 'require(process.argv[1])[process.argv[2]].version' "$config/tools.lock.json" "$tool")
-    output=$("$tool" --version)
+    if [ "$tool" = go-arch-lint ]; then
+        output=$("$tool" version --output-color=false)
+    else
+        output=$("$tool" --version)
+    fi
     actual=$(printf '%s\n' "$output" | awk 'NR == 1 {
         for (i = 1; i <= NF; i++)
             if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+/) { print $i; exit }
@@ -47,6 +51,11 @@ run_check() {
             golangci-lint run --config "$config/golangci.yml" ./...
             (cd scripts/lint && golangci-lint run --config "$config/golangci.yml" ./...)
             ;;
+        architecture)
+            require_tool go-arch-lint
+            require_tool golangci-lint
+            sh scripts/lint/check-layering.sh
+            ;;
         web)
             require_tool biome
             biome check --config-path "$config/biome.json" --diagnostic-level=error \
@@ -69,7 +78,7 @@ run_check() {
             check_links
             ;;
         *)
-            printf 'Usage: %s [all|structure|go|web|docs|security-workflow|external-links]\n' "$0" >&2
+            printf 'Usage: %s [all|structure|go|architecture|web|docs|security-workflow|external-links]\n' "$0" >&2
             return 2
             ;;
     esac
@@ -78,7 +87,7 @@ run_check() {
 if [ "$#" -gt 1 ]; then
     run_check invalid
 elif [ "${1:-all}" = all ]; then
-    for check in structure go web docs security-workflow; do
+    for check in structure go architecture web docs security-workflow; do
         run_check "$check"
     done
 else

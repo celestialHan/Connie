@@ -29,6 +29,9 @@ jobs:
           - item: go
             go: true
             tools: golangci-lint
+          - item: architecture
+            go: true
+            tools: go-arch-lint golangci-lint
           - item: web
             tools: biome
           - item: docs
@@ -48,6 +51,9 @@ jobs:
       - name: Populate Go module cache
         if: matrix.go && matrix.item != 'structure'
         run: go mod download
+      - name: Populate forbidcalls module cache
+        if: matrix.item == 'architecture'
+        run: go -C scripts/lint/forbidcalls mod download
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         if: matrix.tools != ''
         with:

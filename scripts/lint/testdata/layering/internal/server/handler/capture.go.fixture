@@ -1,0 +1,5 @@
+package handler
+
+import storage "connie/internal/server/dal/mock"
+
+var capture = storage.Read

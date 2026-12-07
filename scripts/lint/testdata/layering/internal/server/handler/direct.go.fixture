@@ -1,0 +1,5 @@
+package handler
+
+import "connie/internal/server/dal"
+
+func Direct() string { return dal.Read() }

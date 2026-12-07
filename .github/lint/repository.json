@@ -201,6 +201,7 @@
       "files": [
         "biome.json",
         "file-limits.json",
+        "forbidcalls.yml",
         "gitleaks.ignore",
         "gitleaks.toml",
         "golangci.yml",
@@ -208,6 +209,8 @@
         "no-raw-html.grit",
         "README.md",
         "repository.json",
+        "server-architecture.yml",
+        "server-layering-exceptions.md",
         "tools.lock.json"
       ]
     },
