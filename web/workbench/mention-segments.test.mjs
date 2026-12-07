@@ -19,6 +19,39 @@ test('mention segments preserve text and use the longest matching structured men
   assert.deepEqual(mentionSegments('@Code', undefined, [short]), [{ text: '@Code' }]);
 });
 
+test('mention segments preserve historical longer names after member deletion or rename', () => {
+  const short = { worker_id: 'short', session_name: 'Code' };
+  const long = { worker_id: 'long', session_name: 'Code Review' };
+  const mentions = [long, short].map(({ worker_id }) => ({ worker_id }));
+  const body = '@Code Review / @Code';
+  for (const workers of [[short], [short, { ...long, session_name: 'Renamed' }]]) {
+    assert.deepEqual(mentionSegments(body, mentions, workers), [
+      { text: '@Code Review / ' }, { text: '@Code', worker: short },
+    ]);
+  }
+  assert.deepEqual(mentionSegments(body, [{ worker_id: 'short' }], [short, long]), [
+    { text: '@Code Review / ' }, { text: '@Code', worker: short },
+  ]);
+});
+
+test('mention segments respect hyphenated names and support repeated mentions of one member', () => {
+  const short = { worker_id: 'short', session_name: 'Code' };
+  const team = { worker_id: 'team', session_name: 'Code-Team' };
+  const mentions = [{ worker_id: 'short' }];
+  const body = '@Code-Team / @Code';
+  assert.deepEqual(mentionSegments(body, [...mentions, { worker_id: 'team' }], [short, team]), [
+    { text: '@Code-Team', worker: team }, { text: ' / ' }, { text: '@Code', worker: short },
+  ]);
+  for (const workers of [[short, team], [short]]) {
+    assert.deepEqual(mentionSegments(body, mentions, workers), [
+      { text: '@Code-Team / ' }, { text: '@Code', worker: short },
+    ]);
+  }
+  assert.deepEqual(mentionSegments('@Code and @Code', mentions, [short]), [
+    { text: '@Code', worker: short }, { text: ' and ' }, { text: '@Code', worker: short },
+  ]);
+});
+
 test('PMO and Worker message bubbles render member chips inline with regular text and a URL', async t => {
   const workers = [
     { worker_id: 'target', session_name: '目标', display_name: '备用名', tool: 'codex', state: 'attached' },

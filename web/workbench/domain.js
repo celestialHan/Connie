@@ -236,21 +236,37 @@ export function mentionSegments(body, mentions, workers) {
   const ids = new Set(mentions.map(mention => mention.worker_id));
   const byLabel = new Map();
   for (const worker of workers) {
-    if (!ids.has(worker.worker_id)) continue;
     const label = '@' + memberName(worker);
+    if (!ids.has(worker.worker_id)) {
+      // A longer current name still defines a boundary without a mention ID.
+      if (!byLabel.has(label)) byLabel.set(label, undefined);
+      continue;
+    }
     // The message has no offsets to distinguish members with identical names.
-    byLabel.set(label, byLabel.has(label) ? null : worker);
+    byLabel.set(label, byLabel.get(label) === undefined ? worker : null);
   }
   if (!byLabel.size) return [{ text: body }];
   const labels = [...byLabel.keys()].sort((a, b) => b.length - a.length);
-  const segments = [];
-  let end = 0;
+  const matches = [];
+  const matchedIDs = new Set();
+  let matchEnd = 0;
   for (const { index } of body.matchAll(/@/g)) {
-    if (index < end || (index > 0 && /\S/.test(body[index - 1]))) continue;
+    if (index < matchEnd || (index > 0 && /\S/.test(body[index - 1]))) continue;
     const label = labels.find(value => body.startsWith(value, index) &&
-      !/^[\p{L}\p{M}\p{N}_]/u.test(body.slice(index + value.length)));
+      !/^[\p{L}\p{M}\p{N}_-]/u.test(body.slice(index + value.length)));
+    if (!label) continue;
+    matchEnd = index + label.length;
     const worker = byLabel.get(label);
     if (!worker) continue;
+    matches.push({ index, label, worker });
+    matchedIDs.add(worker.worker_id);
+  }
+  const hasUnmatchedMention = matchedIDs.size < ids.size;
+  const segments = [];
+  let end = 0;
+  for (const { index, label, worker } of matches) {
+    // An unmatched ID may belong to a historical name extending this label.
+    if (hasUnmatchedMention && /^[ \t]+[\p{L}\p{M}\p{N}_]/u.test(body.slice(index + label.length))) continue;
     if (index > end) segments.push({ text: body.slice(end, index) });
     segments.push({ text: label, worker });
     end = index + label.length;
