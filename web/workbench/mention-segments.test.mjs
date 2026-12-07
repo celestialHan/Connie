@@ -52,9 +52,39 @@ test('mention segments respect hyphenated names and support repeated mentions of
   ]);
 });
 
+test('mention segments preserve single-word prefixes before hyphen and name punctuation', () => {
+  const short = { worker_id: 'short', session_name: 'Code' };
+  const mentions = [{ worker_id: 'short' }];
+  for (const suffix of ['-(Team)', '-.Team', '-·Team', '--Team', '-_Team', '-)Team']) {
+    const prefix = '@Code' + suffix + ' / ';
+    for (const mentionList of [mentions, [...mentions, { worker_id: 'long' }]]) {
+      assert.deepEqual(mentionSegments(prefix + '@Code', mentionList, [short]), [
+        { text: prefix }, { text: '@Code', worker: short },
+      ], JSON.stringify({ suffix, mentions: mentionList }));
+    }
+  }
+});
+
+test('mention segments protect a historical name before a later match for a renamed member', () => {
+  const short = { worker_id: 'short', session_name: 'Code' };
+  const renamed = { worker_id: 'long', session_name: 'Renamed' };
+  const mentions = [{ worker_id: 'long' }, { worker_id: 'short' }];
+  assert.deepEqual(mentionSegments('@Code Review / @Renamed / @Code', mentions, [short, renamed]), [
+    { text: '@Code Review / ' }, { text: '@Renamed', worker: renamed },
+    { text: ' / ' }, { text: '@Code', worker: short },
+  ]);
+  assert.deepEqual(mentionSegments('@Renamed / @Code and @Code', mentions, [short, renamed]), [
+    { text: '@Renamed', worker: renamed }, { text: ' / ' },
+    { text: '@Code', worker: short }, { text: ' and ' }, { text: '@Code', worker: short },
+  ]);
+});
+
 test('mention segments keep unresolved historical name continuations as text', () => {
   const short = { worker_id: 'short', session_name: 'Code' };
   const mentions = [{ worker_id: 'long' }, { worker_id: 'short' }];
+  assert.deepEqual(mentionSegments('@Code hello @Missing', mentions, [short]), [
+    { text: '@Code hello @Missing' },
+  ]);
   for (const suffix of [' (Review)', '.Review', '·Review', '(Review)', ')Review', '_Review', '-Review',
     '\u00A0Review', '\u3000Review', '\nReview', ' -Review', ' .Review', ' ·Review', ' )Review']) {
     const prefix = '@Code' + suffix + ' / ';

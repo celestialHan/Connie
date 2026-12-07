@@ -248,7 +248,7 @@ export function mentionSegments(body, mentions, workers) {
   if (!byLabel.size) return [{ text: body }];
   const labels = [...byLabel.keys()].sort((a, b) => b.length - a.length);
   const matches = [];
-  const matchedIDs = new Set();
+  const lastMatchByID = new Map();
   let matchEnd = 0;
   for (const { index } of body.matchAll(/@/g)) {
     if (index < matchEnd || (index > 0 && /\S/.test(body[index - 1]))) continue;
@@ -259,17 +259,23 @@ export function mentionSegments(body, mentions, workers) {
     const worker = byLabel.get(label);
     if (!worker) continue;
     // Preserve a hyphenated word when only its first part matches a current name.
-    if (!/\s/.test(label) && /^-[\p{L}\p{M}\p{N}_]/u.test(body.slice(matchEnd))) continue;
+    if (!/\s/.test(label) && /^-[\p{L}\p{M}\p{N}_.·()-]/u.test(body.slice(matchEnd))) continue;
     matches.push({ index, label, worker });
-    matchedIDs.add(worker.worker_id);
+    lastMatchByID.set(worker.worker_id, index);
   }
-  const hasUnmatchedMention = matchedIDs.size < ids.size;
+  const hasUnmatchedMention = lastMatchByID.size < ids.size;
+  const matchedIDs = new Set();
   const segments = [];
   let end = 0;
   for (const { index, label, worker } of matches) {
     const suffix = body.slice(index + label.length);
-    // An unmatched ID may belong to a historical name extending this label.
-    if (hasUnmatchedMention && /^\p{White_Space}*[\p{L}\p{M}\p{N}_.·()-]/u.test(suffix)) continue;
+    matchedIDs.add(worker.worker_id);
+    // A later match for this member leaves room for this text to be a historical name.
+    // Keep the existing hyphen boundary for multiword labels when all IDs match.
+    const hasLaterMatch = lastMatchByID.get(worker.worker_id) > index;
+    const mayExtendHistoricalName = hasUnmatchedMention ||
+      (hasLaterMatch && matchedIDs.size < ids.size && !(suffix.startsWith('-') && /\s/.test(label)));
+    if (mayExtendHistoricalName && /^\p{White_Space}*[\p{L}\p{M}\p{N}_.·()-]/u.test(suffix)) continue;
     if (index > end) segments.push({ text: body.slice(end, index) });
     segments.push({ text: label, worker });
     end = index + label.length;
