@@ -849,23 +849,20 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
       assert.doesNotMatch(ssh.textContent, /gh auth login/);
       assert.doesNotMatch(entryWith('仓库页面返回 HTTP 404').textContent, /需要 GitHub 仓库授权/);
     });
-    await t.test('user and Router bubbles show a timestamp on hover without inline metadata', () => {
-      const hint = get('message-time');
-      hint.getBoundingClientRect = () => ({ width: 140, height: 26 });
-      documentElement.clientWidth = 1000;
-      documentElement.clientHeight = 800;
+    await t.test('user and Router bubbles show no timestamp on hover or inline', () => {
+      const html = readFileSync(new URL('./workbench.html', import.meta.url), 'utf8');
+      assert.doesNotMatch(html, /id="message-time"/);
       for (const [body, time] of [['请检查结果', messageTime], ['检查完毕', messageTime + 19000]]) {
         const entry = entryWith(body);
         assert.deepEqual(entry.children.filter(element => element.tag === 'p').map(element => element.textContent), [body]);
         assert.ok(entry.children.every(element => element.tag !== 'details'));
+        assert.equal(entry.listeners.pointerenter, undefined);
+        assert.equal(entry.listeners.pointerleave, undefined);
+        assert.equal(entry.attributes.title, undefined);
+        assert.ok(![...entry.walk()].some(element => element.tag === 'time'));
         const timestamp = new Date(time).toLocaleString('zh-CN');
+        assert.ok(!entry.textContent.includes(timestamp));
         assert.ok(entry.attributes['aria-label'].includes(timestamp));
-        assert.equal(hint.hidden, true);
-        entry.listeners.pointerenter({ pointerType: 'mouse', clientX: 650, clientY: 700 });
-        assert.equal(hint.textContent, timestamp);
-        assert.equal(hint.hidden, false);
-        entry.listeners.pointerleave();
-        assert.equal(hint.hidden, true);
       }
     });
     await t.test('blocked, failed and delivery failure entries show their messages and link to task paths without query params', () => {
