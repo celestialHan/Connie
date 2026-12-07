@@ -260,6 +260,7 @@ export function mentionSegments(body, mentions, workers) {
   const matches = [];
   const matchedIDs = new Set();
   const standaloneLabels = new Set();
+  const standaloneLabelsWithoutLink = new Set();
   const lastMatchByLabel = new Map();
   const nameContinuation = /^\p{White_Space}*[\p{L}\p{M}\p{N}_.·()-]/u;
   let matchEnd = 0;
@@ -284,7 +285,10 @@ export function mentionSegments(body, mentions, workers) {
     matches.push({ index, label, worker, suffix, canContinueName });
     matchedIDs.add(worker.worker_id);
     lastMatchByLabel.set(label, index);
-    if (!canContinueName) standaloneLabels.add(label);
+    if (!canContinueName) {
+      standaloneLabels.add(label);
+      if (!followedByLink) standaloneLabelsWithoutLink.add(label);
+    }
   }
   const hasUnmatchedMention = matchedIDs.size < ids.size;
   const segments = [];
@@ -297,8 +301,9 @@ export function mentionSegments(body, mentions, workers) {
         (standaloneLabels.has(label) || lastMatchByLabel.get(label) > index) &&
         /^\p{White_Space}*[\p{L}\p{M}\p{N}_.·()-][\p{White_Space}\p{L}\p{M}\p{N}_.·()-]*(?:[\/,;.!:，。？、：．｡]|$)/u.test(suffix)) {
       // Keep the longest current name before a hyphen when its shorter prefix is also mentioned.
+      // URL adjacency alone does not establish this shorter name boundary.
       const hasShorterMention = suffix.startsWith('-') &&
-        [...standaloneLabels].some(shorter => label.startsWith(shorter + ' '));
+        [...standaloneLabelsWithoutLink].some(shorter => label.startsWith(shorter + ' '));
       if (!hasShorterMention) continue;
     }
     if (index > end) segments.push({ text: body.slice(end, index) });

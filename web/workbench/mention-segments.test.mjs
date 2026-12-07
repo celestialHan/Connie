@@ -149,6 +149,26 @@ test('mention segments preserve a historical hyphenated name after a multiword m
   ]);
 });
 
+test('mention segments preserve a historical hyphenated name with a shorter mention before a URL', () => {
+  const short = { worker_id: 'short', session_name: 'Code' };
+  const mid = { worker_id: 'mid', session_name: 'Code Review' };
+  const renamed = { worker_id: 'long', session_name: 'Renamed' };
+  const workers = [short, mid, renamed];
+  const mentions = workers.map(({ worker_id }) => ({ worker_id }));
+  const url = 'https://example.test/docs';
+  for (const prefix of ['@Code Review-Team, ', '@Code Review-Team / ']) {
+    const parts = mentionSegments(prefix + '@Renamed / @Code Review / @Code ' + url, mentions, workers);
+    assert.deepEqual(parts, [
+      { text: prefix }, { text: '@Renamed', worker: renamed },
+      { text: ' / ' }, { text: '@Code Review', worker: mid },
+      { text: ' / ' }, { text: '@Code', worker: short }, { text: ' ' + url },
+    ], JSON.stringify(prefix));
+    assert.deepEqual(parseLinkSegments(parts.at(-1).text).filter(part => part.type === 'link'), [
+      { type: 'link', text: url, href: url },
+    ]);
+  }
+});
+
 test('mention segments keep unresolved historical name continuations as text', () => {
   const short = { worker_id: 'short', session_name: 'Code' };
   const mentions = [{ worker_id: 'long' }, { worker_id: 'short' }];
