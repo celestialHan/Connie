@@ -94,7 +94,7 @@ Agent-to-Agent communication between Worker sessions and the Router session uses
 
 - `CONNIE_HOME`: managed Connie state directory (default `~/.connie`).
 - `CONNIE_SERVER`: Server origin URL (for example `http://127.0.0.1:8787`; defaults to the local managed instance origin when running).
-- `CONNIE_SESSION_ID`: local session ID fallback when `--session` is omitted on local Worker CLI commands (`cs_*` for cooperative sessions, or Daemon-opened controlled session ID). Note: `CONNIE_COLLAB_SESSION` is **not** used.
+- `CONNIE_SESSION_ID`: local session ID (`cs_*` for cooperative sessions, or Daemon-opened controlled session ID). It provides a fallback for local Worker commands that accept `--session` and can identify the bound session for `connie send`. Note: `CONNIE_COLLAB_SESSION` is **not** used.
 - `CONNIE_SESSION`: JSON role-session object (`space_id`, `worker_id`, `task_id`, `session_id`, `scope`, `evidence`, `seq`, `artifact_ids`) for direct role-token CLI calls.
 - `CONNIE_SPACE_ID`, `CONNIE_TASK_ID`, `CONNIE_WORKER_ID`: fallback identifiers for direct role-token CLI calls when `--space` / `--task` or `CONNIE_SESSION` fields are omitted.
 - `CONNIE_USER_TOKEN`, `CONNIE_ROUTER_TOKEN`, `CONNIE_WORKER_TOKEN`: role bearer tokens (`CONNIE_<ROLE>_TOKEN`) for direct HTTP CLI calls.
@@ -144,7 +144,9 @@ Or create a new space, attach in cooperative mode, and wake the Router:
 connie collab start --project-name "Project name" --name "Session name" [--cwd ABS_DIR] [--session cs_ID] [--request-id ID] --json
 ```
 
-Save the returned `session_id` (`cs_*`). Pass `--session CS_ID` to subsequent commands unless `CONNIE_SESSION_ID` is set. `--cwd` defaults to the current working directory (an existing canonical absolute directory). Attaching alone does not claim or start any task. Task scope does not grant filesystem access: the host sandbox and its approval policy still apply to every command, including commands outside the writable workspace.
+Save the returned `session_id` (`cs_*`). For `inbox`, `claim`, `context`, `report`, `artifact`, and `detach`, pass `--session CS_ID` or set `CONNIE_SESSION_ID`. `connie send` no longer accepts `--session`. It can resolve the bound session through `CONNIE_SESSION_ID` or the host environment. Use `--target` to specify the recipient.
+
+`--cwd` defaults to the current working directory (an existing canonical absolute directory). Attaching alone does not claim or start any task. Task scope does not grant filesystem access: the host sandbox and its approval policy still apply to every command, including commands outside the writable workspace.
 
 ```sh
 connie inbox --session CS_ID [--after CURSOR] --json
