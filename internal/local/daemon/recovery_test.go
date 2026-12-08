@@ -104,7 +104,7 @@ func newRecoveryFixture(t *testing.T, runtime host.Host) recoveryFixture {
 	return recoveryFixture{d: d, api: api, scope: scope, post: post}
 }
 
-func TestCooperativeSessionCanReregisterAfterProjectDeletion(t *testing.T) {
+func TestDaemonServerIntegrationCooperativeSessionCanReregisterAfterProjectDeletion(t *testing.T) {
 	f := newRecoveryFixture(t, host.New(t.Context(), "", "", "app-server", true))
 	start := sessionCommand{
 		Op: "start_cooperative", Session: "cs_reuse", CWD: f.d.Workspace, Name: "Reused Worker",
@@ -146,7 +146,7 @@ func TestCooperativeSessionCanReregisterAfterProjectDeletion(t *testing.T) {
 	}
 }
 
-func TestRouterCapacityAfterFinish(t *testing.T) {
+func TestDaemonServerIntegrationRouterCapacityAfterFinish(t *testing.T) {
 	runtime := host.New(t.Context(), "", "", "app-server", true)
 	f := newRecoveryFixture(t, runtime)
 	d := f.d
@@ -341,7 +341,7 @@ func newWorkerFixture(t *testing.T) (recoveryFixture, *recoveryWorker, func(requ
 	}, space
 }
 
-func TestWorkerWithoutSummaryReleasesAfterServerSettlement(t *testing.T) {
+func TestDaemonServerIntegrationWorkerWithoutSummaryReleasesAfterServerSettlement(t *testing.T) {
 	f, h, dispatch, space := newWorkerFixture(t)
 	d := f.d
 	for _, state := range []string{"succeeded", "failed", "cancelled"} {
@@ -407,7 +407,7 @@ func TestWorkerWithoutSummaryReleasesAfterServerSettlement(t *testing.T) {
 	}
 }
 
-func TestWorkerResultAfterProgressAndLostAcknowledgement(t *testing.T) {
+func TestDaemonServerIntegrationWorkerResultAfterProgressAndLostAcknowledgement(t *testing.T) {
 	f, h, dispatch, space := newWorkerFixture(t)
 	d := f.d
 	task := dispatch("first-result-task")
@@ -499,7 +499,7 @@ func (h rejectedResumeHost) ResumeWorker(ctx context.Context, spec host.Spec, th
 	return host.Evidence{}, agentadapter.ErrRejected
 }
 
-func TestWorkerResumeRejectionKeepsTaskQueuedAndReportsReason(t *testing.T) {
+func TestDaemonServerIntegrationWorkerResumeRejectionKeepsTaskQueuedAndReportsReason(t *testing.T) {
 	f, h, dispatch, space := newWorkerFixture(t)
 	d := f.d
 	task := dispatch("first-task-after-restart")
@@ -540,7 +540,7 @@ func TestWorkerResumeRejectionKeepsTaskQueuedAndReportsReason(t *testing.T) {
 	}
 }
 
-func TestControlledClaimFailureReleasesAndReplaysOriginal(t *testing.T) {
+func TestDaemonServerIntegrationControlledClaimFailureReleasesAndReplaysOriginal(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		committed bool
@@ -644,7 +644,7 @@ func TestControlledClaimFailureReleasesAndReplaysOriginal(t *testing.T) {
 	}
 }
 
-func TestControlledClaimDoesNotRetryAnUnconfirmedHostStart(t *testing.T) {
+func TestDaemonServerIntegrationControlledClaimDoesNotRetryAnUnconfirmedHostStart(t *testing.T) {
 	f, h, dispatch, _ := newWorkerFixture(t)
 	h.startErr = context.DeadlineExceeded
 	task := dispatch("task-start-unconfirmed")
@@ -659,7 +659,7 @@ func TestControlledClaimDoesNotRetryAnUnconfirmedHostStart(t *testing.T) {
 	}
 }
 
-func TestRouterAbsenceUnderDifferentControllerGrant(t *testing.T) {
+func TestDaemonServerIntegrationRouterAbsenceUnderDifferentControllerGrant(t *testing.T) {
 	f := newRecoveryFixture(t, host.New(t.Context(), "", "", "app-server", true))
 	d := f.d
 	out, err := d.coop(t.Context(), sessionCommand{Op: "start_cooperative", Session: "cs_grant",
@@ -689,7 +689,7 @@ func TestRouterAbsenceUnderDifferentControllerGrant(t *testing.T) {
 	}
 }
 
-func TestBackgroundWorkerStatusAndIntervene(t *testing.T) {
+func TestDaemonServerIntegrationBackgroundWorkerStatusAndIntervene(t *testing.T) {
 	f, h, submit, space := newWorkerFixture(t)
 	d := f.d
 	task := submit("background-task")
@@ -731,7 +731,7 @@ func (h *workerReadyTestHost) Input(ctx context.Context, spec host.Spec, text st
 	return h.recoveryWorker.Input(ctx, spec, text, images...)
 }
 
-func TestApprovedBackgroundSpawnRegistersAndAcceptsWork(t *testing.T) {
+func TestDaemonServerIntegrationApprovedBackgroundSpawnRegistersAndAcceptsWork(t *testing.T) {
 	f, h, _, space := newWorkerFixture(t)
 	d := f.d
 	capture := &workerReadyTestHost{recoveryWorker: h}
@@ -834,7 +834,7 @@ func (h *interruptedRecoveryWorker) RecoverInterruptedWorker(ctx context.Context
 	return proof, nil
 }
 
-func TestInterruptedWorkerReconcilesWithoutRerunning(t *testing.T) {
+func TestDaemonServerIntegrationInterruptedWorkerReconcilesWithoutRerunning(t *testing.T) {
 	f, h, dispatch, space := newWorkerFixture(t)
 	d := f.d
 	task := dispatch("interrupted-task")

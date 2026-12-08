@@ -26,7 +26,7 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 | `scripts/` | 启动、安装、发行构建与校验和清单脚本。 |
 | `tests/` | 跨组件验证与共享测试数据：`tests/integration/` 放 HTTP L1、冷启动与真实宿主集成测试；`tests/fixtures/` 放合成样例。 |
 
-- **测试就近原则**：Go 单元测试（`*_test.go`）和模块内单测（`web/*.test.mjs`）就近放在各自源码目录；跨模块集成测试与共享样例统一放在 `tests/`。
+- **测试就近原则**：Go 包内测试（`*_test.go`）和工作台单测（`web/*.test.mjs`）放在各自源码目录。黑盒集成测试与共享样例放在 `tests/`。需要访问 Daemon 包内状态的 Server 集成测试保留在 Daemon 包，命名以 `TestDaemonServerIntegration` 开头，由集成测试命令执行。
 - **根目录整洁约束**：[目录白名单](.github/lint/repository.json)规定顶层及受管子目录的准入项。**禁止在根目录放置协议说明、设计笔记、研发上下文或过程文档**，统一归档到 `docs/` 对应目录。
 
 ## 研发规范
@@ -35,16 +35,19 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 
 在仓库根目录运行 `sh scripts/lint.sh all`。可将 `all` 替换为 `structure`、`go`、`web`、`docs` 或 `security-workflow` 单独验证。`structure` 同时检查 Go 参数命名，包括测试与各平台源码。`external-links` 单独联网运行。规则总览见 [Lint 维护指南](.github/lint/README.md)，工具版本见 [tools.lock.json](.github/lint/tools.lock.json)。本地入口使用 PATH 上的锁定版本和已缓存的 Go 依赖。
 
-PR 和推送到 `main` 时，CI 会运行 [Lint（lint.yml）](.github/workflows/lint.yml)及[单测工作流（unit-tests.yml）](.github/workflows/unit-tests.yml)。单测工作流分别执行 `npm test` 和 `npm run test:go`。
+PR 和推送到 `main` 时，CI 会运行 [Lint（lint.yml）](.github/workflows/lint.yml)及[测试工作流（unit-tests.yml）](.github/workflows/unit-tests.yml)。测试结果分为工作台、本机端、服务端三组单测，以及一组包含安装器的集成测试。
 
 按改动范围运行对应测试。
 
 | 改动范围 | 推荐检查命令 |
 | --- | --- |
-| Go 实现（`cmd/`、`internal/`） | `npm run test:go`（覆盖全部 Go 包和黑盒测试） |
-| 工作台和安装器 | `npm test` |
-| 工作台前端（`web/`） | `node --check web/workbench.js && node --test --test-isolation=none web/workbench.test.mjs` |
-| 无 Node 黑盒生命周期 | `go test -mod=readonly -v ./tests/integration` |
+| 工作台前端（`web/`） | `node --check web/workbench.js && npm test` |
+| 本机端 Go 单测（`cmd/`、`internal/cli/`、`internal/local/`、`internal/pkg/`、`skills/`） | `npm run test:go:local` |
+| 服务端 Go 单测（`internal/server/`、`web/` 中的 Go 静态资源测试） | `npm run test:go:server` |
+| 全部 Go 单测 | `npm run test:go` |
+| 全部集成测试（Go 与安装器） | `npm run test:integration` |
+| Go 集成测试（黑盒生命周期与 Daemon、Server 协作） | `npm run test:go:integration` |
+| 安装器集成测试 | `npm run test:installer:integration` |
 | 纯文档改动 | 校验改动与引用范围内的相对链接有效，并运行 `git diff --check`（汇报时明确说明未运行代码测试） |
 
 ## 构建发布流程

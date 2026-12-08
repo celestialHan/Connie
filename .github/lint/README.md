@@ -4,7 +4,7 @@
 
 工具版本锁在 [tools.lock.json](tools.lock.json)。每次 PR 或推到 `main` 跑前五项；外链检查要联网，所以只在每周一或手动时跑。
 
-PR 和推送到 `main` 时，[单测工作流](../workflows/unit-tests.yml)也会运行 `npm test` 和 `npm run test:go`。
+PR 和推送到 `main` 时，[测试工作流](../workflows/unit-tests.yml)分别报告 `web-unit-test`、`local-unit-test`、`server-unit-test` 和 `integration-test`。对应的本地命令是 `npm test`、`npm run test:go:local`、`npm run test:go:server` 和 `npm run test:integration`。Go 测试启用竞态检测。集成项依次运行 Connie 黑盒生命周期、Daemon 与 Server 协作、安装器三组测试，并分别保留各组的运行日志。
 
 ## 目录结构
 

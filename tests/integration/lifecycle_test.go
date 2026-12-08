@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"connie/internal/pkg/slogx"
 )
 
 func TestLifecycleWithoutNode(t *testing.T) { testLifecycle(t, true) }
@@ -77,14 +79,19 @@ func testLifecycle(t *testing.T, mock bool) {
 		return result
 	}
 	defer func() {
+		if t.Failed() {
+			logLifecycleDiagnostics(t, home)
+		}
 		cmd := exec.Command(binary, "stop")
 		cmd.Env = []string{"CONNIE_HOME=" + home, "PATH=" + dir}
 		_ = cmd.Run()
 	}()
+	t.Log("Starting the Server and Daemon")
 	start := run(options...)
 	if start["runtime"] != "go" || start["host_mode"] != mode || start["state"] != "running" {
 		t.Fatal(start)
 	}
+	t.Log("Running up again to check that the running instance is reused")
 	second := run(options...)
 	if second["server_pid"] != start["server_pid"] || second["daemon_pid"] != start["daemon_pid"] {
 		t.Fatal(second)
@@ -108,6 +115,7 @@ func testLifecycle(t *testing.T, mock bool) {
 		return
 	}
 	run("stop", "--component", "server")
+	t.Log("Restarting the Server while leaving the Daemon running")
 	after := run(options...)
 	if after["server_pid"] == start["server_pid"] || after["daemon_pid"] != start["daemon_pid"] {
 		t.Fatal(after)
@@ -126,6 +134,19 @@ func testLifecycle(t *testing.T, mock bool) {
 	}
 	if got := run("stop"); got["state"] != "stopped" {
 		t.Fatal(got)
+	}
+}
+
+func logLifecycleDiagnostics(t *testing.T, home string) {
+	t.Helper()
+	entries, err := slogx.ReadLogs(t.Context(), home, "all", 30, false, nil)
+	if err != nil {
+		t.Logf("Cannot read test Server and Daemon logs: %v", err)
+		return
+	}
+	t.Logf("Test Server and Daemon logs (%d recent entries):", len(entries))
+	for _, entry := range entries {
+		t.Log(entry)
 	}
 }
 

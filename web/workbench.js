@@ -25,7 +25,10 @@ export { readEditorText, domPositionToTextOffset, textOffsetToDomPosition } from
 export { approvalMachine, approvalPhase } from './workbench/approval.js';
 
 export function startWorkbench({
-  now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, fetcher = globalThis.fetch,
+  now = Date.now,
+  setTimer = globalThis.setTimeout.bind(globalThis),
+  clearTimer = globalThis.clearTimeout.bind(globalThis),
+  fetcher = globalThis.fetch.bind(globalThis),
 } = {}) {
   const workbench = { now, setTimer, clearTimer, fetcher };
   mountDOM(workbench);

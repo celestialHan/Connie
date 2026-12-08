@@ -128,7 +128,7 @@ func TestListLocalSessionsAllowsRetryAfterFailedRegistration(t *testing.T) {
 	}
 }
 
-func TestListLocalSessionsAllowsReattachAfterWorkerDeletion(t *testing.T) {
+func TestDaemonServerIntegrationListLocalSessionsAllowsReattachAfterWorkerDeletion(t *testing.T) {
 	for _, destination := range []string{"original_project", "another_project"} {
 		t.Run(destination, func(t *testing.T) {
 			f := newRecoveryFixture(t, host.New(t.Context(), "", "", "app-server", true))
@@ -196,7 +196,7 @@ func TestListLocalSessionsAllowsReattachAfterWorkerDeletion(t *testing.T) {
 	}
 }
 
-func TestNewCooperativeMemberNotifiesRouterInBackground(t *testing.T) {
+func TestDaemonServerIntegrationNewCooperativeMemberNotifiesRouterInBackground(t *testing.T) {
 	ctx := t.Context()
 	h := &replyTestHost{Host: host.New(ctx, "", "", "app-server", true)}
 	f := newRecoveryFixture(t, h)
@@ -280,7 +280,7 @@ func TestNewCooperativeMemberNotifiesRouterInBackground(t *testing.T) {
 	}
 }
 
-func TestAttachExistingAgentUsesCooperativeRegistration(t *testing.T) {
+func TestDaemonServerIntegrationAttachExistingAgentUsesCooperativeRegistration(t *testing.T) {
 	f := newRecoveryFixture(t, host.New(t.Context(), "", "", "app-server", true))
 	d := f.d
 	home, err := filepath.EvalSymlinks(t.TempDir())

@@ -92,6 +92,13 @@ export function addImages(editor, files) {
 
 
 export function initializeForm(editor) {
+  const quote = editor.quote && editor.workbench.make('div', { class: 'composer-quote', 'aria-label': '回复引用' },
+    editor.workbench.quoteExcerpt(editor.quote),
+    editor.workbench.button(editor.workbench.icon('close', 16), () => setComposerQuote(editor.workbench, editor.key), {
+      class: 'composer-quote-remove', title: '取消引用', 'aria-label': '取消引用',
+      disabled: editor.readOnly, 'data-focus': editor.key + ':clear-reply',
+    }));
+  const controls = quote ? [editor.area, editor.choose] : [editor.choose, editor.area];
   editor.form = editor.workbench.make('form', { class: editor.item ? 'card composer stack' : 'pmo-composer', on: { submit: async event => {
     event.preventDefault();
     closeMention(editor);
@@ -163,9 +170,7 @@ export function initializeForm(editor) {
       editor.area),
     !editor.readOnly && editor.workbench.text(editor.shortcuts, 'meta'), editor.status,
     editor.workbench.make('div', { class: 'row form-actions' }, editor.send)]
-    : [editor.imageStatus, editor.mentionMenu, editor.status, editor.quote && editor.workbench.make('div', { class: 'composer-quote', 'aria-label': '回复引用' },
-      editor.workbench.quoteExcerpt(editor.quote),
-      editor.workbench.button('取消引用', () => setComposerQuote(editor.workbench, editor.key), { disabled: editor.readOnly, 'data-focus': editor.key + ':clear-reply' })),
-      editor.workbench.make('div', { class: 'composer-bar' }, editor.preview, editor.picker, editor.choose, editor.area, editor.send),
+    : [editor.imageStatus, editor.mentionMenu, editor.status,
+      editor.workbench.make('div', { class: 'composer-bar' }, quote, editor.preview, editor.picker, controls, editor.send),
       editor.workbench.make('span', { class: 'sr-only', id: 'pmo-composer-shortcuts' }, editor.shortcuts)]);
 }

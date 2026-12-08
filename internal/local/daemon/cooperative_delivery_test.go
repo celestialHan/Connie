@@ -18,7 +18,7 @@ import (
 	"connie/internal/local/localstore"
 )
 
-func TestCooperativeInboxDeliversToOriginalCodexThread(t *testing.T) {
+func TestDaemonServerIntegrationCooperativeInboxDeliversToOriginalCodexThread(t *testing.T) {
 	ctx := t.Context()
 	fixture := newRecoveryFixture(t, host.New(ctx, "", "", "app-server", true))
 	d := fixture.d

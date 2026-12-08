@@ -142,17 +142,8 @@ export function eventCard(workbench, event, allowReply, replied, chatRole, { sum
     references?.length ? workbench.make('div', { class: 'row' }, references) : null,
     taskID && workbench.routeLink('查看任务', { ...workbench.base(), tab: 'tasks', item: taskID, from: 'pmo', fromWorkerId: workbench.route.workerId },
       { class: 'action', 'data-focus': 'event-task:' + event.cursor }),
-    canQuote && workbench.button('回复', () => {
-      const excerpt = [...body.trim().replace(/\s+/gu, ' ')];
-      setComposerQuote(workbench, composerId, {
-        cursor: event.cursor, text: excerpt.length > 240 ? excerpt.slice(0, 239).join('') + '…' : excerpt.join(''),
-      });
-    }, {
-      class: 'message-reply', 'data-focus': 'quote-message:' + event.cursor,
-      disabled: ['submitting', 'unknown'].includes(workbench.deliveries.get(composerId)?.state),
-    }),
   ];
-  return workbench.make('article', {
+  const bubble = workbench.make('article', {
     class: 'stack entry chat-bubble chat-' + chatRole,
     'aria-label': message ? [label, timestamp].filter(Boolean).join('，') : undefined,
   }, (!message || userDirect) && workbench.make('div', { class: 'row meta' },
@@ -160,6 +151,17 @@ export function eventCard(workbench, event, allowReply, replied, chatRole, { sum
   content,
   allowReply && ['question', 'decision'].includes(event.kind) && validID(data.work_id) &&
     !replied.has(data.work_id) && composer(workbench, data.work_id));
+  if (!canQuote) return bubble;
+  const reply = workbench.button(workbench.icon('reply', 18), () => {
+    const excerpt = [...body.trim().replace(/\s+/gu, ' ')];
+    setComposerQuote(workbench, composerId, {
+      cursor: event.cursor, text: excerpt.length > 240 ? excerpt.slice(0, 239).join('') + '…' : excerpt.join(''),
+    });
+  }, {
+    class: 'message-reply', title: '回复', 'aria-label': '回复', 'data-focus': 'quote-message:' + event.cursor,
+    disabled: ['submitting', 'unknown'].includes(workbench.deliveries.get(composerId)?.state),
+  });
+  return workbench.make('div', { class: 'chat-reply-row' + (chatRole === 'user' ? ' chat-reply-row-user' : '') }, bubble, reply);
 }
 
 export function optimisticUserEntry(workbench, deliveryKey, record, { writable, replied, receipts }) {

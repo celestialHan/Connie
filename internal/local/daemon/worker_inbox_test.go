@@ -99,7 +99,7 @@ func (h *inboxNotificationHost) Interrupt(ctx context.Context, spec host.Spec, t
 	return nil
 }
 
-func TestManagedWorkerUsesTheSameInbox(t *testing.T) {
+func TestDaemonServerIntegrationManagedWorkerUsesTheSameInbox(t *testing.T) {
 	f, runtime, dispatch, space := newWorkerFixture(t)
 	ctx, d := t.Context(), f.d
 	h := &inboxNotificationHost{recoveryWorker: runtime}
@@ -240,7 +240,7 @@ func TestWorkerInboxPagesLongTextOnUTF8Boundary(t *testing.T) {
 	}
 }
 
-func TestDirectWorkerMessageNotifiesRouterWithoutABoundReply(t *testing.T) {
+func TestDaemonServerIntegrationDirectWorkerMessageNotifiesRouterWithoutABoundReply(t *testing.T) {
 	f, runtime, _, space := newWorkerFixture(t)
 	d := f.d
 	h := &inboxNotificationHost{recoveryWorker: runtime}

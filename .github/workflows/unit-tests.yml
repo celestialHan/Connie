@@ -1,4 +1,4 @@
-name: Unit Tests
+name: Tests
 
 on:
   pull_request:
@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: unit-tests-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  group: tests-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
@@ -20,22 +20,37 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        item: [workbench-and-installer, go]
+        item: [web-unit-test, local-unit-test, server-unit-test, integration-test]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        if: matrix.item != 'web-unit-test'
         with:
           go-version-file: go.mod
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
       - name: Populate Go module cache
+        id: dependencies
+        if: matrix.item != 'web-unit-test'
         run: go mod download
-      - name: Run workbench and installer tests
-        if: matrix.item == 'workbench-and-installer'
+      - name: Run workbench tests
+        if: matrix.item == 'web-unit-test'
         run: npm test
-      - name: Run Go tests
-        if: matrix.item == 'go'
-        run: npm run test:go
+      - name: Run local Go unit tests
+        if: matrix.item == 'local-unit-test'
+        run: npm run test:go:local
+      - name: Run server Go unit tests
+        if: matrix.item == 'server-unit-test'
+        run: npm run test:go:server
+      - name: Run Go lifecycle integration tests
+        if: matrix.item == 'integration-test'
+        run: npm run test:go:integration:lifecycle
+      - name: Run Daemon and Server integration tests
+        if: ${{ !cancelled() && matrix.item == 'integration-test' && steps.dependencies.outcome == 'success' }}
+        run: npm run test:go:integration:daemon
+      - name: Run installer integration tests
+        if: ${{ !cancelled() && matrix.item == 'integration-test' && steps.dependencies.outcome == 'success' }}
+        run: npm run test:installer:integration

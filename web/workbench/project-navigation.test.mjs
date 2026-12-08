@@ -137,6 +137,30 @@ test('PMO keeps the message editor across live updates and sends Enter only afte
   assert.equal(editor().textContent, '');
 });
 
+test('browser-native startup loads projects, polls, and clears polling when hidden', async t => {
+  let hostReads = 0;
+  const wb = await workbench(t, {
+    hash: '#/workbench',
+    browserGlobals: true,
+    fetch: path => {
+      if (path !== '/workbench/host.json') return undefined;
+      hostReads++;
+      return response({ host_mode: 'mock' });
+    },
+  });
+  assert.equal(hostReads, 1);
+  assert.equal(wb.calls.filter(call => call.path === '/spaces').length, 1);
+
+  wb.ids.projects.dispatchEvent(new Event('click'));
+  assert.match(wb.ids['project-menu'].textContent, /项目 A/);
+  assert.match(wb.ids['project-menu'].textContent, /项目 B/);
+  await wb.tick();
+  assert.equal(wb.calls.filter(call => call.path === '/spaces').length, 2);
+
+  await wb.visibility(true);
+  assert.deepEqual(wb.delays(), []);
+});
+
 test('empty project list lands on the workbench fallback page without fake projects and exposes create project', async t => {
   let spaces = [];
   const wb = await workbench(t, {

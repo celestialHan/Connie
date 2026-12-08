@@ -122,7 +122,7 @@ export const deferred = () => Promise.withResolvers();
 
 export async function workbench(t, {
   fetch, hash = routeHash(base), historyState = null, scrollHeight, clientHeight, viewportWidth,
-  storage: initialStorage = {}, storageThrows = false, prefersDark = false,
+  storage: initialStorage = {}, storageThrows = false, prefersDark = false, browserGlobals = false,
 } = {}) {
   const doc = new EventTarget(), window = new EventTarget();
   const ids = Object.fromEntries(['workspace', 'rail', 'rail-toggle', 'rail-resize', 'members', 'main', 'layer', 'layer-title', 'layer-content',
@@ -170,7 +170,7 @@ export async function workbench(t, {
   const calls = [];
   const log = [{ cursor: 1, kind: 'question', data: { work_id: 'item-a', question: '问题', task_id: 'task-a' } }];
   let timerID = 0, clock = 0;
-  startWorkbench({
+  const runtime = {
     now: () => clock,
     setTimer: (callback, delay) => { timers.set(++timerID, { callback, delay }); return timerID; },
     clearTimer: id => timers.delete(id),
@@ -195,7 +195,12 @@ export async function workbench(t, {
       };
       return await fetch?.(path, options) ?? response(items[path] ?? {});
     },
-  });
+  };
+  if (browserGlobals) {
+    startWithBrowserGlobals(runtime);
+  } else {
+    startWorkbench(runtime);
+  }
   t.after(() => window.dispatchEvent(new Event('pagehide')));
   await flush();
   const runTimer = async delay => {
@@ -232,6 +237,23 @@ export async function workbench(t, {
       await flush();
     },
   };
+}
+
+function startWithBrowserGlobals(runtime) {
+  // Exercise the default dependencies with the same receiver checks as browser APIs.
+  const functions = { setTimeout: runtime.setTimer, clearTimeout: runtime.clearTimer, fetch: runtime.fetcher };
+  const originals = Object.fromEntries(Object.keys(functions).map(key => [key, globalThis[key]]));
+  for (const [key, fn] of Object.entries(functions)) {
+    globalThis[key] = function (...args) {
+      assert.equal(this, globalThis, `${key} requires the browser global receiver`);
+      return fn(...args);
+    };
+  }
+  try {
+    startWorkbench({ now: runtime.now });
+  } finally {
+    Object.assign(globalThis, originals);
+  }
 }
 
 function setupMedia(doc, window, prefersDark, initialViewportWidth) {

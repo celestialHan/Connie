@@ -3,7 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test --test-isolation=none tests/integration/install-script.test.mjs web/workbench.test.mjs",
-    "test:go": "go test -race -mod=readonly -v ./..."
+    "test": "node --test --test-isolation=none web/workbench.test.mjs",
+    "test:go": "go test -race -mod=readonly -v -skip '^TestDaemonServerIntegration' ./cmd/... ./internal/... ./skills/... ./web/...",
+    "test:go:local": "go test -race -mod=readonly -v -skip '^TestDaemonServerIntegration' ./cmd/... ./internal/cli/... ./internal/local/... ./internal/pkg/... ./skills/...",
+    "test:go:server": "go test -race -mod=readonly -v ./internal/server/... ./web/...",
+    "test:integration": "npm run test:go:integration && npm run test:installer:integration",
+    "test:go:integration": "npm run test:go:integration:lifecycle && npm run test:go:integration:daemon",
+    "test:go:integration:lifecycle": "go test -race -mod=readonly -v ./tests/integration/...",
+    "test:go:integration:daemon": "go test -race -mod=readonly -v -run '^TestDaemonServerIntegration' ./internal/local/daemon",
+    "test:installer:integration": "node --test --test-isolation=none tests/integration/install-script.test.mjs"
   }
 }

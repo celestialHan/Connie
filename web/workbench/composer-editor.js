@@ -19,6 +19,7 @@ export function initializeEditor(editor) {
   editor.readOnly = ['submitting', 'unknown'].includes(editor.delivery?.state);
   editor.quote = !editor.item && editor.workbench.replyTargets.get(editor.key);
   const workerLabel = editor.workerId ? '发给' + editor.workbench.nameOf(editor.workerId) : undefined;
+  const placeholder = editor.quote ? '回复…' : workerLabel ?? '发送消息给 PMO';
   editor.selected = (editor.item || editor.workerId) ? emptyImageSelection : editor.workbench.imageDrafts.get(editor.key) ?? emptyImageSelection;
   const mentionId = 'pmo-mention-listbox';
   editor.mentionMenu = !editor.item && !editor.workerId && editor.workbench.make('div', {
@@ -40,7 +41,7 @@ export function initializeEditor(editor) {
     'aria-describedby': !editor.item ? 'pmo-composer-shortcuts' : undefined,
     'aria-readonly': editor.readOnly ? 'true' : undefined,
     'data-readonly': editor.readOnly ? 'true' : undefined,
-    'data-placeholder': !editor.item ? workerLabel ?? '发送消息给 PMO' : undefined,
+    'data-placeholder': !editor.item ? placeholder : undefined,
     'data-focus': editor.key,
     ...(editor.mentionMenu && {
       'aria-haspopup': 'listbox',
