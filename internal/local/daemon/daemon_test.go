@@ -688,7 +688,7 @@ func testCooperativeQuestion(t *testing.T, d *Daemon, request sessionCommand, me
 	}
 	capture := d.Host.(*replyTestHost)
 	if capture.spec.Work != letter.ID || capture.spec.ReplyMessageID != "" ||
-		!strings.Contains(capture.text, "--worker "+member.ID+" --reply-to "+letter.ID) ||
+		!strings.Contains(capture.text, "--target "+member.ID+" --reply-to "+letter.ID) ||
 		strings.Contains(capture.text, "original conversation") {
 		t.Fatalf("incorrect Worker conversation reminder: %+v %q", capture.spec, capture.text)
 	}

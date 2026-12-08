@@ -376,7 +376,7 @@ func TestWorkerCommandNoticeDeliveredAsDedicatedRouterReview(t *testing.T) {
 func TestRouterConversationReminder(t *testing.T) {
 	w := work{ID: "letter", Space: "space", Worker: "worker", Kind: "message", TargetRole: "router"}
 	prompt := routerInboxReminder(w)
-	if w.pmoMessage() || !strings.Contains(prompt, "--worker worker --reply-to letter") ||
+	if w.pmoMessage() || !strings.Contains(prompt, "--target worker --reply-to letter") ||
 		strings.Contains(prompt, "final response to the user") {
 		t.Fatalf("unexpected Worker message reminder: %q", prompt)
 	}

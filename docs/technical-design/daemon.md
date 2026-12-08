@@ -250,7 +250,7 @@ sequenceDiagram
 
 受管 Worker 和 Router 的协作提醒可以包含正文。受管 Worker 通过 `inbox` 工具读取条目并 ack，受管 Router 通过 `connie inbox` 读取项目收件箱条目并 ack。无法在会话内执行 CLI 的 Router 后端保留条目，投递回执记为 `unsupported`。ack 表示已读。`worker_message_notice`、`question`、`result_available` 和命令审批提醒均不含授权与直接执行说明。详见 [收件箱与会话提醒](architecture.md#收件箱与会话提醒)。
 
-受控 Worker 的 CLI 发信由 Daemon 校验本机会话后转交到 `POST /v1/collab/spaces/:space/router/messages`，宿主的原生 `ask` 也走同一路径。Router 接到 Worker 来信时，提醒提示用 `connie send --worker WORKER_ID --reply-to WORK_ID` 跟进。PMO 自动写回只绑定携带匹配 `message_id` 的非通知用户消息。
+受控 Worker 的 CLI 发信由 Daemon 校验本机会话后转交到 `POST /v1/collab/spaces/:space/router/messages`，宿主的原生 `ask` 也走同一路径。Router 接到 Worker 来信时，提醒提示用 `connie send --target WORKER_ID --reply-to WORK_ID` 跟进。PMO 自动写回只绑定携带匹配 `message_id` 的非通知用户消息。
 
 Daemon 在 `internal/local/daemon/session.go` 中处理本地存量会话的登记、任务认领和凭据申请。CLI 的会话绑定和重试规则见 [CLI 如何操作本地存量会话](cli.md#cli-如何操作本地存量会话)。
 

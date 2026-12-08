@@ -75,7 +75,7 @@ Follow these rules strictly on every Router turn:
    - After approval and attachment, a `worker_ready` inbox reminder starts a follow-up turn. Read the ready item and its `source_item_id` when present. Check the current Worker and existing tasks, then dispatch remaining work to that Worker if it is still needed.
 4. **Answering Worker questions via CLI (Agent Session handoff)**:
    - PMO automatic writeback applies **only** to PMO user messages. Turns triggered by `question`, `result_available`, `reply` (to a `decision`), or initial `wake` are **not** automatically written back to PMO or to Worker inboxes.
-   - Read and acknowledge Worker messages with `connie inbox`. Send a new message with `connie send --space SPACE_ID --worker WORKER_ID --text "Message" --json`. For follow-ups, add `--reply-to WORK_ID`, including when the earlier item is a legacy `question`. Save each returned `work_id`. Optional `--from` must exactly match the authenticated Router subject (the space ID), which is also the default.
+   - Read and acknowledge Worker messages with `connie inbox`. Send a new message with `connie send --space SPACE_ID --target WORKER_ID --text "Message" --json`. For follow-ups, add `--reply-to WORK_ID`, including when the earlier item is a legacy `question`. Save each returned `work_id`.
    - Ordinary inbox messages can still be queued while the project is `unknown` and tasks are being reconciled.
    - Use `steer` to guide an active controlled task.
 
@@ -83,10 +83,10 @@ Follow these rules strictly on every Router turn:
 
 Agent-to-Agent communication between Worker sessions and the Router session uses existing `connie` CLI commands:
 
-1. Send a message with `connie send --session CS_ID --text "Should we keep v1 compatibility?" --json`. Save the returned `work_id`.
+1. Send a message with `connie send --target router --text "Should we keep v1 compatibility?" --json`. Save the returned `work_id`.
 2. Read messages with `connie inbox --session CS_ID --item WORK_ID --json` and acknowledge them with `connie inbox --session CS_ID --ack WORK_ID --json`.
 3. Use `data.item_id` to find the earlier item referenced by a `message` or legacy `reply`. A legacy `question` uses its own `work_id`.
-4. Follow up with `connie send --session CS_ID --reply-to WORK_ID --text "Thanks, I’ll add a test." --json`. Multiple messages can reference the same item. The legacy `ask-router` alias sends a message without a reference.
+4. Follow up with `connie send --target router --reply-to WORK_ID --text "Thanks, I’ll add a test." --json`. Multiple messages can reference the same item.
 
 ## CLI Reference
 
@@ -151,7 +151,7 @@ connie inbox --session CS_ID [--after CURSOR] --json
 connie inbox --session CS_ID --ack ITEM_ID --json
 connie claim TASK_ID --session CS_ID [--request-id ID] --json
 connie context --session CS_ID [--watch] --json
-connie send --text "Message for the Router" --session CS_ID --json
+connie send --target router --text "Message for the Router" --json
 connie report progress --task TASK_ID --session CS_ID [--seq N] --summary "Checking scope" [--request-id ID] --json
 connie report blocked --task TASK_ID --session CS_ID [--seq N] --summary "Blocked reason" [--request-id ID] --json
 connie report result --task TASK_ID --session CS_ID [--seq N] [--outcome succeeded|failed|cancelled] --summary "Findings" [--request-id ID] --json
@@ -177,7 +177,7 @@ For a host-verified controlled session opened by the local Daemon (`connie sessi
 connie collab start --mode controlled --session SESSION_ID --project-name "Project name" [--request-id ID] --json
 connie attach --mode controlled --space SPACE_ID --session SESSION_ID [--request-id ID] --json
 connie context --session SESSION_ID [--watch] --json
-connie send --text "Message" --session SESSION_ID --json
+connie send --target router --text "Message" --json
 connie detach --session SESSION_ID --json
 ```
 
@@ -198,13 +198,16 @@ connie dispatch [--space SPACE_ID] --worker WORKER_ID --instruction TEXT [--requ
 connie steer [--space SPACE_ID] --task TASK_ID --instruction TEXT [--request-id ID] --json
 connie cancel [--space SPACE_ID] --task TASK_ID --reason TEXT [--request-id ID] --json
 connie decision request [--space SPACE_ID] --question TEXT [--request-id ID] --json
-connie send [--space SPACE_ID] --worker WORKER_ID --text TEXT [--reply-to WORK_ID] [--from FROM] [--request-id ID] --json
+connie send [--space SPACE_ID] --target WORKER_ID --text TEXT [--reply-to WORK_ID] [--request-id ID] --json
 connie reply [--space SPACE_ID] --message ITEM_ID --text TEXT [--request-id ID] --json
 connie collab finish [--space SPACE_ID] --summary TEXT [--request-id ID] --json
 ```
 
 - The legacy `connie reply` entry point binds one answer per Worker question. It answers a Worker `question` (`--message QUESTION_WORK_ID`, writing to that Worker's inbox) or posts a Router reply to a PMO user `message_id` (`--message MESSAGE_ID`). PMO writeback skips duplicate replies to the same message.
 - `connie dispatch` via CLI requires `scope` inside `CONNIE_SESSION` JSON.
+
+- For `send`, use `--text TEXT` or one positional body. The sender comes from role credentials or the bound session discovered through `CONNIE_SESSION_ID` or the host environment. With only a Worker identity, the target defaults to `router`. With both identities, use `--target router` to send as a Worker or `--target WORKER_ID` to send as the Router. Use `--reply-to` to reference the earlier item.
+- Each `send` without `--request-id` gets a new ID. For idempotent retries, specify an ID on the first attempt and reuse it with the same sender, recipient, and body.
 
 ## Security and Skill Installation
 

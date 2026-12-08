@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -240,7 +241,8 @@ func TestCooperativeClaimRejectionAllowsNextClaimAndDetach(t *testing.T) {
 	if _, err := localSession(t.Context(), i, "attach", options, nil, controlCall, serverCall); err != nil {
 		t.Fatal(err)
 	}
-	out, err := localSession(t.Context(), i, "send", values{"session": "cs_test", "text": "follow-up", "reply-to": "original", "request-id": "stable"}, nil, controlCall, serverCall)
+	t.Setenv("CONNIE_SESSION_ID", "cs_test")
+	out, err := localSession(t.Context(), i, "send", values{"text": "follow-up", "reply-to": "original", "request-id": "stable"}, nil, controlCall, serverCall)
 	if err != nil || out["work_id"] != "sent" {
 		t.Fatalf("cooperative send: %v, %v", out, err)
 	}
@@ -391,8 +393,16 @@ func TestControlledSendUsesDaemonIPC(t *testing.T) {
 	if _, err := localSession(t.Context(), instance, "attach", values{"mode": "controlled", "tool": "codex", "session": "session", "space": "space"}, nil, call, nil); err != nil {
 		t.Fatal(err)
 	}
-	out, err := localSession(t.Context(), instance, "send", values{"session": "session", "text": "follow-up", "reply-to": "original", "request-id": "stable"}, nil, call, nil)
-	if err != nil || out["work_id"] != "sent" {
-		t.Fatalf("controlled send: %v, %v", out, err)
+	t.Setenv("CONNIE_SESSION_ID", "session")
+	for _, target := range []string{"", "router"} {
+		out, err := localSession(t.Context(), instance, "send", values{"space": "space", "target": target, "text": "follow-up", "reply-to": "original", "request-id": "stable"}, nil, call, nil)
+		if err != nil || out["work_id"] != "sent" {
+			t.Fatalf("controlled send: %v, %v", out, err)
+		}
+	}
+	for _, v := range []values{{"target": "another-worker"}, {"space": "another-space"}} {
+		if _, err := localSession(t.Context(), instance, "send", v, nil, call, nil); !errors.Is(err, flag.ErrHelp) {
+			t.Fatalf("controlled send accepted %v: %v", v, err)
+		}
 	}
 }

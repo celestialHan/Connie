@@ -108,7 +108,7 @@ Server 或 Daemon 返回下列错误时，CLI 会显示具体原因，退出码�
 | `claim [--session <id>] [--request-id <id>] <task_id>` | 自主会话加入空间后可以认领任务，同一时间只能认领一个。认领结果不明时须用同一任务重试。 |
 | `detach [--session <id>]` | 退出协作。受控会话由 Daemon 解绑并更新本地记录，请求 ID 为 `<attach_req>:detach`。自主会话须先处理待确认的认领，已退出时直接返回当前绑定，否则向 Server 申请退出并记录 `detached` 或 `detaching`。直连时按 Worker ID 退出。 |
 | `context [--session <id>] [--watch]` | 查看空间上下文，可每秒刷新。受控会话问 Daemon，自主会话和直连调用向 Server 查询。 |
-| `send --text <text> [--reply-to <work_id>] [--session <id>] [--request-id <id>] --json` | 给 Router 发信。受控会话由 Daemon 转交，自主会话和直连调用向 Server 提交。`ask-router` 是不带引用的兼容别名。 |
+| `send [--space <id>] [--target router] --text <text> [--reply-to <work_id>] [--request-id <id>] --json` | 给 Router 发信。受控会话由 Daemon 转交，自主会话和直连调用向 Server 提交。 |
 | `report [--session <id>] [--task <id>] [--seq <n>] [--summary <text>] [--evidence <json>] [--request-id <id>] [--state <值>] [--outcome <值>] <progress\|blocked\|result>` | 反馈进展、阻塞或结果。自主会话与直连的参数规则见下文。受控会话由宿主提供执行证据，不能用这条命令自报。 |
 | `artifact add [--session <id>] [--request-id <id>] <file_path>` | 发布任务文件。自主会话需要先认领任务，直连时用 `CONNIE_SESSION.task_id` 或 `CONNIE_TASK_ID` 选择任务。受控会话不能用此命令上传。 |
 
@@ -133,10 +133,16 @@ Server 或 Daemon 返回下列错误时，CLI 会显示具体原因，退出码�
 | `cancel [--task <id>] --reason <text> [--request-id <id>]` | 请求取消任务。 |
 | `decision request --question <text> [--request-id <id>]` | 请用户做决定。 |
 | `inbox [--space <id>] [--item <item_id>] [--ack <item_id>] [--after <cursor>]` | 用 Router 凭据分页读取项目收件箱、查看详情或确认已读。 |
-| `send --worker <id> --text <text> [--reply-to <work_id>] [--from <id>] [--space <id>] [--request-id <id>] --json` | 写入指定 Worker 的收件箱。`--from` 默认使用当前 Router 的认证主体（空间 ID），显式提供时须完全相等。 |
+| `send [--space <id>] --target <worker_id> --text <text> [--reply-to <work_id>] [--request-id <id>] --json` | 写入指定 Worker 的收件箱。服务端按认证主体填写发送者。 |
 | `reply --message <id> --text <text> [--request-id <id>]` | 兼容 PMO 用户消息写回和存量 Worker 提问的一次绑定。后台 Router 的 PMO 回复由 Daemon 自动写回。 |
 | `collab finish --summary <text> [--request-id <id>]` | 提交结案摘要并结束空间。顶层帮助只列出 `collab`。 |
 | `worker spawn --role <role> --cwd <绝对路径> --tool codex --reason <text> [--request-id <id>]` | 申请创建受控 Worker，等待用户审批。 |
+
+`send` 接受 `--text` 或唯一位置参数作为正文，两者必须二选一。`--target` 接受保留字 `router` 或 Worker ID（`^[a-zA-Z0-9_-]{1,100}$`），拒绝 `cs_*` 会话 ID。`--reply-to` 只记录引用。
+
+只有 Worker 身份时可省略目标，默认发给 Router。只有 Router 身份时必须指定 Worker ID。两种身份都可用时，必须用 `--target router` 选择 Worker 身份，或用 Worker ID 选择 Router 身份。无可用身份时返回 `invalid_options`。绑定会话的发送方由 `CONNIE_SESSION_ID` 或宿主会话环境确定，显式 `--space` 须与绑定空间一致。
+
+省略 `--request-id` 时每次调用都生成新 ID。需要幂等重试时，首次发信显式指定 ID，并以相同身份、目标和内容重用该 ID。
 
 新信均返回独立的 `work_id`。使用 `inbox --item WORK_ID` 阅读并以 `inbox --ack WORK_ID` 确认已读。消息或旧答复中的 `item_id` 指向上文条目的 `work_id`，可以在多封新信中使用相同的 `--reply-to`。
 

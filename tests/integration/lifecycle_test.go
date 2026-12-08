@@ -68,6 +68,9 @@ func testLifecycle(t *testing.T, mock bool) {
 		cmd := exec.CommandContext(ctx, binary, append(args, "--json")...)
 		cmd.Dir = dir
 		cmd.Env = append([]string{"HOME=" + dir, "CONNIE_HOME=" + home, "PATH=/usr/bin:/bin"}, codexEnv...)
+		if args[0] == "send" {
+			cmd.Env = append(cmd.Env, "CONNIE_SESSION_ID=cs_test-session")
+		}
 		data, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("%v: %v\n%s", args, err, data)
@@ -153,7 +156,7 @@ func logLifecycleDiagnostics(t *testing.T, home string) {
 func verifyWorkerMessage(t *testing.T, run func(args ...string) map[string]any) {
 	t.Helper()
 	const session = "cs_test-session"
-	letter := run("send", "--text", "Which directory?", "--session", session)
+	letter := run("send", "--text", "Which directory?")
 	letterID, ok := letter["work_id"].(string)
 	if !ok || letterID == "" || letter["kind"] != "message" || letter["sender_role"] != "worker" {
 		t.Fatal(letter)
@@ -279,7 +282,8 @@ func TestSyntheticRouterCLIProcess(t *testing.T) {
 				}
 				space := os.Getenv("CONNIE_SPACE_ID")
 				if !strings.HasPrefix(text, "This is a Connie collaboration message from space "+space+". ") ||
-					!strings.Contains(instructions, "connie inbox --space "+space+" --ack "+letter+" --json") {
+					!strings.Contains(instructions, "connie inbox --space "+space+" --ack "+letter+" --json") ||
+					!strings.Contains(instructions, "connie send --space "+space+" --target ") {
 					os.Exit(4)
 				}
 				raw, err := exec.Command("connie", "inbox", "--item", letter, "--json").Output()
@@ -298,7 +302,7 @@ func TestSyntheticRouterCLIProcess(t *testing.T) {
 				if err := exec.Command("connie", "inbox", "--ack", letter, "--json").Run(); err != nil {
 					os.Exit(4)
 				}
-				if err := exec.Command("connie", "send", "--worker", item.Data.Worker, "--reply-to", letter, "--text", "Use the workspace.", "--json").Run(); err != nil {
+				if err := exec.Command("connie", "send", "--target", item.Data.Worker, "--reply-to", letter, "--text", "Use the workspace.", "--json").Run(); err != nil {
 					os.Exit(4)
 				}
 			}

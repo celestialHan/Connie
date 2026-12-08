@@ -28,11 +28,30 @@ var localSessionID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,100}$`)
 
 type sessionBinding = localstore.Binding
 
+func sendSessionID() string {
+	if session := os.Getenv("CONNIE_SESSION_ID"); session != "" {
+		return session
+	}
+	session, _ := agentadapter.FromEnvironment(os.Getenv)
+	return session
+}
+
 func localSession(ctx context.Context, i home.Instance, name string, v values, pos []string,
 	controlCall func(ctx context.Context, socket, token string, payload, out any) error,
 	serverCall func(ctx context.Context, client *collabclient.HTTP, method, path, token string, body any) (map[string]any, error),
 ) (map[string]any, error) {
-	session := first(v["session"], os.Getenv("CONNIE_SESSION_ID"))
+	var session string
+	if name == "send" {
+		if v["target"] != "" && v["target"] != "router" {
+			return nil, flag.ErrHelp
+		}
+		session = sendSessionID()
+		if !localSessionID.MatchString(session) {
+			return nil, flag.ErrHelp
+		}
+	} else {
+		session = first(v["session"], os.Getenv("CONNIE_SESSION_ID"))
+	}
 	attaching := name == "attach" || name == "collab start"
 	mode := v["mode"]
 	if mode != "" && mode != "controlled" && mode != "cooperative" {
@@ -174,8 +193,11 @@ func localSession(ctx context.Context, i home.Instance, name string, v values, p
 		b.State, b.Space, b.Worker, b.Epoch = "attached", result.Space, result.Worker, result.Epoch
 		return bindingView(b), save()
 	}
+	if name == "send" && v["space"] != "" && v["space"] != b.Space {
+		return nil, flag.ErrHelp
+	}
 	if b.Session != session || b.Origin != i.Origin() || b.Space == "" || b.Worker == "" ||
-		(name == "inbox" || name == "send") && v["space"] != "" && v["space"] != b.Space {
+		name == "inbox" && v["space"] != "" && v["space"] != b.Space {
 		return nil, errors.New("session binding mismatch")
 	}
 	if b.Mode == "controlled" {

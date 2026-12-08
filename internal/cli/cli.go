@@ -19,12 +19,16 @@ const help = `Usage: connie <command> [options]
   version, server [run]
   up, stop, status, logs, doctor
   login, session open, skill install, approvals
-  daemon, collab, attach, detach, context, report, ask-router, inbox, claim
+  daemon, collab, attach, detach, context, report, inbox, claim
   space view, workers list, worker spawn, dispatch, steer, cancel, send, reply
   decision request, artifact add, artifacts list
+
+  ` + sendUsage + `
 `
 
-var localCommands = strings.Fields("up stop status logs doctor login session skill approvals daemon collab attach detach context report ask-router inbox claim space workers worker dispatch steer cancel send reply decision artifact artifacts")
+const sendUsage = "Usage: connie send [--space SPACE] [--target router|WORKER_ID] [--reply-to WORK_ID] [--request-id ID] [--json] (--text TEXT | TEXT)"
+
+var localCommands = strings.Fields("up stop status logs doctor login session skill approvals daemon collab attach detach context report inbox claim space workers worker dispatch steer cancel send reply decision artifact artifacts")
 
 func Run(args []string) int {
 	if len(args) > 0 && args[0] == "--json" {
@@ -79,6 +83,10 @@ func failure(command string, args []string, reason string, code int) int {
 		})
 	} else {
 		_, _ = io.WriteString(os.Stderr, reason+"\n")
+		if command == "send" && reason == "invalid_options" {
+			_, _ = fmt.Fprintln(os.Stderr, sendUsage)
+			_, _ = fmt.Fprintln(os.Stderr, "Use a bound Worker session or role credentials. Workers send to router. Routers must specify a Worker ID. If both roles are available, specify --target.")
+		}
 	}
 	return code
 }
