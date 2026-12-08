@@ -158,7 +158,7 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 				return object{"code": "not_ready"}, 409
 			}
 			return w, 200
-		case "controlled_context", "controlled_member_credential", "controlled_question", "detach_controlled":
+		case "controlled_context", "controlled_member_credential", "controlled_question", "controlled_send", "detach_controlled":
 			d.mu.Lock()
 			defer d.mu.Unlock()
 			if !d.ready.Load() {
@@ -166,6 +166,10 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 			}
 			value, err := d.controlledSession(ctx, command)
 			if err != nil {
+				var fault *collabclient.HTTPError
+				if command.Op == "controlled_send" && errors.As(err, &fault) && fault.Status >= 400 && fault.Status < 600 {
+					return object{"code": fault.Code}, fault.Status
+				}
 				return object{"code": "not_ready"}, 409
 			}
 			return value, 200

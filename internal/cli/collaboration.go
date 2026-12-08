@@ -19,6 +19,7 @@ import (
 	"connie/internal/local/collabclient"
 	"connie/internal/local/identity"
 	"connie/internal/local/ipc"
+	"connie/internal/local/localstore"
 	"connie/internal/pkg/privatefs"
 )
 
@@ -33,13 +34,13 @@ var collaborationCommands = map[string]collaborationCommand{
 	"approvals reject": {"user", "binding-hash request-id", 1},
 	"collab start":     {"worker", "project-name session request-id mode cwd name tool", 0}, "attach": {"worker", "space mode session name cwd request-id tool", 0},
 	"inbox": {"worker", "space session ack after item", 0}, "claim": {"worker", "session request-id", 1},
-	"detach": {"worker", "session", 0}, "context": {"worker", "session", 0}, "ask-router": {"worker", "session", 1},
+	"detach": {"worker", "session", 0}, "context": {"worker", "session", 0},
 	"report": {"worker", "session task seq summary evidence request-id state outcome", 1}, "artifact add": {"worker", "session request-id", 1},
 	"space view": {"router", "space", 0}, "workers list": {"router", "space", 0}, "collab log": {"router", "space after limit", 0},
 	"artifacts list": {"router", "space", 0}, "dispatch": {"router", "space worker instruction request-id", 0},
 	"steer": {"router", "space task instruction request-id", 0}, "cancel": {"router", "space task reason request-id", 0},
 	"decision request": {"router", "space question request-id", 0}, "reply": {"router", "space message text request-id", 0},
-	"send":          {"router", "space worker text request-id", 0},
+	"send":          {"", "space target text reply-to request-id", -1},
 	"collab finish": {"router", "space summary request-id", 0}, "worker spawn": {"router", "space role cwd tool reason request-id", 0},
 }
 
@@ -62,7 +63,15 @@ type roleSession struct {
 	Artifacts []string        `json:"artifact_ids"`
 }
 
-func collaboration(ctx context.Context, home, name string, args []string) (map[string]any, error) {
+func messagePayload(v values) map[string]any {
+	payload := map[string]any{"text": v["text"]}
+	if v["reply-to"] != "" {
+		payload["item_id"] = v["reply-to"]
+	}
+	return payload
+}
+
+func collaboration(ctx context.Context, home, name string, args []string, newClient func(origin string) (*collabclient.HTTP, error)) (map[string]any, error) {
 	spec, ok := collaborationCommands[name]
 	if !ok {
 		return nil, flag.ErrHelp
@@ -71,18 +80,57 @@ func collaboration(ctx context.Context, home, name string, args []string) (map[s
 	if err != nil {
 		return nil, err
 	}
+	if name == "send" {
+		if len(pos) != 0 {
+			if v["text"] != "" {
+				return nil, flag.ErrHelp
+			}
+			v["text"] = pos[0]
+		}
+		target := v["target"]
+		if v["text"] == "" || v["reply-to"] != "" && !localSessionID.MatchString(v["reply-to"]) ||
+			target != "" && (!localSessionID.MatchString(target) || strings.HasPrefix(target, "cs_")) {
+			return nil, flag.ErrHelp
+		}
+	}
 	routerSocket, routerKey := os.Getenv(ipc.RouterSocketEnv), os.Getenv(ipc.RouterKeyEnv)
 	if name == "inbox" && v["session"] == "" && (routerSocket != "" || routerKey != "" || os.Getenv("CONNIE_ROUTER_TOKEN") != "") {
 		spec.role = "router"
 	}
-	managedRouter := spec.role == "router" && (routerSocket != "" || routerKey != "")
 	instance, loadErr := homectl.Load(home)
 	origin := os.Getenv("CONNIE_SERVER")
 	if origin == "" && loadErr == nil && instance.Port != 0 {
 		origin = instance.Origin()
 	}
+	routerSession := routerKey != "" && filepath.IsAbs(routerSocket)
+	if name == "send" {
+		bound := loadErr == nil && instance.Daemon != nil && origin == instance.Origin() && hasSendBinding(instance)
+		worker := bound || os.Getenv("CONNIE_WORKER_TOKEN") != ""
+		router := os.Getenv("CONNIE_ROUTER_TOKEN") != "" || routerSession
+		switch v["target"] {
+		case "":
+			if !worker || router {
+				return nil, flag.ErrHelp
+			}
+			spec.role = "worker"
+		case "router":
+			if !worker {
+				return nil, flag.ErrHelp
+			}
+			spec.role = "worker"
+		default:
+			if !router {
+				return nil, flag.ErrHelp
+			}
+			spec.role = "router"
+		}
+		if spec.role == "worker" && bound {
+			return localSession(ctx, instance, name, v, nil, ipc.Call, collabRequest)
+		}
+	}
+	managedRouter := spec.role == "router" && (routerSession || name != "send" && (routerSocket != "" || routerKey != ""))
 	token := os.Getenv("CONNIE_" + strings.ToUpper(spec.role) + "_TOKEN")
-	if spec.role == "worker" && token == "" && v["mode"] != "controlled" &&
+	if name != "send" && spec.role == "worker" && token == "" && v["mode"] != "controlled" &&
 		first(v["session"], os.Getenv("CONNIE_SESSION_ID")) == "" {
 		session, tool := agentadapter.FromEnvironment(os.Getenv)
 		if session != "" {
@@ -145,9 +193,12 @@ func collaboration(ctx context.Context, home, name string, args []string) (map[s
 		}
 	} else {
 		if origin == "" || token == "" {
+			if name == "send" {
+				return nil, flag.ErrHelp
+			}
 			return nil, errors.New("session credential required")
 		}
-		client, err = collabclient.New(origin)
+		client, err = newClient(origin)
 		if err != nil {
 			return nil, err
 		}
@@ -209,6 +260,9 @@ func collaboration(ctx context.Context, home, name string, args []string) (map[s
 	}
 	space := first(v["space"], session.Space, os.Getenv("CONNIE_SPACE_ID"))
 	if space == "" {
+		if name == "send" {
+			return nil, flag.ErrHelp
+		}
 		return nil, errors.New("space required")
 	}
 	base := collabclient.Route("spaces", space)
@@ -281,12 +335,11 @@ func collaboration(ctx context.Context, home, name string, args []string) (map[s
 		}
 		return post(collabclient.Route("spaces", space, "messages", v["message"], "replies"), map[string]any{"text": v["text"]})
 	case "send":
-		if !localSessionID.MatchString(v["worker"]) || v["text"] == "" {
-			return nil, flag.ErrHelp
+		path := base + "/router/messages"
+		if spec.role == "router" {
+			path = collabclient.Route("spaces", space, "workers", v["target"], "messages")
 		}
-		return post(collabclient.Route("spaces", space, "workers", v["worker"], "messages"), map[string]any{"text": v["text"]})
-	case "ask-router":
-		return post(base+"/questions", map[string]any{"text": pos[0]})
+		return post(path, messagePayload(v))
 	case "detach":
 		worker := first(session.Worker, os.Getenv("CONNIE_WORKER_ID"))
 		if worker == "" {
@@ -327,6 +380,20 @@ func collaboration(ctx context.Context, home, name string, args []string) (map[s
 	default:
 		return nil, &collabclient.HTTPError{Status: 409, Code: "not_ready"}
 	}
+}
+
+func hasSendBinding(instance homectl.Instance) bool {
+	session := sendSessionID()
+	if !localSessionID.MatchString(session) {
+		return false
+	}
+	id, err := identity.Read(instance.Home)
+	if err != nil {
+		return false
+	}
+	b, err := localstore.ReadBinding(instance.Home, id.Daemon, session)
+	return err == nil && b.Session == session && b.Origin == instance.Origin() && b.Space != "" && b.Worker != "" &&
+		(b.Mode == "controlled" || b.Mode == "cooperative") && b.State != "detached"
 }
 
 func first(values ...string) string {

@@ -104,6 +104,7 @@ func registerCollabRoutes() []model.Route {
 		model.Route{Method: "GET", Path: model.WorkbenchRoutePrefix + model.MessageImageRoute, Roles: "user", Status: 200},
 		model.Route{Method: "POST", Path: model.EnableSpawnAutoApprovalRoute, Roles: "user", Status: 200},
 		model.Route{Method: "POST", Path: model.WorkbenchRoutePrefix + model.EnableSpawnAutoApprovalRoute, Roles: "user", Status: 200},
+		model.Route{Method: "POST", Path: model.RouterMessageRoute, Roles: "worker", Status: 202},
 	)
 }
 

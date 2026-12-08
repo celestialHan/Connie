@@ -261,8 +261,10 @@ func (d *Daemon) hostTool(ctx context.Context, proof host.Evidence, token, callI
 			body = object{"reason": args["reason"]}
 		}
 	case "ask":
-		path += "/questions"
-		body = object{"text": args["text"]}
+		return d.controlledSession(ctx, sessionCommand{
+			Op: "controlled_send", Space: space, Worker: proof.Worker, Session: proof.Session,
+			Request: digest([]byte(proof.Session + ":" + proof.Turn + ":" + callID + ":ask")), Text: args["text"],
+		})
 	case "finish":
 		path += "/finish"
 		body = object{"summary": args["summary"]}

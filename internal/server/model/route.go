@@ -20,6 +20,8 @@ const WorkerInboxRoute = "spaces/:space/workers/:worker/inbox"
 const WorkerInboxItemRoute = WorkerInboxRoute + "/:item"
 const WorkerInboxAckRoute = WorkerInboxItemRoute + "/ack"
 const WorkerCommandApprovalRoute = "spaces/:space/worker-command-approvals"
+const RouterMessageRoute = "spaces/:space/router/messages"
+
 const WorkerMessageRoute = "spaces/:space/workers/:worker/messages"
 
 const SpaceIMRoute = "spaces/:space/im"

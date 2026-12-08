@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"connie/internal/local/collabclient"
 	"connie/internal/local/ipc"
 )
 
@@ -132,7 +134,7 @@ func TestCollabLogPagination(t *testing.T) {
 		{[]string{"--after", "42", "--limit", "1"}, "?after=42&limit=1"},
 		{[]string{"--limit", "7"}, "?limit=7"},
 	} {
-		if _, err := collaboration(t.Context(), home, "collab log", tc.args); err != nil {
+		if _, err := collaboration(t.Context(), home, "collab log", tc.args, collabclient.New); err != nil {
 			t.Fatal(err)
 		}
 		if got, want := <-requested, "/v1/collab/spaces/test-space/log"+tc.query; got != want {
@@ -140,7 +142,7 @@ func TestCollabLogPagination(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{{"--after", "-1"}, {"--limit", "0"}, {"--limit", "101"}} {
-		if _, err := collaboration(t.Context(), home, "collab log", args); !errors.Is(err, flag.ErrHelp) {
+		if _, err := collaboration(t.Context(), home, "collab log", args, collabclient.New); !errors.Is(err, flag.ErrHelp) {
 			t.Fatalf("invalid options accepted: %v, %v", args, err)
 		}
 	}
@@ -190,9 +192,9 @@ func TestManagedRouterCLIOverPrivateSocket(t *testing.T) {
 		path string
 	}{
 		{"inbox", []string{"--item", "msg"}, base + "/inbox/msg"},
-		{"send", []string{"--worker", "member", "--text", "hello", "--request-id", "send-once"}, base + "/workers/member/messages"},
+		{"send", []string{"--target", "member", "--text", "hello", "--request-id", "send-once"}, base + "/workers/member/messages"},
 	} {
-		got, err := collaboration(t.Context(), dir, tc.name, tc.args)
+		got, err := collaboration(t.Context(), dir, tc.name, tc.args, collabclient.New)
 		if err != nil || got["state"] != "ok" {
 			t.Fatalf("%s did not use the managed socket: %v, %v", tc.name, got, err)
 		}
@@ -215,4 +217,121 @@ func TestManagedRouterCLIOverPrivateSocket(t *testing.T) {
 	if err := ipc.CallRouter(t.Context(), socket, user, ipc.RouterRequest{Method: http.MethodGet, Path: base}, nil); !errors.As(err, &fault) || fault.Status != http.StatusForbidden {
 		t.Fatalf("user token could use the Router endpoint: %v", err)
 	}
+}
+
+func TestSendCLISelectsConversationRoute(t *testing.T) {
+	type exchange struct {
+		path, token string
+		body        map[string]any
+	}
+	var calls []exchange
+	newClient := func(origin string) (*collabclient.HTTP, error) {
+		return collabclient.NewWithClient(origin, &http.Client{Transport: sendTestTransport(func(r *http.Request) (*http.Response, error) {
+			var body map[string]any
+			if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&body) != nil {
+				t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+			}
+			calls = append(calls, exchange{r.URL.Path, r.Header.Get("Authorization"), body})
+			return &http.Response{StatusCode: http.StatusAccepted, Body: io.NopCloser(strings.NewReader(`{"work_id":"sent"}`))}, nil
+		})}), nil
+	}
+	t.Setenv("CONNIE_SERVER", "http://connie.test")
+	t.Setenv("CONNIE_SPACE_ID", "fallback")
+	t.Setenv("CONNIE_SESSION", "")
+	t.Setenv("CONNIE_SESSION_ID", "")
+	t.Setenv("CONNIE_ROUTER_SOCKET", "")
+	t.Setenv("CONNIE_ROUTER_SESSION", "")
+	home := t.TempDir()
+	var generated string
+	for _, tc := range []struct {
+		name                      string
+		worker, router            bool
+		args                      []string
+		path, token, ref, request string
+	}{
+		{"worker default", true, false, []string{"hello"}, "router/messages", "worker-token", "", ""},
+		{"worker default again", true, false, []string{"hello"}, "router/messages", "worker-token", "", ""},
+		{"worker explicit", true, false, []string{"--target", "router", "--text", "hello"}, "router/messages", "worker-token", "", ""},
+		{"dual worker", true, true, []string{"--target", "router", "--text", "hello", "--reply-to", "upstream", "--request-id", "provided"}, "router/messages", "worker-token", "upstream", "provided"},
+		{"dual worker retry", true, true, []string{"--target", "router", "--text", "hello", "--reply-to", "upstream", "--request-id", "provided"}, "router/messages", "worker-token", "upstream", "provided"},
+		{"dual router", true, true, []string{"--target", "member", "--reply-to", "upstream", "hello"}, "workers/member/messages", "router-token", "upstream", ""},
+		{"router explicit", false, true, []string{"--target", "member", "--text", "hello"}, "workers/member/messages", "router-token", "", ""},
+		{"router missing target with reference", false, true, []string{"--reply-to", "upstream", "hello"}, "", "", "", ""},
+		{"dual missing target", true, true, []string{"hello"}, "", "", "", ""},
+		{"worker to worker", true, false, []string{"--target", "member", "hello"}, "", "", "", ""},
+		{"router to router", false, true, []string{"--target", "router", "hello"}, "", "", "", ""},
+		{"no identity", false, false, []string{"hello"}, "", "", "", ""},
+		{"explicit target without identity", false, false, []string{"--target", "member", "hello"}, "", "", "", ""},
+		{"session target", false, true, []string{"--target", "cs_example", "hello"}, "", "", "", ""},
+		{"invalid target", false, true, []string{"--target", "member/other", "hello"}, "", "", "", ""},
+		{"long target", false, true, []string{"--target", strings.Repeat("a", 101), "hello"}, "", "", "", ""},
+		{"old worker", true, true, []string{"--worker", "member", "hello"}, "", "", "", ""},
+		{"old session", true, false, []string{"--session", "session", "hello"}, "", "", "", ""},
+		{"old from", true, true, []string{"--from", "space", "--target", "member", "hello"}, "", "", "", ""},
+		{"mixed body", true, false, []string{"--text", "hello", "hello"}, "", "", "", ""},
+		{"missing body", true, false, nil, "", "", "", ""},
+		{"extra body", true, false, []string{"hello", "world"}, "", "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CONNIE_WORKER_TOKEN", "")
+			t.Setenv("CONNIE_ROUTER_TOKEN", "")
+			if tc.worker {
+				t.Setenv("CONNIE_WORKER_TOKEN", "worker-token")
+			}
+			if tc.router {
+				t.Setenv("CONNIE_ROUTER_TOKEN", "router-token")
+			}
+			before := len(calls)
+			args := append([]string{"--space", "space", "--json"}, tc.args...)
+			out, err := collaboration(t.Context(), home, "send", args, newClient)
+			if tc.path == "" {
+				if !errors.Is(err, flag.ErrHelp) || len(calls) != before {
+					t.Fatalf("expected invalid options without a request, got %v, %v", out, err)
+				}
+				return
+			}
+			if err != nil || out["work_id"] != "sent" || len(calls) != before+1 {
+				t.Fatalf("send %v: %v, %v", args, out, err)
+			}
+			got := calls[before]
+			_, hasFrom := got.body["from"]
+			ref, _ := got.body["item_id"].(string)
+			request, _ := got.body["request_id"].(string)
+			if got.path != "/v1/collab/spaces/space/"+tc.path || got.token != "Bearer "+tc.token || got.body["text"] != "hello" ||
+				hasFrom || ref != tc.ref || request == "" || tc.request != "" && request != tc.request {
+				t.Fatal(got)
+			}
+			if tc.request == "" {
+				if request == generated {
+					t.Fatalf("send reused generated request ID %q", request)
+				}
+				generated = request
+			}
+		})
+	}
+}
+
+func TestSendCLIOptionErrors(t *testing.T) {
+	for _, tc := range []struct {
+		args   []string
+		reason string
+	}{
+		{[]string{"--json", "ask-router", "hello"}, "unknown_command"},
+		{[]string{"send", "--session", "cs_example", "hello", "--json"}, "invalid_options"},
+		{[]string{"--json", "send", "--target", "cs_example", "hello"}, "invalid_options"},
+	} {
+		raw, err := cliProcess(t, tc.args...).CombinedOutput()
+		var exit *exec.ExitError
+		var out struct{ Errors []string }
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 ||
+			json.Unmarshal(raw, &out) != nil || !slices.Equal(out.Errors, []string{tc.reason}) {
+			t.Fatalf("%v: %s (%v)", tc.args, raw, err)
+		}
+	}
+}
+
+type sendTestTransport func(r *http.Request) (*http.Response, error)
+
+func (f sendTestTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
 }

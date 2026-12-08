@@ -494,7 +494,8 @@ erDiagram
   - `message:<id>`：`{"space_id", "kind": "message", "message_id", "text", "created_at", "work_id", "delivery_id", "daemon_id", "target_role": "router", "delivery_state", "images"?}`。`images` 按提交顺序记录 `image_id`、`media_type`、`size` 和 SHA-256 `hash`，只发图时 `text` 为空字符串。
   - `reply:<item_id>` / `router-reply:<item_id>`：`{"space_id", "kind", "text", "created_at", "message_id" | "item_id", "reply_id", ...}`（需投递时含 `work_id`、`delivery_id`、`target_role`、`delivery_state` 或自主收件箱路由字段）。
   - `delivery:<work_id>`：`{"work_id", "delivery_id", "space_id", "delivery_state", "created_at", "delivery_reason"?, "receipt_id"?, "session_id"?, "turn_id"?}`。
-  - `cooperative-reply:<item_id>`：`{"work_id": "..."}`；`cooperative-ack:<stream>`：`{"item_id": "..."}`。
+  - Router 与 Worker 的会话消息分别写入独立的 `notice:<work_id>` 流，含 `kind=message`、`sender_role`、`worker_id`、成员代次和投递字段。Router 信件含认证主体 `from`，Worker 来信含 `target_role=router`。可选 `item_id` 保存上文 `work_id`，允许多条新信引用同一上文。PMO 用户消息使用独立的 `message:<id>` 流。
+  - `cooperative-reply:<item_id>`：存量提问答复的一次绑定，数据为 `{"work_id": "..."}`；`cooperative-ack:<stream>`：`{"item_id": "..."}`。
 
 ##### `collab_message_attachment`、`collab_artifact`、`collab_token`、`collab_request`、`collab_daemon`、`collab_retained_registration`
 

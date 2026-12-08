@@ -94,7 +94,7 @@ func TestSyntheticCodexProcess(t *testing.T) {
 				!shell && !reflect.DeepEqual(environments, []any{}) {
 				os.Exit(15)
 			}
-			instruction := "You are a Connie Worker. Work within the task scope and call report with a short summary before ending a delegated turn."
+			instruction := workerBaseInstruction
 			wantTools := []string{"ask", "context", "inbox", "report", "workspace_list"}
 			origin, space := os.Getenv("CONNIE_SERVER"), os.Getenv("CONNIE_SPACE_ID")
 			if router {
@@ -946,5 +946,28 @@ func TestNativeNotificationSubscriptions(t *testing.T) {
 		if got := acceptNativeNotification(true, false, test.method, raw); got != test.router {
 			t.Errorf("Router %s %s: accepted %t, want %t", test.method, raw, got, test.router)
 		}
+	}
+}
+
+func TestWorkerNativeAskUsesExistingToolHandler(t *testing.T) {
+	r := &Runtime{}
+	r.Configure(func(ctx context.Context, proof Evidence, token, callID, name string, args map[string]string) (any, error) {
+		if proof.Worker != "worker" || proof.Turn != "turn" || token != "worker-grant" ||
+			callID != "ask-call" || name != "ask" || args["text"] != "Any update?" {
+			t.Fatal("native ask lost its verified Worker context")
+		}
+		return map[string]string{"kind": "message", "work_id": "sent"}, nil
+	}, nil)
+	b := &binding{active: true, token: "worker-grant", proof: Evidence{Spec: Spec{Worker: "worker"}, Thread: "thread", Turn: "turn"}}
+	call := json.RawMessage(`{"threadId":"thread","turnId":"turn","callId":"ask-call","tool":"ask","arguments":{"text":"Any update?"}}`)
+	result, err := r.tool(t.Context(), b, workerToolKeys, "item/tool/call", call)
+	var response struct {
+		ContentItems []struct{ Text string }
+		Success      bool
+	}
+	raw, marshalErr := json.Marshal(result)
+	if err != nil || marshalErr != nil || json.Unmarshal(raw, &response) != nil || !response.Success ||
+		len(response.ContentItems) != 1 || !strings.Contains(response.ContentItems[0].Text, `"work_id":"sent"`) {
+		t.Fatalf("native ask response: %s, %v, %v", raw, err, marshalErr)
 	}
 }

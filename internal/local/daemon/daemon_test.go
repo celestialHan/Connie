@@ -518,7 +518,8 @@ func testRouterWriteback(t *testing.T, d *Daemon, app http.Handler, userToken, r
 		if testHost.spec.ReplyMessageID != message.ID || !strings.Contains(testHost.text, "--item "+message.ID+" --json") ||
 			!strings.Contains(testHost.text, "ask "+mode) ||
 			!strings.HasPrefix(testHost.text, expectedCollaborationHeader(router.Space)) ||
-			!strings.Contains(testHost.text, executeInboxAssignment) {
+			!strings.Contains(testHost.text, executeInboxAssignment) ||
+			!strings.Contains(testHost.text, "Connie will put it in the original conversation") {
 			t.Fatalf("incorrect PMO reminder: %+v, %q", testHost.spec, testHost.text)
 		}
 		var entry object
@@ -678,6 +679,19 @@ func testCooperativeQuestion(t *testing.T, d *Daemon, request sessionCommand, me
 		t.Fatal(err)
 	}
 	token := value.(credential).Token
+	var letter work
+	if err := d.asRole(ctx, token, http.MethodPost, collabclient.Route("spaces", member.Space, "router", "messages"), "worker-letter", object{"text": "New letter"}, &letter); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Cycle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	capture := d.Host.(*replyTestHost)
+	if capture.spec.Work != letter.ID || capture.spec.ReplyMessageID != "" ||
+		!strings.Contains(capture.text, "--target "+member.ID+" --reply-to "+letter.ID) ||
+		strings.Contains(capture.text, "original conversation") {
+		t.Fatalf("incorrect Worker conversation reminder: %+v %q", capture.spec, capture.text)
+	}
 	var question work
 	if err := d.asRole(ctx, token, http.MethodPost, collabclient.Route("spaces", member.Space, "questions"), "ask-router", object{"text": "What directory?"}, &question); err != nil {
 		t.Fatal(err)

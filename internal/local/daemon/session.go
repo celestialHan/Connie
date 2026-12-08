@@ -28,6 +28,8 @@ type sessionCommand struct {
 	Registration string `json:"registration"`
 	ProjectName  string `json:"project_name"`
 	Goal         string `json:"goal"`
+	Text         string `json:"text"`
+	Item         string `json:"item_id"`
 	Name         string `json:"display_name"`
 	Task         string `json:"task_id"`
 	Epoch        string `json:"membership_epoch"`
@@ -313,11 +315,18 @@ func (d *Daemon) controlledSession(ctx context.Context, c sessionCommand) (any, 
 		err = d.asRole(ctx, token, http.MethodGet, path, "", nil, &result)
 	case "controlled_member_credential":
 		return object{"token": token}, nil
-	case "controlled_question":
-		if c.Goal == "" || c.Request == "" {
+	case "controlled_question", "controlled_send":
+		if c.Op == "controlled_question" {
+			c.Text, c.Item = c.Goal, ""
+		}
+		if c.Text == "" || c.Request == "" || c.Item != "" && !sessionID.MatchString(c.Item) {
 			return nil, host.ErrBinding
 		}
-		err = d.asRole(ctx, token, http.MethodPost, path+"/questions", c.Request, object{"text": c.Goal}, &result)
+		body := object{"text": c.Text}
+		if c.Item != "" {
+			body["item_id"] = c.Item
+		}
+		err = d.asRole(ctx, token, http.MethodPost, path+"/router/messages", c.Request, body, &result)
 	case "detach_controlled":
 		if c.Request == "" {
 			return nil, host.ErrBinding

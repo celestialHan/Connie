@@ -65,7 +65,7 @@ func (c *Request) Inbox() (model.Object, error) {
 		}
 		if len(wirejson.JSONBytes(item))+1 > collab.CollabPageBytes-1024 {
 			data := wirejson.Obj(item, "data")
-			summary := collab.PublicFields(data, "work_id", "space_id", "inbox_worker_id", "membership_epoch", "delivery_state", "read", "sender_role")
+			summary := collab.PublicFields(data, "work_id", "space_id", "inbox_worker_id", "membership_epoch", "delivery_state", "read", "sender_role", "from", "item_id", "worker_id")
 			summary["detail_required"] = true
 			item["data"] = summary
 		}
@@ -78,13 +78,65 @@ func (c *Request) Inbox() (model.Object, error) {
 	return model.Object{"items": page, "cursor": cursor, "has_more": len(items) > len(page)}, nil
 }
 
+func (c *Request) SendRouterMessage() (model.Object, error) {
+	if !wirejson.Shape(c.Body, messageRequired, map[string]wirejson.Rule{"item_id": wirejson.ID}) {
+		return nil, model.Invalid
+	}
+	if c.Space["state"] == "finished" {
+		return nil, model.Conflict
+	}
+	worker, err := c.Dependencies.Worker()
+	if err != nil {
+		return nil, err
+	}
+	if worker["state"] != "attached" && !(worker["attach_mode"] == collab.Cooperative && worker["state"] == "detaching") {
+		return nil, model.NotReady
+	}
+	data := model.Object{"text": c.Body["text"], "sender_role": "worker", "worker_id": worker["worker_id"],
+		"membership_epoch": collab.ControlledEpoch(worker), "target_role": "router", "delivery_state": "queued"}
+	if err := c.messageReference(data, worker); err != nil {
+		return nil, err
+	}
+	if len(wirejson.JSONBytes(data)) > collab.MaxCooperativeInboxItem-4096 {
+		return nil, model.TooLarge
+	}
+	if err := c.QueueIdleRouterWake(); err != nil {
+		return nil, err
+	}
+	work, err := c.Notice("message", data)
+	return collab.PublicFields(work, messageFields...), err
+}
+
+var messageRequired = map[string]wirejson.Rule{"request_id": wirejson.ID, "text": wirejson.Text}
+
+var messageFields = []string{"work_id", "space_id", "worker_id", "kind", "created_at", "delivery_id", "delivery_state", "sender_role", "from", "item_id"}
+
+func (c *Request) messageReference(data, worker model.Object) error {
+	item := wirejson.Str(c.Body, "item_id")
+	if item == "" {
+		return nil
+	}
+	var found int
+	err := dal.FindConversationReference(c.Tx, c.Params["space"], wirejson.Str(worker, "worker_id"), collab.ControlledEpoch(worker), item).Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.Forbidden
+	}
+	if err == nil {
+		data["item_id"] = item
+	}
+	return err
+}
+
 func (c *Request) SendWorkerMessage() (model.Object, error) {
 	role := wirejson.Str(c.Auth, "role")
 	var optional map[string]wirejson.Rule
 	if role == "user" {
 		optional = map[string]wirejson.Rule{"reply_to_cursor": replyCursor}
 	}
-	if !wirejson.Shape(c.Body, map[string]wirejson.Rule{"request_id": wirejson.ID, "text": wirejson.Text}, optional) {
+	if role == "router" {
+		optional = map[string]wirejson.Rule{"item_id": wirejson.ID, "from": wirejson.ID}
+	}
+	if !wirejson.Shape(c.Body, messageRequired, optional) {
 		return nil, model.Invalid
 	}
 	worker, err := dal.CollabGet(c.Tx, dal.Workers, c.Params["worker"])
@@ -102,6 +154,16 @@ func (c *Request) SendWorkerMessage() (model.Object, error) {
 		return nil, model.NotReady
 	}
 	data := model.Object{"text": c.Body["text"], "sender_role": role}
+	if role == "router" {
+		subject := wirejson.Str(c.Auth, "subject")
+		if wirejson.Has(c.Body, "from") && c.Body["from"] != subject {
+			return nil, model.Forbidden
+		}
+		data["from"] = subject
+		if err := c.messageReference(data, worker); err != nil {
+			return nil, err
+		}
+	}
 	if err := c.addConversationQuote(data, c.Params["worker"]); err != nil {
 		return nil, err
 	}
@@ -113,7 +175,7 @@ func (c *Request) SendWorkerMessage() (model.Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	fields := []string{"work_id", "space_id", "worker_id", "kind", "created_at", "delivery_id", "delivery_state"}
+	fields := messageFields
 	if role == "user" {
 		notice := model.Object{
 			"target_role": "router", "router_only": true, "notification_only": true,

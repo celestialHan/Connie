@@ -51,3 +51,18 @@ func InboxPage(tx *sql.Tx, inbox Inbox, after int64) ([]wirejson.Object, error) 
 	filter, args := inbox.filter()
 	return CollabRows(tx, inboxItemProjection+filter+` AND e.cursor>? ORDER BY e.cursor LIMIT 51`, append(args, after)...)
 }
+
+// FindConversationReference accepts mail from either inbox in the same
+// membership. Router-private notices and PMO user messages are excluded.
+func FindConversationReference(tx *sql.Tx, space, worker string, epoch int64, item string) *sql.Row {
+	return tx.QueryRow(`SELECT 1 FROM collab_event WHERE space_id=? AND seq=1 AND stream='notice:'||?
+		AND json_extract(data,'$.work_id')=?
+		AND COALESCE(json_extract(data,'$.router_only'),0)=0
+		AND (
+		  (kind='question' AND json_extract(data,'$.worker_id')=? AND COALESCE(json_extract(data,'$.question_epoch'),1)=?)
+		  OR (kind='message' AND json_extract(data,'$.target_role')='router'
+		    AND json_extract(data,'$.sender_role')='worker' AND json_extract(data,'$.worker_id')=? AND `+InboxEpoch+`=?)
+		  OR (kind IN ('message','reply') AND `+InboxRecipient+`=? AND `+InboxEpoch+`=?
+		    AND COALESCE(json_extract(data,'$.sender_role'),'router')='router')
+		)`, space, item, item, worker, epoch, worker, epoch, worker, epoch)
+}

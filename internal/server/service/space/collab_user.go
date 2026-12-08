@@ -174,7 +174,7 @@ func (c *Request) UserLog() (model.Object, error) {
 		// Claim and report evidence can contain arbitrary host fields.
 		out := collab.PublicFields(data, "work_id", "item_id", "reply_id", "message_id", "space_id", "created_at",
 			"text", "images", "question", "worker_id", "summary", "instruction", "reason", "task_id", "artifact_ids", "spawn_id", "delivery_id", "delivery_state", "delivery_reason",
-			"outcome", "router_intro", "auto_approved", "sender_role", "mentions", "reply_to")
+			"outcome", "router_intro", "auto_approved", "sender_role", "mentions", "reply_to", "from")
 		if quote := wirejson.Obj(data, "reply_to"); item["kind"] == "message" && quote != nil {
 			out["reply_to"] = collab.PublicFields(quote, "cursor", "text")
 		} else {

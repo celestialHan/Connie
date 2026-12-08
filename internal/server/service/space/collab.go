@@ -99,6 +99,8 @@ func (c *Request) SpaceOperation() (model.Object, error) {
 	case model.WorkerInboxRoute, model.WorkerInboxItemRoute, model.WorkerInboxAckRoute,
 		model.RouterInboxRoute, model.RouterInboxItemRoute, model.RouterInboxAckRoute:
 		return c.Inbox()
+	case model.RouterMessageRoute:
+		return c.SendRouterMessage()
 	case model.WorkerMessageRoute:
 		return c.SendWorkerMessage()
 	case model.WorkerCommandApprovalRoute:

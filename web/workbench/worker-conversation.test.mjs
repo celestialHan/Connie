@@ -224,6 +224,9 @@ test('Worker timeline associates tasks, replies and receipts before filtering an
     item(15, 'decision', { work_id: 'decision', text: '无归属确认' }),
     item(16, 'message', { worker_id: 'worker-a', work_id: 'unsupported-work', sender_role: 'user', text: '宿主无法投递的消息' }),
     item(17, 'delivery_receipt', { work_id: 'unsupported-work', delivery_state: 'unsupported', delivery_reason: 'host_unavailable' }),
+    item(18, 'message', { worker_id: 'worker-a', work_id: 'worker-note', sender_role: 'worker', text: 'Worker 新消息' }),
+    item(19, 'message', { work_id: 'router-note', item_id: 'worker-note', sender_role: 'router', from: 'space-a', text: 'Router 跟进' }),
+    item(20, 'message', { work_id: 'worker-followup', item_id: 'router-note', sender_role: 'worker', text: 'Worker 再跟进' }),
   ];
   const hash = routeHash({ ...base, workerId: 'worker-a' });
   const reply = deferred();
@@ -251,6 +254,9 @@ test('Worker timeline associates tasks, replies and receipts before filtering an
   assert.match(entry('宿主无法投递的消息').textContent, /宿主不支持此操作.*宿主缺少投递能力/);
   assert.match(entry('Router 旧消息').textContent, /Router 给 Worker 的消息/);
   assert.doesNotMatch(entry('Router 旧消息').textContent, /已提醒|已入箱|已读|投递结果待核实|宿主未返回可验证回执/);
+  assert.match(entry('Worker 新消息').textContent, /Worker 给 Router 的消息/);
+  assert.match(entry('Router 跟进').textContent, /Router 给 Worker 的消息/);
+  assert.ok(entry('Worker 再跟进'));
   assert.ok(entry('更早的答复'));
   assert.equal(entry('此前提问').querySelectorAll('form').length, 0);
   const form = replyForm();
@@ -262,7 +268,7 @@ test('Worker timeline associates tasks, replies and receipts before filtering an
   assert.doesNotMatch(main.textContent, /Router 旧消息|用户直发已读|自主协作排队|受控已提醒/);
   const summaries = [...main.walk()].filter(node => hasClass(node, 'entry') &&
     node.querySelectorAll('a').some(link => link.textContent.startsWith('查看 ') && link.attributes.get('href') === hash));
-  assert.equal(summaries.length, 6);
+  assert.equal(summaries.length, 9);
   for (const summary of summaries) {
     assert.doesNotMatch(summary.textContent, /投递失败|宿主拒绝投递|宿主不支持此操作|宿主缺少投递能力|投递结果待核实|宿主未返回可验证回执|已入箱|已提醒|已读/);
   }

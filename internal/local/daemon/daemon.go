@@ -438,8 +438,8 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 			spec.InboxItem = w.SourceItem
 		}
 		text = routerInboxReminder(w)
-		if w.Kind == "message" && !w.Notification {
-			spec.ReplyMessageID = w.ID
+		if w.pmoMessage() {
+			spec.ReplyMessageID = w.MessageID
 		}
 	}
 	if text == "" {

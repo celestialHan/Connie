@@ -98,7 +98,8 @@ POST workbench/spaces/:space/rename user 200
 GET spaces/:space/messages/:message/images/:image user daemon 200
 GET workbench/spaces/:space/messages/:message/images/:image user 200
 POST spaces/:space/spawn-auto-approval/enable user 200
-POST workbench/spaces/:space/spawn-auto-approval/enable user 200`
+POST workbench/spaces/:space/spawn-auto-approval/enable user 200
+POST spaces/:space/router/messages worker 202`
 	want := strings.Split(baseline, "\n")
 	if len(collabRoutes) != len(want) {
 		t.Fatalf("registered %d routes, want %d", len(collabRoutes), len(want))

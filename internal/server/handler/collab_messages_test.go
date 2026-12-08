@@ -662,3 +662,100 @@ BEGIN INSERT INTO test_image_child VALUES (1); END;`); err != nil {
 		l.expect(l.request("GET", collabURL+path+suffix, "user-a", "", nil), 503)
 	}
 }
+
+func TestCollabConversationMessages(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	space, workerID := l.space, l.workerID
+	routerPath := space + "/router/messages"
+	workerPath := space + "/workers/" + workerID
+	subject := strings.TrimPrefix(space, "/spaces/")
+	for _, token := range []string{"user-a", l.router} {
+		l.write(routerPath, token, "wrong-role", Object{"text": "mail"}, 403)
+	}
+	l.write(workerPath+"/messages", l.worker, "wrong-role", Object{"text": "mail"}, 403)
+	l.write(routerPath, l.worker, "worker-from", Object{"text": "mail", "from": subject}, 400)
+	l.write(workerPath+"/messages", l.router, "forged-from", Object{"text": "mail", "from": workerID}, 403)
+	firstBody := Object{"text": "Worker says hello"}
+	first := l.write(routerPath, l.worker, "hello", firstBody, 202)
+	if first["worker_id"] != workerID || first["sender_role"] != "worker" || first["kind"] != "message" ||
+		first["delivery_state"] != "queued" || !wirejson.Same(first, l.write(routerPath, l.worker, "hello", firstBody, 202)) {
+		t.Fatal(first)
+	}
+	l.write(routerPath, l.worker, "hello", Object{"text": "changed"}, 409)
+	firstID := wirejson.Str(first, "work_id")
+	inboxItem := space + "/inbox/" + firstID
+	if data := wirejson.Obj(l.call("GET", inboxItem, l.router, nil, 200), "data"); data["text"] != firstBody["text"] || data["target_role"] != "router" {
+		t.Fatal(data)
+	}
+	l.write(inboxItem+"/ack", l.router, "read-letter", Object{}, 200)
+	if data := wirejson.Obj(l.call("GET", inboxItem, l.router, nil, 200), "data"); data["read"] != true {
+		t.Fatal(data)
+	}
+	direct := l.write(workerPath+"/messages", l.router, "router-direct", Object{"text": "Router says hello"}, 202)
+	if direct["from"] != subject || direct["sender_role"] != "router" || direct["item_id"] != nil || direct["delivery_state"] != "queued" {
+		t.Fatal(direct)
+	}
+	for _, request := range []string{"follow-up-1", "follow-up-2"} {
+		body := Object{"text": request, "item_id": firstID, "from": subject}
+		reply := l.write(workerPath+"/messages", l.router, request, body, 202)
+		if reply["item_id"] != firstID || reply["from"] != subject || reply["work_id"] == firstID ||
+			!wirejson.Same(reply, l.write(workerPath+"/messages", l.router, request, body, 202)) {
+			t.Fatal(reply)
+		}
+		inbox := workerPath + "/inbox/" + wirejson.Str(reply, "work_id")
+		if data := wirejson.Obj(l.call("GET", inbox, l.worker, nil, 200), "data"); data["from"] != subject || data["item_id"] != firstID {
+			t.Fatal(data)
+		}
+		l.write(inbox+"/ack", l.worker, "ack-"+request, Object{}, 200)
+	}
+	l.write(routerPath, l.worker, "worker-follow-up", Object{"text": "Thanks", "item_id": direct["work_id"]}, 202)
+	pmo := l.write(space+"/messages", "user-a", "pmo-reference", Object{"text": "PMO"}, 202)
+	user := l.write("/workbench"+workerPath+"/messages", "user-a", "user-reference", Object{"text": "User to Worker"}, 202)
+	for _, item := range []any{"missing", pmo["message_id"], user["work_id"]} {
+		l.write(routerPath, l.worker, "bad-reference", Object{"text": "mail", "item_id": item}, 403)
+		l.write(workerPath+"/messages", l.router, "bad-reference", Object{"text": "mail", "item_id": item}, 403)
+	}
+	l.write("/workbench"+workerPath+"/messages", "user-a", "user-from", Object{"text": "mail", "from": subject}, 400)
+	secondFields := Object{"role": "worker", "space_id": subject, "session_id": "second-worker", "cwd": "/workspace/project",
+		"attach_proof_hash": service.Digest([]byte("second-proof"))}
+	second := wirejson.Str(l.write("/tokens", "daemon-a", "second-credential", secondFields, 200), "token")
+	member := l.write(space+"/attachments", second, "second-attach", Object{"tool": "codex", "session_id": "second-worker", "cwd": "/workspace/project",
+		"attach_proof": "second-proof", "capabilities": Object{"bind_existing": true, "input_busy": true, "exclusive_turn": true}}, 201)
+	l.write(routerPath, second, "cross-worker", Object{"text": "mail", "item_id": direct["work_id"]}, 403)
+	l.write(space+"/workers/"+wirejson.Str(member, "worker_id")+"/messages", l.router, "cross-worker", Object{"text": "mail", "item_id": firstID}, 403)
+	for _, target := range []struct{ path, token string }{{"/daemons/daemon-a/work", "daemon-a"}, {"/workbench" + space + "/log", "user-a"}} {
+		found := false
+		for _, raw := range wirejson.List(l.call("GET", target.path, target.token, nil, 200), "items") {
+			entry := raw.(Object)
+			found = found || entry["work_id"] == firstID || wirejson.Obj(entry, "data")["work_id"] == firstID
+		}
+		if !found {
+			t.Fatalf("Worker letter missing from %s", target.path)
+		}
+	}
+}
+
+func TestCollabWorkerMessageQueuesIdleRouterWake(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	l.write("/claims/"+l.wakeClaim+"/events", "daemon-a", "stop-router", Object{
+		"seq": 2, "kind": "stopped", "evidence": Object{"verified": true, "session_id": "router-session", "claim_id": l.wakeClaim},
+	}, 200)
+	sent := l.write(l.space+"/router/messages", l.worker, "wake-for-mail", Object{"text": "Ready for review"}, 202)
+	l.write(l.space+"/router/messages", l.worker, "another-letter", Object{"text": "Also check the log"}, 202)
+	var wakeCount int
+	var letterQueued bool
+	for _, raw := range wirejson.List(l.call("GET", "/daemons/daemon-a/work", "daemon-a", nil, 200), "items") {
+		entry := raw.(Object)
+		if entry["kind"] == "wake" && entry["previous_claim_id"] == l.wakeClaim {
+			wakeCount++
+		}
+		if entry["work_id"] == sent["work_id"] && entry["delivery_state"] == "queued" {
+			letterQueued = true
+		}
+	}
+	if wakeCount != 1 || !letterQueued {
+		t.Fatalf("wake count %d, letter queued %v", wakeCount, letterQueued)
+	}
+}
