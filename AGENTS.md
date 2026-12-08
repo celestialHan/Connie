@@ -35,14 +35,17 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 
 在仓库根目录运行 `sh scripts/lint.sh all`。可将 `all` 替换为 `structure`、`go`、`web`、`docs` 或 `security-workflow` 单独验证。`structure` 同时检查 Go 参数命名，包括测试与各平台源码。`external-links` 单独联网运行。规则总览见 [Lint 维护指南](.github/lint/README.md)，工具版本见 [tools.lock.json](.github/lint/tools.lock.json)。本地入口使用 PATH 上的锁定版本和已缓存的 Go 依赖。
 
-PR 和推送到 `main` 时，CI 会运行 [Lint（lint.yml）](.github/workflows/lint.yml)及[测试工作流（unit-tests.yml）](.github/workflows/unit-tests.yml)。工作台单测、Go 单测、Go 集成测试和安装器集成测试各有独立的检查结果。
+PR 和推送到 `main` 时，CI 会运行 [Lint（lint.yml）](.github/workflows/lint.yml)及[测试工作流（unit-tests.yml）](.github/workflows/unit-tests.yml)。测试结果分为工作台、本机端、服务端三组单测，以及一组包含安装器的集成测试。
 
 按改动范围运行对应测试。
 
 | 改动范围 | 推荐检查命令 |
 | --- | --- |
-| Go 源码包内单测（`cmd/`、`internal/`、`skills/`、`web/`） | `npm run test:go` |
 | 工作台前端（`web/`） | `node --check web/workbench.js && npm test` |
+| 本机端 Go 单测（`cmd/`、`internal/cli/`、`internal/local/`、`internal/pkg/`、`skills/`） | `npm run test:go:local` |
+| 服务端 Go 单测（`internal/server/`、`web/` 中的 Go 静态资源测试） | `npm run test:go:server` |
+| 全部 Go 单测 | `npm run test:go` |
+| 全部集成测试（Go 与安装器） | `npm run test:integration` |
 | Go 集成测试（黑盒生命周期与 Daemon、Server 协作） | `npm run test:go:integration` |
 | 安装器集成测试 | `npm run test:installer:integration` |
 | 纯文档改动 | 校验改动与引用范围内的相对链接有效，并运行 `git diff --check`（汇报时明确说明未运行代码测试） |
