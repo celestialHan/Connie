@@ -57,7 +57,7 @@ const safeFailure = state => ({ state });
 export const listState = result => result.state === 'ready' && !result.value.length ? 'empty' : result.state;
 
 // biome-ignore lint/complexity/noExcessiveLinesPerFunction: pure move baseline
-export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSignal.timeout(8000)) {
+export function createAPI(fetcher = globalThis.fetch.bind(globalThis), timeout = () => AbortSignal.timeout(8000)) {
   function pick(value, fields) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error();
     const out = {};

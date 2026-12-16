@@ -200,6 +200,7 @@
       "dirs": [],
       "files": [
         "biome.json",
+        "browser-methods.grit",
         "file-limits.json",
         "gitleaks.ignore",
         "gitleaks.toml",

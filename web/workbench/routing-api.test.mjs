@@ -4,7 +4,7 @@ import {
   approvalMachine, approvalPhase, createAPI, listState, loadView, memberAgent, memberName, memberStatus,
   memberUser, parseRoute, requestGate, returnRoute, routeHash, routeState,
 } from '../workbench.js';
-import { serverId, base, parse, response, workbench } from './test-helpers.mjs';
+import { serverId, base, browserMethod, parse, response, workbench } from './test-helpers.mjs';
 
 test('hash restores simplified PMO, task and settings views, keeps from in history state, and falls back when source is invalid', () => {
   assert.equal(routeHash(base), '#/p/space-a');
@@ -256,6 +256,14 @@ test('invalid params and legacy deep links recover and canonicalize only within 
     assert.equal(recovered.warnings.length, 1);
     assert.equal(routeHash(recovered), pmoPath);
   }
+});
+
+test('createAPI defaults to fetch with the browser global receiver', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', browserMethod('fetch', () => response({ items: [] })));
+  const result = await createAPI().spaces();
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.ifError(fetch.mock.calls[0].error);
+  assert.deepEqual(result, { state: 'ready', value: [] });
 });
 
 test('a late response from the previous project cannot replace the selected view', async () => {
