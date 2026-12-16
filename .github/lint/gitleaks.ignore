@@ -1,2 +1,4 @@
 # Historical cold-start test fixture used to exercise redaction.
 37cdeb268473313adf653c0e311cbcba902baa0b:integration/cold-start.test.mjs:generic-api-key:16
+# SHA-256 of an earlier bundled collab/SKILL.md used for exact-match upgrades.
+15ef6af8f911e834ff10bbc3818f46d303a90bd2:internal/cli/home/instance.go:generic-api-key:196

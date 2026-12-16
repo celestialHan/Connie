@@ -33,6 +33,9 @@ func TestRouterInboxReminderReplyAndResult(t *testing.T) {
 		t.Run(tc.kind, func(t *testing.T) {
 			item := work{ID: "item-id", Space: "space-id", Kind: tc.kind, Worker: "reviewer", TargetRole: "router", Text: "Which directory?"}
 			prompt := routerInboxReminder(item)
+			if tc.kind == "result_available" && (item.pmoMessage() || !strings.Contains(prompt, "original goal") || !strings.Contains(prompt, "no automatic PMO reply")) {
+				t.Fatalf("result review route missing: %q", prompt)
+			}
 			if !strings.HasPrefix(prompt, expectedCollaborationHeader(item.Space)+tc.kind+" item=item-id from="+tc.sender+"]") ||
 				!strings.HasSuffix(prompt, item.Text) || !strings.Contains(prompt, tc.route) ||
 				strings.Contains(prompt, "connie inbox") || strings.Contains(prompt, blanketAuthorization) {
@@ -353,6 +356,7 @@ func TestWorkerCommandNoticeDeliveredAsDedicatedRouterReview(t *testing.T) {
 	}
 	if h.reviewed.ApprovalReview != approvalID || h.reviewed.Work != notice.ID || h.reviewed.ReplyMessageID != "" ||
 		!strings.Contains(h.prompt, h.request.Command) || !strings.Contains(h.prompt, "Create a sample file.") ||
+		!strings.Contains(h.prompt, "exactly reject") || !strings.Contains(h.prompt, "exactly forward") ||
 		strings.Contains(h.prompt, blanketAuthorization) {
 		t.Fatalf("unexpected Router review: %+v, %s", h.reviewed, h.prompt)
 	}

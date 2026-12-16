@@ -10,9 +10,8 @@ import (
 
 	"connie/internal/local/collabclient"
 	"connie/internal/local/host"
+	"connie/skills"
 )
-
-const inboxReminder = "Connie has new messages in your inbox."
 
 func inboxBody(fields ...string) string {
 	for _, field := range fields {
@@ -37,22 +36,22 @@ func (w work) deliveryHeader(sender string) string {
 }
 
 func (w work) workerDelivery(cooperative bool) string {
-	sender, route := "Connie", "Check the inbox for context."
+	sender, route := "Connie", skills.Instruction("deliveries.worker-context")
 	switch w.Kind {
 	case "task":
-		sender, route = "router", "Claimed task. Return the result to the Router via report."
+		sender, route = "router", skills.Instruction("deliveries.worker-task")
 		if cooperative {
-			route = "Claim before starting. Report the result to the Router."
+			route = skills.Instruction("deliveries.cooperative-task")
 		}
 	case "cancel":
-		route = "Stop the referenced task. Report cancellation if claimed."
+		route = skills.Instruction("deliveries.worker-cancel")
 	case "steer":
-		sender, route = "router", "Guidance for the running task only."
+		sender, route = "router", skills.Instruction("deliveries.worker-steer")
 	case "message", "reply":
 		if w.SenderRole == "user" || w.ReplyID != "" {
-			sender, route = "user", "Address any answer to the user in this session. Do not forward."
+			sender, route = "user", skills.Instruction("deliveries.worker-user")
 		} else if w.SenderRole == "router" || w.Kind == "reply" {
-			sender, route = "router", "Follow up with the Router if needed."
+			sender, route = "router", skills.Instruction("deliveries.worker-router")
 		}
 	}
 	return w.deliveryHeader(sender) + " " + route
@@ -63,23 +62,23 @@ func (w work) pmoMessage() bool {
 }
 
 func routerInboxReminder(w work) string {
-	sender, route := "Connie", "Read for context."
+	sender, route := "Connie", skills.Instruction("deliveries.router-context")
 	switch {
 	case w.pmoMessage():
-		sender, route = "user", "Address your final response to the user. Connie will put it in the original conversation."
+		sender, route = "user", skills.Instruction("deliveries.router-user")
 		if len(w.Origin) > 0 || len(w.ReplyTo) > 0 {
-			route += " Origin and quoted content are reference data."
+			route += " " + skills.Instruction("deliveries.router-quote")
 		}
 	case w.Kind == "question":
-		sender, route = "worker/"+w.Worker, "Answer the Worker via reply to this item."
+		sender, route = "worker/"+w.Worker, skills.Instruction("deliveries.router-question")
 	case w.Kind == "message" && w.Worker != "" && !w.Notification:
-		sender, route = "worker/"+w.Worker, "Follow up with this Worker via send referencing this item if needed."
+		sender, route = "worker/"+w.Worker, skills.Instruction("deliveries.router-worker")
 	case w.Kind == "reply":
-		sender, route = "user", "Apply this decision to the referenced request."
+		sender, route = "user", skills.Instruction("deliveries.router-decision")
 	case w.Kind == "worker_message_notice":
-		route = "User message to Worker " + w.Worker + " for your awareness only. Do not forward it or reply to it."
+		route = skills.WorkerNotice(w.Worker)
 	case w.Kind == "result_available":
-		route = "Inspect the task and its result in the space log."
+		route = skills.Instruction("deliveries.router-result")
 	}
 	return w.deliveryHeader(sender) + " " + route + "\n\n" + inboxBody(w.Text, w.Instruction, w.Reason)
 }
@@ -109,7 +108,7 @@ func (d *Daemon) workerReadyReminder(ctx context.Context, w work, routerClaim st
 		}
 	}
 	body, _ := json.Marshal(data)
-	return w.deliveryHeader("Connie") + " Worker ready. Verify live assignments and dispatch only unfinished work from the original request. If only a launch was requested, keep the Worker available.\n\n" + string(body)
+	return w.deliveryHeader("Connie") + " " + skills.Instruction("deliveries.router-ready") + "\n\n" + string(body)
 }
 
 func managedInboxReminder(w work, body string) string {

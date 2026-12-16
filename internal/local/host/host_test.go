@@ -49,10 +49,7 @@ func TestSyntheticCodexProcess(t *testing.T) {
 	if router || shell && slices.Contains(os.Args, `approval_policy="on-request"`) {
 		approval = "on-request"
 	}
-	routerInstruction := skills.Guidance(os.Getenv("CONNIE_SPACE_ID"), "Router") + "\n\n" + routerBaseInstruction
-	if os.Getenv("CONNIE_SERVER") == "http://127.0.0.1:8080" {
-		routerInstruction += "\n\n" + routerCommandApprovalInstruction
-	}
+	routerInstruction := skills.RouterGuidance(os.Getenv("CONNIE_SPACE_ID"), os.Getenv("CONNIE_SERVER") == "http://127.0.0.1:8080")
 	if !slices.Contains(os.Args, "approval_policy="+strconv.Quote(approval)) {
 		os.Exit(21)
 	}
@@ -100,7 +97,7 @@ func TestSyntheticCodexProcess(t *testing.T) {
 			if approval == "on-request" {
 				workerSpace = "space"
 			}
-			instruction := skills.Guidance(workerSpace, "controlled Worker") + "\n\n" + workerBaseInstruction
+			instruction := skills.ControlledGuidance(workerSpace, approval == "on-request")
 			wantTools := []string{"ask", "collab", "context", "inbox", "report", "workspace_list"}
 			origin, space := os.Getenv("CONNIE_SERVER"), os.Getenv("CONNIE_SPACE_ID")
 			if router {
@@ -116,13 +113,9 @@ func TestSyntheticCodexProcess(t *testing.T) {
 				}
 			} else if origin != "" || space != "" || routerSocket != "" || routerKey != "" {
 				os.Exit(12)
-			} else if approval == "on-request" {
-				if !strings.Contains(workerCommandApprovalInstruction, "sandbox_permissions set to require_escalated") {
-					os.Exit(24)
-				}
-				instruction += "\n\n" + workerCommandApprovalInstruction
+			} else if strings.Contains(instruction, "require_escalated") != (approval == "on-request") {
+				os.Exit(24)
 			}
-			instruction += "\n\n" + gitAuthenticationInstruction
 			var names []string
 			for _, tool := range frame.Params["dynamicTools"].([]any) {
 				names = append(names, tool.(map[string]any)["name"].(string))
@@ -162,7 +155,7 @@ func TestSyntheticCodexProcess(t *testing.T) {
 			if frame.Params["threadId"] != "native-thread" || frame.Params["cwd"] != cwd ||
 				frame.Params["excludeTurns"] != true || frame.Params["sandbox"] != sandboxMode ||
 				frame.Params["approvalPolicy"] != approval ||
-				router && (!hasRouterAccess || frame.Params["developerInstructions"] != routerInstruction+"\n\n"+gitAuthenticationInstruction) ||
+				router && (!hasRouterAccess || frame.Params["developerInstructions"] != routerInstruction) ||
 				shell && !reflect.DeepEqual(frame.Params["runtimeWorkspaceRoots"], []any{cwd}) {
 				os.Exit(17)
 			}
@@ -988,8 +981,8 @@ func TestWorkerReadsCollabWithoutShell(t *testing.T) {
 	got, err := r.tool(t.Context(), b, workerToolKeys, "item/tool/call", call)
 	guide := skills.WorkerGuide()
 	if err != nil || !reflect.DeepEqual(got, toolResult(guide)) || len(guide) > MaxToolResultBytes ||
-		!strings.Contains(guide, "next_offset") || !strings.Contains(guide, "report(summary)") ||
-		strings.Contains(guide, "connie approvals approve") {
+		strings.Contains(guide, "next_offset") || !strings.Contains(guide, "`report`") ||
+		strings.Contains(guide, "connie skill show") || strings.Contains(guide, "connie approvals approve") {
 		t.Fatalf("invalid controlled guide: %v", err)
 	}
 	b.approvalReview = "review"

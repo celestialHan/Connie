@@ -16,6 +16,7 @@ import (
 	"connie/internal/local/agentadapter"
 	"connie/internal/local/identity"
 	"connie/internal/pkg/privatefs"
+	"connie/skills"
 )
 
 var ErrUnavailable = errors.New("host capability unavailable")
@@ -202,7 +203,7 @@ func (r *Runtime) StartRouter(ctx context.Context, s Spec) (Evidence, error) {
 		return proof, nil
 	}
 	if r.Probe().Backend == "exec" {
-		return r.execTurn(ctx, b, "Read the Connie project name and coordinate the requested work.")
+		return r.execTurn(ctx, b, skills.Instruction("router.exec-wake"))
 	}
 	proof, err := r.openBinding(ctx, b, s.CWD, "router", nil)
 	if err != nil {

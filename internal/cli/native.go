@@ -268,15 +268,19 @@ func native(command string, args []string) int {
 		}
 
 	case "skill show":
-		v, _, e := options(args, "", "", 0)
+		v, _, e := options(args, "", "reference", 0)
 		if e != nil {
 			return failure(command, args, "invalid_options", 2)
 		}
+		content, ok := skills.Guide(v["reference"])
+		if !ok {
+			return failure(command, args, "invalid_options", 2)
+		}
 		if v["json"] == "" {
-			fmt.Print(string(skills.Collab))
+			fmt.Print(string(content))
 			return 0
 		}
-		out = map[string]any{"skill": "collab", "content": string(skills.Collab)}
+		out = map[string]any{"skill": "collab", "content": string(content)}
 	case "skill install":
 		v, _, e := options(args, "force", "", 0)
 		if e != nil {

@@ -193,9 +193,15 @@ func installSkillAt(home string, force bool) error {
 		}
 		// Upgrade exact copies of earlier bundled skills, including longer versions.
 		const previousSkill = "6770edbbe4a914f6eb8f061a00f9c6e74131ec35820eb18fc7349ed476a18272"
-		const passkeySkill = "43cfbac0d7471b3a67d2bd21bfd40614a3618db9ae133b5d5cd1c67e26b24c55"
-		if hash := digest(string(raw)); !force && hash != previousSkill && hash != passkeySkill {
-			return errors.New("user-modified collaboration skill")
+		const approvalSkill = "43cfbac0d7471b3a67d2bd21bfd40614a3618db9ae133b5d5cd1c67e26b24c55"
+		const layeredSkill = "13e1a47ade39868541d0f017ff9e43e39f1813e015cc62b929ccb3eab2b22675"
+		const compactSkill = "8b6cded2bfcd1bd0301e95f83b5eee01e4c194201821961eba670dc825a18f86"
+		if !force {
+			switch digest(string(raw)) {
+			case previousSkill, approvalSkill, layeredSkill, compactSkill:
+			default:
+				return errors.New("user-modified collaboration skill")
+			}
 		}
 	} else if !os.IsNotExist(err) {
 		return err

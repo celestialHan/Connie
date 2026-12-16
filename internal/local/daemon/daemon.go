@@ -16,6 +16,7 @@ import (
 	"connie/internal/local/host"
 	"connie/internal/local/identity"
 	"connie/internal/local/localstore"
+	"connie/skills"
 )
 
 type object = map[string]any
@@ -447,7 +448,7 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 		text = w.Instruction
 	}
 	if text == "" && len(images) == 0 {
-		text = "Connie collaboration update for space " + w.Space
+		text = skills.SpaceUpdate(w.Space)
 	}
 	var proof host.Evidence
 	if w.Kind == "steer" {

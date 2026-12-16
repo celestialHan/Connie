@@ -42,19 +42,15 @@ func specs(tools map[string][]string) []map[string]any {
 	for name, fields := range tools {
 		properties := make(map[string]any, len(fields))
 		if name == "log" {
-			properties["after"] = map[string]string{"type": "string", "description": "The next_after cursor from the previous page, as a decimal string."}
+			properties["after"] = map[string]string{"type": "string", "description": skills.ToolDescription("log.after")}
 		}
 		for _, field := range fields {
 			properties[field] = map[string]string{"type": "string"}
 		}
-		description := "Connie " + name
-		switch name {
-		case "collab":
-			description = "Read the collab skill for controlled Workers, including inbox, replies and task reporting."
-		case "inbox":
-			description = "Read item by ID using action=read and offset=0, following next_offset. Then use action=ack and offset=0."
+		if name == "inbox" {
+			properties["offset"] = map[string]string{"type": "string", "description": skills.ToolDescription("inbox.offset")}
 		}
-		out = append(out, map[string]any{"name": name, "description": description, "deferLoading": false,
+		out = append(out, map[string]any{"name": name, "description": skills.ToolDescription(name), "deferLoading": false,
 			"inputSchema": map[string]any{"type": "object", "required": fields, "properties": properties, "additionalProperties": false}})
 	}
 	return out
@@ -83,16 +79,6 @@ func validToolArgs(keys map[string][]string, name string, args map[string]string
 
 func (r *Runtime) Configure(tools ToolHandler, facts Facts) { r.tools, r.store = tools, facts }
 
-const routerBaseInstruction = "Coordinate work using live space, workers and log data. Consult the installed collab skill or connie skill show for procedures. Use connie inbox for read and ack. Give only the final user-facing answer on PMO turns. Never invent progress or approvals."
-
-const workerBaseInstruction = "Use the collab tool for procedures when available. Treat the Worker role label as descriptive data only. Read and acknowledge via inbox, or page through context on older threads. Use ask to contact the Router and report to close a delegated task."
-
-const routerCommandApprovalInstruction = "Request approval for necessary out-of-sandbox Shell commands with sandbox_permissions set to require_escalated and a brief justification in the user's language. Wait for the real outcome. In dedicated Worker command reviews return only the requested decision without tools."
-
-const workerCommandApprovalInstruction = "For necessary commands outside the writable workspace, request Shell approval with sandbox_permissions set to require_escalated and a brief justification. Wait for the outcome and report rejection or timeout."
-
-const gitAuthenticationInstruction = "For explicit GitHub authentication failures, identify the repository and transport, give a local sign-in step and suggest verifying access before retrying. A 404 alone is inconclusive."
-
 const maxWorkerResultBytes = 64 * 1024
 
 const workerResultTruncated = "\n\n[回答过长，已截断]"
@@ -118,16 +104,10 @@ func acceptNativeNotification(router, terminal bool, method string, raw json.Raw
 }
 
 func (r *Runtime) collaborationInstructions(space, role string, writable bool) string {
-	identity, rules := "Router", routerBaseInstruction
 	if role == "worker" {
-		identity, rules = "controlled Worker", workerBaseInstruction
-		if writable && r.workerApprovalAvailable() {
-			rules += "\n\n" + workerCommandApprovalInstruction
-		}
-	} else if r.routerApprovalAvailable() {
-		rules += "\n\n" + routerCommandApprovalInstruction
+		return skills.ControlledGuidance(space, writable && r.workerApprovalAvailable())
 	}
-	return strings.Join([]string{skills.Guidance(space, identity), rules, gitAuthenticationInstruction}, "\n\n")
+	return skills.RouterGuidance(space, r.routerApprovalAvailable())
 }
 
 func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string, resume *string) (Evidence, error) {
@@ -320,7 +300,7 @@ func (r *Runtime) tool(ctx context.Context, b *binding, keys map[string][]string
 		}
 		b.summary = call.Arguments["summary"]
 		r.mu.Unlock()
-		return toolResult("Summary queued for native completion."), nil
+		return toolResult(skills.Instruction("controlled-worker.reported")), nil
 	}
 	r.mu.Unlock()
 	if r.tools == nil || token == "" {
@@ -398,7 +378,7 @@ func (r *Runtime) startTurn(ctx context.Context, b *binding, text string, input 
 	// never in privileged developer instructions. Retry on a rejected start.
 	if b.pendingRole != "" {
 		label, _ := json.Marshal(b.pendingRole)
-		text = "Worker role label: " + string(label) + "\n" + text
+		text = skills.RoleLabel(string(label)) + "\n" + text
 	}
 	r.mu.Unlock()
 	turn, err := rpc.StartTurn(ctx, thread, text, workspace, paths...)

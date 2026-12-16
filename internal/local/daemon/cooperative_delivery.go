@@ -181,7 +181,7 @@ func (d *Daemon) deliverMemberInbox(ctx context.Context, member membership, thre
 }
 
 func (d *Daemon) cooperativePrompt(ctx context.Context, member membership, token, path string, items []cooperativeInboxItem, cursor int64, introduced bool) (int64, string, error) {
-	header := "Connie inbox session=" + member.Session + ". Read and acknowledge each item."
+	header := skills.CooperativeHeader(member.Session)
 	if !introduced {
 		header += "\n" + skills.CooperativeGuidance(member.Space, member.ID)
 	}
@@ -190,7 +190,7 @@ func (d *Daemon) cooperativePrompt(ctx context.Context, member membership, token
 	// Codex queue takes the prompt in one argument. Leave room below the Linux
 	// per-argument limit and deliver the remaining items on the next poll.
 	const maxPromptBytes = 120 * 1024
-	const truncated = "\n[Read the full body in the inbox before acting.]"
+	truncated := "\n" + skills.Instruction("cooperative-worker.truncated")
 	for _, item := range items {
 		if !item.matches(member, cursor) {
 			return cursor, "", host.ErrBinding

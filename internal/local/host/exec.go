@@ -89,7 +89,7 @@ func (r *Runtime) execTurn(ctx context.Context, b *binding, text string, images 
 	if prior == "" {
 		text = skills.Guidance(space, "Router") + "\n\n" + text
 	}
-	cmd.Stdin = strings.NewReader("Answer with one JSON object containing operation and arguments, or operation none. Available tools: " + string(tools) + "\nInput: " + text)
+	cmd.Stdin = strings.NewReader(skills.ExecPrompt(string(tools), text))
 	cmd.Stderr = io.Discard
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {

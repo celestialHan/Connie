@@ -23,6 +23,7 @@ const help = `Usage: connie <command> [options]
   space view, workers list, worker spawn, dispatch, steer, cancel, send, reply
   decision request, artifact add, artifacts list
 
+  Usage: connie skill show [--reference router|worker|instance] [--json]
   ` + sendUsage + `
 `
 
