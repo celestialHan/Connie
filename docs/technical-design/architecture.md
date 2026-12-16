@@ -120,7 +120,7 @@ sequenceDiagram
 受控启动的 `worker_ready` 提醒包含协同空间头和就绪元数据，取得原请求时一并内联。Router 核验 Worker 和已有任务后，派发原请求中仍待处理的指派。
 
 - `worker_message_notice` 可带协同空间头和正文，仅供知悉，不转发、不回复，也不含授权与直接执行说明。
-- `question` 带协同空间头，可包含提问正文。Router 用 `connie reply` 回答 Worker 提问。`result_available` 带协同空间头，条目载荷包含 `task_id` 和 `delivery_state`。提醒引导 Router 在空间日志中查看任务和结果。两类提醒均不含授权与直接执行说明。
+- `question` 带协同空间头，可包含提问正文。Router 用 `connie send --target WORKER_ID --reply-to WORK_ID` 回答 Worker 提问；存量 `connie reply` 仍可兼容作答。`result_available` 带协同空间头，条目载荷包含 `task_id` 和 `delivery_state`。提醒引导 Router 在空间日志中查看任务和结果。两类提醒均不含授权与直接执行说明。
 - 命令审批提醒沿用审批流程，不含授权与直接执行说明。协作技能要求在合并、部署、删除、操作指派范围外的仓库或采取其他超出指派范围的行动前先询问用户。工具和沙箱审批仍按原流程执行。
 
 | 会话 | 提醒与读取 |
@@ -204,7 +204,7 @@ sequenceDiagram
 
 ### PMO 最终回复写回流程
 
-支持会话内调用 Connie CLI 和采集回复的宿主，会将用户消息触发的 Router 回合的最终回复自动写回 PMO。宿主在回合成功结束后交接文本，Daemon 在后续 `Cycle` 中调用 `flushRouterReplies` 异步写回。Router 可通过 `connie reply` 主动回复 Worker。宿主能力详见 [Daemon 工作处理与消息投递](daemon.md#工作处理与消息投递)。
+支持会话内调用 Connie CLI 和采集回复的宿主，会将用户消息触发的 Router 回合的最终回复自动写回 PMO。宿主在回合成功结束后交接文本，Daemon 在后续 `Cycle` 中调用 `flushRouterReplies` 异步写回。Router 可通过 `connie send --target WORKER_ID --reply-to WORK_ID` 主动回复 Worker；存量 `connie reply` 仍可兼容。宿主能力详见 [Daemon 工作处理与消息投递](daemon.md#工作处理与消息投递)。
 
 ```mermaid
 sequenceDiagram

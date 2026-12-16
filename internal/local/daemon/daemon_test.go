@@ -701,10 +701,11 @@ func testCooperativeQuestion(t *testing.T, d *Daemon, request sessionCommand, me
 	}
 	h := d.Host.(*replyTestHost)
 	if h.spec.ReplyMessageID != "" || !strings.Contains(h.text, "connie inbox --space "+member.Space+" --item "+question.ID) ||
-		!strings.Contains(h.text, "connie reply --space "+member.Space+" --message "+question.ID) ||
+		!strings.Contains(h.text, "connie send --space "+member.Space+" --target "+member.ID+" --reply-to "+question.ID) ||
 		!strings.Contains(h.text, "What directory?") ||
 		!strings.HasPrefix(h.text, expectedCollaborationHeader(member.Space)) ||
-		!strings.Contains(h.text, "--ack "+question.ID) || strings.Contains(h.text, executeInboxAssignment) {
+		!strings.Contains(h.text, "--ack "+question.ID) || strings.Contains(h.text, "connie reply ") ||
+		strings.Contains(h.text, executeInboxAssignment) {
 		t.Fatalf("incorrect question reminder: %q", h.text)
 	}
 	var answer work

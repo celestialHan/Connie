@@ -29,7 +29,9 @@ var inboxPolicies = map[inboxKind]inboxPolicy{
 	"worker_joined": {},
 	"worker_ready":  {router: routerOnly},
 	"question": {router: routerOnly, routerHint: func(w work) string {
-		return " Answer the Worker with connie reply --space " + w.Space + " --message " + w.ID + " --text \"<answer>\" --json."
+		return " Answer the Worker with connie send --space " + w.Space +
+			" --target " + w.Worker + " --reply-to " + w.ID +
+			" --text \"<answer>\" --json."
 	}},
 	"worker_message_notice": {router: routerTarget, routerHint: func(w work) string {
 		return " The user already sent this message directly to the Worker. This is for your awareness only. Do not forward it or reply to it."
