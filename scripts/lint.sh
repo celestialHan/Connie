@@ -35,6 +35,22 @@ scan_secrets() {
         --gitleaks-ignore-path "$config/gitleaks.ignore" --redact=100 --no-banner .
 }
 
+check_browser_methods() (
+    fixture=$(mktemp -d)
+    trap 'rm -rf "$fixture"' EXIT
+    cp "$config/biome.json" "$config/"*.grit "$fixture/"
+    cd "$fixture"
+    echo "if (globalThis.matchMedia) globalThis.matchMedia('(prefers-color-scheme: dark)');" > valid.js
+    biome lint --config-path=biome.json --diagnostic-level=error valid.js
+    echo 'globalThis.setTimeout(() => { startWorkbench({ setTimer: globalThis.setTimeout }); }, 0);' > invalid.js
+    if biome lint --config-path=biome.json --diagnostic-level=error invalid.js > result 2>&1 ||
+        ! grep -q 'Call the browser method on its owner' result; then
+        cat result >&2
+        echo 'Expected a nested unbound setTimeout diagnostic' >&2
+        exit 1
+    fi
+)
+
 run_check() {
     printf '\n== %s ==\n' "$1"
     case "$1" in
@@ -49,6 +65,7 @@ run_check() {
             ;;
         web)
             require_tool biome
+            check_browser_methods
             biome check --config-path "$config/biome.json" --diagnostic-level=error \
                 .
             ;;

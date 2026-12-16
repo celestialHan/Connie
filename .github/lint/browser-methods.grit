@@ -1,17 +1,29 @@
 language js
 
+pattern browserMethod() {
+  JsStaticMemberExpression(object = $owner, member = $name) where {
+    $owner <: or { `globalThis`, `window` },
+    $name <: r"^(?:fetch|setTimeout|clearTimeout|setInterval|clearInterval|matchMedia|addEventListener|removeEventListener|requestAnimationFrame|cancelAnimationFrame|scrollTo|open)$"
+  }
+}
+
 $problem where {
   or {
-    $problem <: JsStaticMemberExpression(object = $owner, member = $name) where {
-      $owner <: or { `globalThis`, `window` },
-      $name <: r"^(?:fetch|setTimeout|clearTimeout|setInterval|clearInterval|matchMedia|addEventListener|removeEventListener|requestAnimationFrame|cancelAnimationFrame|scrollTo|open)$",
-      $problem <: not within `delete $owner.$name`,
-      $problem <: not within `typeof $owner.$name`,
-      $problem <: not within `$owner.$name($...)`,
-      $problem <: not within `$owner.$name?.($...)`,
-      $problem <: not within `$owner.$name.bind($owner, $...)`,
-      $problem <: not within `$owner.$name.call($owner, $...)`,
-      $problem <: not within `$owner.$name.apply($owner, $...)`,
+    $problem <: or {
+      JsInitializerClause(expression = browserMethod()),
+      JsPropertyObjectMember(value = browserMethod()),
+      JsAssignmentExpression(right = browserMethod()),
+      JsReturnStatement(argument = browserMethod()),
+      JsArrowFunctionExpression(body = browserMethod()),
+      JsArrayExpression(elements = some browserMethod()),
+      JsCallArguments(args = some browserMethod()),
+      JsCallExpression(callee = JsStaticMemberExpression(object = $method, member = $op)) where {
+        $method <: browserMethod(),
+        $op <: r"^(?:bind|call|apply)$",
+        $method <: JsStaticMemberExpression(object = $receiver),
+        $problem <: not `$method.$op($receiver, $...)`
+      }
+    } where {
       register_diagnostic(span = $problem, message = "Call the browser method on its owner or bind it to that owner.", severity = "error")
     },
     $problem <: or {
