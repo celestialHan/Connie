@@ -95,7 +95,13 @@ func checkImportBoundaries(root string) error {
 		if err != nil {
 			return err
 		}
-		if !entry.Type().IsRegular() || !strings.HasSuffix(path, ".go") {
+		if !strings.HasSuffix(path, ".go") {
+			return nil
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%s: Go source symlinks are forbidden", path)
+		}
+		if !entry.Type().IsRegular() {
 			return nil
 		}
 		source, err := fs.ReadFile(tree, path)

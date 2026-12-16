@@ -95,3 +95,21 @@ func TestImportRatchet(t *testing.T) {
 	t.Setenv("CONNIE_LINT_BASE", "HEAD^^")
 	check("new exception")
 }
+
+func TestImportBoundariesRejectGoSymlink(t *testing.T) {
+	root := t.TempDir()
+	makeDir(t, filepath.Join(root, filepath.Dir(importRatchet)))
+	if err := os.WriteFile(filepath.Join(root, importRatchet), []byte("[]"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const link = "internal/server/service/space/probe.go"
+	makeDir(t, filepath.Join(root, filepath.Dir(link)))
+	target := filepath.Join(root, "source.txt")
+	if err := os.WriteFile(target, []byte("package space\nimport _ \"database/sql\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, target, filepath.Join(root, link))
+	if err := checkImportBoundaries(root); err == nil || !strings.Contains(err.Error(), link+": Go source symlinks are forbidden") {
+		t.Fatalf("expected symlink rejection for %s, got %v", link, err)
+	}
+}
