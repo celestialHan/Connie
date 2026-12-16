@@ -1,3 +1,4 @@
+import { codexSettings } from './codex-settings.js';
 import { finishRailDrag } from './appearance.js';
 import { composer } from './composer.js';
 import { conversation, workerConversation } from './conversation.js';
@@ -6,7 +7,7 @@ import { captureEditorSelection } from './editor-selection.js';
 import { memberListNodes, renderProjectMenu, tabLinks } from './members.js';
 import { workerUnavailable } from './routing.js';
 import { showLayer } from './session-picker.js';
-import { settingsView } from './settings.js';
+import { accountSettings, settingsView } from './settings.js';
 import { renderTaskDrawer, tasksView } from './tasks.js';
 
 export function restoreFocus(workbench, container, active, savedSelection = null) {
@@ -51,7 +52,8 @@ export function render(workbench) {
   const mainActive = workbench.main.contains(active) ? active : null;
   const imDraft = workbench.route?.tab === 'settings' ? workbench.imDrafts.get(workbench.route.projectId) : undefined;
   const replyCursor = workbench.route?.tab === 'pmo' ? workbench.replyTargets.get(workbench.composerKey(workbench.route))?.cursor : undefined;
-  const snapshot = JSON.stringify([workbench.route, isProject ? workbench.activeProject()?.name : workbench.projectList(), workbench.view, workbench.staleView, workbench.workerReadFailed, workbench.invalidWorkerHash, workbench.previousConversationWorker,
+  if (isProject && workbench.route.tab !== 'settings') workbench.codexPane = undefined;
+  const snapshot = JSON.stringify([workbench.route, workbench.codexPane, isProject ? workbench.activeProject()?.name : workbench.projectList(), workbench.view, workbench.staleView, workbench.workerReadFailed, workbench.invalidWorkerHash, workbench.previousConversationWorker,
     workbench.approvals.forSpace(workbench.route?.projectId), [...workbench.commandApprovalForms], [...workbench.deliveries], workbench.welcomePending(), workbench.savingSpawnAutoApproval.get(workbench.route?.projectId),
     imDraft?.provider ?? workbench.view?.im?.value?.binding?.provider ?? 'none', imDraft?.state, imDraft?.message,
     workbench.projectEdit && [workbench.projectEdit.pending, workbench.projectEdit.message], replyCursor]);
@@ -163,6 +165,9 @@ function renderFallback(workbench, mainActive, activeSelection) {
     workbench.make('header', { class: 'row spread' }, workbench.make('h1', {}, '项目工作台'),
       state !== 'forbidden' && state !== 'loading' && createBtn),
     description,
+    workbench.signedIn && state !== 'loading' && !available.length &&
+      workbench.make('details', { class: 'account-menu' }, workbench.make('summary', {}, '账号设置'), accountSettings(workbench)),
+    state !== 'loading' && !available.length && codexSettings(workbench),
     available.length > 0 && workbench.make('nav', { class: 'workbench-projects stack', 'aria-label': '项目列表' },
       available.map(project => workbench.routeLink([
         workbench.make('span', { class: 'list-label' }, project.name),

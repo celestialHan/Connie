@@ -58,6 +58,7 @@ type CollabInput struct {
 	MessageImages                   []MessageImage
 	MessageImage                    MessageImage
 	MessageImagesReferenced         bool
+	SpawnVerified                   bool
 }
 
 type MessageImage struct {

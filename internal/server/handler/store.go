@@ -32,6 +32,7 @@ type Options struct {
 	Observer                *ObserverConfig
 	IMProviders             []model.IMProvider
 	WorkbenchSessions       func(ctx context.Context, space, session string) (Object, string)
+	WorkbenchLogin          func(ctx context.Context, session string, req WorkbenchRequest) (Object, int)
 	WorkbenchRouterApproval func(ctx context.Context, space string, body Object) (Object, int)
 }
 type Server struct {
@@ -50,6 +51,7 @@ type Server struct {
 	feishu                  imhttp.Handler
 	imProjects              imservice.Projects
 	workbenchSessions       func(ctx context.Context, space, session string) (Object, string)
+	workbenchLogin          func(ctx context.Context, session string, req WorkbenchRequest) (Object, int)
 	workbenchRouterApproval func(ctx context.Context, space string, body Object) (Object, int)
 }
 
@@ -78,7 +80,7 @@ func Open(cfg Config, dbPath, artifacts, messageAttachments string, opts Options
 		return nil, err
 	}
 	s := &Server{serverEpoch: service.RandomID(), logger: logger, db: db, dir: dir, config: cfg, now: opts.Now,
-		messageAttachments: attachments, workbenchSessions: opts.WorkbenchSessions, workbenchRouterApproval: opts.WorkbenchRouterApproval,
+		messageAttachments: attachments, workbenchSessions: opts.WorkbenchSessions, workbenchLogin: opts.WorkbenchLogin, workbenchRouterApproval: opts.WorkbenchRouterApproval,
 		imProjects: append(imservice.Projects(nil), opts.IMProviders...)}
 	if err := s.SetObserverConfig(opts.Observer); err != nil {
 		db.Close()
@@ -140,6 +142,9 @@ func (s *Server) initialize(existing *bool) error {
 	return s.transact(context.Background(), func(tx *sql.Tx) error {
 		var err error
 		*existing, err = dal.Initialize(tx, s.config.agents)
+		if err == nil && s.workbenchRouterApproval != nil {
+			return dal.RetireUnverifiedGrants(tx)
+		}
 		return err
 	})
 }

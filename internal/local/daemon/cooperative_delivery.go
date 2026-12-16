@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -19,12 +18,17 @@ import (
 	"connie/internal/local/host"
 	"connie/internal/local/localstore"
 	"connie/internal/pkg/slogx"
+	"connie/skills"
 )
 
 type cooperativeInboxItem struct {
 	Cursor int64
 	Kind   string
 	Data   struct {
+		SenderRole     string `json:"sender_role"`
+		Reference      string `json:"item_id"`
+		ReplyID        string `json:"reply_id"`
+		TaskID         string `json:"task_id"`
 		Work           string `json:"work_id"`
 		Space          string `json:"space_id"`
 		Worker         string `json:"inbox_worker_id"`
@@ -67,6 +71,10 @@ func (d *Daemon) deliverCooperativePage(ctx context.Context, queue func(ctx cont
 	if err != nil {
 		return err
 	}
+	policy, err := host.LoadPolicy(d.home)
+	if err != nil {
+		return err
+	}
 	var members []membership
 	sessions := make(map[string]string)
 	for _, row := range rows {
@@ -79,6 +87,9 @@ func (d *Daemon) deliverCooperativePage(ctx context.Context, queue func(ctx cont
 		}
 		if member.Mode != "cooperative" || member.State != "attached" ||
 			agentadapter.Tool(member.Tool) != "codex" || len(member.Session) != len("cs_")+64 {
+			continue
+		}
+		if !policy.History.Allows(member.Session) {
 			continue
 		}
 		sessions[member.Session] = member.CWD
@@ -99,16 +110,26 @@ func (d *Daemon) deliverCooperativePage(ctx context.Context, queue func(ctx cont
 
 func (d *Daemon) deliverMemberInbox(ctx context.Context, member membership, thread string,
 	queue func(ctx context.Context, thread, prompt string) error, unconfirmed func()) error {
-	key := "cooperative-delivery:" + member.ID + ":" + strconv.FormatInt(member.Epoch, 10)
+	suffix := member.ID + ":" + strconv.FormatInt(member.Epoch, 10)
+	key, guideKey := "cooperative-delivery:"+suffix, "cooperative-guidance:v1:"+suffix
 	var cursor int64
+	var introduced bool
 	if err := d.Store.Transaction(func(tx *localstore.Tx) error {
+		if _, err := tx.Get(localstore.Sessions, guideKey, &introduced); err != nil {
+			return err
+		}
 		_, err := tx.Get(localstore.Sessions, key, &cursor)
 		return err
 	}); err != nil {
 		return err
 	}
-	save := func(position int64) error {
+	save := func(position int64, withGuide bool) error {
 		return d.Store.Transaction(func(tx *localstore.Tx) error {
+			if !introduced {
+				if err := tx.Save(localstore.Sessions, guideKey, withGuide); err != nil {
+					return err
+				}
+			}
 			return tx.Save(localstore.Sessions, key, position)
 		})
 	}
@@ -136,42 +157,64 @@ func (d *Daemon) deliverMemberInbox(ctx context.Context, member membership, thre
 		break
 	}
 	start := cursor
+	cursor, prompt, err := d.cooperativePrompt(ctx, member, token, path, page.Items, cursor, introduced)
+	if err != nil {
+		return err
+	}
+	if cursor == start {
+		return nil
+	}
+	// One reminder can cover the whole page. Persist the send boundary
+	// before invoking Codex so an uncertain result cannot duplicate it.
+	if err := save(cursor, prompt != ""); err != nil {
+		return err
+	}
+	if prompt != "" {
+		if err := queue(ctx, thread, prompt); err != nil {
+			if errors.Is(err, host.ErrUnavailable) {
+				return errors.Join(err, save(start, false))
+			}
+			unconfirmed()
+		}
+	}
+	return nil
+}
+
+func (d *Daemon) cooperativePrompt(ctx context.Context, member membership, token, path string, items []cooperativeInboxItem, cursor int64, introduced bool) (int64, string, error) {
+	header := "Connie inbox session=" + member.Session + ". Read and acknowledge each item."
+	if !introduced {
+		header += "\n" + skills.CooperativeGuidance(member.Space, member.ID)
+	}
 	var prompt strings.Builder
-	header := collaborationMessage(member.Space)
 	prompt.WriteString(header)
-	inbox := "connie inbox --session " + member.Session
-	instructions := "\n\nRead inbox items with " + inbox + " --item ITEM_ID --json and acknowledge them with " +
-		inbox + " --ack ITEM_ID --json. Claim assigned tasks as required."
 	// Codex queue takes the prompt in one argument. Leave room below the Linux
 	// per-argument limit and deliver the remaining items on the next poll.
 	const maxPromptBytes = 120 * 1024
 	const truncated = "\n[Read the full body in the inbox before acting.]"
-	for _, item := range page.Items {
+	for _, item := range items {
 		if !item.matches(member, cursor) {
-			return host.ErrBinding
+			return cursor, "", host.ErrBinding
 		}
 		if item.Data.DetailRequired && !item.Data.Read && item.Data.State != "read" {
 			var detail cooperativeInboxItem
 			if err := d.asRole(ctx, token, http.MethodGet, path+"/"+item.Data.Work, "", nil, &detail); err != nil {
-				return err
+				return cursor, "", err
 			}
 			if !detail.matches(member, cursor) || detail.Cursor != item.Cursor || detail.Data.Work != item.Data.Work || detail.Kind != item.Kind {
-				return host.ErrBinding
+				return cursor, "", host.ErrBinding
 			}
 			item = detail
 		}
 		if item.needsReminder() {
-			label := "\n\n" + item.Kind + " (" + item.Data.Work + "):\n"
+			label := "\n\n" + item.delivery() + "\n"
 			body := strings.ReplaceAll(inboxBody(item.Data.Text, item.Data.Task.Instruction, item.Data.Reason), "\x00", "\\u0000")
-			var assignment string
-			switch item.Kind {
-			case "message", "reply", "task":
-				assignment = "\n" + executeInboxAssignment
-			}
-			budget := maxPromptBytes - prompt.Len() - len(label) - len(assignment) - len(instructions)
+			budget := maxPromptBytes - prompt.Len() - len(label)
 			if len(body) > budget {
 				if prompt.Len() > len(header) {
 					break
+				}
+				if budget < len(truncated) {
+					return cursor, "", host.ErrBinding
 				}
 				end := budget - len(truncated)
 				for !utf8.RuneStart(body[end]) {
@@ -181,28 +224,20 @@ func (d *Daemon) deliverMemberInbox(ctx context.Context, member membership, thre
 			}
 			prompt.WriteString(label)
 			prompt.WriteString(body)
-			prompt.WriteString(assignment)
 		}
 		cursor = item.Cursor
 	}
-	if cursor == start {
-		return nil
+	if prompt.Len() == len(header) {
+		return cursor, "", nil
 	}
-	// One reminder can cover the whole page. Persist the send boundary
-	// before invoking Codex so an uncertain result cannot duplicate it.
-	if err := save(cursor); err != nil {
-		return err
-	}
-	if prompt.Len() > len(header) {
-		prompt.WriteString(instructions)
-		if err := queue(ctx, thread, prompt.String()); err != nil {
-			if errors.Is(err, host.ErrUnavailable) {
-				return errors.Join(err, save(start))
-			}
-			unconfirmed()
-		}
-	}
-	return nil
+	return cursor, prompt.String(), nil
+}
+
+func (item cooperativeInboxItem) delivery() string {
+	data := item.Data
+	w := work{Space: data.Space, ID: data.Work, Kind: item.Kind, SenderRole: data.SenderRole,
+		Reference: data.Reference, ReplyID: data.ReplyID, Task: inboxBody(data.Task.ID, data.TaskID)}
+	return w.workerDelivery(true)
 }
 
 func (item cooperativeInboxItem) matches(member membership, cursor int64) bool {
@@ -228,11 +263,8 @@ func (item cooperativeInboxItem) needsReminder() bool {
 func (d *Daemon) queueCodexMessage(ctx context.Context, thread, prompt string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	binary := os.Getenv("CONNIE_CODEX_BIN")
+	binary := agentadapter.ResolveCodex(ctx)
 	if binary == "" {
-		binary = "codex"
-	}
-	if binary != "codex" && !filepath.IsAbs(binary) {
 		return host.ErrUnavailable
 	}
 	cmd := exec.CommandContext(ctx, binary, "queue", "--thread", thread, "--message", prompt)

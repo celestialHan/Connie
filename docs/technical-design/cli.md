@@ -80,7 +80,8 @@ Server 或 Daemon 返回下列错误时，CLI 会显示具体原因，退出码�
 | 只看守护进程状态 | `daemon status`，选项同 `status` | 只查询 Daemon。指定 Worker 时与 `status --worker` 相同。 |
 | 检查本机数据目录 | `doctor`，选项同 `status` | 检查主目录和 `data/` 的权限，对已有的 `server.db`、`daemon.db` 做只读 `quick_check(1)`，并尝试写入临时库。实例清单没有受管端口时直接报告 `ready`，否则继续查运行状态。 |
 | 看本机日志 | `logs [--component all\|server\|daemon] [--tail 0..100000] [--follow] [--json]` | 读取 `$CONNIE_HOME/logs/` 下的 `server.log`、`daemon.log` 及其 `.1` 轮转文件，并只输出允许公开的字段。Server 日志包含带 `provider` 的 IM 事件。默认读取全部组件、尾部 100 条。 |
-| 安装协作技能 | `skill install [--force]` | 把内置技能写到 `$CONNIE_HOME/skills/collab/SKILL.md`。文件有本地修改时，必须传 `--force` 才会覆盖。 |
+| 查阅协作技能 | `skill show [--json]` | 直接输出内置 [collab](../../skills/collab/SKILL.md) 的 Markdown。JSON 模式返回 `skill` 和 `content`。无需启动服务或安装文件。 |
+| 安装协作技能 | `skill install [--force]` | 写入 `$CONNIE_HOME/skills/collab/SKILL.md` 及 `$CONNIE_HOME/router-home/skills/collab/SKILL.md`。可自动更新已知的旧版原件。文件有本地修改时，必须传 `--force` 才会覆盖。 |
 
 用 `up --foreground` 或 `daemon start --foreground` 时，命令在就绪后先输出一次状态，然后等终止信号。退出时只停止这次新启动的组件代次。带 `--watch` 的 `status`、`daemon status`、`doctor` 和 `context` 每秒输出一份状态，直到信号中断或查询失败。实例清单没有受管端口时，`doctor` 直接返回一次诊断结果。启停细节见[实例启停与门禁协议](daemon.md#实例启停与门禁协议connie-up--connie-stop)。
 
@@ -92,8 +93,9 @@ Server 或 Daemon 返回下列错误时，CLI 会显示具体原因，退出码�
 | --- | --- |
 | `login` | 用 Server 的 `GET /v1/collab/approvals` 验证凭据，再原子写入 `$CONNIE_HOME/user.json`（权限 `0600`），返回 `authenticated`。 |
 | `session open --cwd <绝对路径> --tool codex` | 请本机 Daemon 在后台打开一个无窗的受控会话。 |
+| `approvals setup` | 本机首次绑定审批通行密钥。只支持交互式浏览器绑定，链接有效期两分钟，不会替换已有凭据。 |
 | `approvals list` | 向 Server 查询待审批的受控 Worker 创建请求。 |
-| `approvals approve --binding-hash <64位小写十六进制> [--request-id <id>] <approval_id>` | 向 Server 提交同意决定及绑定哈希。 |
+| `approvals approve --binding-hash <64位小写十六进制> [--request-id <id>] <approval_id>` | 仅适用于独立部署的 Server。受管实例请打开 `status` 输出的 localhost 地址，用通行密钥批准。 |
 | `approvals reject --binding-hash <64位小写十六进制> [--request-id <id>] <approval_id>` | 向 Server 提交拒绝决定及绑定哈希。 |
 
 除 `login` 外，用户命令优先用 `user.json` 中保存的地址和 Token。已有目标地址与保存地址不一致时，命令会拒绝执行。没有保存的登录信息时，可用 `CONNIE_USER_TOKEN`。如果仍无 Token 且目标是本机受管 Server，CLI 会先通过 HMAC 校验 Server 身份，再读取 `config/identity.json` 中的本机用户凭据。`session open` 也需要用户凭据，但目标必须是本机受管实例，并且本机 Daemon 已配置。
@@ -158,6 +160,8 @@ Server 或 Daemon 返回下列错误时，CLI 会显示具体原因，退出码�
 <a id="cli-如何选择会话和服务端"></a>
 
 ## CLI 如何操作本地存量会话
+
+自主模式的 `attach` 和 `collab start` 成功后在 `collaboration_instructions` 返回接入指令。在工作台接入且仅支持拉取的会话，首次成功读取 `inbox` 时也会收到该字段。仅确认已读不会消耗引导。已有 Codex 会话通过原生队列收到首次提醒。CLI 不修改个人 Agent 配置。
 
 本地存量会话是已经在本机 Agent 中创建的会话。接入 Connie 项目后，可以回到原会话运行 `connie inbox` 查消息、用 `connie claim` 领取任务，再用 `connie report` 汇报进展或结果。
 
@@ -231,9 +235,8 @@ CLI 读取协作接口的 JSON 响应时，单份响应上限是 4 MiB，并保�
 
 ## 未决事项
 
-1. 协作技能模板提到 `CONNIE_COLLAB_SESSION` 和同步到 `~/.codex/skills/connie-collab`。当前 CLI 读取 `CONNIE_SESSION_ID` 或 `CONNIE_SESSION`，只把技能写到 `$CONNIE_HOME/skills/collab/SKILL.md`。模板和实现以哪一侧为准仍待确认。见 [技能模板](../../skills/collab/SKILL.md)、[协作命令](../../internal/cli/collaboration.go)、[本机会话](../../internal/cli/session.go)和[技能安装实现](../../internal/cli/home/instance.go)。
-2. `approvals list` 直接查询 Server。Daemon 已实现的 `approvals` 控制操作是否保留或复用仍待确认。见 [Daemon 控制入口](../../internal/local/daemon/run.go)和[协作命令](../../internal/cli/collaboration.go)。
-3. 生命周期代码直接调用存储和进程检查，仓库的生命周期代码、脚本和测试均未以子进程调用六个隐藏诊断入口。是否继续维护这些入口仍待确认。见 [CLI 入口](../../internal/cli/cli.go)和[诊断实现](../../internal/server/managed.go)。
-4. `CONNIE_HOME` 显式为空字符串时，`logs` 报错，其他常规命令回退到默认目录。是否统一仍待确认。见 [日志命令](../../internal/cli/logs.go)和[主目录解析](../../internal/cli/home/instance.go)。
-5. CLI 目前只直接显示九种业务错误。是否扩展到 `not_intervenable`、`capability_unavailable`、`task_cancel_pending` 等仍待确认。见 [CLI 错误处理](../../internal/cli/native.go)。
-6. `--no-open`、`worker-terminal` 和 `--intervene` 后续是否接入可用功能或清理仍待确认。`--no-open` 仍由集成测试传入。见 [生命周期测试](../../tests/integration/lifecycle_test.go)、[终端实现](../../internal/local/host/terminal.go)和[Worker 介入实现](../../internal/local/daemon/worker.go)。
+1. `approvals list` 直接查询 Server。Daemon 已实现的 `approvals` 控制操作是否保留或复用仍待确认。见 [Daemon 控制入口](../../internal/local/daemon/run.go)和[协作命令](../../internal/cli/collaboration.go)。
+2. 生命周期代码直接调用存储和进程检查，仓库的生命周期代码、脚本和测试均未以子进程调用六个隐藏诊断入口。是否继续维护这些入口仍待确认。见 [CLI 入口](../../internal/cli/cli.go)和[诊断实现](../../internal/server/managed.go)。
+3. `CONNIE_HOME` 显式为空字符串时，`logs` 报错，其他常规命令回退到默认目录。是否统一仍待确认。见 [日志命令](../../internal/cli/logs.go)和[主目录解析](../../internal/cli/home/instance.go)。
+4. CLI 目前只直接显示九种业务错误。是否扩展到 `not_intervenable`、`capability_unavailable`、`task_cancel_pending` 等仍待确认。见 [CLI 错误处理](../../internal/cli/native.go)。
+5. `--no-open`、`worker-terminal` 和 `--intervene` 后续是否接入可用功能或清理仍待确认。`--no-open` 仍由集成测试传入。见 [生命周期测试](../../tests/integration/lifecycle_test.go)、[终端实现](../../internal/local/host/terminal.go)和[Worker 介入实现](../../internal/local/daemon/worker.go)。

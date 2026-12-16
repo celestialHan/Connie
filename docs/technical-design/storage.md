@@ -58,7 +58,7 @@ Server 与本机端各自维护独立的 SQLite 数据库与受限目录，两�
   - `config/server.json`：受管 Server 启动配置（含引导凭据 SHA-256 摘要）。
   - `run/instance.json` 与 `run/lifecycle.lock`、`run/go-daemon.lock`：受管子进程 PID、内核进程身份、启动代次、Server HMAC 密钥及跨进程文件锁。
   - `user.json`：`connie login` 保存的用户端连接地址与 Bearer 凭据。
-  - `sessions/<daemon_id>/<session_id>/binding.json`（及同目录 `lock`）：CLI 维护的受控或自主会话绑定、待确认认领（`pending_claim`、`claim_request`）与待重放报告（`pending_report`）。
+  - `sessions/<daemon_id>/<session_id>/binding.json`（及同目录 `lock`）：CLI 维护的受控或自主会话绑定、仅拉取型会话的首次引导标记（`guidance_pending`）、待确认认领（`pending_claim`、`claim_request`）与待重放报告（`pending_report`）。
   - `logs/server.log[.1]`、`logs/daemon.log[.1]`：受管 JSON 轮转日志。IM 适配器使用 Server 日志。
   - `skills/collab/SKILL.md`：同步至本机目录的协作技能模板。
   - `config/feishu-bots.json`：飞书适配器所属的私有机器人注册表。
@@ -312,7 +312,7 @@ erDiagram
 }
 ```
 
-`auto_approve_spawn` 为可选布尔字段，旧空间缺省为关闭。
+`auto_approve_spawn` 为可选布尔字段，旧空间缺省为关闭。空间与启动记录中的内部字段 `spawn_verified` 标记已验证的自动批准偏好及启动票据。
 
 ##### `collab_worker`（空间成员）
 
@@ -635,7 +635,7 @@ erDiagram
 6. **`LocalSession`**：
    - 受控开放会话（`id = "<session_id>"`）：`{"state": "open", "host_mode": "real|mock", "session_id", "launch_id", "visible": false, "intervenable": false, "cwd"}`。
    - 自主成员登记（`id = "cooperative:<session_id>"`）：`{"worker_id", "space_id", "session_id", "daemon_id", "cwd", "state": "attached", "scope"?, "membership_epoch": 1, "attach_mode": "cooperative", "registration_hash": "64-hex"}`。
-   - 自主成员的 Codex 投递游标（`id = "cooperative-delivery:<worker_id>:<membership_epoch>"`）保存为最后处理的收件条目游标整数。
+   - 自主成员的 Codex 投递游标（`id = "cooperative-delivery:<worker_id>:<membership_epoch>"`）保存为最后处理的收件条目游标整数。同一事务保存布尔标记 `cooperative-guidance:v1:<worker_id>:<membership_epoch>`，记录首次协作指令是否已随提醒发起投递。
 7. **`LocalClaimRecovery`**（`id = "<claim_id>"`）：保存 `/work` 响应 `claims` 数组中单条在途受控认领投影 JSON。
 8. **`LocalEvent`**（`id = "<outbox_id>"`）：`{"claim_id": "string", "work_id": "string", "last_seq": 1}`。
 9. **`LocalDiagnostic`**（`id = "delivery:<sha256(outbox_id)>"`）：`{"stage": "retry | quarantined", "attempts": 1, "next_attempt_at": 1700000001000}`。
@@ -646,11 +646,16 @@ erDiagram
 
 | 路径 | 存储类型与权限 | JSON 数据结构或内容说明 |
 | --- | --- | --- |
+| `$CONNIE_HOME/config/codex.json` | JSON（`0600`） | 本机 Router 和 Worker 的继承选项与历史接入范围。 |
+| `$CONNIE_HOME/{router,worker}-home/.connie-profile.json` | JSON（`0600`） | Connie 创建的链接目标与生成配置的摘要，用于识别可清理的项。 |
+| `$CONNIE_HOME/config/google.json` | JSON（`0600`） | Google Web 客户端 ID 和本机唯一授权账号的 subject 或 Gmail 地址。 |
+| `$CONNIE_HOME/config/workbench-sessions.json` | JSON（`0600`） | Daemon 原子保存登录配置摘要及会话 SHA-256 摘要对应的到期时间。 |
+| `$CONNIE_HOME/config/approval-passkey.json` | JSON（`0600`） | 用户句柄和 WebAuthn 凭据公钥记录，独占创建，私钥由认证器管理。 |
 | `$CONNIE_HOME/config/identity.json` | JSON（`0600`） | `{"schema_version": 1, "user": "64-hex", "control": "64-hex", "daemon_id": "local-<24hex>"}` |
 | `$CONNIE_HOME/config/server.json` | JSON（`0600`） | `{"mock": bool, "fixture_bearer": "string", "executors": [{"executor_id", "bearer", "agent_ids": [...]}], "mock_sources": [...], "artifact_media_types": [...], "collab_credentials": [{"bearer_hash", "bearer_segments"?, "role": "user\|daemon", "subject", "daemon_id"?, "owner_id"?, "scope"?, "expires_at"?}], "confirmation_ttl_seconds"?, "input_seeds"?}` |
 | `$CONNIE_HOME/run/instance.json` | JSON（`0600`） | `{"schema_version": 1, "runtime": "go", "port": 8787, "host_mode": "real\|mock", "backend": "app-server\|exec", "server": {"process_identity", "config_hash", "pid", "generation", "key"}?, "daemon": {"process_identity", "pid", "generation"}?}` |
 | `$CONNIE_HOME/user.json` | JSON（`0600`） | `{"server": "http://...", "token": "string"}` |
-| `$CONNIE_HOME/sessions/<daemon_id>/<session_id>/binding.json` | JSON（`0600`） | `{"membership_epoch"?, "session_id", "space_id"?, "worker_id"?, "server", "registration", "cwd", "display_name"?, "attach_mode": "controlled\|cooperative", "state", "request_id", "task_id"?, "claim_id"?, "seq": 0, "pending_report"?, "pending_claim"?, "claim_request"?}` |
+| `$CONNIE_HOME/sessions/<daemon_id>/<session_id>/binding.json` | JSON（`0600`） | `{"guidance_pending"?, "membership_epoch"?, "session_id", "space_id"?, "worker_id"?, "server", "registration", "cwd", "display_name"?, "attach_mode": "controlled\|cooperative", "state", "request_id", "task_id"?, "claim_id"?, "seq": 0, "pending_report"?, "pending_claim"?, "claim_request"?}` |
 | `--artifacts/blob-*` | 二进制文件（`0400`） | F1 已发布制品字节（由 `artifact.storage_key` 引用，读取经 `os.OpenRoot` 重验长度与 SHA-256） |
 | `--message-attachments/attachment-*` | 二进制文件（`0400`） | 会话配图原始字节，由 `collab_message_attachment.storage_key` 引用。受管目录为 `$CONNIE_HOME/data/message-attachments/`。 |
 | `$CONNIE_HOME/logs/{server,daemon}.log[.1]` | 行分隔 JSON（`0600`） | 本机结构化日志（单文件 `1 MiB` 轮转，保留 `.1` 一代历史） |

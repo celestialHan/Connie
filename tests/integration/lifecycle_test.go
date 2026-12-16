@@ -3,10 +3,12 @@ package integration
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,11 +22,16 @@ import (
 	"connie/internal/pkg/slogx"
 )
 
-func TestLifecycleWithoutNode(t *testing.T) { testLifecycle(t, true) }
+func TestLifecycleWithoutNode(t *testing.T) { testLifecycle(t, "mock") }
 
-func TestWorkerMessageThroughRouterCLI(t *testing.T) { testLifecycle(t, false) }
+func TestWorkerMessageThroughRouterCLI(t *testing.T) { testLifecycle(t, "worker") }
 
-func testLifecycle(t *testing.T, mock bool) {
+func TestWorkbenchFirstMessage(t *testing.T) { testLifecycle(t, "workbench") }
+
+func TestWorkbenchSessionRestart(t *testing.T) { testLifecycle(t, "signed") }
+
+func testLifecycle(t *testing.T, scenario string) {
+	mock := scenario == "mock"
 	t.Helper()
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
@@ -102,10 +109,28 @@ func testLifecycle(t *testing.T, mock bool) {
 	if got := run("login"); got["state"] != "authenticated" {
 		t.Fatal(got)
 	}
+	if scenario == "workbench" || scenario == "signed" {
+		var session string
+		restart := func() {
+			run("stop")
+			run(options...)
+		}
+		if scenario == "signed" {
+			run("stop")
+			session = seedWorkbenchSession(t, home)
+			run(options...)
+		}
+		verifyFirstReply(t, port, session, restart)
+		return
+	}
 	workspace := filepath.Join(home, "data", "workspace")
 	created := run("collab", "start", "--session", "cs_test-session", "--cwd", workspace, "--project-name", "integration test")
-	if created["state"] != "attached" || created["attach_mode"] != "cooperative" {
+	guide, _ := created["collaboration_instructions"].(string)
+	if created["state"] != "attached" || created["attach_mode"] != "cooperative" || !strings.Contains(guide, "connie skill show") {
 		t.Fatal(created)
+	}
+	if skill := run("skill", "show"); skill["skill"] != "collab" || !strings.Contains(skill["content"].(string), "connie claim") {
+		t.Fatal("missing bundled collaboration guide")
 	}
 	if inbox := run("inbox", "--session", "cs_test-session"); inbox["cursor"] == nil || inbox["items"] == nil {
 		t.Fatal(inbox)
@@ -138,6 +163,112 @@ func testLifecycle(t *testing.T, mock bool) {
 	if got := run("stop"); got["state"] != "stopped" {
 		t.Fatal(got)
 	}
+}
+
+// Emulate the private state persisted after Google verification. No external
+// provider or real credentials are involved in this isolated installation.
+func seedWorkbenchSession(t *testing.T, home string) string {
+	t.Helper()
+	const client = "test.apps.googleusercontent.com"
+	const owner = "fixture"
+	session := strings.Repeat("a", 32) + strings.Repeat("b", 32)
+	scope := fmt.Sprintf("%x", sha256.Sum256([]byte(client+"\x00"+owner+"\x00")))
+	key := fmt.Sprintf("%x", sha256.Sum256([]byte(session)))
+	for name, data := range map[string]any{
+		"google.json":             map[string]string{"client_id": client, "owner_sub": owner},
+		"workbench-sessions.json": map[string]any{"scope": scope, "sessions": map[string]time.Time{key: time.Now().Add(time.Hour)}},
+	} {
+		raw, err := json.Marshal(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, "config", name), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return session
+}
+
+func verifyFirstReply(t *testing.T, port, session string, restart func()) {
+	t.Helper()
+	origin := "http://127.0.0.1:" + port
+	signed := false
+	call := func(path, body string, want int) map[string]any {
+		t.Helper()
+		method := "GET"
+		if body != "" {
+			method = "POST"
+		}
+		target := "/v1/collab/workbench" + path
+		if path == "/workbench/session" {
+			target = path
+		}
+		req, err := http.NewRequestWithContext(t.Context(), method, origin+target, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if signed {
+			req.Header.Set("X-Connie-Session", session[:32])
+			req.AddCookie(&http.Cookie{Name: "connie_session_" + port, Value: session[32:]})
+		}
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Content-Type", "application/json")
+		res, err := (&http.Client{Timeout: 4 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var result map[string]any
+		if err := json.NewDecoder(res.Body).Decode(&result); err != nil || res.StatusCode != want {
+			t.Fatalf("%s: HTTP %d %v %v", path, res.StatusCode, result, err)
+		}
+		return result
+	}
+	if session != "" {
+		call("/spaces", "", 401)
+		for _, action := range []string{"codex_settings", "codex_scan", "codex_history", "codex_save"} {
+			call("/workbench/session", `{"action":"`+action+`"}`, 401)
+		}
+		signed = true
+		settings := call("/workbench/session", `{"action":"codex_settings"}`, 200)
+		router, _ := settings["router"].(map[string]any)
+		if router["cli"] != true || router["authenticated"] != true || router["recovery"] != "unverified" {
+			t.Fatal("invalid discovery status")
+		}
+		call("/workbench/session", `{"action":"codex_save","settings":{"worker":{"auth":true}}}`, 409)
+		policy, _ := json.Marshal(settings["policy"])
+		call("/workbench/session", `{"action":"codex_save","settings":`+string(policy)+`}`, 200)
+		if call("/workbench/session", `{"action":"renew"}`, 200)["authenticated"] != true {
+			t.Fatal("renewal failed")
+		}
+		restart()
+	}
+	project := call("/spaces", `{"request_id":"new","name":"chat"}`, 201)
+	path := "/spaces/" + project["project_id"].(string)
+	msg := call(path+"/messages", `{"request_id":"first","text":"Check the first reply."}`, 202)
+	id, _ := msg["message_id"].(string)
+	if id == "" {
+		t.Fatal(msg)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		log := call(path+"/log?after=0", "", 200)
+		for _, row := range log["items"].([]any) {
+			item := row.(map[string]any)
+			data := item["data"].(map[string]any)
+			if item["kind"] == "reply" && data["router_intro"] != true && data["item_id"] == id && data["text"] == "First reply received." {
+				if signed {
+					call("/workbench/session", `{"action":"logout"}`, 200)
+					call("/spaces", "", 401)
+					restart()
+					call("/spaces", "", 401)
+				}
+				return
+			}
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	t.Fatal("Router final answer did not reach the first Workbench message")
 }
 
 func logLifecycleDiagnostics(t *testing.T, home string) {
@@ -272,8 +403,8 @@ func TestSyntheticRouterCLIProcess(t *testing.T) {
 			turns++
 			turnID := "fixture-turn-" + strconv.Itoa(turns)
 			text := frame.Params.Input[0].Text
-			if _, instructions, found := strings.Cut(text, "Read the message item with connie inbox"); found {
-				_, rest, _ := strings.Cut(instructions, " --item ")
+			instructions, _, _ := strings.Cut(text, "\n")
+			if _, rest, found := strings.Cut(instructions, " kind=message item="); found {
 				letter, _, _ := strings.Cut(rest, " ")
 				if !shell || letter == "" || os.Getenv("CONNIE_SPACE_ID") == "" || os.Getenv("CONNIE_HOME") != "" ||
 					os.Getenv("CONNIE_USER_TOKEN") != "" || os.Getenv("CONNIE_ROUTER_TOKEN") != "" ||
@@ -281,9 +412,10 @@ func TestSyntheticRouterCLIProcess(t *testing.T) {
 					os.Exit(3)
 				}
 				space := os.Getenv("CONNIE_SPACE_ID")
-				if !strings.HasPrefix(text, "This is a Connie collaboration message from space "+space+". ") ||
-					!strings.Contains(instructions, "connie inbox --space "+space+" --ack "+letter+" --json") ||
-					!strings.Contains(instructions, "connie send --space "+space+" --target ") {
+				pmo := strings.Contains(instructions, "Address your final response to the user.")
+				if !strings.HasPrefix(text, "[Connie space="+space+" kind=message ") || strings.Contains(instructions, "--ack") ||
+					pmo && !strings.Contains(instructions, "from=user]") ||
+					!pmo && !strings.Contains(instructions, "via send") {
 					os.Exit(4)
 				}
 				raw, err := exec.Command("connie", "inbox", "--item", letter, "--json").Output()
@@ -295,19 +427,29 @@ func TestSyntheticRouterCLIProcess(t *testing.T) {
 						SenderRole string `json:"sender_role"`
 					}
 				}
-				if err != nil || json.Unmarshal(raw, &item) != nil || item.Kind != "message" || item.Data.Worker == "" || item.Data.SenderRole != "worker" ||
+				if err != nil || json.Unmarshal(raw, &item) != nil || item.Kind != "message" || !pmo && (item.Data.Worker == "" || item.Data.SenderRole != "worker" || !strings.Contains(instructions, "from=worker/"+item.Data.Worker+"]")) ||
 					item.Data.Text == "" || !strings.Contains(text, item.Data.Text) {
 					os.Exit(4)
 				}
 				if err := exec.Command("connie", "inbox", "--ack", letter, "--json").Run(); err != nil {
 					os.Exit(4)
 				}
-				if err := exec.Command("connie", "send", "--target", item.Data.Worker, "--reply-to", letter, "--text", "Use the workspace.", "--json").Run(); err != nil {
-					os.Exit(4)
+				if !pmo {
+					if err := exec.Command("connie", "send", "--target", item.Data.Worker, "--reply-to", letter, "--text", "Use the workspace.", "--json").Run(); err != nil {
+						os.Exit(4)
+					}
 				}
 			}
-			if encoder.Encode(map[string]any{"id": frame.ID, "result": map[string]any{"turn": map[string]string{"id": turnID}}}) != nil ||
-				encoder.Encode(map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": "fixture-thread", "turn": map[string]string{"id": turnID, "status": "completed"}}}) != nil {
+			if encoder.Encode(map[string]any{"id": frame.ID, "result": map[string]any{"turn": map[string]string{"id": turnID}}}) != nil {
+				os.Exit(5)
+			}
+			if strings.Contains(text, "Check the first reply.") {
+				delta := map[string]string{"threadId": "fixture-thread", "turnId": turnID, "itemId": "answer", "delta": "First reply received."}
+				if encoder.Encode(map[string]any{"method": "item/agentMessage/delta", "params": delta}) != nil {
+					os.Exit(5)
+				}
+			}
+			if encoder.Encode(map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": "fixture-thread", "turn": map[string]string{"id": turnID, "status": "completed"}}}) != nil {
 				os.Exit(5)
 			}
 			continue

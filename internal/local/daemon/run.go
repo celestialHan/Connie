@@ -51,7 +51,7 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 	if mock {
 		mode = "mock"
 	}
-	d := &Daemon{Store: store, Host: runtime, HTTP: client, ID: managedIdentity.Daemon, Token: managedIdentity.Control, Mode: mode, Workspace: filepath.Join(home, "data", "workspace"), Instance: instance}
+	d := &Daemon{home: home, Store: store, Host: runtime, HTTP: client, ID: managedIdentity.Daemon, Token: managedIdentity.Control, Mode: mode, Workspace: filepath.Join(home, "data", "workspace"), Instance: instance}
 	if userHome, err := os.UserHomeDir(); err == nil {
 		d.codexHome = agentadapter.CodexHome(userHome, os.Getenv("CODEX_HOME"))
 	}
@@ -75,42 +75,21 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 	runtime.ConfigureWorkerApproval(d.requestWorkerApproval)
 	runtime.EnableWorker(filepath.Join(home, "worker-home"), d.Workspace)
 	logger := slogx.NewJSONLogger(&slogx.ManagedLog{Path: filepath.Join(home, "logs", "daemon.log")})
+	keys := identity.NewApprovalKeys(home, origin)
+	keys.Login, err = identity.LoadGoogle(home)
+	if err != nil {
+		return err
+	}
 	endpoint, listener, err := ipc.ListenWithRouter(socket, managedIdentity.User, func(ctx context.Context, raw json.RawMessage) (any, int) {
 		var command sessionCommand
 		if json.Unmarshal(raw, &command) != nil {
 			return object{"code": "invalid_request"}, 400
 		}
 		switch command.Op {
-		case "router_command_approval":
-			var payload struct {
-				Approval struct {
-					Action string `json:"action"`
-					ID     string `json:"id"`
-				}
-			}
-			if json.Unmarshal(raw, &payload) != nil {
-				return object{"code": "invalid_request"}, 400
-			}
-			var value any
-			var err error
-			switch payload.Approval.Action {
-			case "status":
-				return runtime.RouterApprovalStatus(command.Space), 200
-			case "approve", "approve_session", "reject", "revoke_session":
-				var state string
-				state, err = runtime.ResolveRouterApproval(command.Space, payload.Approval.ID, payload.Approval.Action)
-				value = object{"state": state}
-			default:
-				return object{"code": "invalid_request"}, 400
-			}
-			switch {
-			case errors.Is(err, host.ErrBinding):
-				return object{"code": "expired"}, 410
-			case err != nil:
-				return object{"code": "unavailable"}, 503
-			default:
-				return value, 200
-			}
+		case "workbench_login":
+			return loginControl(ctx, keys.Login, runtime, d, raw)
+		case "router_command_approval", "passkey_approval":
+			return approvalControl(runtime, keys, command.Space, raw)
 		case "status":
 			return object{"state": "running", "ready": d.Ready(), "runtime": "go", "host_mode": mode,
 				"host": runtime.Probe(), "instance": instance, "pid": os.Getpid()}, 200
@@ -212,6 +191,7 @@ func Run(ctx context.Context, home, origin, socket, instance, backend string, mo
 			<-deliveryDone
 		}()
 	}
+	go d.discoverCodex(ctx, runtime)
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -266,4 +246,20 @@ func (d *Daemon) cooperativeControl(ctx context.Context, command sessionCommand)
 		}
 	}
 	return response, status
+}
+
+func (d *Daemon) discoverCodex(ctx context.Context, runtime *host.Runtime) {
+	if d.Mode == "mock" {
+		return
+	}
+	refresh := time.NewTicker(2 * time.Minute)
+	defer refresh.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-refresh.C:
+			runtime.RefreshProfiles(d.capabilitiesChanged)
+		}
+	}
 }

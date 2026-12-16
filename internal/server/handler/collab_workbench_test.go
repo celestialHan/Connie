@@ -291,6 +291,26 @@ func TestCollabL1LoopbackWorkbench(t *testing.T) {
 		})
 	}
 	request("POST", approvalPath, host, loopback, sameOrigin, nil, 400)
+	l.app.workbenchRouterApproval = func(ctx context.Context, space string, body Object) (Object, int) {
+		if body["action"] == "enable_spawn" {
+			if space != strings.TrimPrefix(l.space, "/spaces/") || body["id"] != space {
+				t.Fatal(body)
+			}
+		} else if body["action"] != "spawn" && body["action"] != "spawn_remember" || body["id"] != spawn["spawn_id"] {
+			t.Fatal(body)
+		}
+		if body["proof"] == nil {
+			return Object{"code": "passkey_required"}, 428
+		}
+		return Object{"state": "verified"}, 200
+	}
+	request("POST", approvalPath, host, loopback, sameOrigin, decision, 428)
+	request("POST", "/approvals/"+wirejson.Str(spawn, "spawn_id"), host, loopback, http.Header{"Authorization": {"Bearer user-a"}}, decision, 403)
+	request("POST", "/workbench"+l.space+"/spawn-auto-approval/enable", host, loopback, sameOrigin, Object{"request_id": "auto"}, 428)
+	decision["auto_approve_spawn"] = true
+	request("POST", approvalPath, host, loopback, sameOrigin, decision, 428)
+	delete(decision, "auto_approve_spawn")
+	decision["proof"] = Object{"challenge": "test", "credential": Object{}}
 	decision["binding_hash"] = "incorrect"
 	request("POST", approvalPath, host, loopback, sameOrigin, decision, 403)
 	decision["binding_hash"] = binding
@@ -299,8 +319,31 @@ func TestCollabL1LoopbackWorkbench(t *testing.T) {
 	if wirejson.Str(approved, "state") != "approved" || !wirejson.Same(approved, replayed) {
 		t.Fatal(approved, replayed)
 	}
+	delete(decision, "proof")
 	decision["decision"] = "reject"
 	request("POST", approvalPath, host, loopback, sameOrigin, decision, 409)
+
+	sessionKey := strings.Repeat("f", 64)
+	l.app.workbenchLogin = func(ctx context.Context, session string, req WorkbenchRequest) (Object, int) {
+		action := req.Action
+		return Object{"authenticated": action == "status" && session == sessionKey}, 200
+	}
+	request("GET", "/workbench/approvals", host, loopback, http.Header{}, nil, 401)
+	request("POST", approvalPath, host, loopback, sameOrigin, decision, 401)
+	signed := sameOrigin.Clone()
+	signed.Set(loginHeader, sessionKey)
+	request("GET", "/workbench/approvals", host, loopback, signed, nil, 401)
+	signed.Set(loginHeader, sessionKey[:32])
+	request("GET", "/workbench/approvals", host, loopback, signed, nil, 401)
+	signed.Set("Cookie", "connie_session_8787="+sessionKey[32:])
+	request("GET", "/workbench/approvals", host, loopback, signed, nil, 200)
+	l.app.workbenchRouterApproval = func(ctx context.Context, space string, body Object) (Object, int) {
+		if wirejson.Str(wirejson.Obj(body, "proof"), "session") != sessionKey {
+			t.Fatal("missing authenticated session")
+		}
+		return Object{"state": "verified"}, 200
+	}
+	request("POST", "/workbench"+l.space+"/spawn-auto-approval/enable", host, loopback, signed, Object{"request_id": "login-enable"}, 200)
 }
 
 func TestCollabL1WorkbenchRoleIsolation(t *testing.T) {
@@ -818,5 +861,105 @@ func TestWorkerCommandApprovalNoticeUsesPrivateRouterInbox(t *testing.T) {
 	userLog := l.call("GET", l.space+"/log", "user-a", nil, 200)
 	if strings.Contains(string(wirejson.JSONBytes(userLog)), id) {
 		t.Fatal("private Worker review appeared in user log")
+	}
+}
+
+func TestManagedApprovalMigration(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	other := *l
+	other.setupSpace("-other")
+	spawn := func(project *collabL1, tag string) string {
+		t.Helper()
+		project.write(project.space+"/spawn-auto-approval/enable", "user-a", "enable-"+tag, Object{}, 200)
+		created := project.write(project.space+"/spawns", project.router, tag, Object{
+			"role": "reviewer", "cwd": "/workspace/project", "tool": "codex", "reason": tag,
+		}, 202)
+		if created["state"] != "approved" {
+			t.Fatal(created)
+		}
+		return wirejson.Str(created, "spawn_id")
+	}
+	legacy := spawn(l, "legacy")
+	verified := spawn(&other, "verified")
+	err := l.app.transact(t.Context(), func(tx *sql.Tx) error {
+		for table, id := range map[string]string{"collab_space": strings.TrimPrefix(other.space, "/spaces/"), "collab_spawn": verified} {
+			if _, err := tx.Exec("UPDATE "+table+" SET data=json_set(data,'$.spawn_verified',json('true')) WHERE id=?", id); err != nil {
+				return err
+			}
+		}
+		if err := dal.RetireUnverifiedGrants(tx); err != nil {
+			return err
+		}
+		return dal.RetireUnverifiedGrants(tx)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(project *collabL1, id string, enabled bool, state string) {
+		t.Helper()
+		detail := project.call("GET", project.space, "user-a", nil, 200)
+		view := project.call("GET", project.space+"/spawns/"+id, "user-a", nil, 200)
+		if wirejson.Obj(detail, "space")["auto_approve_spawn"] != enabled || view["state"] != state {
+			t.Fatalf("wanted auto=%t, state=%s", enabled, state)
+		}
+	}
+	check(l, legacy, false, "expired")
+	check(&other, verified, true, "approved")
+}
+
+func TestWorkbenchLoginCookie(t *testing.T) {
+	const host = "localhost:8788"
+	secret := strings.Repeat("a", 32) + strings.Repeat("b", 32)
+	s := &Server{workbenchLogin: func(ctx context.Context, session string, req WorkbenchRequest) (Object, int) {
+		action := req.Action
+		if action == "finish" {
+			return Object{"session": secret}, 200
+		}
+		return Object{"authenticated": session == secret && action != "logout"}, 200
+	}}
+	call := func(action, header string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "http://"+host+"/workbench/session", strings.NewReader(`{"action":"`+action+`"}`))
+		req = req.WithContext(space.WorkbenchListenerContext(req.Context(), &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}))
+		req.Header.Set("Origin", "http://"+host)
+		req.Header.Set("Content-Type", "application/json")
+		if header != "" {
+			req.Header.Set(loginHeader, header)
+		}
+		for _, cookie := range cookies {
+			req.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		s.login(w, req)
+		if w.Code != 200 {
+			t.Fatalf("%s: %d", action, w.Code)
+		}
+		return w
+	}
+	result := call("finish", "")
+	var body struct{ Session string }
+	if json.Unmarshal(result.Body.Bytes(), &body) != nil || body.Session != secret[:32] || strings.Contains(result.Body.String(), secret[32:]) {
+		t.Fatal("invalid session split")
+	}
+	cookie := result.Result().Cookies()[0]
+	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || cookie.MaxAge != 2592000 || cookie.Path != "/" || cookie.Value != secret[32:] {
+		t.Fatal("invalid cookie")
+	}
+	for _, w := range []*httptest.ResponseRecorder{
+		call("renew", "", cookie), call("renew", body.Session), call("renew", body.Session, cookie, cookie),
+		call("renew", body.Session, &http.Cookie{Name: "connie_session_8787", Value: cookie.Value}),
+	} {
+		if w.Header().Get("Set-Cookie") != "" || !strings.Contains(w.Body.String(), `"authenticated":false`) {
+			t.Fatal("invalid renewal")
+		}
+	}
+	if call("status", body.Session, cookie).Header().Get("Set-Cookie") != "" {
+		t.Fatal("polling renewed cookie")
+	}
+	if call("renew", body.Session, cookie).Result().Cookies()[0].MaxAge != 2592000 {
+		t.Fatal("renewal failed")
+	}
+	if call("logout", body.Session, cookie).Result().Cookies()[0].MaxAge >= 0 {
+		t.Fatal("logout failed")
 	}
 }

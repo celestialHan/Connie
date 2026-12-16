@@ -23,20 +23,24 @@ var ErrUnavailable = errors.New("host capability unavailable")
 var ErrBinding = errors.New("host binding mismatch")
 
 type Capabilities struct {
-	State           string `json:"state"`
-	Reason          string `json:"reason,omitempty"`
-	Backend         string `json:"backend"`
-	Version         string `json:"version,omitempty"`
-	Resume          bool   `json:"resume"`
-	BackgroundSpawn bool   `json:"background_spawn"`
-	BindExisting    bool   `json:"bind_existing"`
-	InputBusy       bool   `json:"input_busy"`
-	Visible         bool   `json:"visible_spawn"`
-	Exclusive       bool   `json:"exclusive_turn"`
-	Steer           bool   `json:"steer_supported"`
+	APIKeyConfigured bool   `json:"api_key_configured,omitempty"`
+	CLI              bool   `json:"cli_available"`
+	Authenticated    bool   `json:"authenticated"`
+	State            string `json:"state"`
+	Reason           string `json:"reason,omitempty"`
+	Backend          string `json:"backend"`
+	Version          string `json:"version,omitempty"`
+	Resume           bool   `json:"resume"`
+	BackgroundSpawn  bool   `json:"background_spawn"`
+	BindExisting     bool   `json:"bind_existing"`
+	InputBusy        bool   `json:"input_busy"`
+	Visible          bool   `json:"visible_spawn"`
+	Exclusive        bool   `json:"exclusive_turn"`
+	Steer            bool   `json:"steer_supported"`
 }
 
 type Spec struct {
+	WorkerRole string          `json:"worker_role,omitempty"`
 	Credential string          `json:"-"`
 	Space      string          `json:"space_id,omitempty"`
 	Scope      json.RawMessage `json:"scope,omitempty"`
@@ -106,6 +110,10 @@ type Runtime struct {
 	ctx               context.Context
 	mode              string
 	caps              Capabilities
+	capsMu            sync.RWMutex
+	loginMu           sync.Mutex
+	profileMu         sync.Mutex
+	recovery          map[string]bool
 	home, cwd, binary string
 	binaryInfo        os.FileInfo
 	mu                sync.Mutex
@@ -114,6 +122,7 @@ type Runtime struct {
 }
 
 type binding struct {
+	pendingRole                  string
 	imageDir                     string
 	replyMessageID, replyItemID  string
 	replyBuf                     strings.Builder
@@ -148,10 +157,14 @@ type binding struct {
 	token         string
 }
 
-func (r *Runtime) Probe() Capabilities { return r.caps }
+func (r *Runtime) Probe() Capabilities {
+	r.capsMu.RLock()
+	defer r.capsMu.RUnlock()
+	return r.caps
+}
 
 func (r *Runtime) StartRouter(ctx context.Context, s Spec) (Evidence, error) {
-	if !r.caps.Resume || s.Claim == "" {
+	if !r.Probe().Resume || s.Claim == "" {
 		return Evidence{}, ErrUnavailable
 	}
 	if s.Session == "" {
@@ -160,7 +173,7 @@ func (r *Runtime) StartRouter(ctx context.Context, s Spec) (Evidence, error) {
 	if s.CWD == "" {
 		s.CWD = r.cwd
 	}
-	if r.mode == "real" && r.caps.Backend == "app-server" {
+	if r.mode == "real" && r.Probe().Backend == "app-server" {
 		if s.CWD != r.cwd || !nativeID.MatchString(s.Session) || privatefs.CheckDirectory(r.cwd) != nil {
 			return Evidence{}, ErrBinding
 		}
@@ -188,7 +201,7 @@ func (r *Runtime) StartRouter(ctx context.Context, s Spec) (Evidence, error) {
 		r.mu.Unlock()
 		return proof, nil
 	}
-	if r.caps.Backend == "exec" {
+	if r.Probe().Backend == "exec" {
 		return r.execTurn(ctx, b, "Read the Connie project name and coordinate the requested work.")
 	}
 	proof, err := r.openBinding(ctx, b, s.CWD, "router", nil)
@@ -199,8 +212,12 @@ func (r *Runtime) StartRouter(ctx context.Context, s Spec) (Evidence, error) {
 }
 
 // ResumeRouter rebinds an existing native thread in the Router workspace.
-func (r *Runtime) ResumeRouter(ctx context.Context, s Spec, thread string) (Evidence, error) {
-	if r.mode != "real" || r.role != "router" || r.caps.Backend != "app-server" || !r.caps.Resume {
+func (r *Runtime) ResumeRouter(ctx context.Context, s Spec, thread string) (proof Evidence, err error) {
+	if r != nil && s.Space != "" {
+		defer func() { r.recordRecovery(s.Space, err == nil) }()
+	}
+
+	if r.mode != "real" || r.role != "router" || r.Probe().Backend != "app-server" || !r.Probe().Resume {
 		return Evidence{}, ErrUnavailable
 	}
 	if !nativeID.MatchString(s.Session) || s.Claim == "" || s.Space == "" || s.Credential == "" ||
@@ -221,7 +238,7 @@ func (r *Runtime) ResumeRouter(ctx context.Context, s Spec, thread string) (Evid
 	}
 	r.binding[s.Claim] = b
 	r.mu.Unlock()
-	proof, err := r.openBinding(ctx, b, cwd, "router", &thread)
+	proof, err = r.openBinding(ctx, b, cwd, "router", &thread)
 	if err != nil {
 		r.closeBinding(b)
 	}
@@ -274,7 +291,7 @@ func (r *Runtime) Input(ctx context.Context, s Spec, text string, images ...Imag
 	r.mu.Unlock()
 	var proof Evidence
 	var err error
-	if r.caps.Backend == "exec" {
+	if r.Probe().Backend == "exec" {
 		proof, err = r.execTurn(ctx, b, text, images...)
 	} else {
 		proof, err = r.startTurn(ctx, b, text, s, images...)

@@ -35,27 +35,28 @@ func newRuntime(ctx context.Context, home, cwd, backend, role string, mock bool)
 		return r
 	}
 	r.caps = Capabilities{State: "degraded", Backend: backend, Reason: "codex_missing"}
-	name := os.Getenv("CONNIE_CODEX_BIN")
-	if name == "" {
-		name = "codex"
-	}
-	if name != "codex" && !filepath.IsAbs(name) {
-		return r
-	}
-	path, err := exec.LookPath(name)
-	if err != nil || !filepath.IsAbs(path) {
-		return r
-	}
-	path, err = filepath.EvalSymlinks(path)
-	if err != nil {
-		return r
-	}
+	path := agentadapter.ResolveCodex(ctx)
 	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
+	if err == nil && info.Mode().IsRegular() {
+		r.binary, r.binaryInfo = path, info
+		r.caps.CLI = true
+	}
+	if !safeLocation(home) {
+		r.caps.Reason = "unsafe_codex_home"
 		return r
 	}
-	r.binary, r.binaryInfo = path, info
-	if !safeHome(home) {
+	in, err := r.prepareProfile()
+	if err != nil {
+		r.caps.Reason = "codex_profile_invalid"
+		if errors.Is(err, ErrUnavailable) {
+			r.caps.Reason = "shared_login_unavailable"
+		}
+		return r
+	}
+	if !r.caps.CLI {
+		return r
+	}
+	if !r.safeProfile() {
 		r.caps.Reason = "unsafe_codex_home"
 		return r
 	}
@@ -71,9 +72,12 @@ func newRuntime(ctx context.Context, home, cwd, backend, role string, mock bool)
 		r.caps.Reason = "version_below_minimum"
 		return r
 	}
-	output, err = r.probeCommand("login", "status")
-	if err != nil || !strings.Contains(strings.ToLower(output), "logged in") || strings.Contains(strings.ToLower(output), "not logged in") {
-		r.caps.Reason = "isolated_home_not_logged_in"
+	r.caps.Authenticated, r.caps.APIKeyConfigured = r.loginState()
+	if !r.caps.Authenticated && !r.caps.APIKeyConfigured {
+		r.caps.Reason = notLoggedIn
+		if in.auth != "" {
+			r.caps.Reason = "shared_login_unavailable"
+		}
 		return r
 	}
 	if backend == "exec" {
@@ -96,7 +100,7 @@ func newRuntime(ctx context.Context, home, cwd, backend, role string, mock bool)
 	handshake, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	workspaceWrite := r.role == "router"
-	rpc, err := r.open(handshake, cwd, workspaceWrite, nil, nil, agentadapter.Notifications{})
+	rpc, err := r.open(handshake, cwd, workspaceWrite, in, nil, nil, agentadapter.Notifications{})
 	if err != nil {
 		r.caps.Reason = "native_policy_unverified"
 		return r
@@ -111,9 +115,11 @@ func newRuntime(ctx context.Context, home, cwd, backend, role string, mock bool)
 	return r
 }
 
+var serverName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
 var versionPattern = regexp.MustCompile(`(?i)^(?:codex(?:-cli)?[ /])?v?((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[a-z0-9-]+(?:\.[a-z0-9-]+)*)?(?:\+[a-z0-9-]+(?:\.[a-z0-9-]+)*)?)$`)
 
-func safeHome(home string) bool {
+func safeLocation(home string) bool {
 	if privatefs.CheckDirectory(home) != nil {
 		return false
 	}
@@ -126,12 +132,45 @@ func safeHome(home string) bool {
 	if err != nil && !os.IsNotExist(err) {
 		return false
 	}
-	for _, root := range []string{defaultHome, canonical} {
+	for _, root := range []string{defaultHome, canonical, personalHome()} {
 		if root != "" && (home == root || strings.HasPrefix(home, root+string(os.PathSeparator))) {
 			return false
 		}
 	}
+	return true
+}
+
+func safeHome(home string) bool { return checkedHome(home, "") }
+
+func (r *Runtime) safeProfile() bool {
+	policy, err := LoadPolicy(filepath.Dir(r.home))
+	if err != nil {
+		return false
+	}
+	if !policy.role(r.role).Auth {
+		return safeHome(r.home)
+	}
+	link, err := os.Readlink(filepath.Join(r.home, "auth.json"))
+	if err != nil || link == "" || link != personalAuth(personalHome()) {
+		return false
+	}
+	return checkedHome(r.home, link)
+}
+
+func checkedHome(home, auth string) bool {
+	if !safeLocation(home) {
+		return false
+	}
+	for _, name := range []string{"sessions", "archived_sessions"} {
+		info, err := os.Lstat(filepath.Join(home, name))
+		if !os.IsNotExist(err) && (err != nil || !info.IsDir()) {
+			return false
+		}
+	}
 	for _, name := range []string{"auth.json", "config.toml", ".codex"} {
+		if name == "auth.json" && auth != "" {
+			continue
+		}
 		info, err := os.Lstat(filepath.Join(home, name))
 		if os.IsNotExist(err) {
 			continue
@@ -148,14 +187,17 @@ func safeHome(home string) bool {
 }
 
 func (r *Runtime) command(ctx context.Context, cwd string, args ...string) (*exec.Cmd, error) {
-	if !safeHome(r.home) {
+	if !r.safeProfile() {
 		return nil, ErrUnavailable
 	}
-	info, err := os.Stat(r.binary)
-	if err != nil || !os.SameFile(info, r.binaryInfo) || info.Size() != r.binaryInfo.Size() || info.ModTime() != r.binaryInfo.ModTime() {
+	r.capsMu.RLock()
+	binary, binaryInfo := r.binary, r.binaryInfo
+	r.capsMu.RUnlock()
+	info, err := os.Stat(binary)
+	if err != nil || binaryInfo == nil || !os.SameFile(info, binaryInfo) || info.Size() != binaryInfo.Size() || info.ModTime() != binaryInfo.ModTime() {
 		return nil, ErrUnavailable
 	}
-	cmd := exec.CommandContext(ctx, r.binary, args...)
+	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Dir = cwd
 	cmd.WaitDelay = time.Second
 	for _, key := range []string{"HOME", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"} {
@@ -167,7 +209,7 @@ func (r *Runtime) command(ctx context.Context, cwd string, args ...string) (*exe
 		}
 	}
 	path, hasPath := os.LookupEnv("PATH")
-	if r.role == "router" && r.caps.Backend == "app-server" {
+	if r.role == "router" && r.Probe().Backend == "app-server" {
 		first, _, _ := strings.Cut(path, string(os.PathListSeparator))
 		if r.exeDir != "" && first != r.exeDir {
 			if path != "" {
@@ -219,7 +261,7 @@ var workspaceWritePolicy = []string{
 	"-c", "sandbox_workspace_write.writable_roots=[]", "-c", "sandbox_workspace_write.network_access=true",
 	"-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true", "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
 	"-c", "features.shell_tool=true", "-c", "features.unified_exec=false", "-c", "features.hooks=false",
-	"-c", `web_search="disabled"`, "-c", "mcp_servers={}",
+	"-c", `web_search="disabled"`,
 	"-c", "features.apps=false", "-c", "features.remote_plugin=false", "-c", "features.tool_suggest=false",
 }
 
@@ -233,14 +275,14 @@ func sandboxMode(workspaceWrite bool) string {
 func (r *Runtime) ConfigureServerOrigin(origin string) { r.serverOrigin = origin }
 
 func (r *Runtime) approvalPolicy(workspaceWrite bool) string {
-	if workspaceWrite && r.caps.Backend == "app-server" && (r.role == "router" || r.workerApprovalAvailable()) {
+	if workspaceWrite && r.Probe().Backend == "app-server" && (r.role == "router" || r.workerApprovalAvailable()) {
 		return "on-request"
 	}
 	return "never"
 }
 
-func (r *Runtime) open(ctx context.Context, cwd string, workspaceWrite bool, extraEnv []string, request agentadapter.Handler, events agentadapter.Notifications) (agentadapter.Session, error) {
-	args := []string{"app-server", "--listen", "stdio://"}
+func (r *Runtime) open(ctx context.Context, cwd string, workspaceWrite bool, in profileInputs, extraEnv []string, request agentadapter.Handler, events agentadapter.Notifications) (agentadapter.Session, error) {
+	args := []string{"app-server", "--listen", "stdio://", "-c", "memories.generate_memories=false", "-c", "memories.use_memories=false", "-c", "features.multi_agent=false"}
 	var shellHome string
 	if workspaceWrite {
 		var err error
@@ -251,12 +293,23 @@ func (r *Runtime) open(ctx context.Context, cwd string, workspaceWrite bool, ext
 		quotedHome, _ := json.Marshal(shellHome)
 		args = append(args, "-c", "approval_policy="+strconv.Quote(r.approvalPolicy(workspaceWrite)), "-c", `approvals_reviewer="user"`)
 		args = append(args, workspaceWritePolicy...)
+		if len(in.servers) == 0 {
+			args = append(args, "-c", "mcp_servers={}")
+		}
 		args = append(args, "-c", "shell_environment_policy.set.HOME="+string(quotedHome))
-		if r.role == "worker" {
+		if r.role == "worker" && len(in.skills) == 0 {
 			args = append(args, "-c", "features.skills=false")
 		}
 	} else {
 		args = append(args, readOnlyPolicy...)
+		// A TOML table override merges with existing entries. Disable the
+		// selected services individually before a read-only process starts.
+		for name := range in.servers {
+			if !serverName.MatchString(name) {
+				return nil, ErrBinding
+			}
+			args = append(args, "-c", "mcp_servers."+name+".enabled=false")
+		}
 	}
 	cmd, err := r.command(r.ctx, cwd, args...)
 	if err != nil {
@@ -278,7 +331,7 @@ func (r *Runtime) open(ctx context.Context, cwd string, workspaceWrite bool, ext
 		return nil, err
 	}
 	agent := strings.Fields(init.UserAgent)
-	if len(agent) == 0 || init.CodexHome != r.home || agent[0] != "connie/"+r.caps.Version {
+	if len(agent) == 0 || init.CodexHome != r.home || agent[0] != "connie/"+r.Probe().Version {
 		return nil, ErrBinding
 	}
 	if err := rpc.Initialized(ctx); err != nil {
@@ -288,7 +341,7 @@ func (r *Runtime) open(ctx context.Context, cwd string, workspaceWrite bool, ext
 	if err != nil {
 		return nil, err
 	}
-	if applied.Approval != r.approvalPolicy(workspaceWrite) || applied.Sandbox != sandboxMode(workspaceWrite) || applied.Search != "disabled" || len(applied.MCP) != 0 {
+	if applied.Approval != r.approvalPolicy(workspaceWrite) || applied.Sandbox != sandboxMode(workspaceWrite) || applied.Search != "disabled" || !validServers(applied.MCP, in.servers, workspaceWrite) {
 		return nil, ErrBinding
 	}
 	if applied.Approval == "on-request" && applied.Reviewer != "user" {
@@ -307,4 +360,82 @@ func (r *Runtime) open(ctx context.Context, cwd string, workspaceWrite bool, ext
 	}
 	verified = true
 	return rpc, nil
+}
+
+const notLoggedIn = "isolated_home_not_logged_in"
+
+func (r *Runtime) missingLogin() *Runtime {
+	for _, host := range []*Runtime{r, r.worker} {
+		if host != nil {
+			if caps := host.Probe(); !caps.Resume && caps.Reason == notLoggedIn {
+				return host
+			}
+		}
+	}
+	return nil
+}
+
+func (r *Runtime) LoginStatus() (string, bool) {
+	if target := r.missingLogin(); target != nil {
+		if !r.loginMu.TryLock() {
+			return target.role, true
+		}
+		r.loginMu.Unlock()
+		return target.role, false
+	}
+	return "", false
+}
+
+// Use Codex's own system-browser flow. Never relay auth URLs or tokens to a
+// Workbench caller. Only activate the role after all native probes pass again.
+func (r *Runtime) LoginMissing(changed func()) {
+	if !r.loginMu.TryLock() {
+		return
+	}
+	go func() {
+		defer r.loginMu.Unlock()
+		for target := r.missingLogin(); target != nil; target = r.missingLogin() {
+			if !target.loginAndProbe() {
+				return
+			}
+			if r.worker != nil {
+				r.mergeWorker()
+			}
+			changed()
+		}
+	}()
+}
+
+func (r *Runtime) loginAndProbe() bool {
+	ctx, cancel := context.WithTimeout(r.ctx, 4*time.Minute)
+	defer cancel()
+	if loggedIn, configured := r.loginState(); !loggedIn && !configured {
+		cmd, err := r.command(ctx, r.home, "login")
+		if err != nil || cmd.Run() != nil {
+			return false
+		}
+	}
+	r.refresh(ctx, true)
+	return r.Probe().Resume
+}
+
+func (r *Runtime) loginState() (authenticated, configured bool) {
+	output, err := r.probeCommand("login", "status")
+	if err != nil {
+		return false, false
+	}
+	return parseLoginStatus(output)
+}
+
+// Codex defers API key validation until a request is made. Avoid treating a
+// configured key as a successful identity check or retaining the key hint.
+func parseLoginStatus(output string) (authenticated, configured bool) {
+	text := strings.ToLower(strings.TrimSpace(output))
+	if strings.Contains(text, "not logged in") {
+		return false, false
+	}
+	if strings.HasPrefix(text, "api key configured") || strings.HasPrefix(text, "logged in using an api key") {
+		return false, true
+	}
+	return strings.HasPrefix(text, "logged in"), false
 }

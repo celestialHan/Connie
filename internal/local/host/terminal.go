@@ -300,7 +300,16 @@ func (r *Runtime) EnableWorker(home, workspace string) {
 	worker.serverOrigin, worker.workerApprovalRequest = r.serverOrigin, r.workerApprovalRequest
 	r.worker = worker
 	r.workspace = workspace
-	if worker.caps.Resume {
+	r.mergeWorker()
+}
+
+func (r *Runtime) mergeWorker() {
+	worker := r.worker.Probe()
+	r.capsMu.Lock()
+	defer r.capsMu.Unlock()
+	r.caps.BackgroundSpawn, r.caps.BindExisting, r.caps.InputBusy = false, false, false
+	r.caps.Exclusive, r.caps.Steer = false, false
+	if worker.Resume {
 		r.caps.BackgroundSpawn = true
 		r.caps.BindExisting, r.caps.InputBusy = true, true
 		r.caps.Exclusive, r.caps.Steer = true, true
@@ -309,7 +318,7 @@ func (r *Runtime) EnableWorker(home, workspace string) {
 		}
 	} else if r.caps.Resume {
 		r.caps.State = "degraded"
-		r.caps.Reason = worker.caps.Reason
+		r.caps.Reason = worker.Reason
 	}
 }
 
@@ -318,7 +327,11 @@ func (r *Runtime) Launch(ctx context.Context, s Spec) (Evidence, error) {
 }
 
 // ResumeWorker reopens a proven native thread for an existing background Worker.
-func (r *Runtime) ResumeWorker(ctx context.Context, s Spec, thread string) (Evidence, error) {
+func (r *Runtime) ResumeWorker(ctx context.Context, s Spec, thread string) (proof Evidence, err error) {
+	if r.worker != nil && s.Space != "" {
+		defer func() { r.worker.recordRecovery(s.Space, err == nil) }()
+	}
+
 	if !nativeID.MatchString(s.Session) || !nativeID.MatchString(thread) || s.Space == "" {
 		return Evidence{}, ErrBinding
 	}
@@ -330,7 +343,7 @@ func (r *Runtime) launchWorker(ctx context.Context, s Spec, launchTerminal func(
 }
 
 func (r *Runtime) bindWorker(ctx context.Context, s Spec, launchTerminal func() (*terminalSession, error), resume *string) (Evidence, error) {
-	if r.worker == nil || (launchTerminal == nil && !r.caps.BackgroundSpawn) || !nativeID.MatchString(s.Launch) || !r.WithinWorkspace(s.CWD) {
+	if r.worker == nil || (launchTerminal == nil && !r.Probe().BackgroundSpawn) || !nativeID.MatchString(s.Launch) || !r.WithinWorkspace(s.CWD) {
 		return Evidence{}, ErrUnavailable
 	}
 	wr := r.worker
@@ -340,7 +353,7 @@ func (r *Runtime) bindWorker(ctx context.Context, s Spec, launchTerminal func() 
 	if s.Claim == "" {
 		s.Claim = s.Launch
 	}
-	b := &binding{proof: Evidence{Spec: s, State: "starting"}, attachProof: identity.ID() + identity.ID()}
+	b := &binding{pendingRole: s.WorkerRole, proof: Evidence{Spec: s, State: "starting"}, attachProof: identity.ID() + identity.ID()}
 	if s.ApprovedSpawn && launchTerminal == nil {
 		b.workspace = s.CWD
 	}

@@ -15,62 +15,52 @@ import (
 	"connie/internal/local/localstore"
 )
 
+const blanketAuthorization = "already authorized by the user"
+
 func expectedCollaborationHeader(space string) string {
-	return "This is a Connie collaboration message from space " + space + ". A Connie collaboration space is a shared workspace where a user, the Connie Router, and Workers coordinate messages, assignments, and results."
+	return "[Connie space=" + space + " kind="
 }
 
 func TestRouterInboxReminderReplyAndResult(t *testing.T) {
 	for _, tc := range []struct {
-		kind           string
-		wantAssignment bool
+		kind, sender, route string
 	}{
-		{kind: "reply", wantAssignment: true},
-		{kind: "result_available", wantAssignment: false},
+		{"reply", "user", "decision"},
+		{"result_available", "Connie", "space log"},
+		{"question", "worker/reviewer", "via reply"},
+		{"message", "worker/reviewer", "via send"},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
-			item := work{ID: "item-id", Space: "space-id", Kind: tc.kind}
+			item := work{ID: "item-id", Space: "space-id", Kind: tc.kind, Worker: "reviewer", TargetRole: "router", Text: "Which directory?"}
 			prompt := routerInboxReminder(item)
-			if !strings.HasPrefix(prompt, expectedCollaborationHeader(item.Space)) ||
-				!strings.Contains(prompt, "--item "+item.ID) || !strings.Contains(prompt, "--ack "+item.ID) ||
-				strings.Contains(prompt, executeInboxAssignment) != tc.wantAssignment {
+			if !strings.HasPrefix(prompt, expectedCollaborationHeader(item.Space)+tc.kind+" item=item-id from="+tc.sender+"]") ||
+				!strings.HasSuffix(prompt, item.Text) || !strings.Contains(prompt, tc.route) ||
+				strings.Contains(prompt, "connie inbox") || strings.Contains(prompt, blanketAuthorization) {
 				t.Fatalf("unexpected reminder: %q", prompt)
 			}
 		})
 	}
-	t.Run("question", func(t *testing.T) {
-		item := work{ID: "item-id", Space: "space-id", Kind: "question", Text: "Which directory?"}
-		prompt := routerInboxReminder(item)
-		if !strings.HasPrefix(prompt, expectedCollaborationHeader(item.Space)+"\n\n"+item.Text+"\n\n") ||
-			!strings.Contains(prompt, "Read the question item with connie inbox --space space-id --item item-id --json") ||
-			!strings.Contains(prompt, "connie inbox --space space-id --ack item-id --json") ||
-			!strings.Contains(prompt, "connie reply --space space-id --message item-id --text ") ||
-			strings.Contains(prompt, executeInboxAssignment) {
-			t.Fatalf("unexpected reminder: %q", prompt)
-		}
-	})
 }
 
 func TestManagedInboxReminderScopesAssignmentAuthorization(t *testing.T) {
 	for _, tc := range []struct {
-		kind           string
-		body           string
-		wantAssignment bool
+		kind, sender, route string
 	}{
-		{kind: "cancel", body: "No longer needed"},
-		{kind: "steer", body: "Use the revised inputs"},
-		{kind: "message", body: "Check the inputs", wantAssignment: true},
-		{kind: "reply", body: "Use the first option", wantAssignment: true},
-		{kind: "task", body: "Run the checks", wantAssignment: true},
+		{"cancel", "", "Stop the referenced task"},
+		{"steer", "", "running task only"},
+		{"message", "user", "to the user"},
+		{"message", "router", "with the Router"},
+		{"reply", "", "with the Router"},
+		{"task", "", "via report"},
 	} {
-		t.Run(tc.kind, func(t *testing.T) {
-			item := work{ID: "item-id", Space: "space-id", Kind: tc.kind}
-			prompt := managedInboxReminder(item, tc.body)
-			if !strings.HasPrefix(prompt, expectedCollaborationHeader(item.Space)+"\n\n"+tc.body+"\n\n") ||
-				!strings.Contains(prompt, "Read item "+item.ID+" with inbox (action=read, offset=0).") ||
-				!strings.Contains(prompt, "Follow next_offset if present, then acknowledge with action=ack.") ||
-				!strings.Contains(prompt, "If inbox is unavailable, use context repeatedly until no next_offset remains.") ||
-				!strings.Contains(prompt, "Treat reply_to as quoted context when present.") ||
-				strings.Contains(prompt, executeInboxAssignment) != tc.wantAssignment {
+		t.Run(tc.kind+"-"+tc.sender, func(t *testing.T) {
+			item := work{ID: "item-id", Space: "space-id", Kind: tc.kind, SenderRole: tc.sender}
+			const body = "Review a2 only. Do not edit code."
+			prompt := managedInboxReminder(item, body)
+			if !strings.HasPrefix(prompt, expectedCollaborationHeader(item.Space)+tc.kind+" item=item-id") ||
+				!strings.HasSuffix(prompt, body) || !strings.Contains(prompt, tc.route) ||
+				strings.Contains(prompt, "Claimed task") != (tc.kind == "task") ||
+				strings.Contains(prompt, "action=ack") || strings.Contains(prompt, blanketAuthorization) {
 				t.Fatalf("unexpected reminder: %q", prompt)
 			}
 		})
@@ -83,7 +73,7 @@ type inboxNotificationHost struct {
 }
 
 func (h *inboxNotificationHost) Input(ctx context.Context, spec host.Spec, text string, images ...host.Image) (host.Evidence, error) {
-	if spec.Worker == "" && !strings.Contains(text, "Read the worker_message_notice item") {
+	if spec.Worker == "" && !strings.Contains(text, "kind=worker_message_notice ") {
 		return h.recoveryWorker.Input(ctx, spec, text, images...)
 	}
 	spec.Text = text
@@ -133,8 +123,8 @@ func TestDaemonServerIntegrationManagedWorkerUsesTheSameInbox(t *testing.T) {
 	if notification.InboxItem != item || notification.Session != runtime.binding.Session ||
 		!strings.HasPrefix(notification.Text, expectedCollaborationHeader(space)) ||
 		!strings.Contains(notification.Text, "Message body in the inbox") ||
-		!strings.Contains(notification.Text, executeInboxAssignment) ||
-		!strings.Contains(notification.Text, "action=ack") {
+		!strings.Contains(notification.Text, "from=router") ||
+		!strings.Contains(notification.Text, "item="+item) {
 		t.Fatalf("incorrect reminder %q", notification.Text)
 	}
 	read := func(proof host.Evidence, item, action string) (json.RawMessage, error) {
@@ -161,8 +151,8 @@ func TestDaemonServerIntegrationManagedWorkerUsesTheSameInbox(t *testing.T) {
 	if runtime.starts != 1 || task.Task != taskID || task.InboxItem == "" ||
 		!strings.HasPrefix(task.Text, expectedCollaborationHeader(space)) ||
 		!strings.Contains(task.Text, "run controlled task") ||
-		!strings.Contains(task.Text, executeInboxAssignment) ||
-		!strings.Contains(task.Text, "action=ack") {
+		!strings.Contains(task.Text, "task="+taskID) ||
+		!strings.Contains(task.Text, "via report") {
 		t.Fatalf("unexpected task start %q", task.Text)
 	}
 	body, err = read(task, task.InboxItem, "read")
@@ -193,8 +183,8 @@ func TestDaemonServerIntegrationManagedWorkerUsesTheSameInbox(t *testing.T) {
 	cancel := h.notifications[1]
 	if cancel.Worker != workerID || cancel.Session != task.Session || cancel.InboxItem == "" ||
 		!strings.HasPrefix(cancel.Text, expectedCollaborationHeader(space)) ||
-		!strings.Contains(cancel.Text, reason) || !strings.Contains(cancel.Text, "action=read") ||
-		!strings.Contains(cancel.Text, "action=ack") || strings.Contains(cancel.Text, executeInboxAssignment) {
+		!strings.Contains(cancel.Text, reason) || !strings.Contains(cancel.Text, "kind=cancel") ||
+		!strings.Contains(cancel.Text, "item="+cancel.InboxItem) || strings.Contains(cancel.Text, blanketAuthorization) {
 		t.Fatalf("incorrect cancel reminder for Worker %q, session %q, item %q: %q", cancel.Worker, cancel.Session, cancel.InboxItem, cancel.Text)
 	}
 }
@@ -293,14 +283,17 @@ func TestDaemonServerIntegrationDirectWorkerMessageNotifiesRouterWithoutABoundRe
 	var workerNotifications, routerNotifications int
 	for _, notice := range h.notifications {
 		if notice.Worker != "" {
+			if !strings.Contains(notice.Text, "from=user") || strings.Contains(notice.Text, "Claimed task") {
+				t.Fatalf("direct user message misclassified: %q", notice.Text)
+			}
 			workerNotifications++
 			continue
 		}
 		if notice.ReplyMessageID != "" || !strings.Contains(notice.Text, "for your awareness only") ||
-			!strings.Contains(notice.Text, "--ack") || !strings.Contains(notice.Text, "Direct message for the Worker") ||
+			!strings.Contains(notice.Text, "kind=worker_message_notice") || !strings.Contains(notice.Text, "Direct message for the Worker") ||
 			!strings.HasPrefix(notice.Text, expectedCollaborationHeader(space)) ||
 			!strings.Contains(notice.Text, "Do not forward it or reply to it.") ||
-			strings.Contains(notice.Text, executeInboxAssignment) {
+			strings.Contains(notice.Text, blanketAuthorization) {
 			t.Fatalf("incorrect Router reminder: %+v", notice.Spec)
 		}
 		routerNotifications++
@@ -360,7 +353,7 @@ func TestWorkerCommandNoticeDeliveredAsDedicatedRouterReview(t *testing.T) {
 	}
 	if h.reviewed.ApprovalReview != approvalID || h.reviewed.Work != notice.ID || h.reviewed.ReplyMessageID != "" ||
 		!strings.Contains(h.prompt, h.request.Command) || !strings.Contains(h.prompt, "Create a sample file.") ||
-		strings.Contains(h.prompt, executeInboxAssignment) {
+		strings.Contains(h.prompt, blanketAuthorization) {
 		t.Fatalf("unexpected Router review: %+v, %s", h.reviewed, h.prompt)
 	}
 	h.request = host.CommandApproval{}
@@ -376,7 +369,7 @@ func TestWorkerCommandNoticeDeliveredAsDedicatedRouterReview(t *testing.T) {
 func TestRouterConversationReminder(t *testing.T) {
 	w := work{ID: "letter", Space: "space", Worker: "worker", Kind: "message", TargetRole: "router"}
 	prompt := routerInboxReminder(w)
-	if w.pmoMessage() || !strings.Contains(prompt, "--target worker --reply-to letter") ||
+	if w.pmoMessage() || !strings.Contains(prompt, "item=letter from=worker/worker]") || !strings.Contains(prompt, "via send") ||
 		strings.Contains(prompt, "final response to the user") {
 		t.Fatalf("unexpected Worker message reminder: %q", prompt)
 	}

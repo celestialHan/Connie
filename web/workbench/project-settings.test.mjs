@@ -473,3 +473,83 @@ test('create layer handles 409 not_ready without misrouting, protects submission
   assert.equal(wb.location.hash, routeHash({ serverId, projectId: 'space-retry', tab: 'pmo' }));
   assert.equal(wb.ids['project-name'].textContent, '待就绪项目');
 });
+
+test('signed-in users can sign out from settings, not the conversation or tasks', async t => {
+  const wb = await workbench(t, { signedIn: true, hash: routeHash({ ...base, tab: 'pmo' }) });
+  const logout = () => wb.ids.main.querySelectorAll('button').filter(btn => btn.textContent === '退出登录');
+  assert.equal(logout().length, 0);
+  await wb.goto(routeHash({ ...base, tab: 'settings' }));
+  assert.match(wb.ids.main.textContent, /工作台账号.*已通过 Google 登录/);
+  assert.equal(logout().length, 1);
+  await wb.tick();
+  assert.equal(logout().length, 1);
+  await wb.goto(routeHash({ ...base, tab: 'tasks' }));
+  assert.equal(logout().length, 0);
+});
+
+test('account settings remain available when a signed-in user has no projects', async t => {
+  const wb = await workbench(t, { signedIn: true, hash: '', fetch: path => path === '/spaces' ? response({ items: [] }) : undefined });
+  assert.match(wb.ids.main.textContent, /账号设置.*退出登录/);
+});
+
+test('the settings logout button ends the session and redirects to login with the original route', async t => {
+  const hash = routeHash({ ...base, tab: 'settings' });
+  const wb = await workbench(t, { signedIn: true, hash });
+  const events = [];
+  wb.storage.set('connie.workbench.session', 'mock-session');
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    events.push([path, options.method, options.headers['X-Connie-Session'], JSON.parse(options.body).action]);
+    return response({ authenticated: false });
+  });
+  wb.location.replace = url => events.push(url);
+  wb.ids.main.querySelectorAll('button').find(btn => btn.textContent === '退出登录').dispatchEvent(new Event('click'));
+  await flush();
+  assert.deepEqual(events, [['/workbench/session', 'POST', 'mock-session', 'logout'], '/workbench/login/' + hash]);
+  assert.equal(wb.storage.has('connie.workbench.session'), false);
+});
+
+test('Codex profile controls keep role selections independent and send no credential values', async t => {
+  const wb = await workbench(t, { signedIn: true, hash: routeHash({ ...base, tab: 'settings' }) });
+  const profile = () => ({ auth: false, preferences: false, skills: { mode: 'off' }, mcp: { mode: 'off' } });
+  let policy = { router: profile(), worker: profile(), history: { mode: 'all' } };
+  let saved;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, '/workbench/session');
+    const request = JSON.parse(options.body);
+    if (request.action === 'codex_save') {
+      saved = request;
+      policy = request.settings;
+      return response({ busy: true });
+    }
+    assert.equal(request.action, 'codex_settings');
+    const state = { cli: true, authenticated: false, version: '0.165.0', recovery: 'unverified' };
+    return response({ policy: structuredClone(policy), router: state, worker: { ...state, has_auth: true },
+      auth_available: true, preferences_available: true, skills: ['local'], servers: ['issues'] });
+  });
+  const control = key => [...wb.ids.main.walk()].find(node => node.dataset.focus === 'codex-' + key);
+  control('toggle').dispatchEvent(new Event('click'));
+  await flush();
+  assert.match(wb.ids.main.textContent, /CLI 0.165.0.*未尝试恢复/);
+  assert.ok(control('worker-auth').attributes.has('disabled'));
+  const change = (key, value) => {
+    const field = control(key);
+    if (typeof value === 'boolean') field.checked = value;
+    else field.value = value;
+    field.dispatchEvent(new Event('change'));
+  };
+  change('router-auth', true);
+  change('router-skills', 'selected');
+  change('router-skills-local', true);
+  change('history', 'off');
+  await wb.tick();
+  assert.equal(control('router-skills-local').checked, true);
+  wb.ids.main.querySelectorAll('button').find(node => node.textContent === '保存环境设置').dispatchEvent(new Event('click'));
+  await flush();
+  assert.deepEqual(Object.keys(saved), ['action', 'settings']);
+  assert.deepEqual(saved.settings.router.skills, { mode: 'selected', names: ['local'] });
+  assert.equal(saved.settings.router.auth, true);
+  assert.equal(saved.settings.router.mcp.mode, 'off');
+  assert.deepEqual(saved.settings.worker, profile());
+  assert.equal(saved.settings.history.mode, 'off');
+  assert.match(wb.ids.main.textContent, /已保存/);
+});

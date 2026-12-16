@@ -73,6 +73,15 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 	workbench := strings.HasPrefix(c.Route.Path, model.WorkbenchRoutePrefix)
 	_, hasAuthorization := r.Header["Authorization"]
 	localUser := workbench && !hasAuthorization && space.IsLoopbackWorkbench(r)
+	if workbench && s.workbenchLogin != nil {
+		if !localUser {
+			return model.Forbidden
+		}
+		if !s.checkLogin(w, r) {
+			status = http.StatusUnauthorized
+			return nil
+		}
+	}
 	commandApproval := c.Route.Path == model.WorkbenchRouterApprovalRoute
 	if commandApproval && (!localUser || s.workbenchRouterApproval == nil) {
 		return model.Forbidden
@@ -90,6 +99,11 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 	decodeErr := routeErr
 	if decodeErr == nil {
 		decodeErr = c.decodeRequest(r)
+		if decodeErr == nil && r.Method == http.MethodPost {
+			if handled, err := c.authorizeSpawn(w, r, localUser); handled {
+				return err
+			}
+		}
 	}
 	keepImages := false
 	if decodeErr == nil && len(c.MessageImages) != 0 {
@@ -156,7 +170,7 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 						}
 					},
 				}
-				if !wirejson.Shape(c.Body, required, nil) {
+				if !wirejson.Shape(c.Body, required, map[string]wirejson.Rule{"proof": approvalProof}) {
 					return model.Invalid
 				}
 			}
@@ -209,6 +223,9 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 		body := c.Body
 		if r.Method == http.MethodGet {
 			body = Object{"action": "status"}
+		}
+		if s.workbenchLogin != nil && r.Method == http.MethodPost {
+			body["proof"] = Object{"session": workbenchSession(r)}
 		}
 		result, responseStatus := s.workbenchRouterApproval(r.Context(), c.Params["space"], body)
 		status = responseStatus
@@ -410,4 +427,62 @@ func (c *collabCall) logOperation() string {
 		return "read"
 	}
 	return "write"
+}
+
+func approvalProof(v any) bool {
+	return wirejson.Shape(v, map[string]wirejson.Rule{"challenge": wirejson.ID, "credential": func(x any) bool { _, ok := x.(Object); return ok }}, nil)
+}
+
+// Verify managed spawn grants before entering the SQLite transaction. The normal
+// transaction still checks ownership, binding hash, expiry and idempotency.
+// No assertion or challenge is included in the replay record.
+func (c *collabCall) authorizeSpawn(w http.ResponseWriter, r *http.Request, localUser bool) (bool, error) {
+	spaceID := c.Params["space"]
+	op := Object{"request_id": c.Body["request_id"]}
+	switch strings.TrimPrefix(c.Route.Path, model.WorkbenchRoutePrefix) {
+	case "approvals/:spawn":
+		if c.Body["decision"] != "approve" {
+			return false, nil
+		}
+		op["action"] = "spawn"
+		if c.Body["auto_approve_spawn"] == true {
+			op["action"] = "spawn_remember"
+		}
+		// The canonical binding hash includes the project, Worker, cwd and deadline.
+		op["id"], op["binding_hash"] = c.Params["spawn"], c.Body["binding_hash"]
+	case model.EnableSpawnAutoApprovalRoute:
+		op["action"], op["id"] = "enable_spawn", spaceID
+	default:
+		return false, nil
+	}
+	if c.s.workbenchRouterApproval == nil {
+		if localUser {
+			return true, model.Forbidden
+		}
+		return false, nil // Independently deployed Server uses explicit user credentials.
+	}
+	if !localUser {
+		return true, model.Forbidden
+	}
+	if proof, ok := c.Body["proof"]; ok {
+		if !approvalProof(proof) {
+			return true, model.Invalid
+		}
+		op["proof"] = proof
+		delete(c.Body, "proof")
+	}
+	if c.s.workbenchLogin != nil {
+		op["proof"] = Object{"session": workbenchSession(r)}
+	}
+	result, status := c.s.workbenchRouterApproval(r.Context(), spaceID, op)
+	if status == http.StatusOK {
+		if result["state"] != "verified" || op["proof"] == nil {
+			return true, model.Forbidden
+		}
+		c.SpawnVerified = true
+		return false, nil
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.WriteJSON(w, status, result)
+	return true, nil
 }

@@ -57,28 +57,26 @@ const safeFailure = state => ({ state });
 export const listState = result => result.state === 'ready' && !result.value.length ? 'empty' : result.state;
 
 // biome-ignore lint/complexity/noExcessiveLinesPerFunction: pure move baseline
-export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSignal.timeout(8000)) {
-  function pick(value, fields) {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error();
-    const out = {};
-    for (const key of fields) {
-      const field = value[key];
-      if (key === 'images') {
-        if (Array.isArray(field)) out.images = field.filter(image => validID(image?.image_id) && messageImageTypes.includes(image.media_type))
-          .map(image => pick(image, ['image_id', 'media_type', 'size', 'hash']));
-      } else if (typeof field === 'string' || typeof field === 'boolean' || Number.isFinite(field)) out[key] = field;
-      else if (key === 'artifact_ids' && Array.isArray(field)) {
-        out[key] = field.filter(item => typeof item === 'string');
-      } else if (key === 'mentions' && Array.isArray(field)) {
-        out[key] = field.filter(item => validID(item?.worker_id)).map(({ worker_id }) => ({ worker_id }));
-      }
-    }
-    return out;
+// Only explicit approval actions may trigger an authenticator prompt. Never
+// save the assertion on the retry record, and never repeat a failed ceremony.
+async function approveWithPasskey(options, retry) {
+  if (globalThis.location?.hostname !== 'localhost') return { state: 'passkey_origin' };
+  if (!globalThis.PublicKeyCredential?.parseRequestOptionsFromJSON || !navigator.credentials?.get ||
+    !PublicKeyCredential.prototype.toJSON) return { state: 'passkey_unsupported' };
+  if (options?.rpId !== 'localhost' || options.userVerification !== 'required' || !options.challenge) {
+    return { state: 'passkey_invalid' };
   }
-  const list = (value, field, project) => value[field].map(project);
-  const project = fields => value => pick(value, fields);
-  const listOf = (field, fields) => value => list(value, field, project(fields));
-  async function request(path, projectValue, { signal, body, detail = false, readError = false, uncertainOnServerError = false } = {}) {
+  try {
+    const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options);
+    const result = await navigator.credentials.get({ publicKey });
+    return retry({ challenge: options.challenge, credential: result.toJSON() });
+  } catch {
+    return { state: 'passkey_cancelled' };
+  }
+}
+
+function createRequest(fetcher, timeout) {
+  return async function request(path, projectValue, { signal, body, detail = false, readError = false, approval = false, uncertainOnServerError = false } = {}) {
     const deadline = timeout();
     try {
       const response = await fetcher('/v1/collab/workbench' + path, {
@@ -89,12 +87,19 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
       if (!response.ok) {
         if (uncertainOnServerError && response.status >= 500) return safeFailure('unknown');
         const baseState = response.status === 404 && !detail ? 'unconnected' : readState(response.status);
-        if (!readError) return safeFailure(baseState);
+        if (!readError && !approval) return safeFailure(baseState);
         let errorBody;
         try { errorBody = await response.json(); }
         catch { errorBody = null; }
         const isObject = Boolean(errorBody && typeof errorBody === 'object' && !Array.isArray(errorBody));
         const code = isObject && typeof errorBody.code === 'string' && errorBody.code.trim() ? errorBody.code.trim() : undefined;
+        if (approval && response.status === 428 && code === 'passkey_required') {
+          return approveWithPasskey(errorBody.options, proof => request(path, projectValue, {
+            body: { ...body, proof }, detail, readError: true,
+          }));
+        }
+        if (code === 'passkey_setup_required' || code === 'passkey_invalid') return { state: code };
+        if (!readError) return safeFailure(baseState);
         const message = isObject && typeof errorBody.message === 'string' && errorBody.message.trim() ? errorBody.message.trim() : undefined;
         const state = response.status === 409 && code === 'not_ready' ? 'not_ready' : baseState;
         return {
@@ -108,7 +113,32 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
       if (signal?.aborted) return safeFailure('cancelled');
       return safeFailure(body ? 'unknown' : 'failed');
     }
+  };
+}
+
+function pick(value, fields) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error();
+  const out = {};
+  for (const key of fields) {
+    const field = value[key];
+    if (key === 'images') {
+      if (Array.isArray(field)) out.images = field.filter(image => validID(image?.image_id) && messageImageTypes.includes(image.media_type))
+        .map(image => pick(image, ['image_id', 'media_type', 'size', 'hash']));
+    } else if (typeof field === 'string' || typeof field === 'boolean' || Number.isFinite(field)) out[key] = field;
+    else if (key === 'artifact_ids' && Array.isArray(field)) {
+      out[key] = field.filter(item => typeof item === 'string');
+    } else if (key === 'mentions' && Array.isArray(field)) {
+      out[key] = field.filter(item => validID(item?.worker_id)).map(({ worker_id }) => ({ worker_id }));
+    }
   }
+  return out;
+}
+const list = (value, field, project) => value[field].map(project);
+const project = fields => value => pick(value, fields);
+const listOf = (field, fields) => value => list(value, field, project(fields));
+
+export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSignal.timeout(8000)) {
+  const request = createRequest(fetcher, timeout);
   const space = id => '/spaces/' + esc(id);
   const worker = (id, key) => space(id) + '/workers/' + esc(key);
   const withQuote = (value, fields) => {
@@ -183,6 +213,8 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
     artifacts: (id, signal) => request(space(id) + '/artifacts', listOf('artifacts', artifactFields), { signal }),
     approvals: signal => request('/approvals', listOf('items', spawnFields), { signal }),
     routerApproval: (id, signal) => request(space(id) + '/router/command-approval', value => ({
+      routerIssue: value.router_issue,
+      workerIssue: value.worker_issue,
       pending: value.pending ? pick(value.pending, ['id', 'command', 'cwd', 'expires_at']) : null,
       workerPending: Array.isArray(value.worker_pending)
         ? value.worker_pending.map(request => pick(request, ['id', 'command', 'cwd', 'expires_at', 'worker_id', 'task_id'])) : [],
@@ -192,14 +224,14 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
           .map(grant => pick(grant, ['id', 'worker_id'])) : [],
     }), { signal }),
     respondToRouterApproval: (id, body) => request(space(id) + '/router/command-approval', value => value,
-      { body, detail: true, readError: true }),
+      { body, detail: true, readError: true, approval: ['approve', 'approve_session'].includes(body.action) }),
     spawn: (id, spawn, signal) => request(space(id) + '/spawns/' + esc(spawn), project(spawnFields), { signal, detail: true }),
     decision: (spawn, body) => request('/approvals/' + esc(spawn), project(spawnFields),
-      { body: pick(body, ['request_id', 'decision', 'binding_hash', 'auto_approve_spawn']), detail: true }),
+      { body: pick(body, ['request_id', 'decision', 'binding_hash', 'auto_approve_spawn']), detail: true, approval: body.decision === 'approve' }),
     setSpawnAutoApproval: (id, enabled, request_id) => request(space(id) + '/spawn-auto-approval/' + (enabled ? 'enable' : 'disable'), value => {
       if (value?.space_id !== id || value.auto_approve_spawn !== enabled) throw new Error();
       return pick(value, ['space_id', 'auto_approve_spawn']);
-    }, { body: { request_id } }),
+    }, { body: { request_id }, approval: enabled }),
     message: (id, { request_id, text, images, mentions, reply_to_cursor }) => {
       const metadata = {
         request_id, text, ...(mentions?.length && { mentions }),

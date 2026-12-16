@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"connie/skills"
 )
 
 func TestSyntheticCodexProcess(t *testing.T) {
@@ -47,7 +49,7 @@ func TestSyntheticCodexProcess(t *testing.T) {
 	if router || shell && slices.Contains(os.Args, `approval_policy="on-request"`) {
 		approval = "on-request"
 	}
-	routerInstruction := routerBaseInstruction + "\n\n" + routerSkillInstruction
+	routerInstruction := skills.Guidance(os.Getenv("CONNIE_SPACE_ID"), "Router") + "\n\n" + routerBaseInstruction
 	if os.Getenv("CONNIE_SERVER") == "http://127.0.0.1:8080" {
 		routerInstruction += "\n\n" + routerCommandApprovalInstruction
 	}
@@ -94,8 +96,12 @@ func TestSyntheticCodexProcess(t *testing.T) {
 				!shell && !reflect.DeepEqual(environments, []any{}) {
 				os.Exit(15)
 			}
-			instruction := workerBaseInstruction
-			wantTools := []string{"ask", "context", "inbox", "report", "workspace_list"}
+			workerSpace := ""
+			if approval == "on-request" {
+				workerSpace = "space"
+			}
+			instruction := skills.Guidance(workerSpace, "controlled Worker") + "\n\n" + workerBaseInstruction
+			wantTools := []string{"ask", "collab", "context", "inbox", "report", "workspace_list"}
 			origin, space := os.Getenv("CONNIE_SERVER"), os.Getenv("CONNIE_SPACE_ID")
 			if router {
 				instruction = routerInstruction
@@ -111,6 +117,9 @@ func TestSyntheticCodexProcess(t *testing.T) {
 			} else if origin != "" || space != "" || routerSocket != "" || routerKey != "" {
 				os.Exit(12)
 			} else if approval == "on-request" {
+				if !strings.Contains(workerCommandApprovalInstruction, "sandbox_permissions set to require_escalated") {
+					os.Exit(24)
+				}
 				instruction += "\n\n" + workerCommandApprovalInstruction
 			}
 			instruction += "\n\n" + gitAuthenticationInstruction
@@ -173,7 +182,7 @@ func TestSyntheticCodexProcess(t *testing.T) {
 				input, _ := inputs[0].(map[string]any)
 				text, _ := input["text"].(string)
 				if strings.HasPrefix(text, "synthetic approved command") {
-					if !router && !strings.Contains(text, "sandbox_permissions set to require_escalated") {
+					if !router && strings.Contains(text, "require_escalated") {
 						os.Exit(24)
 					}
 					ask := map[string]any{"id": "approval", "method": "item/commandExecution/requestApproval", "params": map[string]string{
@@ -355,7 +364,7 @@ func TestRealHostVerifiesPolicyAndNativeIdentity(t *testing.T) {
 	if pending.Command != "touch /approved/demo" || pending.CWD != "/approved" {
 		t.Fatalf("unexpected native command: %q in %q", pending.Command, pending.CWD)
 	}
-	if state, err := approvalRuntime.ResolveRouterApproval(approvalSpec.Space, pending.ID, "approve"); err != nil || state != "approved" {
+	if state, err := approvalRuntime.resolveRouterApproval(approvalSpec.Space, pending.ID, "approve"); err != nil || state != "approved" {
 		t.Fatalf("approval returned %q, %v", state, err)
 	}
 	got := <-started
@@ -913,7 +922,7 @@ func TestBackgroundWorkerNativeCommandApproval(t *testing.T) {
 			t.Fatal("Worker request did not reach Workbench")
 		}
 	}
-	if _, err := r.ResolveRouterApproval("space", id, "approve"); err != nil {
+	if _, err := r.resolveRouterApproval("space", id, "approve"); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-started; err != nil {
@@ -969,5 +978,22 @@ func TestWorkerNativeAskUsesExistingToolHandler(t *testing.T) {
 	if err != nil || marshalErr != nil || json.Unmarshal(raw, &response) != nil || !response.Success ||
 		len(response.ContentItems) != 1 || !strings.Contains(response.ContentItems[0].Text, `"work_id":"sent"`) {
 		t.Fatalf("native ask response: %s, %v, %v", raw, err, marshalErr)
+	}
+}
+
+func TestWorkerReadsCollabWithoutShell(t *testing.T) {
+	r := &Runtime{}
+	b := &binding{active: true, proof: Evidence{Thread: "thread", Turn: "turn"}}
+	call := json.RawMessage(`{"threadId":"thread","turnId":"turn","callId":"guide","tool":"collab","arguments":{}}`)
+	got, err := r.tool(t.Context(), b, workerToolKeys, "item/tool/call", call)
+	guide := skills.WorkerGuide()
+	if err != nil || !reflect.DeepEqual(got, toolResult(guide)) || len(guide) > MaxToolResultBytes ||
+		!strings.Contains(guide, "next_offset") || !strings.Contains(guide, "report(summary)") ||
+		strings.Contains(guide, "connie approvals approve") {
+		t.Fatalf("invalid controlled guide: %v", err)
+	}
+	b.approvalReview = "review"
+	if _, err = r.tool(t.Context(), b, workerToolKeys, "item/tool/call", call); err != ErrBinding {
+		t.Fatalf("tool accepted in dedicated review: %v", err)
 	}
 }

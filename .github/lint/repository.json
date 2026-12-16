@@ -251,6 +251,7 @@
         "assets.go",
         "assets_test.go",
         "index.html",
+        "login.html",
         "workbench.css",
         "workbench.html",
         "workbench.js",
