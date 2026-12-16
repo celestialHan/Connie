@@ -12,8 +12,8 @@ import { render } from './render.js';
 export function composer(workbench, item) {
   const editor = { workbench, item };
   initializeEditor(editor);
-  initializeSend(editor);
   initializeMentions(editor);
+  initializeSend(editor);
   initializeImages(editor);
   initializeForm(editor);
   listenToInput(editor);
@@ -28,7 +28,16 @@ export function initializeSend(editor) {
     'data-focus': editor.key + ':send', 'aria-label': !editor.item ? sendLabel : undefined, title: !editor.item ? sendLabel : undefined,
   }, editor.item ? sendLabel : editor.workbench.icon('send', 22));
   editor.hasContent = () => Boolean(readEditorText(editor.area).trim() || (!editor.workerId && editor.selected.length));
-  editor.updateSend = () => { editor.send.disabled = editor.delivery?.state === 'submitting' || (!editor.item && !editor.hasContent()); };
+  const limit = 50;
+  editor.mentionWarning = editor.mentionMenu && editor.workbench.make('p', { class: 'composer-warning', role: 'status' });
+  editor.overLimit = () => editor.tokens.length > limit;
+  editor.updateSend = () => {
+    if (editor.mentionWarning) {
+      editor.mentionWarning.textContent = editor.overLimit() ? `每条消息最多提及 ${limit} 次，重复提及也计入次数。请减少提及后再发送。` : '';
+      editor.workbench.setHidden(editor.mentionWarning, !editor.overLimit());
+    }
+    editor.send.disabled = editor.overLimit() || editor.delivery?.state === 'submitting' || (!editor.item && !editor.hasContent());
+  };
   editor.updateSend();
   const sendErrors = { not_ready: '当前无法发送，请等待成员与项目状态更新。', too_large: '消息过长，请缩短后重试。' };
   editor.status = editor.delivery && !['ready', 'submitting'].includes(editor.delivery.state) &&
@@ -118,7 +127,7 @@ export function initializeForm(editor) {
     const value = readEditorText(editor.area);
     const content = value.trim();
     if (!editor.item && !editor.workerId) {
-      if (!editor.hasContent() || editor.workbench.composing?.area === editor.area) return;
+      if (editor.overLimit() || !editor.hasContent() || editor.workbench.composing?.area === editor.area) return;
       const selection = editor.selected;
       const mentions = messageMentions(value, editor.tokens);
       const body = { request_id: crypto.randomUUID(), text: content,
@@ -184,7 +193,7 @@ export function initializeForm(editor) {
       editor.area),
     !editor.readOnly && editor.workbench.text(editor.shortcuts, 'meta'), editor.status,
     editor.workbench.make('div', { class: 'row form-actions' }, editor.send)]
-    : [editor.imageStatus, editor.mentionMenu, editor.status,
+    : [editor.imageStatus, editor.mentionMenu, editor.mentionWarning, editor.status,
       editor.workbench.make('div', { class: 'composer-bar' }, quote, editor.preview, editor.picker, controls, editor.send),
       editor.workbench.make('span', { class: 'sr-only', id: 'pmo-composer-shortcuts' }, editor.shortcuts)]);
 }

@@ -3,7 +3,7 @@ import { approvalPhase } from './approval.js';
 import { composer } from './composer.js';
 import { eventNames, notices, routerReplyOutcomeLabels, stateLabels } from './constants.js';
 import { submitPmoMessage } from './deliveries.js';
-import { memberName, mentionSegments, safeLabel } from './domain.js';
+import { memberName, memberUser, mentionSegments, safeLabel } from './domain.js';
 import { agentAvatar } from './members.js';
 import { whileWriting } from './polling.js';
 import { render } from './render.js';
@@ -72,9 +72,23 @@ export function gitHubAuthHint(workbench, body) {
 function messageBody(workbench, body, mentions) {
   if (!body) return null;
   if (!mentions?.length) return workbench.linkifiedText(body);
-  const parts = mentionSegments(body, mentions, workbench.workerList());
+  const workers = workbench.workerList();
+  const parts = mentionSegments(body, mentions, workers);
+  const chipText = ({ text, worker }) => {
+    const peers = new Set(workers.filter(other => '@' + memberName(other) === text));
+    for (const part of parts) if (part.worker && part.text === text) peers.add(part.worker);
+    if (peers.size < 2) return text;
+    const user = memberUser(worker);
+    const others = [...peers].filter(other => other !== worker);
+    if (user !== '未知' && others.every(other => memberUser(other) !== user)) return text + '（' + user + '）';
+    const suffix = worker.worker_id.slice(-6);
+    const ids = [...peers].map(other => other.worker_id).sort();
+    const tag = others.some(other => other.worker_id.endsWith(suffix))
+      ? suffix + '-' + (ids.indexOf(worker.worker_id) + 1) : suffix;
+    return text + '（#' + tag + '）';
+  };
   return workbench.text(parts.flatMap(part => part.worker
-    ? [workbench.make('span', { class: 'message-mention' }, agentAvatar(workbench, part.worker.tool), workbench.make('span', {}, part.text))]
+    ? [workbench.make('span', { class: 'message-mention' }, agentAvatar(workbench, part.worker.tool), workbench.make('span', {}, chipText(part)))]
     : workbench.linkifyNodes(part.text)));
 }
 

@@ -2,7 +2,69 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mentionSegments, parseLinkSegments, routeHash } from '../workbench.js';
 import { messageMentions } from './composer.js';
+import { initializeDeliveryKeys, prunePmoDeliveries } from './deliveries.js';
 import { base, composerInputs, deferred, flush, hasClass, response, workbench } from './test-helpers.mjs';
+
+test('unknown sends require matching mention positions even when text and worker agree', () => {
+  const body = { text: '@A @A', mentions: [{ worker_id: 'a', start: 0, end: 2, label: '@A' }] };
+  const record = { kind: 'pmo-message', spaceId: 's', state: 'unknown', body };
+  const wb = { deliveries: new Map([['key', record]]), messageOwners: new Map() };
+  initializeDeliveryKeys(wb);
+  const reconcile = mention => prunePmoDeliveries(wb, 's', [{ kind: 'message',
+    data: { text: body.text, message_id: 'm', mentions: [mention] } }]).reconciledUnknown;
+  assert.equal(reconcile({ worker_id: 'a', start: 3, end: 5 }), false);
+  assert.equal(reconcile({ worker_id: 'a' }), false);
+  assert.equal(wb.deliveries.get('key'), record);
+  assert.equal(reconcile({ worker_id: 'a', start: 0, end: 2 }), true);
+  assert.equal(wb.deliveries.size, 0);
+});
+
+test('same-name Codex chips expose distinct identities in readable text', async t => {
+  const workers = ['a', 'b', 'c'].map(worker_id => ({
+    worker_id, tool: 'codex', session_name: '小明', display_name: worker_id === 'c' ? 'Carol' : 'Bob',
+  }));
+  const mentions = workers.map(({ worker_id }, i) => ({ worker_id, start: i * 4, end: i * 4 + 3 }));
+  const data = { message_id: 'm', text: '@小明 @小明 @小明', mentions };
+  const wb = await workbench(t, { fetch: path => {
+    if (path.endsWith('/workers')) return response({ workers });
+    if (path.startsWith('/spaces/space-a/log')) return response({ items: [{ cursor: 1, kind: 'message', data }] });
+  } });
+  const chips = [...wb.ids.main.walk()].filter(node => hasClass(node, 'message-mention'));
+  assert.deepEqual(chips.map(node => node.textContent), ['@小明（#a）', '@小明（#b）', '@小明（Carol）']);
+});
+
+test('51 mentions keep the draft and block submission until reduced to 50', async t => {
+  const sent = [];
+  const wb = await workbench(t, { fetch: (path, options) => {
+    if (path.endsWith('/workers')) return response({ workers: [{ worker_id: 'w', session_name: 'A', tool: 'codex' }] });
+    if (path.endsWith('/messages') && options.method === 'POST') {
+      sent.push(JSON.parse(options.body));
+      return response({ space_id: 'space-a', message_id: 'm' }, 202);
+    }
+  } });
+  const field = composerInputs(wb.ids.main).find(node => node.attributes.get('aria-label') === '消息内容');
+  field.focus();
+  const press = key => field.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key }));
+  for (let i = 0; i < 51; i++) {
+    field.textContent += '@';
+    field.setSelectionRange(field.textContent.length, field.textContent.length);
+    field.dispatchEvent(new Event('input'));
+    press('Enter');
+  }
+  const send = [...wb.ids.main.walk()].find(node => hasClass(node, 'composer-send'));
+  assert.equal(send.disabled, true);
+  assert.match(wb.ids.main.textContent, /最多提及 50 次/);
+  [...wb.ids.main.walk()].find(node => hasClass(node, 'pmo-composer')).dispatchEvent(new Event('submit', { cancelable: true }));
+  await flush();
+  assert.equal(sent.length, 0);
+  assert.equal(field.textContent, '@A '.repeat(51));
+  press('Backspace');
+  assert.equal(send.disabled, false);
+  assert.doesNotMatch(wb.ids.main.textContent, /最多提及 50 次/);
+  press('Enter');
+  await flush();
+  assert.equal(sent[0].mentions.length, 50);
+});
 
 test('code point spans distinguish namesakes and leave a typed copy alone', () => {
   const a = { worker_id: 'a', session_name: '小明' };
