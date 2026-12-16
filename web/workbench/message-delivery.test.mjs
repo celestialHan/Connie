@@ -43,6 +43,8 @@ test('non-interactive layout containers omit tabindex and avoid focus outlines w
   // Programmatic anchors stay outside the tab order, including the conversation heading.
   const mainTabindexed = [...wb.ids.main.walk()].filter(node => node !== wb.ids.main && node.attributes.has('tabindex'));
   for (const node of mainTabindexed) {
+    assert.ok(['article', 'h1'].includes(node.localName), node.dataset.focus);
+    assert.ok(!node.attributes.has('role') && !node.attributes.has('contenteditable'), node.dataset.focus);
     assert.ok(node.dataset.focus, 'expected a programmatic focus anchor');
     assert.equal(node.attributes.get('tabindex'), '-1', node.dataset.focus);
   }
@@ -94,18 +96,19 @@ test('non-interactive layout containers omit tabindex and avoid focus outlines w
   assert.match(css, /\.composer-bar:focus-within\s*\{[^}]*border-color:\s*var\(--focus-ring\);/);
 
   const cssWithoutComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
-  const outlineNoneSelectors = new Set();
-  for (const [, rawSelectors, body] of cssWithoutComments.matchAll(/([^{};]+)\{([^{}]+)\}/g)) {
-    if (!/\boutline\s*:\s*(?:none|0(?:\b|;))/i.test(body)) continue;
-    for (const selector of rawSelectors.split(',')) {
-      outlineNoneSelectors.add(selector.trim().replace(/\s+/g, ' '));
+  // Reject additional outline declarations, including later overrides and longhands.
+  const outlines = [];
+  for (const [, selectors, body] of cssWithoutComments.matchAll(/([^{};]+)\{([^{}]+)\}/g)) {
+    for (const [, value] of body.matchAll(/(?:^|;)\s*(outline(?:-style|-width|-color)?\s*:[^;]*)/gi)) {
+      outlines.push([selectors.trim(), value.trim()]);
     }
   }
-  // :focus also matches :focus-visible. A class or tag restriction would miss other anchors.
-  assert.deepEqual(outlineNoneSelectors, new Set([
-    '[tabindex="-1"]:focus',
-    '.composer-bar .composer-input',
-  ]));
+  assert.deepEqual(outlines, [
+    [':focus-visible', 'outline: 2px solid var(--focus-ring)'],
+    [':where(main, article, h1)[tabindex="-1"]:not([role], [contenteditable]):focus', 'outline: none'],
+    ['.rail-resize:focus-visible', 'outline: 2px solid var(--focus-ring)'],
+    ['.composer-bar .composer-input', 'outline: none'],
+  ]);
 });
 
 test('PMO quotes a message in the composer and persists the quote with the reply', async t => {
