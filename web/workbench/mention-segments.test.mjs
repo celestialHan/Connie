@@ -1,7 +1,34 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mentionSegments, parseLinkSegments, routeHash } from '../workbench.js';
+import { messageMentions } from './composer.js';
 import { base, composerInputs, deferred, flush, hasClass, response, workbench } from './test-helpers.mjs';
+
+test('code point spans distinguish namesakes and leave a typed copy alone', () => {
+  const a = { worker_id: 'a', session_name: '小明' };
+  const b = { worker_id: 'b', session_name: '小明' };
+  const value = '  😀请@小明 和@小明 / @小明 ';
+  const body = value.trim();
+  const mentions = messageMentions(value, [
+    { worker_id: 'a', start: 10, end: 13 },
+    { worker_id: 'b', start: 5, end: 8 },
+  ]);
+  assert.deepEqual(mentions, [
+    { worker_id: 'b', start: 2, end: 5, label: '@小明' },
+    { worker_id: 'a', start: 7, end: 10, label: '@小明' },
+  ]);
+  const ids = mentions.map(({ worker_id }) => ({ worker_id }));
+  assert.deepEqual(mentionSegments(body, ids, [a, b]), [{ text: body }]);
+  assert.deepEqual(mentionSegments(body, mentions, [a, b]), [
+    { text: '😀请' }, { text: '@小明', worker: b }, { text: ' 和' },
+    { text: '@小明', worker: a }, { text: ' / @小明' },
+  ]);
+  const renamed = { ...a, session_name: '新名' };
+  assert.deepEqual(mentionSegments(body, mentions, [renamed]), [
+    { text: '😀请@小明 和' }, { text: '@小明', worker: renamed }, { text: ' / @小明' },
+  ]);
+  assert.deepEqual(mentionSegments(body, mentions.reverse(), [a, b]), [{ text: body }]);
+});
 
 test('mention segments preserve text and use the longest matching structured mention', () => {
   const short = { worker_id: 'short', session_name: 'Code' };
@@ -215,7 +242,11 @@ test('PMO and Worker message bubbles render member chips inline with regular tex
   const url = 'https://example.test/@目标?q=1&x=2';
   const suffix = ' 看看 ' + url + '\n原样保留 @未提及';
   const text = '请 @目标 和 @终端' + suffix;
-  const mentions = workers.map(({ worker_id }) => ({ worker_id }));
+  const mentions = [
+    { worker_id: 'target', start: 2, end: 5, label: '@目标' },
+    { worker_id: 'terminal', start: 8, end: 11 },
+  ];
+  workers[0].session_name = '改名后';
   const events = [
     { cursor: 1, kind: 'message', data: { message_id: 'pmo-message', text, mentions } },
     { cursor: 2, kind: 'message', data: { worker_id: 'target', work_id: 'router-work', sender_role: 'router', text, mentions } },

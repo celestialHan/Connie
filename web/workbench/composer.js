@@ -91,6 +91,19 @@ export function addImages(editor, files) {
 }
 
 
+// Editor offsets are UTF-16 units. Wire offsets count code points after trimming.
+export function messageMentions(value, tokens) {
+  let cursor = value.length - value.trimStart().length;
+  let end = 0;
+  return [...tokens].sort((a, b) => a.start - b.start).map(token => {
+    const label = value.slice(token.start, token.end);
+    const start = end + [...value.slice(cursor, token.start)].length;
+    end = start + [...label].length;
+    cursor = token.end;
+    return { worker_id: token.worker_id, start, end, label };
+  });
+}
+
 export function initializeForm(editor) {
   const quote = editor.quote && editor.workbench.make('div', { class: 'composer-quote', 'aria-label': '回复引用' },
     editor.workbench.quoteExcerpt(editor.quote),
@@ -102,11 +115,12 @@ export function initializeForm(editor) {
   editor.form = editor.workbench.make('form', { class: editor.item ? 'card composer stack' : 'pmo-composer', on: { submit: async event => {
     event.preventDefault();
     closeMention(editor);
-    const content = readEditorText(editor.area).trim();
+    const value = readEditorText(editor.area);
+    const content = value.trim();
     if (!editor.item && !editor.workerId) {
       if (!editor.hasContent() || editor.workbench.composing?.area === editor.area) return;
       const selection = editor.selected;
-      const mentions = [...new Set(editor.tokens.map(token => token.worker_id))].map(worker_id => ({ worker_id }));
+      const mentions = messageMentions(value, editor.tokens);
       const body = { request_id: crypto.randomUUID(), text: content,
         ...(selection.length && { images: selection.map(image => image.file) }),
         ...(mentions.length && { mentions }) };

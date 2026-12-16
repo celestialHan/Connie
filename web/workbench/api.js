@@ -70,7 +70,7 @@ export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSigna
       else if (key === 'artifact_ids' && Array.isArray(field)) {
         out[key] = field.filter(item => typeof item === 'string');
       } else if (key === 'mentions' && Array.isArray(field)) {
-        out[key] = field.filter(item => validID(item?.worker_id)).map(({ worker_id }) => ({ worker_id }));
+        out[key] = field.filter(item => validID(item?.worker_id)).map(item => pick(item, ['worker_id', 'start', 'end', 'label']));
       }
     }
     return out;

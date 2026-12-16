@@ -759,3 +759,46 @@ func TestCollabWorkerMessageQueuesIdleRouterWake(t *testing.T) {
 		t.Fatalf("wake count %d, letter queued %v", wakeCount, letterQueued)
 	}
 }
+
+func TestUserMessageMentionSpans(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	path := "/workbench" + l.space + "/messages"
+	const text = "😀请@小明 和@小明"
+	span := func(start, end any) Object {
+		return Object{"worker_id": l.workerID, "start": start, "end": end}
+	}
+	first := span(2, 5)
+	first["label"] = "@小明"
+	for i, invalid := range [][]Object{
+		{span(-1, 5)}, {span(2, 11)}, {span(2, 2)}, {span(5, 2)}, {span(2, 3)},
+		{span(2.5, 5)}, {span(3, 6)}, {first, span(2, 5)}, {span(7, 10), first},
+		{{"worker_id": l.workerID, "start": 2}},
+		{{"worker_id": l.workerID, "start": 2, "end": 5, "label": "@别人"}},
+		{first, {"worker_id": l.workerID}}, {{"worker_id": l.workerID}, first},
+	} {
+		l.write(path, "user-a", fmt.Sprintf("bad-span-%d", i), Object{"text": text, "mentions": invalid}, 400)
+	}
+	body := Object{"text": text, "mentions": []any{first, span(7, 10)}}
+	accepted := l.write(path, "user-a", "spans", body, 202)
+	if !wirejson.Same(accepted["mentions"], body["mentions"]) ||
+		!wirejson.Same(accepted, l.write(path, "user-a", "spans", body, 202)) {
+		t.Fatal(accepted)
+	}
+	router := wirejson.Obj(l.call("GET", l.space+"/inbox/"+wirejson.Str(accepted, "message_id"), l.router, nil, 200), "data")
+	if !wirejson.Same(router["mentions"], body["mentions"]) {
+		t.Fatal(router)
+	}
+	page := l.call("GET", l.space+"/workers/"+l.workerID+"/inbox", l.worker, nil, 200)
+	if len(wirejson.List(page, "items")) != 1 {
+		t.Fatal(page)
+	}
+	log := l.call("GET", l.space+"/log", "user-a", nil, 200)
+	for _, item := range wirejson.List(log, "items") {
+		entry := wirejson.Obj(item.(Object), "data")
+		if entry["message_id"] == accepted["message_id"] && wirejson.Same(entry["mentions"], body["mentions"]) {
+			return
+		}
+	}
+	t.Fatal(log)
+}
