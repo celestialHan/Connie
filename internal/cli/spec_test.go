@@ -16,23 +16,24 @@ import (
 var exampleWord = regexp.MustCompile(`"[^"]*"|'[^']*'|[^\s\[\]]+`)
 var inlineCommand = regexp.MustCompile("`(connie [^`]+)`")
 
+var aliasMention = regexp.MustCompile("`([a-z][a-z-]*)` alias")
+var routerOption = regexp.MustCompile("(?i)optional `(--[a-z-]+)` .*authenticated router subject")
+
 func checkExample(example string, complete bool, seen map[string]bool) error {
 	words := exampleWord.FindAllString(example, -1)
 	args := slices.DeleteFunc(words[1:], func(word string) bool {
 		return word == "|"
 	})
-	// Move the global flag past the command words before parsing options.
-	if len(args) > 0 && args[0] == "--json" {
-		args = append(args[1:], "--json")
-	}
+	args = normalizeJSON(args)
 	if len(args) == 0 || args[0] == "--json" {
 		return fmt.Errorf("missing command")
 	}
 	root, args := args[0], args[1:]
 	names := []string{root}
 	if nativeRoots[root] {
-		if len(args) > 0 && args[0] == "--json" {
-			args = append(args[1:], "--json")
+		if len(args) > 1 && args[0] == "--json" && !strings.HasPrefix(args[1], "-") {
+			args = slices.Clone(args)
+			args[0], args[1] = args[1], args[0]
 		}
 		if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 			if root != "daemon" {
@@ -50,14 +51,18 @@ func checkExample(example string, complete bool, seen map[string]bool) error {
 		spec, ok := nativeCommands[name]
 		switch name {
 		case "logs":
-			flags := new(logOptions).flags()
-			for _, arg := range args {
-				if strings.HasPrefix(arg, "-") {
-					key, _, _ := strings.Cut(strings.TrimLeft(arg, "-"), "=")
-					if flags.Lookup(key) == nil {
-						return fmt.Errorf("logs: unknown option %s", arg)
-					}
+			// Substitute only the placeholders used in the two references.
+			values := slices.Clone(args)
+			for i := 1; i < len(values); i++ {
+				switch {
+				case values[i-1] == "--tail" && (values[i] == "N" || values[i] == "0..100000"):
+					values[i] = "100"
+				case values[i-1] == "--component" && values[i] == "all|server|daemon":
+					values[i] = "all"
 				}
+			}
+			if !new(logOptions).parse(values) {
+				return fmt.Errorf("logs: invalid arguments %v", args)
 			}
 		case "version":
 			if len(args) != 0 && !versionJSON(args) {
@@ -115,6 +120,14 @@ func checkReference(source, body string, seen map[string]bool) []string {
 		}
 		for _, match := range inlineCommand.FindAllStringSubmatch(line, -1) {
 			check(match[1], false)
+		}
+		for _, match := range aliasMention.FindAllStringSubmatch(line, -1) {
+			if _, ok := nativeRoots[match[1]]; !ok {
+				issues = append(issues, fmt.Sprintf("%s:%d: unknown alias %s", source, index+1, match[1]))
+			}
+		}
+		if match := routerOption.FindStringSubmatch(line); match != nil {
+			check("connie send "+match[1]+" FROM", false)
 		}
 		// PR #83 corrected blanket advice outside the command examples.
 		if strings.Contains(line, "Pass `--session CS_ID` to subsequent commands") {
@@ -178,11 +191,13 @@ func TestCLIReferenceSpec(t *testing.T) {
 
 func TestReferenceDetectsDrift(t *testing.T) {
 	for _, line := range []string{
+		"The legacy `ask-router` alias sends a message without a reference.",
+		"Optional `--from` must exactly match the authenticated Router subject (the space ID), which is also the default.",
 		"Pass `--session CS_ID` to subsequent commands unless `CONNIE_SESSION_ID` is set.",
 		"Send a message with `connie send --session CS_ID --text TEXT`.",
 	} {
 		if issues := checkReference("skill", line, nil); len(issues) != 1 {
-			t.Errorf("expected stale session guidance for %q, got %v", line, issues)
+			t.Errorf("expected stale guidance for %q, got %v", line, issues)
 		}
 	}
 	for _, example := range []string{
@@ -190,12 +205,26 @@ func TestReferenceDetectsDrift(t *testing.T) {
 		"connie send [--space SPACE_ID] --worker WORKER_ID --text TEXT [--from FROM] --json",
 		"connie ask-router --text TEXT", "connie collab start --goal TEXT",
 		"connie daemon start|removed|status", "connie logs --unknown=1",
+		"connie logs --tail", "connie logs --follow --follow", "connie logs unexpected",
+		"connie --json claim --", "connie approvals --json approve --",
 		"connie report removed --session CS_ID", "connie status [--unknown]",
 		"connie send --target=router --session=CS_ID", "connie version --json --json",
 	} {
 		issues := checkReference("skill", "```sh\n"+example+"\n```", map[string]bool{})
 		if len(issues) != 1 || !strings.Contains(issues[0], "skill:2:") {
 			t.Errorf("expected drift on line 2 for %q, got %v", example, issues)
+		}
+	}
+}
+
+func TestValidReferenceSyntax(t *testing.T) {
+	for _, example := range []string{
+		"connie logs -tail=20 --component server --follow",
+		"connie --json claim -- TASK_ID",
+		"connie approvals --json approve -- SPAWN_ID",
+	} {
+		if err := checkExample(example, true, nil); err != nil {
+			t.Errorf("%s: %v", example, err)
 		}
 	}
 }

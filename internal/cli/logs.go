@@ -32,12 +32,11 @@ func (opts *logOptions) flags() *flag.FlagSet {
 	return flags
 }
 
-func logs(args []string) int {
-	var opts logOptions
+func (opts *logOptions) parse(args []string) bool {
 	flags := opts.flags()
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 ||
 		opts.tail < 0 || opts.tail > 100000 || !slices.Contains([]string{"all", "server", "daemon"}, opts.component) {
-		return failure("logs", args, "invalid_options", 2)
+		return false
 	}
 	seen := make(map[string]bool)
 	flags.Visit(func(f *flag.Flag) { seen[f.Name] = true })
@@ -47,7 +46,12 @@ func logs(args []string) int {
 			count++
 		}
 	}
-	if count != len(seen) {
+	return count == len(seen)
+}
+
+func logs(args []string) int {
+	var opts logOptions
+	if !opts.parse(args) {
 		return failure("logs", args, "invalid_options", 2)
 	}
 

@@ -27,13 +27,18 @@ const help = `Usage: connie <command> [options]
 
 const sendUsage = "Usage: connie send [--space SPACE] [--target router|WORKER_ID] [--reply-to WORK_ID] [--request-id ID] [--json] (--text TEXT | TEXT)"
 
-func Run(args []string) int {
+func normalizeJSON(args []string) []string {
 	if len(args) > 0 && args[0] == "--json" {
 		args = slices.Clone(args[1:])
 		if len(args) > 0 {
 			args = slices.Insert(args, 1, "--json")
 		}
 	}
+	return args
+}
+
+func Run(args []string) int {
+	args = normalizeJSON(args)
 	if len(args) == 0 || slices.Contains([]string{"help", "--help", "-h"}, args[0]) {
 		fmt.Print(help)
 		return 0
