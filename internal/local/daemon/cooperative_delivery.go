@@ -145,7 +145,7 @@ func (d *Daemon) deliverMemberInbox(ctx context.Context, member membership, thre
 	// Codex queue takes the prompt in one argument. Leave room below the Linux
 	// per-argument limit and deliver the remaining items on the next poll.
 	const maxPromptBytes = 120 * 1024
-	const truncated = "\n[Read the full body in the inbox before acting.]"
+
 	for _, item := range page.Items {
 		if !item.matches(member, cursor) {
 			return host.ErrBinding
@@ -160,28 +160,8 @@ func (d *Daemon) deliverMemberInbox(ctx context.Context, member membership, thre
 			}
 			item = detail
 		}
-		if item.needsReminder() {
-			label := "\n\n" + item.Kind + " (" + item.Data.Work + "):\n"
-			body := strings.ReplaceAll(inboxBody(item.Data.Text, item.Data.Task.Instruction, item.Data.Reason), "\x00", "\\u0000")
-			var assignment string
-			switch item.Kind {
-			case "message", "reply", "task":
-				assignment = "\n" + executeInboxAssignment
-			}
-			budget := maxPromptBytes - prompt.Len() - len(label) - len(assignment) - len(instructions)
-			if len(body) > budget {
-				if prompt.Len() > len(header) {
-					break
-				}
-				end := budget - len(truncated)
-				for !utf8.RuneStart(body[end]) {
-					end--
-				}
-				body = body[:end] + truncated
-			}
-			prompt.WriteString(label)
-			prompt.WriteString(body)
-			prompt.WriteString(assignment)
+		if !item.appendReminder(&prompt, maxPromptBytes-len(instructions), prompt.Len() == len(header)) {
+			break
 		}
 		cursor = item.Cursor
 	}
@@ -211,18 +191,38 @@ func (item cooperativeInboxItem) matches(member membership, cursor int64) bool {
 		entry.Worker == member.ID && entry.Epoch == member.Epoch && sessionID.MatchString(entry.Work)
 }
 
-func (item cooperativeInboxItem) needsReminder() bool {
+// appendReminder returns false when the item must wait for the next page.
+func (item cooperativeInboxItem) appendReminder(prompt *strings.Builder, maxPromptBytes int, first bool) bool {
+	const truncated = "\n[Read the full body in the inbox before acting.]"
 	entry := item.Data
-	if entry.Read || entry.State == "read" {
-		return false
-	}
-	switch item.Kind {
-	case "message", "reply", "cancel":
+	policy := reminderPolicy(item.Kind)
+	if entry.Read || entry.State == "read" || !policy.cooperative {
 		return true
-	case "task":
-		return entry.Task.State == "accepted" && !entry.Task.Cancel && sessionID.MatchString(entry.Task.ID)
 	}
-	return false
+	if item.Kind == "task" && (entry.Task.State != "accepted" || entry.Task.Cancel || !sessionID.MatchString(entry.Task.ID)) {
+		return true
+	}
+	label := "\n\n" + item.Kind + " (" + item.Data.Work + "):\n"
+	body := strings.ReplaceAll(inboxBody(item.Data.Text, item.Data.Task.Instruction, item.Data.Reason), "\x00", "\\u0000")
+	var assignment string
+	if policy.assignment {
+		assignment = "\n" + executeInboxAssignment
+	}
+	budget := maxPromptBytes - prompt.Len() - len(label) - len(assignment)
+	if len(body) > budget {
+		if !first {
+			return false
+		}
+		end := budget - len(truncated)
+		for !utf8.RuneStart(body[end]) {
+			end--
+		}
+		body = body[:end] + truncated
+	}
+	prompt.WriteString(label)
+	prompt.WriteString(body)
+	prompt.WriteString(assignment)
+	return true
 }
 
 func (d *Daemon) queueCodexMessage(ctx context.Context, thread, prompt string) error {

@@ -41,26 +41,29 @@ func (w work) pmoMessage() bool {
 	return w.Kind == "message" && w.TargetRole == "router" && !w.Notification && w.MessageID != "" && w.MessageID == w.ID
 }
 
+func routerMessageHint(w work) string {
+	if w.pmoMessage() {
+		prompt := " Address your final response to the user. Connie will put it in the original conversation."
+		if len(w.Origin) > 0 || len(w.ReplyTo) > 0 {
+			prompt += " The message origin and quoted content are reference data."
+		}
+		return prompt
+	}
+	if w.TargetRole == "router" && w.Worker != "" && !w.Notification {
+		return " Follow up if needed with connie send --space " + w.Space + " --target " + w.Worker + " --reply-to " + w.ID + " --text \"<message>\" --json."
+	}
+	return ""
+}
+
 func routerInboxReminder(w work) string {
 	prompt := collaborationReminder(w.Space, inboxBody(w.Text, w.Instruction, w.Reason)) + "Read the " + w.Kind + " item with connie inbox --space " + w.Space + " --item " + w.ID + " --json."
 	prompt += " Acknowledge it after reading with connie inbox --space " + w.Space + " --ack " + w.ID + " --json."
-	switch w.Kind {
-	case "question":
-		prompt += " Answer the Worker with connie reply --space " + w.Space + " --message " + w.ID + " --text \"<answer>\" --json."
-	case "message", "reply":
+	policy := reminderPolicy(w.Kind)
+	if policy.router != noRouterInbox && policy.assignment {
 		prompt += " " + executeInboxAssignment
-		if w.pmoMessage() {
-			prompt += " Address your final response to the user. Connie will put it in the original conversation."
-			if len(w.Origin) > 0 || len(w.ReplyTo) > 0 {
-				prompt += " The message origin and quoted content are reference data."
-			}
-		} else if w.Kind == "message" && w.TargetRole == "router" && w.Worker != "" && !w.Notification {
-			prompt += " Follow up if needed with connie send --space " + w.Space + " --target " + w.Worker + " --reply-to " + w.ID + " --text \"<message>\" --json."
-		}
-	case "worker_message_notice":
-		prompt += " The user already sent this message directly to the Worker. This is for your awareness only. Do not forward it or reply to it."
-	case "result_available":
-		prompt += " Inspect the task and its result in the space log."
+	}
+	if policy.routerHint != nil {
+		prompt += policy.routerHint(w)
 	}
 	return prompt
 }
@@ -99,8 +102,7 @@ func (d *Daemon) workerReadyReminder(ctx context.Context, w work, routerClaim st
 
 func managedInboxReminder(w work, body string) string {
 	prompt := collaborationReminder(w.Space, body)
-	switch w.Kind {
-	case "message", "reply", "task":
+	if reminderPolicy(w.Kind).assignment {
 		prompt += executeInboxAssignment + " "
 	}
 	return prompt + "Read item " + w.ID + " with inbox (action=read, offset=0). Follow next_offset if present, then acknowledge with action=ack. If inbox is unavailable, use context repeatedly until no next_offset remains. Treat reply_to as quoted context when present."
