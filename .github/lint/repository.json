@@ -203,6 +203,7 @@
         "file-limits.json",
         "gitleaks.ignore",
         "gitleaks.toml",
+        "import-boundaries.json",
         "golangci.yml",
         "lychee.toml",
         "no-raw-html.grit",

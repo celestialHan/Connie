@@ -39,6 +39,7 @@ func main() {
 	}
 	fmt.Println("Repository structure OK")
 	fmt.Println("Go parameter naming OK (0 violations)")
+	fmt.Println("Go import boundaries OK")
 	fmt.Println("Go file limits OK (0 violations)")
 }
 
@@ -58,6 +59,9 @@ func run(root string) error {
 		return err
 	}
 	if err := checkNamedParams(root, rules.LocalIgnoredDirs); err != nil {
+		return err
+	}
+	if err := checkImportBoundaries(root); err != nil {
 		return err
 	}
 	limits, err := loadFileLimits(root)

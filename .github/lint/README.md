@@ -14,6 +14,10 @@ PR 和推送到 `main` 时，[测试工作流](../workflows/unit-tests.yml)分�
 
 Go 参数命名也由 `scripts/lint/` 检查。函数、方法、接口方法、函数类型和函数字面量的参数必须具名，`_` 不算名字，返回值可匿名。检查直接解析仓库中的 Go 源文件，覆盖测试和带构建标签的文件，跳过 Git 元数据及本地专用目录。
 
+[导入检查](../../scripts/lint/import_boundaries.go)解析 `internal/` 下所有 Go 文件的直接导入，包括测试和带构建标签的文件。跨端禁令、`dal` 反向导入 `service` 或 `handler`、`service` 反向导入 `handler` 均无例外。
+
+`handler` 和 `service` 直接导入 `dal`、`database/sql`、`modernc.org/sqlite` 或其子包时，只有[存量清单](import-boundaries.json)中的文件可通过。改用接口后，文件不再穿层或已删除时须同步移除条目。清单按路径只减不增，不能替换。默认对比 `HEAD`，可用 `CONNIE_LINT_BASE=main sh scripts/lint.sh structure` 检查分支上已提交的改动。CI 对比 PR 目标提交或推送前的提交。基线尚无清单时，逐项核实基线源码已有对应穿层导入。
+
 Go 文件长度上限也由 `scripts/lint/` 检查，配置在 [file-limits.json](file-limits.json)。非测试 Go 源文件上限 600 行，`_test.go` 上限 1000 行（按 `wc -l` 换行数统计）；文件头匹配 `^// Code generated .* DO NOT EDIT\.$` 的生成文件自动豁免；契约 JSON、fixture 和文档不受此限。当前 `ratchet` 为空，所有非生成 Go 文件均受默认上限约束。检查器仍支持在 `ratchet` 中登记存量超限文件并执行只降不升的约束：超过登记行数即失败，行数下降时会提示下调或移除条目。
 
 本地：`sh scripts/lint.sh structure`，也是 `sh scripts/lint.sh all` 的第一项。
