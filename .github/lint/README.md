@@ -28,10 +28,12 @@ Go 文件长度上限也由 `scripts/lint/` 检查，配置在 [file-limits.json
 - nilerr：发现错误却返回空
 - nolintlint：`//nolint` 是否写对
 - copyloopvar：多余的循环变量拷贝
-- funlen：函数长度上限 120 行 / 80 语句（`ignore-comments: true`）；按 `generated: strict` 自动跳过生成文件，豁免 `_test.go`；存量超限函数按 `path + text` 精确登记豁免并启用 `warn-unused: true`
+- funlen：函数长度上限 120 行 / 80 语句（`ignore-comments: true`）；按 `generated: strict` 自动跳过生成文件，豁免 `_test.go`；存量超限函数按路径、函数名和完整告警数值匹配，保留 `warn-unused: true`
 - gofmt：格式
 
-本地：`sh scripts/lint.sh go`
+funlen 同时超出两项时只报告语句数。因此 `structure` 还会按 [function_limits.go](../../scripts/lint/function_limits.go) 登记的上限检查从 `func` 到闭合大括号的物理行数（含首尾、空行和注释）。这与 funlen 忽略注释的行数口径不同。两项检查均不允许增长。函数缩短时同步调低登记值，告警数值下降时更新精确匹配。函数删除或恢复到默认限制内时，移除两处登记。评审时检查登记值只降不升。
+
+本地：`sh scripts/lint.sh structure` 和 `sh scripts/lint.sh go`
 
 ## 前端
 

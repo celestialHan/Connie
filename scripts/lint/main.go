@@ -40,6 +40,7 @@ func main() {
 	fmt.Println("Repository structure OK")
 	fmt.Println("Go parameter naming OK (0 violations)")
 	fmt.Println("Go file limits OK (0 violations)")
+	fmt.Println("Go function limits OK (0 violations)")
 }
 
 func run(root string) error {
@@ -64,7 +65,10 @@ func run(root string) error {
 	if err != nil {
 		return err
 	}
-	return checkGoFileLimits(root, rules.LocalIgnoredDirs, limits)
+	if err := checkGoFileLimits(root, rules.LocalIgnoredDirs, limits); err != nil {
+		return err
+	}
+	return checkFunctionLimits(root, functionLimits)
 }
 
 func localOnly(name string, patterns []string) bool {
