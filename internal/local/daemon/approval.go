@@ -65,6 +65,7 @@ func loginControl(ctx context.Context, login *identity.GoogleLogin, runtime *hos
 		Action, Session, Nonce, Credential string
 		Space                              string `json:"space_id"`
 		Settings                           json.RawMessage
+		Revision                           string
 	}
 	if login == nil || json.Unmarshal(raw, &cmd) != nil {
 		return object{"code": "login_unavailable"}, 503
@@ -95,7 +96,10 @@ func loginControl(ctx context.Context, login *identity.GoogleLogin, runtime *hos
 				}
 				raw = cmd.Settings
 			}
-			if err := runtime.UpdateProfiles(raw, d.capabilitiesChanged); err != nil {
+			if err := runtime.UpdateProfiles(raw, cmd.Revision, d.capabilitiesChanged); err != nil {
+				if errors.Is(err, host.ErrStalePolicy) {
+					return object{"code": "profile_stale"}, 409
+				}
 				return object{"code": "profile_conflict"}, 409
 			}
 			return object{"busy": true}, 200

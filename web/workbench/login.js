@@ -14,7 +14,10 @@ export async function sessionRequest(action, params = {}, session = currentSessi
     body: JSON.stringify({ action, ...params }),
   });
   if (result.status === 404 && action === 'status') return { mode: 'local' };
-  if (result.status === 409) throw new Error('conflict');
+  if (result.status === 409) {
+    const { code } = await result.json();
+    throw new Error(code === 'profile_stale' ? 'profile_stale' : 'conflict');
+  }
   if (!result.ok) throw new Error(result.status === 403 ? 'denied' : 'unavailable');
   return result.json();
 }
@@ -27,8 +30,9 @@ function showLogin(token) {
 
 export async function logout() {
   const token = currentSession();
-  try { await sessionRequest('logout', {}, token); }
-  finally { showLogin(token); }
+  const result = await sessionRequest('logout', {}, token);
+  if (result.authenticated !== false) throw new Error('unavailable');
+  showLogin(token);
 }
 
 export function authenticatedFetch(fetcher, token, expired) {

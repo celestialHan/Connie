@@ -56,7 +56,8 @@ export function render(workbench) {
   const snapshot = JSON.stringify([workbench.route, workbench.codexPane, isProject ? workbench.activeProject()?.name : workbench.projectList(), workbench.view, workbench.staleView, workbench.workerReadFailed, workbench.invalidWorkerHash, workbench.previousConversationWorker,
     workbench.approvals.forSpace(workbench.route?.projectId), [...workbench.commandApprovalForms], [...workbench.deliveries], workbench.welcomePending(), workbench.savingSpawnAutoApproval.get(workbench.route?.projectId),
     imDraft?.provider ?? workbench.view?.im?.value?.binding?.provider ?? 'none', imDraft?.state, imDraft?.message,
-    workbench.projectEdit && [workbench.projectEdit.pending, workbench.projectEdit.message], replyCursor]);
+    workbench.projectEdit && [workbench.projectEdit.pending, workbench.projectEdit.message], replyCursor,
+    workbench.loggingOut, workbench.logoutFailed]);
   if (workbench.renderedView === snapshot) return;
   workbench.renderedView = snapshot;
   if (!isProject) {
@@ -166,7 +167,8 @@ function renderFallback(workbench, mainActive, activeSelection) {
       state !== 'forbidden' && state !== 'loading' && createBtn),
     description,
     workbench.signedIn && state !== 'loading' && !available.length &&
-      workbench.make('details', { class: 'account-menu' }, workbench.make('summary', {}, '账号设置'), accountSettings(workbench)),
+      workbench.make('details', { class: 'account-menu', open: workbench.loggingOut || workbench.logoutFailed },
+        workbench.make('summary', {}, '账号设置'), accountSettings(workbench)),
     state !== 'loading' && !available.length && codexSettings(workbench),
     available.length > 0 && workbench.make('nav', { class: 'workbench-projects stack', 'aria-label': '项目列表' },
       available.map(project => workbench.routeLink([

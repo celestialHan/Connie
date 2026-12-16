@@ -3,6 +3,7 @@ package host
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -52,41 +53,43 @@ func (r *Runtime) recoveryStatus(space string) string {
 
 // Probe in a disposable runtime. Never replace running sessions or lose their
 // approval bindings when the CLI is installed or a profile is signed in.
-func (r *Runtime) refresh(ctx context.Context, pinned bool) {
+func (r *Runtime) probeProfile(ctx context.Context, pinned bool) *Runtime {
 	r.profileMu.Lock()
 	defer r.profileMu.Unlock()
 	fresh := newRuntime(ctx, r.home, r.cwd, r.Probe().Backend, r.role, false)
 	defer fresh.Close()
 	if ctx.Err() != nil {
-		return
+		return nil
 	}
-	r.capsMu.Lock()
-	defer r.capsMu.Unlock()
+	r.capsMu.RLock()
+	defer r.capsMu.RUnlock()
 	if pinned && (fresh.binaryInfo == nil || r.binaryInfo == nil || !os.SameFile(fresh.binaryInfo, r.binaryInfo) || fresh.caps.Version != r.caps.Version) {
-		return
+		return nil
 	}
-	r.binary, r.binaryInfo, r.caps = fresh.binary, fresh.binaryInfo, fresh.caps
+	return fresh
 }
 
 func (r *Runtime) refreshProfiles(force bool, changed func()) {
 	before := r.Probe()
-	for _, target := range []*Runtime{r, r.worker} {
+	probe := func(target *Runtime) *Runtime {
 		if target == nil || r.ctx.Err() != nil {
-			continue
+			return nil
 		}
 		caps := target.Probe()
 		if !force && caps.Resume {
 			loggedIn, key := target.loginState()
 			if loggedIn == caps.Authenticated && key == caps.APIKeyConfigured {
-				continue
+				return nil
 			}
 		}
 
-		target.refresh(r.ctx, false)
+		return target.probeProfile(r.ctx, false)
 	}
-	if r.worker != nil {
-		r.mergeWorker()
+	router, worker := probe(r), probe(r.worker)
+	if r.ctx.Err() != nil {
+		return
 	}
+	r.publishProfiles(router, worker)
 	if before != r.Probe() {
 		changed()
 	}
@@ -109,6 +112,13 @@ func (r *Runtime) profileStatus(space string) map[string]any {
 	}
 	return map[string]any{"version": c.Version, "cli": c.CLI, "authenticated": c.Authenticated, "api_key_configured": c.APIKeyConfigured, "ready": c.Resume, "reason": reason,
 		"recovery": r.recoveryStatus(space), "has_auth": !os.IsNotExist(err)}
+}
+
+var ErrStalePolicy = errors.New("codex policy changed")
+
+func (p CodexPolicy) revision() string {
+	body, _ := json.Marshal(p)
+	return profileHash(body)
 }
 
 func (r *Runtime) CodexSettings(space string) (map[string]any, error) {
@@ -134,18 +144,18 @@ func (r *Runtime) CodexSettings(space string) (map[string]any, error) {
 		r.loginMu.Unlock()
 	}
 	return map[string]any{
-		"policy": p, "busy": busy, "router": r.profileStatus(space), "worker": r.worker.profileStatus(space),
+		"policy": p, "revision": p.revision(), "busy": busy, "router": r.profileStatus(space), "worker": r.worker.profileStatus(space),
 		"auth_available": personalAuth(source) != "", "preferences_available": err == nil,
 		"skills": slices.Sorted(maps.Keys(personalSkills(source))), "servers": slices.Sorted(maps.Keys(servers)),
 	}, nil
 }
 
-func (r *Runtime) UpdateProfiles(raw []byte, changed func()) error {
+func (r *Runtime) UpdateProfiles(raw []byte, revision string, changed func()) error {
 	if r.worker == nil || !r.loginMu.TryLock() {
 		return ErrBusy
 	}
 	if raw != nil {
-		if err := r.savePolicy(raw); err != nil {
+		if err := r.savePolicy(raw, revision); err != nil {
 			r.loginMu.Unlock()
 			return err
 		}
@@ -157,7 +167,8 @@ func (r *Runtime) UpdateProfiles(raw []byte, changed func()) error {
 	return nil
 }
 
-func (r *Runtime) savePolicy(raw []byte) error {
+// loginMu serializes the revision check and write across all workbench sessions.
+func (r *Runtime) savePolicy(raw []byte, revision string) error {
 	p, err := parsePolicy(raw)
 	if err != nil {
 		return err
@@ -166,6 +177,9 @@ func (r *Runtime) savePolicy(raw []byte) error {
 	old, err := LoadPolicy(base)
 	if err != nil {
 		return err
+	}
+	if revision != old.revision() {
+		return ErrStalePolicy
 	}
 	for _, target := range []*Runtime{r, r.worker} {
 		profile := p.role(target.role)
@@ -183,7 +197,7 @@ func (r *Runtime) savePolicy(raw []byte) error {
 			if _, err := os.Lstat(path); !os.IsNotExist(err) {
 				var existing managedProfile
 				data, err := readSource(path)
-				if err != nil || privatefs.ReadJSON(filepath.Join(target.home, ".connie-profile.json"), &existing) != nil || existing.ConfigHash == "" || existing.ConfigHash != profileHash(data) {
+				if err != nil || privatefs.ReadJSON(filepath.Join(target.home, ".connie-profile.json"), &existing) != nil || !existing.ownsConfig(data) {
 					return ErrBinding
 				}
 			}

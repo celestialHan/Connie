@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -304,7 +305,26 @@ func TestCollabL1LoopbackWorkbench(t *testing.T) {
 		}
 		return Object{"state": "verified"}, 200
 	}
+	var logs bytes.Buffer
+	l.app.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	assertAudit := func(status int, level, result, reason string) {
+		t.Helper()
+		requireLog(t, &logs, Object{"event": "collab.request", "level": level, "result": result,
+			"reason": reason, "http_status": float64(status)})
+		forbidLog(t, &logs, strings.Repeat("f", 32), "private-challenge", "private-proof")
+		logs.Reset()
+	}
 	request("POST", approvalPath, host, loopback, sameOrigin, decision, 428)
+	assertAudit(428, "WARN", "challenge", "passkey_required")
+	allowed := l.app.workbenchRouterApproval
+	l.app.workbenchRouterApproval = func(ctx context.Context, space string, body Object) (Object, int) {
+		return Object{"code": "passkey_invalid"}, 403
+	}
+	decision["proof"] = Object{"challenge": "private-challenge", "credential": Object{"id": "private-proof"}}
+	request("POST", approvalPath, host, loopback, sameOrigin, decision, 403)
+	assertAudit(403, "WARN", "rejected", "outside_scope")
+	delete(decision, "proof")
+	l.app.workbenchRouterApproval = allowed
 	request("POST", "/approvals/"+wirejson.Str(spawn, "spawn_id"), host, loopback, http.Header{"Authorization": {"Bearer user-a"}}, decision, 403)
 	request("POST", "/workbench"+l.space+"/spawn-auto-approval/enable", host, loopback, sameOrigin, Object{"request_id": "auto"}, 428)
 	decision["auto_approve_spawn"] = true
@@ -328,7 +348,9 @@ func TestCollabL1LoopbackWorkbench(t *testing.T) {
 		action := req.Action
 		return Object{"authenticated": action == "status" && session == sessionKey}, 200
 	}
+	logs.Reset()
 	request("GET", "/workbench/approvals", host, loopback, http.Header{}, nil, 401)
+	assertAudit(401, "WARN", "rejected", "unauthorized")
 	request("POST", approvalPath, host, loopback, sameOrigin, decision, 401)
 	signed := sameOrigin.Clone()
 	signed.Set(loginHeader, sessionKey)
@@ -336,6 +358,11 @@ func TestCollabL1LoopbackWorkbench(t *testing.T) {
 	signed.Set(loginHeader, sessionKey[:32])
 	request("GET", "/workbench/approvals", host, loopback, signed, nil, 401)
 	signed.Set("Cookie", "connie_session_8787="+sessionKey[32:])
+	login := l.app.workbenchLogin
+	l.app.workbenchLogin = func(ctx context.Context, session string, req WorkbenchRequest) (Object, int) { return nil, 503 }
+	request("GET", "/workbench/approvals", host, loopback, signed, nil, 503)
+	assertAudit(503, "ERROR", "failed", "unavailable")
+	l.app.workbenchLogin = login
 	request("GET", "/workbench/approvals", host, loopback, signed, nil, 200)
 	l.app.workbenchRouterApproval = func(ctx context.Context, space string, body Object) (Object, int) {
 		if wirejson.Str(wirejson.Obj(body, "proof"), "session") != sessionKey {

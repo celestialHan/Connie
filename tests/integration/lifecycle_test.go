@@ -237,7 +237,13 @@ func verifyFirstReply(t *testing.T, port, session string, restart func()) {
 		}
 		call("/workbench/session", `{"action":"codex_save","settings":{"worker":{"auth":true}}}`, 409)
 		policy, _ := json.Marshal(settings["policy"])
-		call("/workbench/session", `{"action":"codex_save","settings":`+string(policy)+`}`, 200)
+		save := func(rev string, status int) {
+			t.Helper()
+			call("/workbench/session", `{"action":"codex_save","revision":"`+rev+`","settings":`+string(policy)+`}`, status)
+		}
+		save("", 409)
+		save("outdated", 409)
+		save(settings["revision"].(string), 200)
 		if call("/workbench/session", `{"action":"renew"}`, 200)["authenticated"] != true {
 			t.Fatal("renewal failed")
 		}

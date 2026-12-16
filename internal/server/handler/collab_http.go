@@ -77,8 +77,8 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 		if !localUser {
 			return model.Forbidden
 		}
-		if !s.checkLogin(w, r) {
-			status = http.StatusUnauthorized
+		if code := s.checkLogin(w, r); code != http.StatusOK {
+			status = code
 			return nil
 		}
 	}
@@ -100,7 +100,8 @@ func (s *Server) serveCollab(w http.ResponseWriter, r *http.Request) (outErr err
 	if decodeErr == nil {
 		decodeErr = c.decodeRequest(r)
 		if decodeErr == nil && r.Method == http.MethodPost {
-			if handled, err := c.authorizeSpawn(w, r, localUser); handled {
+			if code, err := c.authorizeSpawn(w, r, localUser); code != 0 || err != nil {
+				stage, status = "authorize", code
 				return err
 			}
 		}
@@ -345,8 +346,22 @@ func (c *collabCall) logRequest(stage string, err error, status int, started tim
 	if err != nil {
 		level, reason, status = httpx.LogFailure(err)
 		result = "rejected"
-	} else if status == 409 {
-		level, reason, result = slog.LevelWarn, "not_ready", "rejected"
+	} else if status >= 500 {
+		level, reason, result = slog.LevelError, "unavailable", "failed"
+	} else if status >= 400 {
+		level, reason, result = slog.LevelWarn, "invalid_request", "rejected"
+		switch status {
+		case http.StatusUnauthorized:
+			reason = "unauthorized"
+		case http.StatusForbidden:
+			reason = "outside_scope"
+		case http.StatusConflict:
+			reason = "not_ready"
+		case http.StatusGone:
+			reason = "expired"
+		case http.StatusPreconditionRequired:
+			reason, result = "passkey_required", "challenge"
+		}
 	}
 	operation := "authenticate"
 	if stage != "authenticate" {
@@ -436,13 +451,13 @@ func approvalProof(v any) bool {
 // Verify managed spawn grants before entering the SQLite transaction. The normal
 // transaction still checks ownership, binding hash, expiry and idempotency.
 // No assertion or challenge is included in the replay record.
-func (c *collabCall) authorizeSpawn(w http.ResponseWriter, r *http.Request, localUser bool) (bool, error) {
+func (c *collabCall) authorizeSpawn(w http.ResponseWriter, r *http.Request, localUser bool) (int, error) {
 	spaceID := c.Params["space"]
 	op := Object{"request_id": c.Body["request_id"]}
 	switch strings.TrimPrefix(c.Route.Path, model.WorkbenchRoutePrefix) {
 	case "approvals/:spawn":
 		if c.Body["decision"] != "approve" {
-			return false, nil
+			return 0, nil
 		}
 		op["action"] = "spawn"
 		if c.Body["auto_approve_spawn"] == true {
@@ -453,20 +468,20 @@ func (c *collabCall) authorizeSpawn(w http.ResponseWriter, r *http.Request, loca
 	case model.EnableSpawnAutoApprovalRoute:
 		op["action"], op["id"] = "enable_spawn", spaceID
 	default:
-		return false, nil
+		return 0, nil
 	}
 	if c.s.workbenchRouterApproval == nil {
 		if localUser {
-			return true, model.Forbidden
+			return 0, model.Forbidden
 		}
-		return false, nil // Independently deployed Server uses explicit user credentials.
+		return 0, nil // Independently deployed Server uses explicit user credentials.
 	}
 	if !localUser {
-		return true, model.Forbidden
+		return 0, model.Forbidden
 	}
 	if proof, ok := c.Body["proof"]; ok {
 		if !approvalProof(proof) {
-			return true, model.Invalid
+			return 0, model.Invalid
 		}
 		op["proof"] = proof
 		delete(c.Body, "proof")
@@ -477,12 +492,12 @@ func (c *collabCall) authorizeSpawn(w http.ResponseWriter, r *http.Request, loca
 	result, status := c.s.workbenchRouterApproval(r.Context(), spaceID, op)
 	if status == http.StatusOK {
 		if result["state"] != "verified" || op["proof"] == nil {
-			return true, model.Forbidden
+			return 0, model.Forbidden
 		}
 		c.SpawnVerified = true
-		return false, nil
+		return 0, nil
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	httpx.WriteJSON(w, status, result)
-	return true, nil
+	return status, nil
 }

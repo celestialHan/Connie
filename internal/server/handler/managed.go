@@ -108,6 +108,7 @@ type WorkbenchRequest struct {
 	Credential string          `json:"credential,omitempty"`
 	Space      string          `json:"space_id,omitempty"`
 	Settings   json.RawMessage `json:"settings,omitempty"`
+	Revision   string          `json:"revision,omitempty"`
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
@@ -154,18 +155,18 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, status, result)
 }
 
-func (s *Server) checkLogin(w http.ResponseWriter, r *http.Request) bool {
+func (s *Server) checkLogin(w http.ResponseWriter, r *http.Request) int {
 	session := workbenchSession(r)
 	if session != "" {
 		result, status := s.workbenchLogin(r.Context(), session, WorkbenchRequest{Action: "status"})
 		if status == 200 && result["authenticated"] == true {
-			return true
+			return http.StatusOK
 		}
 		if status >= 500 {
 			httpx.WriteJSON(w, 503, Object{"code": "login_unavailable"})
-			return false
+			return http.StatusServiceUnavailable
 		}
 	}
 	httpx.WriteJSON(w, 401, Object{"code": "login_required"})
-	return false
+	return http.StatusUnauthorized
 }

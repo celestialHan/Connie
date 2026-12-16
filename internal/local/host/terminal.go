@@ -300,16 +300,29 @@ func (r *Runtime) EnableWorker(home, workspace string) {
 	worker.serverOrigin, worker.workerApprovalRequest = r.serverOrigin, r.workerApprovalRequest
 	r.worker = worker
 	r.workspace = workspace
-	r.mergeWorker()
+	r.publishProfiles(nil, nil)
 }
 
-func (r *Runtime) mergeWorker() {
-	worker := r.worker.Probe()
+// Keep the previous complete capability set visible until both probes finish.
+// A Router-only snapshot would cause the daemon to discard Worker deliveries.
+func (r *Runtime) publishProfiles(router, worker *Runtime) {
 	r.capsMu.Lock()
 	defer r.capsMu.Unlock()
+	if router != nil {
+		r.binary, r.binaryInfo, r.caps = router.binary, router.binaryInfo, router.caps
+	}
+	if r.worker == nil {
+		return
+	}
+	w := r.worker
+	w.capsMu.Lock()
+	defer w.capsMu.Unlock()
+	if worker != nil {
+		w.binary, w.binaryInfo, w.caps = worker.binary, worker.binaryInfo, worker.caps
+	}
 	r.caps.BackgroundSpawn, r.caps.BindExisting, r.caps.InputBusy = false, false, false
 	r.caps.Exclusive, r.caps.Steer = false, false
-	if worker.Resume {
+	if w.caps.Resume {
 		r.caps.BackgroundSpawn = true
 		r.caps.BindExisting, r.caps.InputBusy = true, true
 		r.caps.Exclusive, r.caps.Steer = true, true
@@ -318,7 +331,7 @@ func (r *Runtime) mergeWorker() {
 		}
 	} else if r.caps.Resume {
 		r.caps.State = "degraded"
-		r.caps.Reason = worker.Reason
+		r.caps.Reason = w.caps.Reason
 	}
 }
 

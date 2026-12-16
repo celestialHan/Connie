@@ -314,6 +314,52 @@ type managedProfile struct {
 	Auth       string            `json:"auth,omitempty"`
 	Links      map[string]string `json:"links,omitempty"`
 	ConfigHash string            `json:"config_hash,omitempty"`
+	Pending    *managedProfile   `json:"pending,omitempty"`
+}
+
+func (m managedProfile) ownsConfig(data []byte) bool {
+	hash := profileHash(data)
+	return hash != "" && (hash == m.ConfigHash || m.Pending != nil && hash == m.Pending.ConfigHash)
+}
+
+// A sync can stop after any individual write. Recover only targets actually
+// installed, keeping previous targets for changes that never took effect.
+func (m *managedProfile) recoverLinks(home string) error {
+	if m.Pending == nil {
+		return nil
+	}
+	if link, err := os.Readlink(filepath.Join(home, "auth.json")); err == nil && link == m.Pending.Auth {
+		m.Auth = link
+	}
+	dir := filepath.Join(home, "skills")
+	for name, target := range m.Pending.Links {
+		if !validName(name) || strings.EqualFold(name, "collab") {
+			return ErrBinding
+		}
+		if link, err := os.Readlink(filepath.Join(dir, name)); err == nil && link == target {
+			if m.Links == nil {
+				m.Links = map[string]string{}
+			}
+			m.Links[name] = target
+		}
+	}
+	return nil
+}
+
+func canManageLink(path, previous string) bool {
+	current, err := os.Readlink(path)
+	return os.IsNotExist(err) || err == nil && current == previous
+}
+
+// Record intent before creating any links. Never claim an existing user
+// symlink, even when its destination matches the requested skill.
+func (m managedProfile) stage(path string, next managedProfile) error {
+	m.Pending = &next
+	raw, err := json.Marshal(m)
+	if err != nil || len(raw) > 1<<20 {
+		return ErrBinding
+	}
+	return privatefs.Write(path, raw)
 }
 
 func profileHash(data []byte) string {
@@ -377,13 +423,50 @@ func (r *Runtime) prepareProfile() (profileInputs, error) {
 	if err != nil {
 		return in, err
 	}
-	tracked := managedProfile{Links: map[string]string{}, ConfigHash: profileHash(in.config)}
-	if old.ConfigHash != "" || len(in.config) > 0 {
-		path := filepath.Join(r.home, "config.toml")
-		current, err := readSource(path)
-		if err != nil || current != nil && (old.ConfigHash == "" || profileHash(current) != old.ConfigHash) {
+	dir := filepath.Join(r.home, "skills")
+	if len(old.Links)+len(in.skills) > 0 || old.Pending != nil && len(old.Pending.Links) > 0 {
+		if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
+			return in, err
+		}
+		if privatefs.CheckDirectory(dir) != nil {
 			return in, ErrBinding
 		}
+	}
+	if err := old.recoverLinks(r.home); err != nil {
+		return in, err
+	}
+	auth := filepath.Join(r.home, "auth.json")
+	if in.auth != "" && !canManageLink(auth, old.Auth) {
+		return in, ErrBinding
+	}
+	tracked := managedProfile{Auth: in.auth, Links: map[string]string{}, ConfigHash: profileHash(in.config)}
+	for name, target := range in.skills {
+		if canManageLink(filepath.Join(dir, name), old.Links[name]) {
+			tracked.Links[name] = target
+		}
+	}
+	path := filepath.Join(r.home, "config.toml")
+	var current []byte
+	if old.ConfigHash != "" || old.Pending != nil && old.Pending.ConfigHash != "" || len(in.config) > 0 {
+		current, err = readSource(path)
+		if err != nil || current != nil && !old.ownsConfig(current) {
+			return in, ErrBinding
+		}
+		if current != nil {
+			old.ConfigHash = profileHash(current)
+		}
+	}
+	interrupted := old.Pending != nil
+	old.Pending = nil
+	before, _ := json.Marshal(old)
+	after, _ := json.Marshal(tracked)
+	changed := !bytes.Equal(before, after)
+	if changed {
+		if err := old.stage(manifest, tracked); err != nil {
+			return in, err
+		}
+	}
+	if current != nil || len(in.config) > 0 {
 		if len(in.config) == 0 && current != nil {
 			err = os.Remove(path)
 		} else if !bytes.Equal(current, in.config) {
@@ -393,41 +476,33 @@ func (r *Runtime) prepareProfile() (profileInputs, error) {
 			return in, err
 		}
 	}
-	if len(old.Links)+len(in.skills) > 0 {
-		dir := filepath.Join(r.home, "skills")
-		if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
-			return in, err
-		}
-		if privatefs.CheckDirectory(dir) != nil {
-			return in, ErrBinding
-		}
+	if len(old.Links)+len(tracked.Links) > 0 {
 		for name := range old.Links {
 			if !validName(name) || strings.EqualFold(name, "collab") {
 				return in, ErrBinding
 			}
-			if _, ok := in.skills[name]; !ok {
+			if _, ok := tracked.Links[name]; !ok {
 				if _, err := syncLink(filepath.Join(dir, name), old.Links[name], "", true); err != nil {
 					return in, err
 				}
 			}
 		}
-		for name, target := range in.skills {
+		for name, target := range tracked.Links {
 			link, err := syncLink(filepath.Join(dir, name), old.Links[name], target, true)
 			if err != nil {
 				return in, err
 			}
-			if link != "" {
-				tracked.Links[name] = link
+			if link == "" {
+				delete(tracked.Links, name)
+				changed = true
 			}
 		}
 	}
-	tracked.Auth, err = syncLink(filepath.Join(r.home, "auth.json"), old.Auth, in.auth, false)
+	tracked.Auth, err = syncLink(auth, old.Auth, in.auth, false)
 	if err != nil {
 		return in, err
 	}
-	before, _ := json.Marshal(old)
-	after, _ := json.Marshal(tracked)
-	if !bytes.Equal(before, after) {
+	if changed || interrupted {
 		err = privatefs.WriteJSON(manifest, tracked)
 	}
 	return in, err

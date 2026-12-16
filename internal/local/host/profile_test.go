@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"connie/internal/pkg/privatefs"
 )
@@ -77,9 +78,10 @@ command="managed"
 	if _, err = os.Lstat(filepath.Join(r.home, "auth.json")); !os.IsNotExist(err) {
 		t.Fatal("implicit login")
 	}
+	revision := policy.revision()
 	policy.Router = Profile{Auth: true, Preferences: true, Skills: Selection{Mode: "selected", Names: []string{"red", "alias", "collab", "owned"}}, MCP: Selection{Mode: "selected", Names: []string{"keep"}}}
 	raw, _ := json.Marshal(policy)
-	if err = r.savePolicy(raw); err != nil {
+	if err = r.savePolicy(raw, revision); err != nil {
 		t.Fatal(err)
 	}
 	in, err := r.prepareProfile()
@@ -120,9 +122,10 @@ command="managed"
 	if _, err = os.Lstat(filepath.Join(r.home, "skills", "red")); !os.IsNotExist(err) {
 		t.Fatal("stale skill")
 	}
+	stale := policy
 	policy.Router = policy.Worker
 	raw, _ = json.Marshal(policy)
-	if err = r.savePolicy(raw); err != nil {
+	if err = r.savePolicy(raw, settings["revision"].(string)); err != nil {
 		t.Fatal(err)
 	}
 	if r.safeProfile() {
@@ -136,10 +139,71 @@ command="managed"
 			t.Fatal("not revoked", name)
 		}
 	}
+	stale.Worker.Preferences = true
+	raw, _ = json.Marshal(stale)
+	if err := r.savePolicy(raw, settings["revision"].(string)); err != ErrStalePolicy {
+		t.Fatal("stale settings could restore revoked grants", err)
+	}
+	if saved, err := LoadPolicy(base); err != nil || saved.revision() != policy.revision() {
+		t.Fatal("revoked policy changed", err)
+	}
 	for path, want := range map[string]string{filepath.Join(source, "auth.json"): "private-token", filepath.Join(source, "config.toml"): cfg, filepath.Join(source, "skills", "blue", "SKILL.md"): "SKILL blue", filepath.Join(r.home, "skills", "owned", "SKILL.md"): "workspace"} {
 		if data, err := os.ReadFile(path); err != nil || string(data) != want {
 			t.Fatal("source or workspace modified")
 		}
+	}
+}
+
+func TestInterruptedProfileSyncCanBeRevoked(t *testing.T) {
+	base, source, r := profileFixture(t)
+	dir := filepath.Join(r.home, "skills")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := func(target, path string) {
+		t.Helper()
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manifest := filepath.Join(r.home, ".connie-profile.json")
+	personal := filepath.Join(source, "skills", "personal")
+	writeFixture(t, filepath.Join(personal, "SKILL.md"), "personal")
+	writeFixture(t, filepath.Join(source, "auth.json"), "synthetic")
+	previous := managedProfile{Links: map[string]string{"prior": personal}}
+	link(personal, filepath.Join(dir, "prior"))
+	link(personal, filepath.Join(dir, "user"))
+	config := "model = 'test'"
+	next := managedProfile{Links: map[string]string{"added": personal, "replaced": personal},
+		Auth: filepath.Join(source, "auth.json"), ConfigHash: profileHash([]byte(config))}
+	if err := previous.stage(manifest, next); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, filepath.Join(r.home, "config.toml"), config)
+	link(personal, filepath.Join(dir, "added"))
+	link(next.Auth, filepath.Join(r.home, "auth.json"))
+	writeFixture(t, filepath.Join(dir, "replaced", "SKILL.md"), "mine")
+	// Simulate a restart before the manifest was committed, with sharing off.
+	restarted := &Runtime{role: "router", home: filepath.Join(base, "router-home")}
+	for range 2 {
+		if _, err := restarted.prepareProfile(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"skills/prior", "skills/added", "auth.json", "config.toml"} {
+		if _, err := os.Lstat(filepath.Join(r.home, name)); !os.IsNotExist(err) {
+			t.Fatalf("managed file survived revocation: %s", name)
+		}
+	}
+	if target, err := os.Readlink(filepath.Join(dir, "user")); err != nil || target != personal {
+		t.Fatal("untracked link changed")
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "replaced", "SKILL.md")); err != nil || string(raw) != "mine" {
+		t.Fatal("user replacement changed")
+	}
+	var final managedProfile
+	if privatefs.ReadJSON(manifest, &final) != nil || final.Pending != nil || len(final.Links) > 0 || final.Auth != "" || final.ConfigHash != "" {
+		t.Fatal("incomplete recovery")
 	}
 }
 
@@ -148,15 +212,16 @@ func TestInvalidPersonalProfile(t *testing.T) {
 	writeFixture(t, filepath.Join(source, "auth.json"), "secret")
 	writeFixture(t, filepath.Join(r.home, "auth.json"), "existing")
 	p, _ := LoadPolicy(base)
+	revision := p.revision()
 	p.Router.Auth = true
 	raw, _ := json.Marshal(p)
-	if r.savePolicy(raw) == nil {
+	if r.savePolicy(raw, revision) == nil {
 		t.Fatal("overwrote existing login")
 	}
 	p.Router.Auth = false
 	p.Worker.MCP.Mode = "everything"
 	raw, _ = json.Marshal(p)
-	if r.savePolicy(raw) == nil {
+	if r.savePolicy(raw, revision) == nil {
 		t.Fatal("unknown selection")
 	}
 	if err := os.Symlink(source, filepath.Join(r.worker.home, "sessions")); err != nil {
@@ -198,6 +263,54 @@ func TestNewCodexDetectedWithoutRestart(t *testing.T) {
 	r.recordRecovery("space", true)
 	if r.RouterApprovalStatus("space").RouterIssue != "" {
 		t.Fatal("stale recovery error")
+	}
+}
+
+func TestRefreshKeepsWorkerCapabilitiesDuringProbe(t *testing.T) {
+	base, _, fixture := profileFixture(t)
+	installSyntheticCodex(t, base)
+	r := New(t.Context(), fixture.home, filepath.Join(base, "work"), "app-server", false)
+	defer r.Close()
+	r.EnableWorker(fixture.worker.home, filepath.Join(base, "work"))
+	before := r.Probe()
+	if !before.Exclusive || !before.Steer || !before.BackgroundSpawn {
+		t.Fatal(before)
+	}
+	bin := os.Getenv("CONNIE_CODEX_BIN")
+	body, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delay := `if [ -f "$CODEX_HOME/pause" ]; then
+  touch "$CODEX_HOME/probing"
+  while [ -f "$CODEX_HOME/pause" ]; do sleep 0.01; done
+fi
+`
+	writeFixture(t, bin, strings.Replace(string(body), "#!/bin/sh\n", "#!/bin/sh\n"+delay, 1))
+	pause := filepath.Join(r.worker.home, "pause")
+	writeFixture(t, pause, "")
+	done := make(chan struct{})
+	go func() { defer close(done); r.refreshProfiles(true, func() {}) }()
+	defer func() { _ = os.Remove(pause); <-done }()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(r.worker.home, "probing")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("worker probe did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := r.Probe(); got != before {
+		t.Fatalf("partial capabilities visible during probe: %+v", got)
+	}
+	if err := os.Remove(pause); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if got := r.Probe(); got != before {
+		t.Fatal(got)
 	}
 }
 

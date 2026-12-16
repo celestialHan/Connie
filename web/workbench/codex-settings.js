@@ -20,7 +20,8 @@ async function load(wb, pane, action = 'codex_settings') {
   pane.message = '';
   render(wb);
   try {
-    if (action !== 'codex_settings') await sessionRequest(action, { settings: action === 'codex_save' ? pane.data.policy : undefined });
+    if (action === 'codex_save') await sessionRequest(action, { settings: pane.data.policy, revision: pane.data.revision });
+    if (action === 'codex_scan') await sessionRequest(action);
     for (;;) {
       const result = await sessionRequest('codex_settings', { space_id: pane.project });
       if (wb.codexPane !== pane) return;
@@ -37,6 +38,11 @@ async function load(wb, pane, action = 'codex_settings') {
       await new Promise(resolve => globalThis.setTimeout(resolve, 1000));
     }
   } catch (error) {
+    if (error.message === 'profile_stale') {
+      pane.data = null;
+      pane.message = '其他页面已修改环境授权，本次未保存。请重新读取设置，核对后再修改。';
+      return;
+    }
     pane.message = error.message === 'conflict'
       ? '保存失败。请检查本机凭据和配置，已有独立登录不会被覆盖。'
       : '无法读取或更新本机 Codex 环境，请稍后重试。';
@@ -128,6 +134,7 @@ export function codexSettings(wb) {
       wb.text('已有会话需要手动接入。取消授权也会停止向相应会话投递提醒。', 'meta'),
     ],
     pane && wb.make('div', { class: 'row' },
+      !data && !pane.pending && wb.button('重新读取设置', () => void load(wb, pane)),
       wb.button('重新检测', () => void load(wb, pane, 'codex_scan'), { disabled: pane.pending }),
       data && wb.button('保存环境设置', () => void load(wb, pane, 'codex_save'), { class: 'primary', disabled: pane.pending })),
     pane && (pane.message || pane.pending) && wb.make('p', { role: 'status', class: 'muted' }, pane.pending ? '正在检测本机环境…' : pane.message));

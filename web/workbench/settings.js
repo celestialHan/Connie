@@ -75,9 +75,24 @@ function projectNameForm(workbench, projectTitle) {
 
 export function accountSettings(workbench) {
   if (!workbench.signedIn) return null;
+  const signOut = async () => {
+    if (workbench.loggingOut) return;
+    workbench.loggingOut = true;
+    workbench.logoutFailed = false;
+    render(workbench);
+    try { await logout(); }
+    catch {
+      workbench.loggingOut = false;
+      workbench.logoutFailed = true;
+      render(workbench);
+    }
+  };
   return workbench.make('section', { class: 'row spread account-settings', 'aria-label': '工作台账号' },
-    workbench.make('div', {}, workbench.make('h2', {}, '工作台账号'), workbench.text('已通过 Google 登录', 'muted')),
-    workbench.button('退出登录', logout, { 'data-focus': 'logout' }));
+    workbench.make('div', {}, workbench.make('h2', {}, '工作台账号'),
+      workbench.logoutFailed ? workbench.make('p', { role: 'alert' }, '无法确认退出成功，登录可能仍有效。请重试。')
+        : workbench.text('已通过 Google 登录', 'muted')),
+    workbench.button(workbench.loggingOut ? '正在退出…' : '退出登录', signOut,
+      { disabled: workbench.loggingOut, 'data-focus': 'logout' }));
 }
 
 export function settingsView(workbench, projectTitle) {

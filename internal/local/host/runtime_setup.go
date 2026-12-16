@@ -395,28 +395,33 @@ func (r *Runtime) LoginMissing(changed func()) {
 	go func() {
 		defer r.loginMu.Unlock()
 		for target := r.missingLogin(); target != nil; target = r.missingLogin() {
-			if !target.loginAndProbe() {
+			fresh := target.loginAndProbe()
+			if fresh == nil {
 				return
 			}
-			if r.worker != nil {
-				r.mergeWorker()
+			if target == r {
+				r.publishProfiles(fresh, nil)
+			} else {
+				r.publishProfiles(nil, fresh)
+			}
+			if !fresh.caps.Resume {
+				return
 			}
 			changed()
 		}
 	}()
 }
 
-func (r *Runtime) loginAndProbe() bool {
+func (r *Runtime) loginAndProbe() *Runtime {
 	ctx, cancel := context.WithTimeout(r.ctx, 4*time.Minute)
 	defer cancel()
 	if loggedIn, configured := r.loginState(); !loggedIn && !configured {
 		cmd, err := r.command(ctx, r.home, "login")
 		if err != nil || cmd.Run() != nil {
-			return false
+			return nil
 		}
 	}
-	r.refresh(ctx, true)
-	return r.Probe().Resume
+	return r.probeProfile(ctx, true)
 }
 
 func (r *Runtime) loginState() (authenticated, configured bool) {

@@ -17,6 +17,40 @@ import (
 
 const blanketAuthorization = "already authorized by the user"
 
+type degradedWorkerHost struct{ host.Host }
+
+func (degradedWorkerHost) Probe() host.Capabilities {
+	return host.Capabilities{Backend: "app-server", State: "degraded", Resume: true}
+}
+
+func TestDegradedWorkerKeepsDeliveriesQueued(t *testing.T) {
+	d := &Daemon{ID: "daemon", Host: degradedWorkerHost{}, Store: setupStore(t)}
+	for _, kind := range []string{"message", "reply", "steer"} {
+		w := work{ID: kind, Daemon: d.ID, Kind: kind, TargetRole: "worker", Delivery: "queued"}
+		if err := d.Store.Transaction(func(tx *localstore.Tx) error {
+			return tx.Save(localstore.Inbox, w.ID, w)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.process(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.Store.Rows(localstore.Inbox)
+	if err != nil || len(rows) != 3 {
+		t.Fatal("lost queued work", err)
+	}
+	for _, row := range rows {
+		var w work
+		if json.Unmarshal(row.JSON, &w) != nil || w.Delivery != "queued" {
+			t.Fatal("worker delivery became terminal", row.ID)
+		}
+	}
+	if receipts, err := d.Store.Rows(localstore.Outbox); err != nil || len(receipts) != 0 {
+		t.Fatal("unexpected terminal receipt", err)
+	}
+}
+
 func expectedCollaborationHeader(space string) string {
 	return "[Connie space=" + space + " kind="
 }
@@ -73,6 +107,14 @@ func TestManagedInboxReminderScopesAssignmentAuthorization(t *testing.T) {
 type inboxNotificationHost struct {
 	*recoveryWorker
 	notifications []host.Evidence
+	degraded      bool
+}
+
+func (h *inboxNotificationHost) Probe() host.Capabilities {
+	if h.degraded {
+		return degradedWorkerHost{}.Probe()
+	}
+	return h.recoveryWorker.Probe()
 }
 
 func (h *inboxNotificationHost) Input(ctx context.Context, spec host.Spec, text string, images ...host.Image) (host.Evidence, error) {
@@ -116,6 +158,11 @@ func TestDaemonServerIntegrationManagedWorkerUsesTheSameInbox(t *testing.T) {
 	workerID := roster.Workers[0].ID
 	sent := f.post(token, collabclient.Route("spaces", space, "workers", workerID, "messages"), "direct-message", object{"text": "Message body in the inbox"})
 	item := sent["work_id"].(string)
+	h.degraded = true
+	if err := d.Cycle(ctx); err != nil || len(h.notifications) != 0 {
+		t.Fatal("delivery while worker unavailable", err)
+	}
+	h.degraded = false
 	if err := d.Cycle(ctx); err != nil {
 		t.Fatal(err)
 	}

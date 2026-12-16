@@ -79,7 +79,7 @@ func workbenchLogin(generation string) server.WorkbenchLogin {
 	}
 	return func(ctx context.Context, session string, req server.WorkbenchRequest) (wirejson.Object, int) {
 		op := wirejson.Object{"op": "workbench_login", "action": req.Action, "session": session, "nonce": req.Nonce,
-			"credential": req.Credential, "space_id": req.Space, "settings": req.Settings}
+			"credential": req.Credential, "space_id": req.Space, "settings": req.Settings, "revision": req.Revision}
 		result, err := workbenchControl(ctx, generation, op)
 		var rejected *ipc.ResponseError
 		if errors.As(err, &rejected) {

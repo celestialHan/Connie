@@ -125,6 +125,12 @@ func TestGoogleLogin(t *testing.T) {
 	nonce = g.Begin()
 	session = g.Finish(t.Context(), nonce, sign(nonce, nil))
 	keys.Login = g
+	sessionPath := g.sessionPath
+	g.sessionPath = filepath.Join(home, "missing", "sessions.json")
+	if g.Logout(session) == nil || !g.Active(session) || !reload().Active(session) {
+		t.Fatal("failed logout changed the session")
+	}
+	g.sessionPath = sessionPath
 	if !g.Active(session) || g.Logout(session) != nil {
 		t.Fatal("logout failed")
 	}

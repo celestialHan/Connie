@@ -508,22 +508,48 @@ test('the settings logout button ends the session and redirects to login with th
   assert.equal(wb.storage.has('connie.workbench.session'), false);
 });
 
+test('logout failures keep the session and allow retry', async t => {
+  const hash = routeHash({ ...base, tab: 'settings' });
+  const wb = await workbench(t, { signedIn: true, hash });
+  wb.storage.set('connie.workbench.session', 'mock-session');
+  const attempts = [() => response({}, 503), () => { throw new DOMException('timeout', 'TimeoutError'); },
+    () => response({ authenticated: false })];
+  t.mock.method(globalThis, 'fetch', async () => attempts.shift()());
+  let redirect;
+  wb.location.replace = url => { redirect = url; };
+  const click = async () => {
+    wb.ids.main.querySelectorAll('button').find(btn => btn.textContent === '退出登录').dispatchEvent(new Event('click'));
+    await flush();
+  };
+  for (let i = 0; i < 2; i++) {
+    await click();
+    assert.match(wb.ids.main.textContent, /无法确认退出成功/);
+    assert.equal(redirect, undefined);
+    assert.equal(wb.storage.get('connie.workbench.session'), 'mock-session');
+  }
+  await click();
+  assert.equal(redirect, '/workbench/login/' + hash);
+  assert.equal(wb.storage.has('connie.workbench.session'), false);
+});
+
 test('Codex profile controls keep role selections independent and send no credential values', async t => {
   const wb = await workbench(t, { signedIn: true, hash: routeHash({ ...base, tab: 'settings' }) });
   const profile = () => ({ auth: false, preferences: false, skills: { mode: 'off' }, mcp: { mode: 'off' } });
   let policy = { router: profile(), worker: profile(), history: { mode: 'all' } };
+  let revision = 'original';
   let saved;
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(url, '/workbench/session');
     const request = JSON.parse(options.body);
     if (request.action === 'codex_save') {
       saved = request;
+      if (request.revision !== revision) return response({ code: 'profile_stale' }, 409);
       policy = request.settings;
       return response({ busy: true });
     }
     assert.equal(request.action, 'codex_settings');
     const state = { cli: true, authenticated: false, version: '0.165.0', recovery: 'unverified' };
-    return response({ policy: structuredClone(policy), router: state, worker: { ...state, has_auth: true },
+    return response({ revision, policy: structuredClone(policy), router: state, worker: { ...state, has_auth: true },
       auth_available: true, preferences_available: true, skills: ['local'], servers: ['issues'] });
   });
   const control = key => [...wb.ids.main.walk()].find(node => node.dataset.focus === 'codex-' + key);
@@ -545,11 +571,24 @@ test('Codex profile controls keep role selections independent and send no creden
   assert.equal(control('router-skills-local').checked, true);
   wb.ids.main.querySelectorAll('button').find(node => node.textContent === '保存环境设置').dispatchEvent(new Event('click'));
   await flush();
-  assert.deepEqual(Object.keys(saved), ['action', 'settings']);
+  assert.deepEqual(Object.keys(saved), ['action', 'settings', 'revision']);
+  assert.equal(saved.revision, 'original');
   assert.deepEqual(saved.settings.router.skills, { mode: 'selected', names: ['local'] });
   assert.equal(saved.settings.router.auth, true);
   assert.equal(saved.settings.router.mcp.mode, 'off');
   assert.deepEqual(saved.settings.worker, profile());
   assert.equal(saved.settings.history.mode, 'off');
   assert.match(wb.ids.main.textContent, /已保存/);
+  revision = 'revoked';
+  policy.router = profile();
+  change('worker-preferences', true);
+  const button = label => wb.ids.main.querySelectorAll('button').find(node => node.textContent === label);
+  button('保存环境设置').dispatchEvent(new Event('click'));
+  await flush();
+  assert.match(wb.ids.main.textContent, /本次未保存/);
+  assert.equal(button('保存环境设置'), undefined);
+  button('重新读取设置').dispatchEvent(new Event('click'));
+  await flush();
+  assert.equal(control('router-auth').checked, false);
+  assert.equal(control('worker-preferences').checked, false);
 });
