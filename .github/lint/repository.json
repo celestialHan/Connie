@@ -59,6 +59,8 @@
         "native.go",
         "session.go",
         "session_test.go",
+        "spec.go",
+        "spec_test.go",
         "workbench_sessions.go"
       ]
     },

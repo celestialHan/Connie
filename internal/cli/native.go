@@ -26,11 +26,11 @@ import (
 
 type values map[string]string
 
-func options(args []string, bools, stringsAllowed string, positional int) (values, []string, error) {
+func (spec commandSpec) parse(args []string) (values, []string, error) {
 	v := values{}
 	var rest []string
-	boolFields := strings.Fields("json " + bools)
-	stringFields := strings.Fields(stringsAllowed)
+	boolFields := strings.Fields("json " + spec.switches)
+	stringFields := strings.Fields(spec.fields)
 	for len(args) > 0 {
 		arg := args[0]
 		args = args[1:]
@@ -64,7 +64,7 @@ func options(args []string, bools, stringsAllowed string, positional int) (value
 		}
 		v[name] = value
 	}
-	if len(rest) != positional && !(positional == -1 && len(rest) <= 1) {
+	if len(rest) != spec.positional && !(spec.positional == -1 && len(rest) <= 1) {
 		return nil, nil, flag.ErrHelp
 	}
 	return v, rest, nil
@@ -79,7 +79,7 @@ func native(command string, args []string) int {
 	}
 	name := command
 	bare := slices.DeleteFunc(slices.Clone(args), func(v string) bool { return v == "--json" })
-	if slices.Contains([]string{"daemon", "session", "skill", "approvals", "collab", "space", "workers", "worker", "decision", "artifact", "artifacts"}, command) {
+	if nativeRoots[command] {
 		if len(bare) > 0 && !strings.HasPrefix(bare[0], "-") {
 			name += " " + bare[0]
 			at := slices.Index(args, bare[0])
@@ -92,7 +92,7 @@ func native(command string, args []string) int {
 	code := 0
 	switch name {
 	case "up", "daemon start":
-		v, _, e := options(args, "mock no-open foreground force-skill no-skill-sync", "port router-backend", 0)
+		v, _, e := nativeCommands[name].parse(args)
 		if e != nil || v["mock"] != "" && v["router-backend"] != "" || v["force-skill"] != "" && v["no-skill-sync"] != "" {
 			return failure(command, args, "invalid_options", 2)
 		}
@@ -123,7 +123,7 @@ func native(command string, args []string) int {
 			return 0
 		}
 	case "daemon run":
-		v, _, e := options(args, "mock managed", "server socket generation router-backend", 0)
+		v, _, e := nativeCommands[name].parse(args)
 		if e != nil {
 			return failure(command, args, "invalid_options", 2)
 		}
@@ -164,7 +164,7 @@ func native(command string, args []string) int {
 		}
 		return 0
 	case "stop", "daemon stop":
-		v, _, e := options(args, "", "component", 0)
+		v, _, e := nativeCommands[name].parse(args)
 		if e != nil {
 			return failure(command, args, "invalid_options", 2)
 		}
@@ -179,7 +179,7 @@ func native(command string, args []string) int {
 		err = i.Stop(ctx, component)
 		out = map[string]any{"state": "stopped", "runtime": "go"}
 	case "status", "daemon status", "doctor":
-		v, _, e := options(args, "watch intervene", "worker", 0)
+		v, _, e := nativeCommands[name].parse(args)
 		if e != nil || v["intervene"] != "" && (v["watch"] != "" || v["worker"] == "") {
 			return failure(command, args, "invalid_options", 2)
 		}
@@ -233,11 +233,11 @@ func native(command string, args []string) int {
 			code = 6
 		}
 	case "context":
-		if !slices.Contains(args, "--watch") {
+		if !slices.Contains(args, "--"+contextWatch) {
 			out, err = collaboration(ctx, home, name, args, collabclient.New)
 			break
 		}
-		watchArgs := slices.DeleteFunc(slices.Clone(args), func(arg string) bool { return arg == "--watch" })
+		watchArgs := slices.DeleteFunc(slices.Clone(args), func(arg string) bool { return arg == "--"+contextWatch })
 		v := values{}
 		if slices.Contains(args, "--json") {
 			v["json"] = "true"
@@ -258,7 +258,7 @@ func native(command string, args []string) int {
 		}
 
 	case "skill install":
-		v, _, e := options(args, "force", "", 0)
+		v, _, e := nativeCommands[name].parse(args)
 		if e != nil {
 			return failure(command, args, "invalid_options", 2)
 		}

@@ -16,15 +16,27 @@ import (
 	"connie/internal/pkg/slogx"
 )
 
-func logs(args []string) int {
+type logOptions struct {
+	component      string
+	tail           int
+	follow, asJSON bool
+}
+
+func (opts *logOptions) flags() *flag.FlagSet {
 	flags := flag.NewFlagSet("logs", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	component := flags.String("component", "all", "component")
-	tail := flags.Int("tail", 100, "maximum initial entries")
-	follow := flags.Bool("follow", false, "follow the logs")
-	asJSON := flags.Bool("json", false, "write JSON")
+	flags.StringVar(&opts.component, "component", "all", "component")
+	flags.IntVar(&opts.tail, "tail", 100, "maximum initial entries")
+	flags.BoolVar(&opts.follow, "follow", false, "follow the logs")
+	flags.BoolVar(&opts.asJSON, "json", false, "write JSON")
+	return flags
+}
+
+func logs(args []string) int {
+	var opts logOptions
+	flags := opts.flags()
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 ||
-		*tail < 0 || *tail > 100000 || !slices.Contains([]string{"all", "server", "daemon"}, *component) {
+		opts.tail < 0 || opts.tail > 100000 || !slices.Contains([]string{"all", "server", "daemon"}, opts.component) {
 		return failure("logs", args, "invalid_options", 2)
 	}
 	seen := make(map[string]bool)
@@ -53,8 +65,8 @@ func logs(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	encode := json.NewEncoder(os.Stdout).Encode
-	entries, err := slogx.ReadLogs(ctx, home, *component, *tail, *follow, func(entry slogx.LogEntry) error {
-		if *asJSON {
+	entries, err := slogx.ReadLogs(ctx, home, opts.component, opts.tail, opts.follow, func(entry slogx.LogEntry) error {
+		if opts.asJSON {
 			entry["schema_version"] = 1
 			entry["command"] = "logs"
 			return encode(entry)
@@ -64,10 +76,10 @@ func logs(args []string) int {
 	if err != nil {
 		return failure("logs", args, "logs_unavailable", 3)
 	}
-	if *follow {
+	if opts.follow {
 		return 0
 	}
-	if *asJSON {
+	if opts.asJSON {
 		_ = encode(map[string]any{"schema_version": 1, "command": "logs", "state": "logs", "entries": entries,
 			"checks": []string{}, "warnings": []string{}, "errors": []string{}})
 	} else {

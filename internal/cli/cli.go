@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"slices"
-	"strings"
 
 	"connie/internal/local/host"
 	"connie/internal/server"
@@ -27,8 +26,6 @@ const help = `Usage: connie <command> [options]
 `
 
 const sendUsage = "Usage: connie send [--space SPACE] [--target router|WORKER_ID] [--reply-to WORK_ID] [--request-id ID] [--json] (--text TEXT | TEXT)"
-
-var localCommands = strings.Fields("up stop status logs doctor login session skill approvals daemon collab attach detach context report inbox claim space workers worker dispatch steer cancel send reply decision artifact artifacts")
 
 func Run(args []string) int {
 	if len(args) > 0 && args[0] == "--json" {
@@ -62,13 +59,13 @@ func Run(args []string) int {
 			fmt.Println(version)
 			return 0
 		}
-		if len(rest) == 1 && rest[0] == "--json" {
+		if versionJSON(rest) {
 			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"schema_version": 1, "version": version})
 			return 0
 		}
 		return failure(command, rest, "invalid_options", 2)
 	}
-	if !slices.Contains(localCommands, command) {
+	if _, ok := nativeRoots[command]; !ok {
 		return failure(command, rest, "unknown_command", 2)
 	}
 

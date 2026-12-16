@@ -358,12 +358,12 @@ func TestCooperativeAttachUsesCodexThreadName(t *testing.T) {
 }
 
 func TestCollabStartProjectNameFlag(t *testing.T) {
-	spec := collaborationCommands["collab start"]
-	v, _, err := options([]string{"--project-name", "Project name", "--name", "Member name"}, "", spec.fields, spec.positional)
+	spec := nativeCommands["collab start"]
+	v, _, err := spec.parse([]string{"--project-name", "Project name", "--name", "Member name"})
 	if err != nil || v["project-name"] != "Project name" || v["name"] != "Member name" {
 		t.Fatalf("project and member name flags: %v, %v", v, err)
 	}
-	if _, _, err := options([]string{"--goal", "Old project name"}, "", spec.fields, spec.positional); err == nil {
+	if _, _, err := spec.parse([]string{"--goal", "Old project name"}); err == nil {
 		t.Fatal("collab start accepted the old project name flag")
 	}
 }
