@@ -15,7 +15,7 @@
 
 服务日志统一通过 [`internal/pkg/slogx`](../../internal/pkg/slogx/log.go) 输出。事件与脱敏约定见[日志说明](../../internal/pkg/slogx/LOGGING.md)。
 
-1. **统一构造、输出与摘要**。Server 和 Daemon 使用 `NewJSONLogger` 构造默认日志器，用 `Emit` 输出结构化事件，用 `AppendID` 生成标识符摘要。Server 可在领域适配中填充关联字段和固定原因码，并保留 `Options.Logger` 注入。业务代码禁止直接使用 `fmt.Print*`、`log.Print*`、裸写 `os.Stderr`、自行构造 JSON 日志处理器或手工拼接标识符哈希与日志 JSON。CLI 帮助、版本、命令结果和错误原因属于用户输出，沿用 CLI 输出接口。
+1. **统一构造、输出与摘要**。Server 和 Daemon 使用 `NewJSONLogger` 构造默认日志器，用 `Emit` 输出结构化事件，用 `AppendID` 生成标识符摘要。Server 可在领域适配中填充关联字段和固定原因码，并保留 `Options.Logger` 注入。业务代码禁止自行构造 JSON 日志处理器或手工拼接标识符哈希与日志 JSON。CLI 帮助、版本、命令结果和错误原因属于用户输出，沿用 CLI 输出接口。
 2. **统一受管读写与脱敏**。受管日志写入和轮转走 [`ManagedLog`](../../internal/pkg/slogx/managed.go)，`connie logs` 的读取、跟随和字段过滤走 [`ReadLogs`](../../internal/pkg/slogx/read.go)。禁止旁路直接读写受管日志文件。事件禁止输出原始错误、凭据、本机路径或业务载荷。HTTP 运行时诊断经 [`httpErrorLog`](../../internal/server/server.go) 转为固定事件和原因码。
 3. **同步维护约定与测试**。修改事件名、原因码、关联字段或白名单时，在对应的事件入口或共享封装集中修改，同步更新[日志说明](../../internal/pkg/slogx/LOGGING.md)及对应测试，例如 [Server 事件测试](../../internal/server/handler/logging_test.go)或[受管读取测试](../../internal/pkg/slogx/read_test.go)。
 
@@ -27,5 +27,5 @@
 
 审查工作台（`web/`）及同类前端改动时，对照[工作台前端设计](../product-design/ui-design.md)必须检查并标出以下问题：
 
-1. **非交互容器禁止加 `tabindex` 或在点击时出现焦点描边**。不得给布局、滚动等非交互容器或 `div` 添加 `tabindex`（尤其是 `tabindex="0"`），避免将其加入 Tab 序或在鼠标点击时触发容器焦点描边。确实仅用于程序化焦点管理的容器（如 `main[tabindex="-1"]` 或操作后焦点锚点）须保留其焦点恢复职责，同时抑制容器自身的焦点描边。
+1. **非交互容器禁止加 `tabindex` 或在点击时出现焦点描边**。不得给布局、滚动等非交互容器或 `div` 添加 `tabindex`（尤其是 `tabindex="0"`），避免将其加入 Tab 序或在鼠标点击时触发容器焦点描边。仅用于程序化焦点管理的锚点须保留焦点恢复职责。
 2. **禁止全局取消 `outline` 破坏键盘可访问性**。不得为了去边框而写全局 `outline: none`、通配去描边或删除全局 `:focus-visible` 规则；按钮、链接、页签、输入框及可键盘操作的自定义控件（如 `role="separator"`）必须继续通过 `:focus-visible` 保留清晰的键盘焦点提示。

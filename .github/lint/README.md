@@ -27,6 +27,7 @@ Go 文件长度上限也由 `scripts/lint/` 检查，配置在 [file-limits.json
 - bodyclose：HTTP 响应没关
 - nilerr：发现错误却返回空
 - nolintlint：`//nolint` 是否写对
+- forbidigo：禁止业务代码使用 `fmt.Print*`、`log.Print*`、内置 `print` / `println` 和 `os.Stderr`，按类型识别导入别名。豁免 `internal/cli/`、`scripts/lint/` 和 `_test.go`。`internal/pkg/slogx/log.go` 仅豁免 `os.Stderr`，供默认日志器使用。
 - copyloopvar：多余的循环变量拷贝
 - funlen：函数长度上限 120 行 / 80 语句（`ignore-comments: true`）；按 `generated: strict` 自动跳过生成文件，豁免 `_test.go`；存量超限函数按 `path + text` 精确登记豁免并启用 `warn-unused: true`
 - gofmt：格式
@@ -42,7 +43,7 @@ Go 文件长度上限也由 `scripts/lint/` 检查，配置在 [file-limits.json
 - 长文件与长函数门禁（均设为 `error`）：JS 文件上限 500 行、JS 函数上限 100 行（`skipBlankLines: true`）；CSS 文件上限 800 行；JS 测试文件（`*.test.mjs` / `*-test.mjs`）文件上限 800 行且关闭函数上限；契约 JSON 不设硬上限
 - 观察页三个冻结文件不查，工作台要查
 
-本地：`sh scripts/lint.sh web`
+本地：`sh scripts/lint.sh web`。工作台的程序化焦点锚点统一使用 `[tabindex="-1"]:focus` 抑制描边，由 `npm test` 中的[焦点测试](../../web/workbench/message-delivery.test.mjs)检查。
 
 ## 文档
 

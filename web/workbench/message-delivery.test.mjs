@@ -40,13 +40,15 @@ test('non-interactive layout containers omit tabindex and avoid focus outlines w
   assert.equal(wb.ids.rail.attributes.get('tabindex'), undefined);
   assert.equal(wb.ids.members.attributes.get('tabindex'), undefined);
 
-  // Only programmatic focus fallback cards use tabindex="-1" inside main; nothing inside main uses tabindex="0".
+  // Programmatic anchors stay outside the tab order, including the conversation heading.
   const mainTabindexed = [...wb.ids.main.walk()].filter(node => node !== wb.ids.main && node.attributes.has('tabindex'));
-  assert.equal(mainTabindexed.length, 2);
+  for (const node of mainTabindexed) {
+    assert.ok(node.dataset.focus, 'expected a programmatic focus anchor');
+    assert.equal(node.attributes.get('tabindex'), '-1', node.dataset.focus);
+  }
   assert.ok(mainTabindexed.some(node => node.dataset.focus === 'conversation-title'));
   const approvalFocus = mainTabindexed.find(node => hasClass(node, 'approval'));
   assert.ok(approvalFocus);
-  assert.equal(approvalFocus.attributes.get('tabindex'), '-1');
 
   // Interactive controls inside the approval card remain native focusable buttons, and programmatic restoreFocus still anchors on the card.
   const approveBtn = [...approvalFocus.walk()].find(node => node.dataset.focus === 'approval:spawn-focus-check:approve');
@@ -99,11 +101,9 @@ test('non-interactive layout containers omit tabindex and avoid focus outlines w
       outlineNoneSelectors.add(selector.trim().replace(/\s+/g, ' '));
     }
   }
+  // :focus also matches :focus-visible. A class or tag restriction would miss other anchors.
   assert.deepEqual(outlineNoneSelectors, new Set([
-    'main[tabindex="-1"]:focus',
-    'main[tabindex="-1"]:focus-visible',
-    '.approval[tabindex="-1"]:focus',
-    '.approval[tabindex="-1"]:focus-visible',
+    '[tabindex="-1"]:focus',
     '.composer-bar .composer-input',
   ]));
 });

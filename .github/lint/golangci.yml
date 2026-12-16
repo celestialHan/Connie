@@ -8,9 +8,16 @@ linters:
     - bodyclose
     - nilerr
     - nolintlint
+    - forbidigo
     - copyloopvar
     - funlen
   settings:
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: '^(fmt|log)\.Print(f|ln)?$'
+        - pattern: '^os\.Stderr$'
+        - pattern: '^print(ln)?$'
     funlen:
       lines: 120
       statements: 80
@@ -19,6 +26,13 @@ linters:
     generated: strict
     warn-unused: true
     rules:
+      - path: (^|/)(internal/cli/|scripts/lint/)|_test\.go$
+        linters:
+          - forbidigo
+      - path: (^|/)internal/pkg/slogx/log\.go$
+        text: 'os\.Stderr'
+        linters:
+          - forbidigo
       - path: _test\.go$
         linters:
           - funlen
