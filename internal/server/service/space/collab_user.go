@@ -211,7 +211,7 @@ func (c *Request) UserMessage() (model.Object, error) {
 	required := map[string]wirejson.Rule{"request_id": wirejson.ID, "text": wirejson.Text}
 	var optional map[string]wirejson.Rule
 	if item == "" {
-		optional = map[string]wirejson.Rule{"origin": model.ValidIMMessageOrigin, "mentions": validWorkerMentions, "reply_to_cursor": replyCursor}
+		optional = map[string]wirejson.Rule{"origin": model.ValidIMMessageOrigin, "mentions": validWorkerMentions(wirejson.Str(c.Body, "text")), "reply_to_cursor": replyCursor}
 	}
 	if item == "" && len(c.MessageImages) != 0 {
 		delete(required, "text")
@@ -330,18 +330,51 @@ func (c *Request) replyToNotice(space, item string, data model.Object) (model.Ob
 	return collab.PublicFields(data, "space_id", "text", "created_at", "message_id", "reply_id", "item_id", "kind", "delivery_id", "delivery_state"), err
 }
 
-func validWorkerMentions(value any) bool {
-	items, ok := value.([]any)
-	return ok && len(items) <= 50 && wirejson.Array(func(item any) bool {
-		return wirejson.Shape(item, map[string]wirejson.Rule{"worker_id": wirejson.ID}, nil)
-	})(items)
+// Offsets count Unicode code points in the submitted text, including the @.
+func validWorkerMentions(text string) wirejson.Rule {
+	return func(value any) bool {
+		items, ok := value.([]any)
+		if !ok || len(items) > 50 {
+			return false
+		}
+		legacy := map[string]wirejson.Rule{"worker_id": wirejson.ID}
+		if len(items) == 0 || wirejson.Shape(items[0], legacy, nil) {
+			return wirejson.Array(func(item any) bool {
+				return wirejson.Shape(item, legacy, nil)
+			})(items)
+		}
+		runes := []rune(text)
+		var previousEnd int64
+		for _, item := range items {
+			offset := wirejson.Integer(previousEnd, int64(len(runes)))
+			if !wirejson.Shape(item, map[string]wirejson.Rule{
+				"worker_id": wirejson.ID, "start": offset, "end": offset,
+			}, map[string]wirejson.Rule{"label": wirejson.Text}) {
+				return false
+			}
+			mention := item.(model.Object)
+			start, end := wirejson.Num(mention, "start"), wirejson.Num(mention, "end")
+			if end <= start+1 || runes[start] != '@' || strings.TrimSpace(string(runes[start+1:end])) == "" {
+				return false
+			}
+			if wirejson.Has(mention, "label") && wirejson.Str(mention, "label") != string(runes[start:end]) {
+				return false
+			}
+			previousEnd = end
+		}
+		return true
+	}
 }
 
 func (c *Request) messageMentions() ([]model.Object, []model.Object, error) {
 	var mentions, recipients []model.Object
 	seen := map[string]bool{}
 	for _, item := range wirejson.List(c.Body, "mentions") {
-		id := wirejson.Str(item.(model.Object), "worker_id")
+		mention := item.(model.Object)
+		id := wirejson.Str(mention, "worker_id")
+		if !seen[id] || wirejson.Has(mention, "start") {
+			mentions = append(mentions, mention)
+		}
 		if seen[id] {
 			continue
 		}
@@ -356,7 +389,6 @@ func (c *Request) messageMentions() ([]model.Object, []model.Object, error) {
 			return nil, nil, model.Invalid
 		}
 		seen[id] = true
-		mentions = append(mentions, model.Object{"worker_id": id})
 		if worker["state"] == "attached" {
 			recipients = append(recipients, worker)
 		}
