@@ -3,6 +3,7 @@ import { mountAppearance, mountRail } from './workbench/appearance.js';
 import { initializeConversationCards } from './workbench/conversation-cards.js';
 import { initializeDeliveryKeys } from './workbench/deliveries.js';
 import { listenToDialog } from './workbench/dialogs.js';
+import { enterWorkbench } from './workbench/login.js';
 import { mountDOM } from './workbench/dom.js';
 import { configureDomain, spaceFields, taskFields, workerFields } from './workbench/domain.js';
 import { initializePolling, listenToLifecycle, listenToNavigationControls } from './workbench/polling.js';
@@ -25,12 +26,13 @@ export { readEditorText, domPositionToTextOffset, textOffsetToDomPosition } from
 export { approvalMachine, approvalPhase } from './workbench/approval.js';
 
 export function startWorkbench({
+  signedIn = false,
   now = Date.now,
   setTimer = globalThis.setTimeout.bind(globalThis),
   clearTimer = globalThis.clearTimeout.bind(globalThis),
   fetcher = globalThis.fetch.bind(globalThis),
 } = {}) {
-  const workbench = { now, setTimer, clearTimer, fetcher };
+  const workbench = { signedIn, now, setTimer, clearTimer, fetcher };
   mountDOM(workbench);
   mountAppearance(workbench);
   mountRail(workbench);
@@ -45,4 +47,4 @@ export function startWorkbench({
   listenToLifecycle(workbench);
 }
 
-if (typeof document !== 'undefined') startWorkbench();
+if (typeof document !== 'undefined') void enterWorkbench(startWorkbench);

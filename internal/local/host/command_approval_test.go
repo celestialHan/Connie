@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"connie/internal/local/identity"
 )
 
 const routerApprovalPayload = `{"threadId":"thread","turnId":"turn","itemId":"item","command":"touch demo","cwd":"/workspace/project"}`
@@ -46,16 +48,16 @@ func TestRouterCommandDecisions(t *testing.T) {
 			if req.Command != "touch demo" || req.CWD != "/workspace/project" || req.ExpiresAt != time.Now().Add(routerCommandApprovalTimeout).UnixMilli() {
 				t.Fatalf("unexpected pending command: %+v", req)
 			}
-			if _, err := r.ResolveRouterApproval("other-space", req.ID, tt.action); !errors.Is(err, ErrBinding) {
+			if _, err := r.resolveRouterApproval("other-space", req.ID, tt.action); !errors.Is(err, ErrBinding) {
 				t.Fatalf("cross-project response returned %v", err)
 			}
-			if state, err := r.ResolveRouterApproval("space", req.ID, tt.action); err != nil || state != tt.state {
+			if state, err := r.resolveRouterApproval("space", req.ID, tt.action); err != nil || state != tt.state {
 				t.Fatalf("response returned %q, %v", state, err)
 			}
 			if got := <-result; got != tt.decision {
 				t.Fatalf("native decision = %q, want %q", got, tt.decision)
 			}
-			if _, err := r.ResolveRouterApproval("space", req.ID, tt.action); !errors.Is(err, ErrBinding) {
+			if _, err := r.resolveRouterApproval("space", req.ID, tt.action); !errors.Is(err, ErrBinding) {
 				t.Fatalf("repeated response returned %v", err)
 			}
 		}
@@ -63,7 +65,7 @@ func TestRouterCommandDecisions(t *testing.T) {
 		result := waitForRouterApproval(t, r, b)
 		id := r.RouterApprovalStatus("space").Pending.ID
 		time.Sleep(routerCommandApprovalTimeout)
-		if _, err := r.ResolveRouterApproval("space", id, "approve_session"); !errors.Is(err, ErrBinding) {
+		if _, err := r.resolveRouterApproval("space", id, "approve_session"); !errors.Is(err, ErrBinding) {
 			t.Fatalf("expired approval returned %v", err)
 		}
 		if got := <-result; got != "decline" {
@@ -79,7 +81,7 @@ func TestRouterSessionApprovalCanBeRevokedAndDoesNotSurviveReplacement(t *testin
 			t.Helper()
 			result := waitForRouterApproval(t, r, b)
 			id := r.RouterApprovalStatus("space").Pending.ID
-			if state, err := r.ResolveRouterApproval("space", id, "approve_session"); err != nil || state != "session_approved" {
+			if state, err := r.resolveRouterApproval("space", id, "approve_session"); err != nil || state != "session_approved" {
 				t.Fatalf("session approval returned %q, %v", state, err)
 			}
 			if got := <-result; got != "accept" || r.RouterApprovalStatus("space").SessionApprovalID != id {
@@ -105,10 +107,10 @@ func TestRouterSessionApprovalCanBeRevokedAndDoesNotSurviveReplacement(t *testin
 			t.Fatalf("closing another session returned %q", got)
 		}
 
-		if _, err := r.ResolveRouterApproval("space", "stale-id", "revoke_session"); !errors.Is(err, ErrBinding) {
+		if _, err := r.resolveRouterApproval("space", "stale-id", "revoke_session"); !errors.Is(err, ErrBinding) {
 			t.Fatalf("stale revocation returned %v", err)
 		}
-		if state, err := r.ResolveRouterApproval("space", id, "revoke_session"); err != nil || state != "session_revoked" {
+		if state, err := r.resolveRouterApproval("space", id, "revoke_session"); err != nil || state != "session_revoked" {
 			t.Fatalf("revocation returned %q, %v", state, err)
 		}
 		b.proof.Turn = "turn"
@@ -206,7 +208,7 @@ func TestWorkerCommandApprovalRequiresRouterReviewOrFallback(t *testing.T) {
 						t.Fatalf("unexpected review request: %+v", review)
 					}
 					for _, action := range []string{"approve", "approve_session"} {
-						if _, err := router.ResolveRouterApproval("space", id, action); !errors.Is(err, ErrBinding) {
+						if _, err := router.resolveRouterApproval("space", id, action); !errors.Is(err, ErrBinding) {
 							t.Fatalf("user action %s before handoff returned %v", action, err)
 						}
 						if _, err := router.resolveWorkerApproval("space", id, action, true); !errors.Is(err, ErrBinding) {
@@ -243,17 +245,18 @@ func TestWorkerCommandApprovalRequiresRouterReviewOrFallback(t *testing.T) {
 					if len(visible) != 1 || visible[0].ID != id {
 						t.Fatalf("user should see exactly one approval: %+v", visible)
 					}
-					if _, err := router.ResolveRouterApproval("other-space", id, scenario.userAnswer); !errors.Is(err, ErrBinding) {
+					assertNoUnsignedGrant(t, router, id)
+					if _, err := router.resolveRouterApproval("other-space", id, scenario.userAnswer); !errors.Is(err, ErrBinding) {
 						t.Fatalf("cross-project response returned %v", err)
 					}
-					if _, err := router.ResolveRouterApproval("space", id, scenario.userAnswer); err != nil {
+					if _, err := router.resolveRouterApproval("space", id, scenario.userAnswer); err != nil {
 						t.Fatal(err)
 					}
 				}
 				if got := <-result; got != scenario.want {
 					t.Fatalf("native decision = %q, want %q", got, scenario.want)
 				}
-				if _, err := router.ResolveRouterApproval("space", id, "approve"); !errors.Is(err, ErrBinding) {
+				if _, err := router.resolveRouterApproval("space", id, "approve"); !errors.Is(err, ErrBinding) {
 					t.Fatalf("repeated approval returned %v", err)
 				}
 			})
@@ -303,7 +306,7 @@ func TestWorkerSessionApprovalStaysWithOneLiveMembership(t *testing.T) {
 			if _, err := router.resolveWorkerApproval("space", id, "forward", true); err != nil {
 				t.Fatal(err)
 			}
-			if got, err := router.ResolveRouterApproval("space", id, action); err != nil || got != state {
+			if got, err := router.resolveRouterApproval("space", id, action); err != nil || got != state {
 				t.Fatalf("%s = %s, %v", action, got, err)
 			}
 			if got := <-result; got != decision {
@@ -344,13 +347,13 @@ func TestWorkerSessionApprovalStaysWithOneLiveMembership(t *testing.T) {
 		if err := router.Release(a.proof.Spec); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := router.ResolveRouterApproval("other-space", grant, "revoke_session"); !errors.Is(err, ErrBinding) {
+		if _, err := router.resolveRouterApproval("other-space", grant, "revoke_session"); !errors.Is(err, ErrBinding) {
 			t.Fatalf("cross-project revocation returned %v", err)
 		}
 		if _, err := router.resolveWorkerApproval("space", grant, "revoke_session", true); !errors.Is(err, ErrBinding) {
 			t.Fatalf("Router revocation returned %v", err)
 		}
-		if got, err := router.ResolveRouterApproval("space", grant, "revoke_session"); err != nil || got != "session_revoked" {
+		if got, err := router.resolveRouterApproval("space", grant, "revoke_session"); err != nil || got != "session_revoked" {
 			t.Fatalf("idle grant revocation = %s, %v", got, err)
 		}
 		a.proof.Spec, a.reserved, a.active = next, next.Task, true
@@ -361,6 +364,33 @@ func TestWorkerSessionApprovalStaysWithOneLiveMembership(t *testing.T) {
 		}
 		if status := router.RouterApprovalStatus("space"); len(status.WorkerSessionApprovals) != 0 || status.SessionApprovalID != "router-grant" {
 			t.Fatalf("unexpected grants after reattachment: %+v", status)
+		}
+	})
+}
+
+func assertNoUnsignedGrant(t *testing.T, r *Runtime, id string) {
+	t.Helper()
+	keys := identity.NewApprovalKeys(t.TempDir(), "http://127.0.0.1:8787")
+	for _, action := range []string{"approve", "approve_session"} {
+		op := identity.Operation{Space: "space", ID: id, Request: "test", Action: action}
+		if state, challenge, err := r.DecideCommand(keys, op, nil); !errors.Is(err, identity.ErrNotEnrolled) || challenge != nil || state != "" {
+			t.Fatalf("unsigned %s returned %q, %v", action, state, err)
+		}
+	}
+}
+
+func TestCommandRequiresUserVerification(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, b := approvalRuntime()
+		result := waitForRouterApproval(t, r, b)
+		id := r.RouterApprovalStatus("space").Pending.ID
+		assertNoUnsignedGrant(t, r, id)
+		if b.sessionApprovalID != "" || b.pendingCommand() == nil {
+			t.Fatal("unsigned decision changed the live grant")
+		}
+		state, _, err := r.DecideCommand(nil, identity.Operation{Space: "space", ID: id, Action: "reject"}, nil)
+		if err != nil || state != "rejected" || <-result != "decline" {
+			t.Fatal(state, err)
 		}
 	})
 }

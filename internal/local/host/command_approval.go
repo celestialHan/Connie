@@ -42,6 +42,8 @@ type pendingCommandApproval struct {
 }
 
 type routerApprovalStatus struct {
+	RouterIssue            string                  `json:"router_issue,omitempty"`
+	WorkerIssue            string                  `json:"worker_issue,omitempty"`
 	Pending                *pendingCommandApproval `json:"pending"`
 	SessionApprovalID      string                  `json:"session_approval_id,omitempty"`
 	WorkerPending          []CommandApproval       `json:"worker_pending,omitempty"`
@@ -201,6 +203,17 @@ func (r *Runtime) RouterApprovalStatus(space string) routerApprovalStatus {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	status := routerApprovalStatus{}
+	if c := r.Probe(); !c.Resume {
+		status.RouterIssue = c.Reason
+	}
+	if r.worker != nil {
+		if c := r.worker.Probe(); !c.Resume {
+			status.WorkerIssue = c.Reason
+		}
+	}
+	if r.recovery[space] && status.RouterIssue == "" {
+		status.RouterIssue = "resume_failed"
+	}
 	if b := r.routerApprovalBinding(space); b != nil {
 		status.Pending, status.SessionApprovalID = b.pendingCommand(), b.sessionApprovalID
 	}
@@ -208,6 +221,9 @@ func (r *Runtime) RouterApprovalStatus(space string) routerApprovalStatus {
 		worker := r.worker
 		worker.mu.Lock()
 		defer worker.mu.Unlock()
+		if worker.recovery[space] && status.WorkerIssue == "" {
+			status.WorkerIssue = "resume_failed"
+		}
 		for key, b := range worker.binding {
 			if key == b.proof.Session && b.hasWorkerSessionApproval(space) {
 				status.WorkerSessionApprovals = append(status.WorkerSessionApprovals,
@@ -234,7 +250,7 @@ func (r *Runtime) RouterApprovalStatus(space string) routerApprovalStatus {
 	return status
 }
 
-func (r *Runtime) ResolveRouterApproval(space, id, action string) (string, error) {
+func (r *Runtime) resolveRouterApproval(space, id, action string) (string, error) {
 	if r.routerApprovalAvailable() {
 		state, err := r.resolveOwnApproval(space, id, action)
 		if err == nil {

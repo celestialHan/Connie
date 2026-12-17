@@ -40,7 +40,7 @@ export function approvalCard(workbench, spawn) {
     workbench.make('div', { class: 'row spread' },
       workbench.make('h3', {}, 'Router 请求创建新的 Worker'),
       current.state && workbench.badge(record?.state === 'expired' || current.ticket_state === 'expired' ? 'expired' : current.state)),
-    workbench.facts([['Worker 名', sessionName], ['原因', current.reason ? workbench.linkifyNodes(current.reason) : undefined]]),
+    workbench.facts([['Worker 名', sessionName], ['工作目录', current.cwd], ['原因', current.reason ? workbench.linkifyNodes(current.reason) : undefined]]),
     phase && phase !== '已启动' && phase !== '已过期' && workbench.text(phase, 'muted'),
     record && !['ready', 'submitting'].includes(record.state) && workbench.text(notices[record.state] ?? notices.failed, 'muted'),
     record?.state === 'submitting' && workbench.text('正在提交…', 'muted'),
@@ -102,7 +102,19 @@ function messageImages(workbench, sources) {
       workbench.setHidden(image, true);
       workbench.setHidden(placeholder, false);
     } } });
-    image.setAttribute('src', src);
+    if (workbench.signedIn && src.startsWith('/v1/collab/workbench/')) {
+      void workbench.fetcher(src).then(response => {
+        if (!response.ok) throw new Error();
+        return response.blob();
+      }).then(blob => {
+        if (!image.isConnected) return;
+        const url = URL.createObjectURL(blob);
+        const release = () => URL.revokeObjectURL(url);
+        image.addEventListener('load', release, { once: true });
+        image.addEventListener('error', release, { once: true });
+        image.setAttribute('src', url);
+      }).catch(() => image.dispatchEvent(new Event('error')));
+    } else image.setAttribute('src', src);
     return [image, placeholder];
   }));
 }
