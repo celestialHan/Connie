@@ -28,6 +28,9 @@ import (
 type values map[string]string
 
 func (spec commandSpec) parse(args []string) (values, []string, error) {
+	if spec.noArgs && len(args) != 0 {
+		return nil, nil, flag.ErrHelp
+	}
 	v := values{}
 	var rest []string
 	boolFields := strings.Fields("json " + spec.switches)
@@ -93,7 +96,7 @@ func native(command string, args []string) int {
 	code := 0
 	switch name {
 	case "approvals setup":
-		if len(args) != 0 {
+		if _, _, err := nativeCommands[name].parse(args); err != nil {
 			return failure(command, args, "invalid_options", 2)
 		}
 		if err := identity.Enroll(ctx, home, os.Stderr); err != nil {
@@ -268,7 +271,7 @@ func native(command string, args []string) int {
 		}
 
 	case "skill show":
-		v, _, e := options(args, "", "reference", 0)
+		v, _, e := nativeCommands[name].parse(args)
 		if e != nil {
 			return failure(command, args, "invalid_options", 2)
 		}

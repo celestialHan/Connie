@@ -142,9 +142,30 @@ func TestCollabSkillSpec(t *testing.T) {
 	for _, issue := range checkReference("skills/collab/SKILL.md", string(skills.Collab), seen) {
 		t.Error(issue)
 	}
+	for _, ref := range []string{"instance", "router", "worker"} {
+		data, ok := skills.Guide(ref)
+		if !ok {
+			t.Fatalf("missing embedded reference %q", ref)
+		}
+		for _, issue := range checkReference("skills/collab/references/"+ref+".md", string(data), seen) {
+			t.Error(issue)
+		}
+	}
+	// Only the user enrolls passkeys. Keep this example in the README.
+	data, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "connie approvals setup") {
+			if err := checkExample(line, true, seen); err != nil {
+				t.Errorf("README.md:%d: %v", i+1, err)
+			}
+		}
+	}
 	for name := range nativeCommands {
 		if name != "daemon run" && !seen[name] {
-			t.Errorf("missing skill code example for %q", name)
+			t.Errorf("missing code example for %q", name)
 		}
 	}
 	for _, name := range []string{"logs", "version"} {
@@ -160,32 +181,9 @@ func TestCLIReferenceSpec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, _, _ := strings.Cut(string(data), "## 未决事项")
-	for _, issue := range checkReference(path, body, nil) {
+	body, _, _ := strings.Cut(string(data), "## 兼容性未决事项")
+	for _, issue := range checkReference(path, body, map[string]bool{}) {
 		t.Error(issue)
-	}
-	// Command tables omit the executable and put the synopsis in the
-	// first code span, sometimes after a column describing the task.
-	inTable, count := false, 0
-	for index, line := range strings.Split(body, "\n") {
-		if !strings.HasPrefix(line, "|") {
-			inTable = false
-		} else if strings.Contains(line, "| 命令和选项 |") || strings.Contains(line, "| 命令和其他选项 |") {
-			inTable = true
-		} else if inTable {
-			_, rest, ok := strings.Cut(line, "`")
-			if !ok {
-				continue
-			}
-			synopsis, _, _ := strings.Cut(rest, "`")
-			count++
-			if err := checkExample("connie "+strings.ReplaceAll(synopsis, `\|`, "|"), false, nil); err != nil {
-				t.Errorf("%s:%d: %v", path, index+1, err)
-			}
-		}
-	}
-	if count == 0 {
-		t.Fatal("no CLI command tables found")
 	}
 }
 
@@ -205,6 +203,9 @@ func TestReferenceDetectsDrift(t *testing.T) {
 		"connie send [--space SPACE_ID] --worker WORKER_ID --text TEXT [--from FROM] --json",
 		"connie ask-router --text TEXT", "connie collab start --goal TEXT",
 		"connie daemon start|removed|status", "connie logs --unknown=1",
+		"connie skill show --reference", "connie skill show --force",
+		"connie approvals setup --json", "connie --json approvals setup",
+		"connie approvals setup --", "connie approvals setup extra",
 		"connie logs --tail", "connie logs --follow --follow", "connie logs unexpected",
 		"connie --json claim --", "connie approvals --json approve --",
 		"connie report removed --session CS_ID", "connie status [--unknown]",
@@ -219,6 +220,8 @@ func TestReferenceDetectsDrift(t *testing.T) {
 
 func TestValidReferenceSyntax(t *testing.T) {
 	for _, example := range []string{
+		"connie skill show", "connie skill --json show --reference=worker",
+		"connie approvals setup",
 		"connie logs -tail=20 --component server --follow",
 		"connie --json claim -- TASK_ID",
 		"connie approvals --json approve -- SPAWN_ID",

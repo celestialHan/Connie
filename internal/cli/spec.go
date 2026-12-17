@@ -6,7 +6,8 @@ import "strings"
 // exclusive options still depend on the individual command and session.
 type commandSpec struct {
 	role, fields, switches string
-	positional             int // -1 allows zero or one
+	positional             int  // -1 allows zero or one
+	noArgs                 bool // Reject even --json and the -- terminator.
 }
 
 const contextWatch = "watch"
@@ -26,10 +27,12 @@ var nativeCommands = map[string]commandSpec{
 	"status":        statusSpec,
 	"daemon status": statusSpec,
 	"doctor":        statusSpec,
+	"skill show":    {fields: "reference"},
 	"skill install": {switches: "force"},
 
 	"login":             {role: "user"},
 	"session open":      {role: "user", fields: "cwd tool"},
+	"approvals setup":   {noArgs: true},
 	"approvals list":    {role: "user"},
 	"approvals approve": {role: "user", fields: "binding-hash request-id", positional: 1},
 	"approvals reject":  {role: "user", fields: "binding-hash request-id", positional: 1},
