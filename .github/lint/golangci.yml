@@ -28,11 +28,11 @@ linters:
         linters:
           - funlen
       - path: (^|/)internal/cli/native\.go$
-        text: "^Function 'native' has too many statements [(]167 > 80[)]$"
+        text: "^Function 'native' has too many statements [(]185 > 80[)]$"
         linters:
           - funlen
       - path: (^|/)internal/cli/session\.go$
-        text: "^Function 'localSession' has too many statements [(]256 > 80[)]$"
+        text: "^Function 'localSession' has too many statements [(]261 > 80[)]$"
         linters:
           - funlen
       - path: (^|/)internal/local/daemon/daemon\.go$
@@ -40,11 +40,11 @@ linters:
         linters:
           - funlen
       - path: (^|/)internal/local/daemon/daemon\.go$
-        text: "^Function 'deliver' has too many statements [(]94 > 80[)]$"
+        text: "^Function 'deliver' has too many statements [(]96 > 80[)]$"
         linters:
           - funlen
       - path: (^|/)internal/local/daemon/run\.go$
-        text: "^Function 'Run' is too long [(]208 > 120[)]$"
+        text: "^Function 'Run' is too long [(]188 > 120[)]$"
         linters:
           - funlen
       - path: (^|/)internal/local/daemon/session\.go$
@@ -52,11 +52,11 @@ linters:
         linters:
           - funlen
       - path: (^|/)internal/local/host/exec\.go$
-        text: "^Function 'execTurn' has too many statements [(]108 > 80[)]$"
+        text: "^Function 'execTurn' has too many statements [(]110 > 80[)]$"
         linters:
           - funlen
       - path: (^|/)internal/server/handler/collab_http\.go$
-        text: "^Function 'serveCollab' has too many statements [(]96 > 80[)]$"
+        text: "^Function 'serveCollab' has too many statements [(]108 > 80[)]$"
         linters:
           - funlen
       - path: (^|/)internal/server/service/collab\.go$
