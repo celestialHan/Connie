@@ -131,7 +131,7 @@ func (d *Daemon) spawn(ctx context.Context, w work) error {
 	if claim.State != "claimed" || claim.Spawn != w.Spawn {
 		return host.ErrBinding
 	}
-	r := row{ID: w.Spawn, Space: w.Space, State: "consuming", Spec: host.Spec{Work: w.ID, Claim: claim.Claim, CWD: w.CWD}}
+	r := row{ID: w.Spawn, Space: w.Space, State: "consuming", Spec: host.Spec{Work: w.ID, Claim: claim.Claim, CWD: w.CWD, WorkerRole: w.Role}}
 	if err = d.persist(localstore.Launch, r); err != nil {
 		return err
 	}
@@ -156,7 +156,7 @@ func (d *Daemon) spawn(ctx context.Context, w work) error {
 		return err
 	}
 	spec := r.Spec
-	spec.ApprovedSpawn = true
+	spec.ApprovedSpawn, spec.Space = true, w.Space
 	proof, err := d.Host.Launch(ctx, spec)
 	if err != nil || !proof.Owned || !proof.Verified || proof.Visible || proof.Intervenable || proof.Thread == "" || proof.CWD != r.CWD || proof.Launch != r.Launch || proof.Session == "" {
 		r.State = "unknown"
@@ -200,7 +200,7 @@ func (d *Daemon) resumeWorker(ctx context.Context, w worker) error {
 	if err != nil {
 		return err
 	}
-	spec := host.Spec{Launch: launch.Launch, Session: w.Session, Space: w.Space, CWD: w.CWD, Scope: w.Scope, ApprovedSpawn: true}
+	spec := host.Spec{Launch: launch.Launch, Session: w.Session, Space: w.Space, CWD: w.CWD, Scope: w.Scope, ApprovedSpawn: true, WorkerRole: launch.WorkerRole}
 	deadline, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	proof, err := runtime.ResumeWorker(deadline, spec, thread)
@@ -389,7 +389,7 @@ func (d *Daemon) dispatch(ctx context.Context, w work) error {
 		spec.MemberEpoch = max(worker.Epoch, 1)
 	}
 	if w.InboxWorker != "" {
-		spec.InboxItem, spec.Text = w.ID, managedInboxReminder(w, task.Text)+" Follow the task instructions and the session's command approval policy, then call report when finished."
+		spec.InboxItem, spec.Text = w.ID, managedInboxReminder(w, task.Text)
 	}
 	// A claiming row guarantees Start has never been called. Once starting
 	// is durable, losing the acknowledgement requires host reconciliation.

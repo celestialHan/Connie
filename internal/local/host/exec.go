@@ -12,6 +12,7 @@ import (
 
 	"connie/internal/local/agentadapter"
 	"connie/internal/local/identity"
+	"connie/skills"
 )
 
 func (r *Runtime) execCapable() bool {
@@ -58,7 +59,7 @@ func (r *Runtime) execTurn(ctx context.Context, b *binding, text string, images 
 		r.mu.Unlock()
 		return Evidence{}, err
 	}
-	prior, cwd := b.proof.Thread, b.proof.CWD
+	prior, cwd, space := b.proof.Thread, b.proof.CWD, b.proof.Space
 	b.startingTurn = true
 	r.mu.Unlock()
 	accepted := make(chan Evidence, 1)
@@ -85,7 +86,10 @@ func (r *Runtime) execTurn(ctx context.Context, b *binding, text string, images 
 		return Evidence{}, err
 	}
 	tools, _ := json.Marshal(specs(toolKeys))
-	cmd.Stdin = strings.NewReader("You are the Connie Router. Answer with one JSON object containing operation and arguments, or operation none. Available tools: " + string(tools) + "\nInput: " + text)
+	if prior == "" {
+		text = skills.Guidance(space, "Router") + "\n\n" + text
+	}
+	cmd.Stdin = strings.NewReader(skills.ExecPrompt(string(tools), text))
 	cmd.Stderr = io.Discard
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {

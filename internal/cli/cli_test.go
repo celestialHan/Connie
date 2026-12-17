@@ -21,6 +21,7 @@ import (
 
 	"connie/internal/local/collabclient"
 	"connie/internal/local/ipc"
+	"connie/skills"
 )
 
 func TestCLIProcess(t *testing.T) {
@@ -37,6 +38,38 @@ func cliProcess(t *testing.T, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestCLIProcess$", "--"}, args...)...)
 	cmd.Env = append(os.Environ(), "CONNIE_CLI_TEST_PROCESS=1")
 	return cmd
+}
+
+func TestSkillShowOffline(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "uninitialized")
+	t.Setenv("CONNIE_HOME", home)
+	guide, err := cliProcess(t, "skill", "show").Output()
+	if err != nil || string(guide) != string(skills.Collab) || strings.Contains(string(guide), "connie approvals approve") {
+		t.Fatalf("unexpected default guide: %v", err)
+	}
+	for name, command := range map[string]string{
+		"router": "connie collab log", "worker": "connie attach", "instance": "connie doctor",
+	} {
+		if !strings.Contains(string(guide), "connie skill show --reference "+name) {
+			t.Fatalf("guide does not link to %s", name)
+		}
+		raw, err := cliProcess(t, "skill", "show", "--reference", name, "--json").Output()
+		var doc struct{ Skill, Content string }
+		if err != nil || json.Unmarshal(raw, &doc) != nil || doc.Skill != "collab" ||
+			!strings.Contains(doc.Content, command) || (name != "instance" && strings.Contains(doc.Content, "connie approvals approve")) {
+			t.Fatalf("unexpected reference %s: %v, %s", name, err, raw)
+		}
+	}
+	for _, name := range []string{"unknown", "../SKILL"} {
+		err := cliProcess(t, "skill", "show", "--reference", name).Run()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 {
+			t.Fatalf("reference %q: expected invalid options, got %v", name, err)
+		}
+	}
+	if _, err := os.Stat(home); !os.IsNotExist(err) {
+		t.Fatalf("skill show should not initialize a home: %v", err)
+	}
 }
 
 func TestLogsFollowIncludesTextDiagnostics(t *testing.T) {

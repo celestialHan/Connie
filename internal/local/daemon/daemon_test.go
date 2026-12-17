@@ -250,8 +250,8 @@ func TestDaemonServerIntegrationMockRouterAcrossServerAndDaemonRestart(t *testin
 		t.Fatalf("same-host recovery failed: first=%+v next=%+v err=%v", first, next, err)
 	}
 	if recorded.spec.ReplyMessageID != message.ID || !strings.HasPrefix(recorded.text, expectedCollaborationHeader(space)) ||
-		!strings.Contains(recorded.text, "Describe the attached image.") || !strings.Contains(recorded.text, executeInboxAssignment) ||
-		!strings.Contains(recorded.text, "--ack "+message.ID) || len(recorded.images) != 1 ||
+		!strings.Contains(recorded.text, "Describe the attached image.") || !strings.Contains(recorded.text, "from=user") ||
+		!strings.Contains(recorded.text, "item="+message.ID) || len(recorded.images) != 1 ||
 		recorded.images[0].MediaType != "image/png" || !bytes.Equal(recorded.images[0].Bytes, png) {
 		t.Fatalf("Router input did not contain the reminder and original image: %+v, %q", recorded.spec, recorded.text)
 	}
@@ -515,10 +515,10 @@ func testRouterWriteback(t *testing.T, d *Daemon, app http.Handler, userToken, r
 		if err := d.Cycle(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if testHost.spec.ReplyMessageID != message.ID || !strings.Contains(testHost.text, "--item "+message.ID+" --json") ||
+		if testHost.spec.ReplyMessageID != message.ID || !strings.Contains(testHost.text, "item="+message.ID+" from=user") ||
 			!strings.Contains(testHost.text, "ask "+mode) ||
 			!strings.HasPrefix(testHost.text, expectedCollaborationHeader(router.Space)) ||
-			!strings.Contains(testHost.text, executeInboxAssignment) ||
+			strings.Contains(testHost.text, blanketAuthorization) ||
 			!strings.Contains(testHost.text, "Connie will put it in the original conversation") {
 			t.Fatalf("incorrect PMO reminder: %+v, %q", testHost.spec, testHost.text)
 		}
@@ -688,7 +688,7 @@ func testCooperativeQuestion(t *testing.T, d *Daemon, request sessionCommand, me
 	}
 	capture := d.Host.(*replyTestHost)
 	if capture.spec.Work != letter.ID || capture.spec.ReplyMessageID != "" ||
-		!strings.Contains(capture.text, "--target "+member.ID+" --reply-to "+letter.ID) ||
+		!strings.Contains(capture.text, "item="+letter.ID+" from=worker/"+member.ID) || !strings.Contains(capture.text, "via send") ||
 		strings.Contains(capture.text, "original conversation") {
 		t.Fatalf("incorrect Worker conversation reminder: %+v %q", capture.spec, capture.text)
 	}
@@ -700,11 +700,11 @@ func testCooperativeQuestion(t *testing.T, d *Daemon, request sessionCommand, me
 		t.Fatal(err)
 	}
 	h := d.Host.(*replyTestHost)
-	if h.spec.ReplyMessageID != "" || !strings.Contains(h.text, "connie inbox --space "+member.Space+" --item "+question.ID) ||
-		!strings.Contains(h.text, "connie reply --space "+member.Space+" --message "+question.ID) ||
+	if h.spec.ReplyMessageID != "" || !strings.Contains(h.text, "kind=question item="+question.ID) ||
+		!strings.Contains(h.text, "Answer the Worker via reply") ||
 		!strings.Contains(h.text, "What directory?") ||
 		!strings.HasPrefix(h.text, expectedCollaborationHeader(member.Space)) ||
-		!strings.Contains(h.text, "--ack "+question.ID) || strings.Contains(h.text, executeInboxAssignment) {
+		!strings.Contains(h.text, "from=worker/"+member.ID) || strings.Contains(h.text, blanketAuthorization) {
 		t.Fatalf("incorrect question reminder: %q", h.text)
 	}
 	var answer work

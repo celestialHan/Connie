@@ -139,3 +139,14 @@ func MessageSpace(tx *sql.Tx, stream string) *sql.Row {
 func HasFirstEvent(tx *sql.Tx, stream string) *sql.Row {
 	return tx.QueryRow("SELECT EXISTS(SELECT 1 FROM collab_event WHERE stream=? AND seq=1)", stream)
 }
+
+// Do not grandfather local grants issued before user verification was required.
+// In-flight and already started Workers retain their existing recovery records.
+func RetireUnverifiedGrants(tx *sql.Tx) error {
+	_, err := tx.Exec(`UPDATE collab_space SET data=json_set(data,'$.auto_approve_spawn',json('false'))
+ WHERE json_extract(data,'$.auto_approve_spawn')=1 AND coalesce(json_extract(data,'$.spawn_verified'),0)!=1;
+ UPDATE collab_spawn SET data=json_set(data,'$.state','expired')
+ WHERE json_extract(data,'$.state')='approved' AND json_extract(data,'$.launch_state')='not_started'
+ AND coalesce(json_extract(data,'$.spawn_verified'),0)!=1;`)
+	return err
+}

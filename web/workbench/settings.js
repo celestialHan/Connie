@@ -1,6 +1,8 @@
+import { codexSettings } from './codex-settings.js';
 import { notices } from './constants.js';
 import { commandApprovalControls } from './conversation.js';
 import { fillLayer } from './dialogs.js';
+import { logout } from './login.js';
 import { whileWriting } from './polling.js';
 import { render } from './render.js';
 import { validID } from './routing.js';
@@ -71,6 +73,28 @@ function projectNameForm(workbench, projectTitle) {
       workbench.make('button', { type: 'submit', class: 'primary', disabled: current.pending, 'data-focus': 'save-project-name' }, '保存')));
 }
 
+export function accountSettings(workbench) {
+  if (!workbench.signedIn) return null;
+  const signOut = async () => {
+    if (workbench.loggingOut) return;
+    workbench.loggingOut = true;
+    workbench.logoutFailed = false;
+    render(workbench);
+    try { await logout(); }
+    catch {
+      workbench.loggingOut = false;
+      workbench.logoutFailed = true;
+      render(workbench);
+    }
+  };
+  return workbench.make('section', { class: 'row spread account-settings', 'aria-label': '工作台账号' },
+    workbench.make('div', {}, workbench.make('h2', {}, '工作台账号'),
+      workbench.logoutFailed ? workbench.make('p', { role: 'alert' }, '无法确认退出成功，登录可能仍有效。请重试。')
+        : workbench.text('已通过 Google 登录', 'muted')),
+    workbench.button(workbench.loggingOut ? '正在退出…' : '退出登录', signOut,
+      { disabled: workbench.loggingOut, 'data-focus': 'logout' }));
+}
+
 export function settingsView(workbench, projectTitle) {
   const remove = workbench.button('删除项目', () => {
     if (workbench.deletion?.id !== workbench.route.projectId) workbench.deletion = { id: workbench.route.projectId };
@@ -100,7 +124,9 @@ export function settingsView(workbench, projectTitle) {
   }, workbench.make('option', { value: 'false' }, '每次确认'), workbench.make('option', { value: 'true' }, '始终确认'));
   select.value = String(workbench.savingSpawnAutoApproval.get(id) ?? enabled);
   return workbench.make('div', { class: 'reading stack' },
+    accountSettings(workbench), codexSettings(workbench),
     projectNameForm(workbench, projectTitle),
+    !workbench.signedIn && workbench.text('本机审批使用通行密钥。首次绑定请在自己的终端运行 connie approvals setup。', 'muted'),
     workbench.make('label', { class: 'stack' }, 'Worker 启动审批', select),
     commandApprovalControls(workbench, 'session', { id: workbench.view.routerApproval?.value?.sessionApprovalID }),
     ...(workbench.view.routerApproval?.value?.workerSessionApprovals ?? []).map(grant => commandApprovalControls(workbench, 'worker-session', grant)),
