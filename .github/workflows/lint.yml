@@ -39,7 +39,10 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: ${{ matrix.item == 'security-workflow' && '0' || '1' }}
+          # PR merge commits have the target commit as a parent. Pushes may span multiple commits.
+          fetch-depth: >-
+            ${{ matrix.item == 'security-workflow' && '0' ||
+                matrix.item == 'structure' && (github.event_name == 'pull_request' && '2' || '0') || '1' }}
           persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         if: matrix.go
@@ -60,6 +63,7 @@ jobs:
       - name: Run lint
         env:
           LINT_ITEM: ${{ matrix.item }}
+          CONNIE_LINT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: sh scripts/lint.sh "$LINT_ITEM"
 
   external-links:

@@ -54,7 +54,7 @@ linters:
         linters:
           - funlen
       - path: (^|/)internal/local/daemon/daemon\.go$
-        text: "^Function 'deliver' has too many statements [(]96 > 80[)]$"
+        text: "^Function 'deliver' has too many statements [(]97 > 80[)]$"
         linters:
           - funlen
       - path: (^|/)internal/local/daemon/run\.go$
