@@ -533,3 +533,100 @@ test('member helpers map session name, online status, agent, user and mode hones
   assert.equal(memberUser({ display_name: '旧版会话' }), '未知');
   assert.equal(memberUser({ session_name: '主会话', display_name: id }), '未知');
 });
+
+test('Passkey approvals preserve the request and never retry cancellation or prompt on rejection', async t => {
+  const saved = ['location', 'PublicKeyCredential', 'navigator'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+  t.after(() => {
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  });
+  const options = { challenge: 'one-time', rpId: 'localhost', userVerification: 'required' };
+  let count = 0, cancel = false;
+  class Key {
+    static parseRequestOptionsFromJSON(value) { return value; }
+    toJSON() { return { id: 'key' }; }
+  }
+  Object.defineProperties(globalThis, {
+    location: { configurable: true, value: { hostname: 'localhost' } },
+    PublicKeyCredential: { configurable: true, value: Key },
+    navigator: { configurable: true, value: { credentials: { get: async ({ publicKey }) => {
+      count++;
+      assert.deepEqual(publicKey, options);
+      if (cancel) throw new Error();
+      return new Key();
+    } } } },
+  });
+  const calls = [];
+  const api = createAPI((path, init) => {
+    const body = JSON.parse(init.body);
+    calls.push(body);
+    return body.proof ? response({ state: 'approved' }) : response({ code: 'passkey_required', options }, 428);
+  });
+  const req = { action: 'approve', id: 'original', request_id: 'same' };
+  assert.equal((await api.respondToRouterApproval('s', req)).state, 'ready');
+  assert.deepEqual(calls, [req, { ...req, proof: { challenge: options.challenge, credential: { id: 'key' } } }]);
+  cancel = true;
+  assert.equal((await api.respondToRouterApproval('s', { ...req, action: 'approve_session' })).state, 'passkey_cancelled');
+  assert.equal((await api.setSpawnAutoApproval('s', true, 'r')).state, 'passkey_cancelled');
+  assert.equal((await api.decision('spawn', { decision: 'approve' })).state, 'passkey_cancelled');
+  await api.respondToRouterApproval('s', { ...req, action: 'reject' });
+  assert.equal(count, 4);
+  assert.equal(calls.length, 6);
+  globalThis.location.hostname = '127.0.0.1';
+  assert.equal((await api.respondToRouterApproval('s', req)).state, 'passkey_origin');
+  assert.equal(count, 4);
+});
+
+test('Google session applies only to Workbench API calls and 401 never replays a write', async () => {
+  const { authenticatedFetch } = await import('./login.js');
+  const calls = [];
+  let expired = 0;
+  const send = authenticatedFetch(async (path, options) => {
+    calls.push({ path, options });
+    return response({}, 401);
+  }, 'test-session', () => expired++);
+  await send('/workbench/host.json', {});
+  await send('https://example.org', {});
+  await send('/v1/collab/workbench/approvals/spawn', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
+  assert.equal(expired, 1);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].options.headers, undefined);
+  assert.equal(calls[1].options.headers, undefined);
+  assert.equal(calls[2].options.headers['X-Connie-Session'], 'test-session');
+  assert.equal(calls[2].options.redirect, 'error');
+  assert.equal(calls[2].options.credentials, 'same-origin');
+});
+
+test('session renewal requires visible use, throttles, and cannot revive an expired session', async t => {
+  const { activityRenewal } = await import('./login.js');
+  const key = 'connie.workbench.session';
+  const token = 'a'.repeat(32);
+  const wb = await workbench(t, { storage: { [key]: token } });
+  const calls = [];
+  const redirects = [];
+  wb.location.replace = url => redirects.push(url);
+  let now = 0;
+  const activity = activityRenewal(token, () => now);
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push([url, options.credentials, options.headers['X-Connie-Session'], JSON.parse(options.body).action]);
+    return response({ authenticated: calls.length === 1 });
+  });
+  wb.doc.visibilityState = 'hidden';
+  await activity();
+  await activity({ isTrusted: true });
+  assert.equal(calls.length, 0);
+  wb.doc.visibilityState = 'visible';
+  await activity();
+  await activity({ isTrusted: true });
+  assert.deepEqual(calls, [['/workbench/session', 'same-origin', token, 'renew']]);
+  now += 16 * 60_000;
+  await activity({ isTrusted: false });
+  assert.equal(calls.length, 1);
+  assert.equal(wb.storage.get(key), token);
+  await activity({ isTrusted: true });
+  assert.equal(calls.length, 2);
+  assert.equal(wb.storage.has(key), false);
+  assert.deepEqual(redirects, ['/workbench/login/' + wb.location.hash]);
+});
