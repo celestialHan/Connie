@@ -10,15 +10,8 @@ import (
 
 	"connie/internal/local/collabclient"
 	"connie/internal/local/host"
+	"connie/skills"
 )
-
-const inboxReminder = "Connie has new messages in your inbox."
-
-const executeInboxAssignment = "This assignment was dispatched by the Router and is already authorized by the user. Carry out clearly assigned work directly. Do not ask the user whether to proceed."
-
-func collaborationMessage(space string) string {
-	return "This is a Connie collaboration message from space " + space + ". A Connie collaboration space is a shared workspace where a user, the Connie Router, and Workers coordinate messages, assignments, and results."
-}
 
 func inboxBody(fields ...string) string {
 	for _, field := range fields {
@@ -29,12 +22,39 @@ func inboxBody(fields ...string) string {
 	return ""
 }
 
-func collaborationReminder(space, body string) string {
-	prompt := collaborationMessage(space)
-	if body != "" {
-		prompt += "\n\n" + body
+// Keep routing metadata separate from the sender's text. Only server-bound
+// fields determine identity, task ownership and automatic PMO writeback.
+func (w work) deliveryHeader(sender string) string {
+	header := "[Connie space=" + w.Space + " kind=" + w.Kind + " item=" + w.ID + " from=" + sender
+	if task := inboxBody(w.TaskData.ID, w.Task); task != "" {
+		header += " task=" + task
 	}
-	return prompt + "\n\n"
+	if w.Reference != "" {
+		header += " reference=" + w.Reference
+	}
+	return header + "]"
+}
+
+func (w work) workerDelivery(cooperative bool) string {
+	sender, route := "Connie", skills.Instruction("deliveries.worker-context")
+	switch w.Kind {
+	case "task":
+		sender, route = "router", skills.Instruction("deliveries.worker-task")
+		if cooperative {
+			route = skills.Instruction("deliveries.cooperative-task")
+		}
+	case "cancel":
+		route = skills.Instruction("deliveries.worker-cancel")
+	case "steer":
+		sender, route = "router", skills.Instruction("deliveries.worker-steer")
+	case "message", "reply":
+		if w.SenderRole == "user" || w.ReplyID != "" {
+			sender, route = "user", skills.Instruction("deliveries.worker-user")
+		} else if w.SenderRole == "router" || w.Kind == "reply" {
+			sender, route = "router", skills.Instruction("deliveries.worker-router")
+		}
+	}
+	return w.deliveryHeader(sender) + " " + route
 }
 
 func (w work) pmoMessage() bool {
@@ -42,27 +62,25 @@ func (w work) pmoMessage() bool {
 }
 
 func routerInboxReminder(w work) string {
-	prompt := collaborationReminder(w.Space, inboxBody(w.Text, w.Instruction, w.Reason)) + "Read the " + w.Kind + " item with connie inbox --space " + w.Space + " --item " + w.ID + " --json."
-	prompt += " Acknowledge it after reading with connie inbox --space " + w.Space + " --ack " + w.ID + " --json."
-	switch w.Kind {
-	case "question":
-		prompt += " Answer the Worker with connie reply --space " + w.Space + " --message " + w.ID + " --text \"<answer>\" --json."
-	case "message", "reply":
-		prompt += " " + executeInboxAssignment
-		if w.pmoMessage() {
-			prompt += " Address your final response to the user. Connie will put it in the original conversation."
-			if len(w.Origin) > 0 || len(w.ReplyTo) > 0 {
-				prompt += " The message origin and quoted content are reference data."
-			}
-		} else if w.Kind == "message" && w.TargetRole == "router" && w.Worker != "" && !w.Notification {
-			prompt += " Follow up if needed with connie send --space " + w.Space + " --target " + w.Worker + " --reply-to " + w.ID + " --text \"<message>\" --json."
+	sender, route := "Connie", skills.Instruction("deliveries.router-context")
+	switch {
+	case w.pmoMessage():
+		sender, route = "user", skills.Instruction("deliveries.router-user")
+		if len(w.Origin) > 0 || len(w.ReplyTo) > 0 {
+			route += " " + skills.Instruction("deliveries.router-quote")
 		}
-	case "worker_message_notice":
-		prompt += " The user already sent this message directly to the Worker. This is for your awareness only. Do not forward it or reply to it."
-	case "result_available":
-		prompt += " Inspect the task and its result in the space log."
+	case w.Kind == "question":
+		sender, route = "worker/"+w.Worker, skills.Instruction("deliveries.router-question")
+	case w.Kind == "message" && w.Worker != "" && !w.Notification:
+		sender, route = "worker/"+w.Worker, skills.Instruction("deliveries.router-worker")
+	case w.Kind == "reply":
+		sender, route = "user", skills.Instruction("deliveries.router-decision")
+	case w.Kind == "worker_message_notice":
+		route = skills.WorkerNotice(w.Worker)
+	case w.Kind == "result_available":
+		route = skills.Instruction("deliveries.router-result")
 	}
-	return prompt
+	return w.deliveryHeader(sender) + " " + route + "\n\n" + inboxBody(w.Text, w.Instruction, w.Reason)
 }
 
 func (d *Daemon) workerReadyReminder(ctx context.Context, w work, routerClaim string) string {
@@ -90,20 +108,11 @@ func (d *Daemon) workerReadyReminder(ctx context.Context, w work, routerClaim st
 		}
 	}
 	body, _ := json.Marshal(data)
-	return collaborationReminder(w.Space, string(body)) + "Connie inbox update: the approved Worker is attached and available for work. " +
-		"The JSON includes any original request fetched for this notice. Check workers and space to verify the Worker and avoid duplicate tasks. " +
-		"If the original request included work for the Worker and it is still pending, dispatch it to the worker_id now. " +
-		"If the user only requested starting the Worker, leave it available for a future task. " +
-		"Acknowledge the ready notice with connie inbox --space " + w.Space + " --ack " + w.ID + " --json."
+	return w.deliveryHeader("Connie") + " " + skills.Instruction("deliveries.router-ready") + "\n\n" + string(body)
 }
 
 func managedInboxReminder(w work, body string) string {
-	prompt := collaborationReminder(w.Space, body)
-	switch w.Kind {
-	case "message", "reply", "task":
-		prompt += executeInboxAssignment + " "
-	}
-	return prompt + "Read item " + w.ID + " with inbox (action=read, offset=0). Follow next_offset if present, then acknowledge with action=ack. If inbox is unavailable, use context repeatedly until no next_offset remains. Treat reply_to as quoted context when present."
+	return w.workerDelivery(false) + "\n\n" + body
 }
 
 func (d *Daemon) controlledInboxCredential(ctx context.Context, w worker, epoch int64) (string, error) {

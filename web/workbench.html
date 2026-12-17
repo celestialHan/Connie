@@ -8,7 +8,8 @@
   <script type="module" src="/workbench/workbench.js"></script>
 </head>
 <body>
-  <header class="topbar">
+  <div id="startup" class="login-screen" role="status">正在检查登录状态…</div>
+  <header class="topbar" hidden>
     <button id="menu" class="icon-button mobile" type="button" aria-label="打开成员列表" aria-haspopup="dialog" aria-expanded="false" hidden></button>
     <span class="brand">Connie</span>
     <div id="project-picker" class="project-picker">
@@ -20,7 +21,11 @@
     <button id="appearance" class="icon-button" type="button" aria-label="外观" aria-haspopup="dialog" aria-expanded="false"></button>
     <button id="help" class="icon-button" type="button" aria-label="帮助" aria-haspopup="dialog" aria-expanded="false"></button>
   </header>
-  <div id="workspace" class="workspace" data-page="workbench">
+  <section id="codex-login" class="codex-login" hidden aria-live="polite">
+    <span id="codex-status"></span>
+    <button type="button" id="connect-codex" class="primary">登录 Codex</button>
+  </section>
+  <div id="workspace" hidden class="workspace" data-page="workbench">
     <aside id="rail" class="rail" aria-label="成员列表" hidden>
       <header class="rail-header">
         <h2>成员列表</h2>

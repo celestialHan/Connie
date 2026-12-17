@@ -66,6 +66,10 @@ func TestDiscoverMatchesNativeAgentEnvironment(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	filtered := DiscoverFiltered(t.Context(), home, "", "", "", &CodexAccess{Disabled: true})
+	if len(filtered) != 2 || filtered[0].Tool == "codex" || filtered[1].Tool == "codex" {
+		t.Fatal("Codex history filter ignored")
+	}
 	titles := map[string]string{"codex": "Resolve sync conflict", "claude_code": "Review the release plan", "trae": "Review TRAE setup"}
 	check := func(t *testing.T, codex, claude, trae string) {
 		t.Helper()

@@ -230,7 +230,7 @@
     },
     "docs/product-design": {
       "dirs": [],
-      "files": ["information-architecture.md", "product-design.md", "ui-design.md"]
+      "files": ["information-architecture.md", "product-design.md"]
     },
     "docs/technical-design": {
       "dirs": [],
@@ -252,6 +252,7 @@
         "assets.go",
         "assets_test.go",
         "index.html",
+        "login.html",
         "workbench.css",
         "workbench.html",
         "workbench.js",
