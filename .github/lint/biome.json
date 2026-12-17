@@ -81,5 +81,5 @@
       }
     }
   ],
-  "plugins": ["./no-raw-html.grit"]
+  "plugins": ["./no-raw-html.grit", "./browser-methods.grit"]
 }

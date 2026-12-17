@@ -38,14 +38,22 @@ funlen 同时超出两项时只报告语句数。因此 `structure` 还会按 [f
 
 ## 前端
 
-引擎：Biome 2.6.9，配置在 [biome.json](biome.json)；另有一条 GritQL 规则 [no-raw-html.grit](no-raw-html.grit)。
+引擎：Biome 2.6.9，配置在 [biome.json](biome.json)；GritQL 规则见 [no-raw-html.grit](no-raw-html.grit) 和 [browser-methods.grit](browser-methods.grit)。
 
 - 开推荐规则，该用 `const` 的不能用 `var`
 - 禁止 `innerHTML`、`outerHTML`、`insertAdjacentHTML`、`document.write` / `writeln`
+- 传递 `globalThis` / `window` 上的 `fetch`、计时器、媒体查询等方法时，绑定原对象或用闭包调用。注销监听器时复用注册时的函数引用。静态规则检查列出的方法名和点号访问，不追踪别名或解构。
 - 长文件与长函数门禁（均设为 `error`）：JS 文件上限 500 行、JS 函数上限 100 行（`skipBlankLines: true`）；CSS 文件上限 800 行；JS 测试文件（`*.test.mjs` / `*-test.mjs`）文件上限 800 行且关闭函数上限；契约 JSON 不设硬上限
 - 观察页三个冻结文件不查，工作台要查
 
 本地：`sh scripts/lint.sh web`。工作台的程序化焦点锚点统一使用 `[tabindex="-1"]:focus` 抑制描边，由 `npm test` 中的[焦点测试](../../web/workbench/message-delivery.test.mjs)检查。
+
+在临时副本中分别还原以下写法，运行 `sh scripts/lint.sh web` 和 `node --test --test-isolation=none --test-name-pattern='createAPI defaults|member rail drag removes' web/workbench.test.mjs`，可复现两类回归。
+
+| 临时改动 | Biome 报错 | 测试报错 |
+| --- | --- | --- |
+| `api.js` 中将默认参数改为 `fetcher = globalThis.fetch` | `Call the browser method on its owner or bind it to that owner.` | `fetch requires the browser global receiver` |
+| `appearance.js` 中改为 `globalThis.removeEventListener?.(type, listener.bind(null))` | `Reuse the registered listener. Binding again creates a different function.` | `pointerup removes the registered pointermove listener` |
 
 ## 文档
 

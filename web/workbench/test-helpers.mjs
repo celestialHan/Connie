@@ -155,17 +155,14 @@ export async function workbench(t, {
   };
   const globals = {
     document: doc, location, localStorage, history,
-    addEventListener: window.addEventListener.bind(window), removeEventListener: window.removeEventListener.bind(window),
-    matchMedia: media.matchMedia, scrollX: 0,
+    addEventListener: browserMethod('addEventListener', window.addEventListener.bind(window)),
+    removeEventListener: browserMethod('removeEventListener', window.removeEventListener.bind(window)),
+    matchMedia: browserMethod('matchMedia', media.matchMedia), scrollX: 0,
     get innerWidth() { return media.viewportWidth; },
     get scrollY() { return doc.scrollingElement.scrollTop; },
     scrollTo: (_x, y) => { doc.scrollingElement.scrollTop = y; },
   };
-  for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(globals))) {
-    const prior = Object.getOwnPropertyDescriptor(globalThis, key);
-    Object.defineProperty(globalThis, key, descriptor);
-    t.after(() => prior ? Object.defineProperty(globalThis, key, prior) : delete globalThis[key]);
-  }
+  installGlobals(t, globals);
   const timers = new Map();
   const calls = [];
   const log = [{ cursor: 1, kind: 'question', data: { work_id: 'item-a', question: '问题', task_id: 'task-a' } }];
@@ -239,15 +236,27 @@ export async function workbench(t, {
   };
 }
 
+function installGlobals(t, globals) {
+  for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(globals))) {
+    const prior = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, descriptor);
+    t.after(() => prior ? Object.defineProperty(globalThis, key, prior) : delete globalThis[key]);
+  }
+}
+
+export function browserMethod(name, fn) {
+  return function (...args) {
+    assert.ok(this === globalThis, `${name} requires the browser global receiver`);
+    return fn(...args);
+  };
+}
+
 function startWithBrowserGlobals(runtime) {
   // Exercise the default dependencies with the same receiver checks as browser APIs.
   const functions = { setTimeout: runtime.setTimer, clearTimeout: runtime.clearTimer, fetch: runtime.fetcher };
   const originals = Object.fromEntries(Object.keys(functions).map(key => [key, globalThis[key]]));
   for (const [key, fn] of Object.entries(functions)) {
-    globalThis[key] = function (...args) {
-      assert.equal(this, globalThis, `${key} requires the browser global receiver`);
-      return fn(...args);
-    };
+    globalThis[key] = browserMethod(key, fn);
   }
   try {
     startWorkbench({ now: runtime.now, signedIn: runtime.signedIn });

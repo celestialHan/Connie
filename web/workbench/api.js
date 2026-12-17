@@ -56,7 +56,6 @@ export function readState(status) {
 const safeFailure = state => ({ state });
 export const listState = result => result.state === 'ready' && !result.value.length ? 'empty' : result.state;
 
-// biome-ignore lint/complexity/noExcessiveLinesPerFunction: pure move baseline
 // Only explicit approval actions may trigger an authenticator prompt. Never
 // save the assertion on the retry record, and never repeat a failed ceremony.
 async function approveWithPasskey(options, retry) {
@@ -137,7 +136,7 @@ const list = (value, field, project) => value[field].map(project);
 const project = fields => value => pick(value, fields);
 const listOf = (field, fields) => value => list(value, field, project(fields));
 
-export function createAPI(fetcher = globalThis.fetch, timeout = () => AbortSignal.timeout(8000)) {
+export function createAPI(fetcher = globalThis.fetch.bind(globalThis), timeout = () => AbortSignal.timeout(8000)) {
   const request = createRequest(fetcher, timeout);
   const space = id => '/spaces/' + esc(id);
   const worker = (id, key) => space(id) + '/workers/' + esc(key);
