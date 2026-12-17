@@ -31,22 +31,33 @@ Go 文件长度上限也由 `scripts/lint/` 检查，配置在 [file-limits.json
 - bodyclose：HTTP 响应没关
 - nilerr：发现错误却返回空
 - nolintlint：`//nolint` 是否写对
+- forbidigo：禁止业务代码使用 `fmt.Print*`、`log.Print*`、内置 `print` / `println` 和 `os.Stderr`，按类型识别导入别名。豁免 `internal/cli/`、`scripts/lint/` 和 `_test.go`。`internal/pkg/slogx/log.go` 仅豁免 `os.Stderr`，供默认日志器使用。
 - copyloopvar：多余的循环变量拷贝
-- funlen：函数长度上限 120 行 / 80 语句（`ignore-comments: true`）；按 `generated: strict` 自动跳过生成文件，豁免 `_test.go`；存量超限函数按 `path + text` 精确登记豁免并启用 `warn-unused: true`
+- funlen：函数长度上限 120 行 / 80 语句（`ignore-comments: true`）；按 `generated: strict` 自动跳过生成文件，豁免 `_test.go`；存量超限函数按路径、函数名和完整告警数值匹配，保留 `warn-unused: true`
 - gofmt：格式
 
-本地：`sh scripts/lint.sh go`
+funlen 同时超出两项时只报告语句数。因此 `structure` 还会按 [function_limits.go](../../scripts/lint/function_limits.go) 登记的上限检查从 `func` 到闭合大括号的物理行数（含首尾、空行和注释）。这与 funlen 忽略注释的行数口径不同。两项检查均不允许增长。函数缩短时同步调低登记值，告警数值下降时更新精确匹配。函数删除或恢复到默认限制内时，移除两处登记。评审时检查登记值只降不升。
+
+本地：`sh scripts/lint.sh structure` 和 `sh scripts/lint.sh go`
 
 ## 前端
 
-引擎：Biome 2.6.9，配置在 [biome.json](biome.json)；另有一条 GritQL 规则 [no-raw-html.grit](no-raw-html.grit)。
+引擎：Biome 2.6.9，配置在 [biome.json](biome.json)；GritQL 规则见 [no-raw-html.grit](no-raw-html.grit) 和 [browser-methods.grit](browser-methods.grit)。
 
 - 开推荐规则，该用 `const` 的不能用 `var`
 - 禁止 `innerHTML`、`outerHTML`、`insertAdjacentHTML`、`document.write` / `writeln`
+- 传递 `globalThis` / `window` 上的 `fetch`、计时器、媒体查询等方法时，绑定原对象或用闭包调用。注销监听器时复用注册时的函数引用。静态规则检查列出的方法名和点号访问，不追踪别名或解构。
 - 长文件与长函数门禁（均设为 `error`）：JS 文件上限 500 行、JS 函数上限 100 行（`skipBlankLines: true`）；CSS 文件上限 800 行；JS 测试文件（`*.test.mjs` / `*-test.mjs`）文件上限 800 行且关闭函数上限；契约 JSON 不设硬上限
 - 观察页三个冻结文件不查，工作台要查
 
-本地：`sh scripts/lint.sh web`
+本地：`sh scripts/lint.sh web`。工作台的程序化焦点锚点统一使用 `[tabindex="-1"]:focus` 抑制描边，由 `npm test` 中的[焦点测试](../../web/workbench/message-delivery.test.mjs)检查。
+
+在临时副本中分别还原以下写法，运行 `sh scripts/lint.sh web` 和 `node --test --test-isolation=none --test-name-pattern='createAPI defaults|member rail drag removes' web/workbench.test.mjs`，可复现两类回归。
+
+| 临时改动 | Biome 报错 | 测试报错 |
+| --- | --- | --- |
+| `api.js` 中将默认参数改为 `fetcher = globalThis.fetch` | `Call the browser method on its owner or bind it to that owner.` | `fetch requires the browser global receiver` |
+| `appearance.js` 中改为 `globalThis.removeEventListener?.(type, listener.bind(null))` | `Reuse the registered listener. Binding again creates a different function.` | `pointerup removes the registered pointermove listener` |
 
 ## 文档
 

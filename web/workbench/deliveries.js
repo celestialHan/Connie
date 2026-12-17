@@ -91,8 +91,10 @@ export function matchPmoDeliveries(workbench, spaceId, events, pmoDeliveries) {
     if (!validID(msgId)) return false;
     if (entry.data.space_id !== undefined && entry.data.space_id !== record.spaceId) return false;
     if (entry.data.text !== record.body?.text || entry.data.images?.length || entry.data.reply_to?.cursor !== record.body?.reply_to_cursor) return false;
-    const mentionIDs = value => JSON.stringify((value?.mentions ?? []).map(mention => mention.worker_id));
-    if (mentionIDs(entry.data) !== mentionIDs(record.body)) return false;
+    const sent = record.body.mentions ?? [];
+    const logged = entry.data.mentions ?? [];
+    if (sent.length !== logged.length || sent.some(({ worker_id, start, end }, i) =>
+      worker_id !== logged[i].worker_id || start !== logged[i].start || end !== logged[i].end)) return false;
     const owner = workbench.messageOwners.get(workbench.messageOwnerKey(spaceId, msgId));
     if (owner && owner !== deliveryKey) return false;
     if (record.knownMessageIds?.includes(msgId)) return false;

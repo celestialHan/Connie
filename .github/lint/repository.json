@@ -59,6 +59,8 @@
         "native.go",
         "session.go",
         "session_test.go",
+        "spec.go",
+        "spec_test.go",
         "workbench_sessions.go"
       ]
     },
@@ -200,6 +202,7 @@
       "dirs": [],
       "files": [
         "biome.json",
+        "browser-methods.grit",
         "file-limits.json",
         "gitleaks.ignore",
         "gitleaks.toml",

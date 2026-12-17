@@ -358,8 +358,8 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 			return d.receipt(w, "unsupported", object{"delivery_reason": "host_unavailable"})
 		}
 	}
-	routerInbox := w.Kind == "question" || w.Kind == "result_available" || w.Kind == "worker_ready" ||
-		w.TargetRole == "router" && (w.Kind == "message" || w.Kind == "reply" || w.Kind == "worker_message_notice")
+	route := reminderPolicy(w.Kind).router
+	routerInbox := route == routerOnly || route == routerTarget && w.TargetRole == "router"
 	withImages := w.Kind == "message" && w.TargetRole == "router" && !w.Notification && len(w.Images) > 0
 	if routerInbox && !withImages && d.Host.Probe().Backend == "exec" {
 		return d.receipt(w, "unsupported", object{"delivery_reason": "host_unavailable"})

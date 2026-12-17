@@ -238,8 +238,31 @@ export function parseLinkSegments(value) {
   return segments;
 }
 
+function rangedMentionSegments(body, mentions, workers) {
+  const points = [...body];
+  const byId = new Map(workers.map(worker => [worker.worker_id, worker]));
+  const segments = [];
+  let cursor = 0;
+  let previousEnd = 0;
+  for (const { worker_id, start, end, label } of mentions) {
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < previousEnd ||
+        end <= start + 1 || end > points.length || points[start] !== '@') return [{ text: body }];
+    const text = points.slice(start, end).join('');
+    if (label !== undefined && label !== text) return [{ text: body }];
+    previousEnd = end;
+    const worker = byId.get(worker_id);
+    if (!worker) continue;
+    if (cursor < start) segments.push({ text: points.slice(cursor, start).join('') });
+    segments.push({ text, worker });
+    cursor = end;
+  }
+  if (cursor < points.length) segments.push({ text: points.slice(cursor).join('') });
+  return segments;
+}
+
 export function mentionSegments(body, mentions, workers) {
   if (typeof body !== 'string' || !mentions?.length) return [{ text: body }];
+  if (mentions.some(item => 'start' in item || 'end' in item)) return rangedMentionSegments(body, mentions, workers);
   const ids = new Set(mentions.map(mention => mention.worker_id));
   const byLabel = new Map();
   for (const worker of workers) {

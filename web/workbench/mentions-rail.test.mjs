@@ -209,7 +209,7 @@ test('PMO composer supports accessible @ member mention from existing workers wi
   assert.ok(!field.textContent.includes(hashId));
   assert.equal(listbox().hidden, true);
 
-  // Mentioning the same Worker twice preserves both tokens and sends one ID.
+  // Mentioning the same Worker twice sends both occurrences.
   field.textContent += '@bob';
   field.setSelectionRange(field.textContent.length, field.textContent.length);
   field.dispatchEvent(new Event('input'));
@@ -244,7 +244,10 @@ test('PMO composer supports accessible @ member mention from existing workers wi
   await flush();
   assert.deepEqual(messages().map(call => JSON.parse(call.options.body).text), ['请 @后端会话 和 @成员 #abcdef @后端会话 @验收会话']);
   assert.deepEqual(JSON.parse(messages()[0].options.body).mentions, [
-    { worker_id: 'w-bob' }, { worker_id: hashId }, { worker_id: 'w-new' },
+    { worker_id: 'w-bob', start: 2, end: 7, label: '@后端会话' },
+    { worker_id: hashId, start: 10, end: 21, label: '@成员 #abcdef' },
+    { worker_id: 'w-bob', start: 22, end: 27, label: '@后端会话' },
+    { worker_id: 'w-new', start: 28, end: 33, label: '@验收会话' },
   ]);
 
   // Editing in the middle of an existing mention filters by prefix before caret and replaces the full token.
