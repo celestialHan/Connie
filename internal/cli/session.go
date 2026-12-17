@@ -344,7 +344,7 @@ func localSession(ctx context.Context, i home.Instance, name string, v values, p
 			return nil, errors.New("no matching task claimed")
 		}
 		kind := pos[0]
-		if (kind != "result" && kind != "progress" && kind != "blocked") || v["evidence"] != "" ||
+		if !validReportKind(kind) || v["evidence"] != "" ||
 			kind != "result" && (v["outcome"] != "" || v["state"] != "") {
 			return nil, flag.ErrHelp
 		}

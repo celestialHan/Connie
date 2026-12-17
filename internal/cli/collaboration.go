@@ -23,27 +23,6 @@ import (
 	"connie/internal/pkg/privatefs"
 )
 
-type collaborationCommand struct {
-	role, fields string
-	positional   int
-}
-
-var collaborationCommands = map[string]collaborationCommand{
-	"login": {"user", "", 0}, "session open": {"user", "cwd tool", 0},
-	"approvals list": {"user", "", 0}, "approvals approve": {"user", "binding-hash request-id", 1},
-	"approvals reject": {"user", "binding-hash request-id", 1},
-	"collab start":     {"worker", "project-name session request-id mode cwd name tool", 0}, "attach": {"worker", "space mode session name cwd request-id tool", 0},
-	"inbox": {"worker", "space session ack after item", 0}, "claim": {"worker", "session request-id", 1},
-	"detach": {"worker", "session", 0}, "context": {"worker", "session", 0},
-	"report": {"worker", "session task seq summary evidence request-id state outcome", 1}, "artifact add": {"worker", "session request-id", 1},
-	"space view": {"router", "space", 0}, "workers list": {"router", "space", 0}, "collab log": {"router", "space after limit", 0},
-	"artifacts list": {"router", "space", 0}, "dispatch": {"router", "space worker instruction request-id", 0},
-	"steer": {"router", "space task instruction request-id", 0}, "cancel": {"router", "space task reason request-id", 0},
-	"decision request": {"router", "space question request-id", 0}, "reply": {"router", "space message text request-id", 0},
-	"send":          {"", "space target text reply-to request-id", -1},
-	"collab finish": {"router", "space summary request-id", 0}, "worker spawn": {"router", "space role cwd tool reason request-id", 0},
-}
-
 var bindingHash = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var secretText = regexp.MustCompile(`(?i)Bearer [A-Za-z0-9._~+/=-]+`)
 
@@ -72,11 +51,11 @@ func messagePayload(v values) map[string]any {
 }
 
 func collaboration(ctx context.Context, home, name string, args []string, newClient func(origin string) (*collabclient.HTTP, error)) (map[string]any, error) {
-	spec, ok := collaborationCommands[name]
+	spec, ok := nativeCommands[name]
 	if !ok {
 		return nil, flag.ErrHelp
 	}
-	v, pos, err := options(args, "", spec.fields, spec.positional)
+	v, pos, err := spec.parse(args)
 	if err != nil {
 		return nil, err
 	}
@@ -351,7 +330,7 @@ func collaboration(ctx context.Context, home, name string, args []string, newCli
 		if v["seq"] != "" {
 			seq, err = strconv.ParseInt(v["seq"], 10, 64)
 		}
-		if task == "" || err != nil || seq < 1 || (pos[0] != "progress" && pos[0] != "blocked" && pos[0] != "result") {
+		if task == "" || err != nil || seq < 1 || !validReportKind(pos[0]) {
 			return nil, flag.ErrHelp
 		}
 		evidence := session.Evidence
