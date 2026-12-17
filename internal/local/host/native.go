@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"connie/internal/local/agentadapter"
+	"connie/skills"
 )
 
 var ErrBusy = errors.New("host input is busy")
@@ -33,7 +34,7 @@ var toolKeys = map[string][]string{
 }
 
 var workerToolKeys = map[string][]string{
-	"context": {}, "inbox": {"item", "action", "offset"}, "ask": {"text"}, "report": {"summary"}, "workspace_list": {},
+	"collab": {}, "context": {}, "inbox": {"item", "action", "offset"}, "ask": {"text"}, "report": {"summary"}, "workspace_list": {},
 }
 
 func specs(tools map[string][]string) []map[string]any {
@@ -41,12 +42,15 @@ func specs(tools map[string][]string) []map[string]any {
 	for name, fields := range tools {
 		properties := make(map[string]any, len(fields))
 		if name == "log" {
-			properties["after"] = map[string]string{"type": "string", "description": "The next_after cursor from the previous page, as a decimal string."}
+			properties["after"] = map[string]string{"type": "string", "description": skills.ToolDescription("log.after")}
 		}
 		for _, field := range fields {
 			properties[field] = map[string]string{"type": "string"}
 		}
-		out = append(out, map[string]any{"name": name, "description": "Connie " + name, "deferLoading": false,
+		if name == "inbox" {
+			properties["offset"] = map[string]string{"type": "string", "description": skills.ToolDescription("inbox.offset")}
+		}
+		out = append(out, map[string]any{"name": name, "description": skills.ToolDescription(name), "deferLoading": false,
 			"inputSchema": map[string]any{"type": "object", "required": fields, "properties": properties, "additionalProperties": false}})
 	}
 	return out
@@ -75,32 +79,6 @@ func validToolArgs(keys map[string][]string, name string, args map[string]string
 
 func (r *Runtime) Configure(tools ToolHandler, facts Facts) { r.tools, r.store = tools, facts }
 
-const routerBaseInstruction = "You are the Connie Router. Use Connie coordination tools to read the space and coordinate work."
-
-const workerBaseInstruction = "You are a Connie Worker. Work within the task scope and call report with a short summary before ending a delegated turn. Read inbox items and acknowledge them after reading. Use connie send --target router --text for Worker-to-Router messages in a bound CLI session. You can omit --target when the Worker is the only available identity, specify --space to confirm the bound space, and use --reply-to WORK_ID for follow-ups. For a retry, reuse the original explicit --request-id to avoid duplicates. The existing ask tool also sends a new message. Save the returned work_id and use item_id to find the referenced message or legacy question."
-
-const gitAuthenticationInstruction = "If a Git command is blocked by explicit GitHub authentication errors, report that user action is needed. Name the repository and the transport (HTTPS or SSH), give the user a concrete authentication step in their local terminal, and tell them to ask Connie to retry after confirming access with git ls-remote against the same remote. For HTTPS, suggest signing in with a Git credential helper or using gh auth login with HTTPS if GitHub CLI is installed. For SSH, suggest checking the SSH key authorized for the repository. Treat an HTTP 404 alone as an unverified repository address or access issue. Never ask the user to paste credentials into Connie."
-
-const routerSkillInstruction = "Use the collaboration instructions below from the start of each turn. The installed Connie `collab` skill (`$CODEX_HOME/skills/collab/SKILL.md`) is available for additional details. Your shell can write in your working directory by default.\n\n" +
-	"Follow these Router rules strictly:\n" +
-	"- Use the 8 registered Connie coordination tools (`space`, `workers`, `log`, `spawn`, `dispatch`, `steer`, `cancel`, `finish`) to inspect live space state and manage Workers and tasks. There is no `reply` dynamic tool.\n" +
-	"- For inbox reminders, use `connie inbox` to read and acknowledge the specified item before responding. Worker-ready updates and dedicated command reviews already include their available context in the turn.\n" +
-	"- Check live state with `space`, `workers`, and `log` before acting or reporting status. If you need more log history and has_more is true, call log with after set to next_after as a string. For sessions whose log tool takes no arguments, use connie collab log --after CURSOR --limit 12 --json. Read an omitted event with the same CLI and --limit 1, setting --after to the event cursor minus one. Never invent tool or CLI outcomes, task progress, or approval decisions.\n" +
-	"- When a turn is triggered by a user message in PMO, Connie automatically writes your final assistant response at the end of the turn back to the PMO conversation bound to that message. Do not call `connie reply` for PMO user messages; finish such turns with a clear, concise final response directly addressing the user.\n" +
-	"- Do not emit pre-tool narration or status filler (such as \"Let me check the space first\" or \"I will call the tool now\") before invoking tools or CLI commands. Execute needed calls silently first, then output only the final user-facing response after all calls complete.\n" +
-	"- When dispatching to a Connie-managed background Worker, preserve the user's requested task and destination. The Worker's directory is writable by default. Tell the Worker to use Connie's Shell approval flow for any required command outside that sandbox.\n" +
-	"- To request a Worker, call `spawn` with all four arguments: a short `role` describing the Worker, an absolute `cwd` inside the space scope, `tool=\"codex\"`, and a `reason` for the launch. If the result is pending, tell the user that it awaits approval in the PMO conversation without copying the approval payload into chat. If the result is approved, the Worker can start without another confirmation.\n" +
-	"- Use `connie send --space <SPACE_ID> --target <WORKER_ID> --text \"<MESSAGE>\" --json` to write to a Worker. Add `--reply-to <WORK_ID>` to follow up, including on a legacy question. Save the returned work_id. Read item_id to find the referenced message or legacy question. For a retry, reuse the original explicit `--request-id` to avoid duplicates. Use `steer` for guidance during a running controlled task.\n" +
-	"- Only Codex supports controlled Worker launches. Claude Code and TRAE CLI can join as existing cooperative sessions and pull tasks through Connie CLI.\n" +
-	"- Do not claim disconnected features such as production Feishu HTTP callbacks, observer policy in the default binary, or Workbench artifact downloads are available.\n" +
-	"- Connie handles CLI authorization. Never print, echo, or expose credentials, session keys, approval tickets, or auth/binding file contents in commands, tool arguments, or responses."
-
-const routerCommandApprovalInstruction = "When the user has asked you to perform a concrete action and the Shell command needs access outside your sandbox, proactively call the native Shell tool with `sandbox_permissions: \"require_escalated\"` and a short `justification` phrased as a question in the user's language. Request only the command needed for the task. Connie presents the pending request in the Workbench conversation and the Shell tool waits for the decision. Report what the tool actually did, including rejection or expiry.\n" +
-	"The Connie project scope governs project collaboration and Worker assignments. Your own Shell command can request approval for a destination outside that scope. Use the intended absolute path when the destination is known. If the user simply asks to create a new file and leaves its name and contents unspecified, choose a unique filename and create an empty file. Ask a targeted question only if the missing detail materially changes the action or risks changing existing data.\n" +
-	"For a dedicated Worker command review, Connie supplies the inbox item and the command details in the turn. Use those details directly and return only the requested decision. Do not run tools in that review turn."
-
-const workerCommandApprovalInstruction = "The assigned task defines the work. The working directory is writable by default. If a concrete Shell command required for the assigned work targets a path outside that sandbox, request approval with the native Shell tool using sandbox_permissions set to require_escalated and a short justification. Keep the Shell workdir inside your workspace and use an absolute destination path. Connie routes the request for review. Wait for the tool result and report a rejection or timeout."
-
 const maxWorkerResultBytes = 64 * 1024
 
 const workerResultTruncated = "\n\n[回答过长，已截断]"
@@ -125,28 +103,26 @@ func acceptNativeNotification(router, terminal bool, method string, raw json.Raw
 	}
 }
 
+func (r *Runtime) collaborationInstructions(space, role string, writable bool) string {
+	if role == "worker" {
+		return skills.ControlledGuidance(space, writable && r.workerApprovalAvailable())
+	}
+	return skills.RouterGuidance(space, r.routerApprovalAvailable())
+}
+
 func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string, resume *string) (Evidence, error) {
 	keys := toolKeys
-	instruction := routerBaseInstruction + "\n\n" + routerSkillInstruction
 	if role == "worker" {
 		keys = workerToolKeys
-		instruction = workerBaseInstruction
-		if b.workspace != "" && r.workerApprovalAvailable() {
-			instruction += "\n\n" + workerCommandApprovalInstruction
-		}
-	} else if r.routerApprovalAvailable() {
-		instruction += "\n\n" + routerCommandApprovalInstruction
 	}
-	instruction += "\n\n" + gitAuthenticationInstruction
 	var extraEnv []string
-	if role == "router" {
-		r.mu.Lock()
-		if b.proof.Space != "" {
-			extraEnv = append(extraEnv, "CONNIE_SPACE_ID="+b.proof.Space)
-		}
-		extraEnv = r.routerShellEnvLocked(b, extraEnv)
-		r.mu.Unlock()
+	r.mu.Lock()
+	space := b.proof.Space
+	if role == "router" && space != "" {
+		extraEnv = r.routerShellEnvLocked(b, []string{"CONNIE_SPACE_ID=" + space})
 	}
+	r.mu.Unlock()
+	instruction := r.collaborationInstructions(space, role, b.workspace != "")
 	router, terminal := role == "router", b.terminal != nil
 	workspaceWrite := router || b.workspace != ""
 	events := agentadapter.Notifications{
@@ -155,7 +131,16 @@ func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string,
 		},
 		Handle: func(method string, raw json.RawMessage) { r.notification(b, method, raw) },
 	}
-	rpc, err := r.open(ctx, cwd, workspaceWrite, extraEnv,
+	r.profileMu.Lock()
+	in, err := r.prepareProfile()
+	if err != nil {
+		r.profileMu.Unlock()
+		return Evidence{}, ErrUnavailable
+	}
+	if workspaceWrite && in.instructions != "" {
+		instruction += "\n\n" + in.instructions
+	}
+	rpc, err := r.open(ctx, cwd, workspaceWrite, in, extraEnv,
 		func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 			if method == agentadapter.CommandApprovalMethod {
 				return r.commandApproval(ctx, b, raw), nil
@@ -165,6 +150,7 @@ func (r *Runtime) openBinding(ctx context.Context, b *binding, cwd, role string,
 			}
 			return r.tool(ctx, b, keys, method, raw)
 		}, events)
+	r.profileMu.Unlock()
 	if err != nil {
 		return Evidence{}, err
 	}
@@ -303,6 +289,10 @@ func (r *Runtime) tool(ctx context.Context, b *binding, keys map[string][]string
 	}
 	proof, token := b.proof, b.token
 	proof.InboxItem, proof.InboxOffset = b.inboxItem, b.inboxOffset
+	if call.Tool == "collab" {
+		r.mu.Unlock()
+		return toolResult(skills.WorkerGuide()), nil
+	}
 	if call.Tool == "report" {
 		if proof.Task == "" || b.summary != "" {
 			r.mu.Unlock()
@@ -310,7 +300,7 @@ func (r *Runtime) tool(ctx context.Context, b *binding, keys map[string][]string
 		}
 		b.summary = call.Arguments["summary"]
 		r.mu.Unlock()
-		return toolResult("Summary queued for native completion."), nil
+		return toolResult(skills.Instruction("controlled-worker.reported")), nil
 	}
 	r.mu.Unlock()
 	if r.tools == nil || token == "" {
@@ -384,10 +374,13 @@ func (r *Runtime) startTurn(ctx context.Context, b *binding, text string, input 
 	b.workerFinal, b.workerFinalTurn = "", ""
 	b.interrupting = false
 	b.proof.Turn, b.terminalTurn, b.terminalState, b.summary = "", "", "", ""
-	r.mu.Unlock()
-	if r.role == "worker" && workspace != "" && input.Task != "" && r.workerApprovalAvailable() {
-		text += "\n\nIf the assigned work needs a Shell command outside your default writable directory, request approval with sandbox_permissions set to require_escalated before reporting a permission blocker."
+	// A spawn label is supplied by a participant. Keep it in turn data,
+	// never in privileged developer instructions. Retry on a rejected start.
+	if b.pendingRole != "" {
+		label, _ := json.Marshal(b.pendingRole)
+		text = skills.RoleLabel(string(label)) + "\n" + text
 	}
+	r.mu.Unlock()
 	turn, err := rpc.StartTurn(ctx, thread, text, workspace, paths...)
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -404,6 +397,7 @@ func (r *Runtime) startTurn(ctx context.Context, b *binding, text string, input 
 		}
 		return Evidence{}, err
 	}
+	b.pendingRole = ""
 	b.proof.Turn, b.proof.State = turn, "running"
 	b.active = true
 	started := b.proof

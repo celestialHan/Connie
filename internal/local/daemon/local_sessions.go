@@ -26,7 +26,11 @@ func (d *Daemon) localSessions(ctx context.Context, home string, c sessionComman
 	if err != nil {
 		return object{"code": "not_ready"}, 409
 	}
-	items := agentadapter.Discover(ctx, userHome, os.Getenv("CODEX_HOME"), os.Getenv("CLAUDE_CONFIG_DIR"), os.Getenv("TRAECLI_HOME"))
+	policy, err := host.LoadPolicy(home)
+	if err != nil {
+		return object{"code": "not_ready"}, 409
+	}
+	items := agentadapter.DiscoverFiltered(ctx, userHome, os.Getenv("CODEX_HOME"), os.Getenv("CLAUDE_CONFIG_DIR"), os.Getenv("TRAECLI_HOME"), &agentadapter.CodexAccess{Disabled: policy.History.Mode == "off", Allow: policy.History.Allows})
 	if c.Op == "list_local_sessions" {
 		list := make([]localSessionItem, 0, len(items))
 		for _, candidate := range items {
@@ -139,6 +143,10 @@ func (d *Daemon) attachLocalSession(ctx context.Context, home, space string, can
 		return membership{}, err
 	}
 	member := value.(membership)
+	// Pull-only tools receive onboarding through their first inbox read.
+	if binding.Worker != member.ID || binding.Epoch != member.Epoch {
+		binding.GuidancePending = candidate.Tool != "codex"
+	}
 	binding.Worker, binding.Epoch, binding.State = member.ID, member.Epoch, member.State
 	return member, privatefs.WriteJSON(path, binding)
 }

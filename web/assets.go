@@ -7,7 +7,7 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-//go:embed index.html app.css app.js workbench.html workbench.css workbench.js agent-icons/codex.svg agent-icons/claude.svg agent-icons/trae.svg
+//go:embed login.html index.html app.css app.js workbench.html workbench.css workbench.js agent-icons/codex.svg agent-icons/claude.svg agent-icons/trae.svg
 //go:embed workbench/*.js
 var assets embed.FS
 
@@ -21,6 +21,9 @@ var assetPaths = map[string]assetEntry{
 	"/observe/app.js":                            {"app.js", "text/javascript; charset=utf-8"},
 	"/workbench/":                                {"workbench.html", "text/html; charset=utf-8"},
 	"/workbench/workbench.css":                   {"workbench.css", "text/css; charset=utf-8"},
+	"/workbench/login/":                          {"login.html", "text/html; charset=utf-8"},
+	"/workbench/workbench/codex-settings.js":     {"workbench/codex-settings.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/login.js":              {"workbench/login.js", "text/javascript; charset=utf-8"},
 	"/workbench/workbench.js":                    {"workbench.js", "text/javascript; charset=utf-8"},
 	"/workbench/agent-icons/codex.svg":           {"agent-icons/codex.svg", "image/svg+xml"},
 	"/workbench/agent-icons/claude.svg":          {"agent-icons/claude.svg", "image/svg+xml"},
@@ -65,9 +68,16 @@ func (asset assetEntry) serve(w http.ResponseWriter, r *http.Request) {
 	if asset.file == "workbench.html" {
 		csp += "; img-src 'self' blob:"
 	}
+	if asset.file == "login.html" {
+		csp = "default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client; frame-src https://accounts.google.com/gsi/; style-src 'self' https://accounts.google.com/gsi/style; connect-src 'self' https://accounts.google.com/gsi/; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+	}
 	w.Header().Set("Content-Security-Policy", csp)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
+	if asset.file == "login.html" {
+		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+	}
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

@@ -340,6 +340,9 @@ func TestDaemonServerIntegrationAttachExistingAgentUsesCooperativeRegistration(t
 		if err := privatefs.ReadJSON(filepath.Join(home, "sessions", d.ID, candidate.ID, "binding.json"), &binding); err != nil {
 			t.Fatal(err)
 		}
+		if binding.GuidancePending != (test.tool != "codex") {
+			t.Fatalf("unexpected pull onboarding for %s", test.tool)
+		}
 		task := f.post(routerToken, collabclient.Route("spaces", space, "tasks"), "dispatch-"+test.tool,
 			object{"worker_id": member.ID, "instruction": "Answer with one sentence", "scope": f.scope})["task_id"].(string)
 		command := sessionCommand{Op: "claim_cooperative", Session: member.Session, Space: space, Task: task, Request: "claim",

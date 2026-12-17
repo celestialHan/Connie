@@ -23,11 +23,11 @@ func TestRunRequiresSeparateMessageAttachmentsDirectory(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	args := []string{"--listen", "missing-port", "--db", filepath.Join(root, "server.db"),
 		"--artifacts", artifacts, "--config", config}
-	if reason := run(args, logger, nil, nil); reason != "arguments" {
+	if reason := run(args, logger, Workbench{}); reason != "arguments" {
 		t.Fatalf("missing message-attachments: %q", reason)
 	}
 	aliased := root + "/./artifacts"
-	if reason := run(append(args, "--message-attachments", aliased), logger, nil, nil); reason != "server_open" {
+	if reason := run(append(args, "--message-attachments", aliased), logger, Workbench{}); reason != "server_open" {
 		t.Fatalf("identical storage directories: %q", reason)
 	}
 }

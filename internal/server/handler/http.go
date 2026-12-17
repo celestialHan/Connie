@@ -46,6 +46,7 @@ func (s *Server) HTTPRouter(key string, stop func()) *chi.Mux {
 	}
 	router.HandleFunc("/healthz", managedHealth(s.traced(s.health), key))
 	if key != "" {
+		router.Post("/workbench/session", exactURI("/workbench/session", s.login, notFound))
 		router.Get("/workbench/host.json", exactURI("/workbench/host.json", managedHost, notFound))
 		if stop != nil {
 			router.HandleFunc("/_connie/shutdown", exactURI("/_connie/shutdown", managedShutdown(key, stop), notFound))
