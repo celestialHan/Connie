@@ -122,7 +122,7 @@ export const deferred = () => Promise.withResolvers();
 
 export async function workbench(t, {
   fetch, hash = routeHash(base), historyState = null, scrollHeight, clientHeight, viewportWidth,
-  storage: initialStorage = {}, storageThrows = false, prefersDark = false, browserGlobals = false,
+  storage: initialStorage = {}, storageThrows = false, prefersDark = false, browserGlobals = false, signedIn = false,
 } = {}) {
   const doc = new EventTarget(), window = new EventTarget();
   const ids = Object.fromEntries(['workspace', 'rail', 'rail-toggle', 'rail-resize', 'members', 'main', 'layer', 'layer-title', 'layer-content',
@@ -197,9 +197,9 @@ export async function workbench(t, {
     },
   };
   if (browserGlobals) {
-    startWithBrowserGlobals(runtime);
+    startWithBrowserGlobals({ ...runtime, signedIn });
   } else {
-    startWorkbench(runtime);
+    startWorkbench({ ...runtime, signedIn });
   }
   t.after(() => window.dispatchEvent(new Event('pagehide')));
   await flush();
@@ -250,7 +250,7 @@ function startWithBrowserGlobals(runtime) {
     };
   }
   try {
-    startWorkbench({ now: runtime.now });
+    startWorkbench({ now: runtime.now, signedIn: runtime.signedIn });
   } finally {
     Object.assign(globalThis, originals);
   }

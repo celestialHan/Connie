@@ -54,7 +54,7 @@ PR 上离线检查 Markdown 本地链接和锚点，并运行模拟入口相关�
 
 ## 安全和 CI 配置
 
-- gitleaks 8.30.1，配置在 [gitleaks.toml](gitleaks.toml)：扫工作区和提交历史，防止把密钥提交进去。只有一条以前测试用的假密钥在 [gitleaks.ignore](gitleaks.ignore) 里放过。
+- gitleaks 8.30.1 扫描工作区和提交历史，配置在 [gitleaks.toml](gitleaks.toml)。已核实的历史误报按提交、路径、规则和行号记录在 [gitleaks.ignore](gitleaks.ignore)，不豁免后续变更。
 - actionlint 1.7.12：检查 `.github/workflows/` 里的配置。
 
 本地：`sh scripts/lint.sh security-workflow`

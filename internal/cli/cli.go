@@ -17,11 +17,12 @@ const help = `Usage: connie <command> [options]
 
   version, server [run]
   up, stop, status, logs, doctor
-  login, session open, skill install, approvals
+  login, session open, skill install, skill show, approvals setup, approvals list
   daemon, collab, attach, detach, context, report, inbox, claim
   space view, workers list, worker spawn, dispatch, steer, cancel, send, reply
   decision request, artifact add, artifacts list
 
+  Usage: connie skill show [--reference router|worker|instance] [--json]
   ` + sendUsage + `
 `
 
@@ -54,9 +55,9 @@ func Run(args []string) int {
 		if len(rest) > 0 && rest[0] == "run" {
 			rest = rest[1:]
 		}
-		return server.Run(rest, workbenchSessions, workbenchRouterApproval)
+		return server.Run(rest, server.Workbench{Sessions: workbenchSessions, Approvals: workbenchRouterApproval, Login: workbenchLogin})
 	case "--check-pidfd", "--signal-managed", "--check-config", "--hold-lock", "--check-sqlite", "--probe-sqlite-write":
-		return server.Run(args, nil, nil)
+		return server.Run(args, server.Workbench{})
 	case "logs":
 		return logs(rest)
 	case "version":

@@ -183,7 +183,7 @@ func installSkillAt(home string, force bool) error {
 	path := filepath.Join(home, "skills", "collab", "SKILL.md")
 	existing, err := privatefs.Open(path, os.O_RDONLY, false)
 	if err == nil {
-		raw, readErr := io.ReadAll(io.LimitReader(existing, int64(len(skills.Collab))+1))
+		raw, readErr := io.ReadAll(io.LimitReader(existing, max(int64(len(skills.Collab)), 64<<10)+1))
 		existing.Close()
 		if readErr != nil {
 			return readErr
@@ -191,8 +191,17 @@ func installSkillAt(home string, force bool) error {
 		if bytes.Equal(raw, skills.Collab) {
 			return nil
 		}
+		// Upgrade exact copies of earlier bundled skills, including longer versions.
+		const previousSkill = "6770edbbe4a914f6eb8f061a00f9c6e74131ec35820eb18fc7349ed476a18272"
+		const approvalSkill = "43cfbac0d7471b3a67d2bd21bfd40614a3618db9ae133b5d5cd1c67e26b24c55"
+		const layeredSkill = "13e1a47ade39868541d0f017ff9e43e39f1813e015cc62b929ccb3eab2b22675"
+		const compactSkill = "8b6cded2bfcd1bd0301e95f83b5eee01e4c194201821961eba670dc825a18f86"
 		if !force {
-			return errors.New("user-modified collaboration skill")
+			switch digest(string(raw)) {
+			case previousSkill, approvalSkill, layeredSkill, compactSkill:
+			default:
+				return errors.New("user-modified collaboration skill")
+			}
 		}
 	} else if !os.IsNotExist(err) {
 		return err
@@ -260,7 +269,7 @@ func (i *Instance) Status(ctx context.Context) (map[string]any, error) {
 	if i.Port == 0 {
 		return result, nil
 	}
-	result["port"], result["url"], result["host_mode"] = i.Port, i.Origin()+"/workbench/", i.Mode
+	result["port"], result["url"], result["host_mode"] = i.Port, "http://localhost:"+strconv.Itoa(i.Port)+"/workbench/", i.Mode
 	if i.Server != nil {
 		result["server_pid"] = i.Server.PID
 	}
@@ -343,7 +352,7 @@ func (i *Instance) start(ctx context.Context, which string, user string) error {
 		}
 	}
 	if which == "daemon" {
-		for _, key := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "TRAECLI_HOME"} {
+		for _, key := range []string{"SHELL", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "TRAECLI_HOME"} {
 			if v, ok := os.LookupEnv(key); ok {
 				cmd.Env = append(cmd.Env, key+"="+v)
 			}

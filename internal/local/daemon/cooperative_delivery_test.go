@@ -105,20 +105,26 @@ func TestDaemonServerIntegrationCooperativeInboxDeliversToOriginalCodexThread(t 
 			t.Fatal(err)
 		}
 	}
-	if len(prompts) != 1 || !strings.Contains(prompts[0], "connie inbox --session "+member.Session) ||
-		!strings.HasPrefix(prompts[0], expectedCollaborationHeader(space)) ||
-		!strings.Contains(prompts[0], "--item ITEM_ID --json") || !strings.Contains(prompts[0], "--ack ITEM_ID") {
+	if len(prompts) != 1 || !strings.Contains(prompts[0], "session="+member.Session) ||
+		!strings.Contains(prompts[0], "cooperative Worker "+member.ID) ||
+		!strings.Contains(prompts[0], "connie skill show") || strings.Contains(prompts[0], "--ack") ||
+		strings.Contains(prompts[0], blanketAuthorization) {
 		t.Fatalf("unexpected prompts: %v", prompts)
 	}
 	sections := strings.Split(prompts[0], "\n\n")
-	if len(sections) != 6 ||
-		!strings.HasPrefix(sections[1], "reply (") || !strings.HasSuffix(sections[1], "\nUse the approved workspace.\n"+executeInboxAssignment) ||
-		!strings.HasPrefix(sections[2], "message (") || !strings.HasSuffix(sections[2], "\nNew direct message\n"+executeInboxAssignment) ||
-		!strings.HasPrefix(sections[3], "task (") || !strings.HasSuffix(sections[3], "\nCheck the project\n"+executeInboxAssignment) ||
-		!strings.HasPrefix(sections[4], "cancel (") || !strings.HasSuffix(sections[4], "):\nNo longer needed") ||
-		strings.Contains(sections[4], executeInboxAssignment) || strings.Contains(sections[5], executeInboxAssignment) ||
-		!strings.HasPrefix(sections[5], "Read inbox items with ") {
-		t.Fatalf("expected authorization alongside each assignment and shared read/ack after the cancel: %q", prompts[0])
+	if len(sections) != 5 {
+		t.Fatalf("unexpected prompt sections: %q", prompts[0])
+	}
+	for index, entry := range []struct{ kind, body string }{
+		{"reply", "Use the approved workspace."}, {"message", "New direct message"},
+		{"task", "Check the project"}, {"cancel", "No longer needed"},
+	} {
+		part := sections[index+1]
+		if !strings.HasPrefix(part, expectedCollaborationHeader(space)+entry.kind+" item=") ||
+			!strings.HasSuffix(part, "\n"+entry.body) ||
+			strings.Contains(part, "Claim before starting") != (entry.kind == "task") {
+			t.Fatalf("incorrect routing for %s: %q", entry.kind, part)
+		}
 	}
 	var inbox struct{ Items []cooperativeInboxItem }
 	path := collabclient.Route("spaces", space, "workers", member.ID, "inbox")
@@ -135,9 +141,9 @@ func TestDaemonServerIntegrationCooperativeInboxDeliversToOriginalCodexThread(t 
 	}
 	dispatch("task-only")
 	if err := flush(queue); err != nil || len(prompts) != 2 ||
-		!strings.Contains(prompts[1], "connie inbox --session "+member.Session) ||
-		!strings.HasPrefix(prompts[1], expectedCollaborationHeader(space)) ||
-		!strings.Contains(prompts[1], "Check the project") || !strings.Contains(prompts[1], executeInboxAssignment) {
+		!strings.Contains(prompts[1], "session="+member.Session) ||
+		!strings.Contains(prompts[1], expectedCollaborationHeader(space)+"task ") || strings.Contains(prompts[1], "connie skill show") ||
+		!strings.Contains(prompts[1], "Check the project") || !strings.Contains(prompts[1], "Claim before starting") {
 		t.Fatalf("task-only reminder for an external working directory: %v, %v", prompts, err)
 	}
 
@@ -159,10 +165,9 @@ func TestDaemonServerIntegrationCooperativeInboxDeliversToOriginalCodexThread(t 
 	cancelOnly := dispatch("cancel-only")
 	fixture.post(routerToken, collabclient.Route("spaces", space, "tasks", cancelOnly, "cancel"), "cancel-only-reason", object{"reason": "Stop this task"})
 	if err := flush(queue); err != nil || len(prompts) != 6 ||
-		!strings.HasPrefix(prompts[5], expectedCollaborationHeader(space)) ||
-		!strings.Contains(prompts[5], "\n\ncancel (") || !strings.Contains(prompts[5], "\nStop this task\n\n") ||
-		!strings.Contains(prompts[5], "--item ITEM_ID --json") || !strings.Contains(prompts[5], "--ack ITEM_ID --json") ||
-		strings.Contains(prompts[5], executeInboxAssignment) {
+		!strings.Contains(prompts[5], expectedCollaborationHeader(space)+"cancel ") ||
+		!strings.Contains(prompts[5], "task="+cancelOnly) || !strings.HasSuffix(prompts[5], "Stop this task") ||
+		strings.Contains(prompts[5], "Claim before starting") || strings.Contains(prompts[5], blanketAuthorization) {
 		t.Fatalf("unexpected cancel-only reminder: %d prompts, %v", len(prompts), err)
 	}
 }

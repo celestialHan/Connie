@@ -193,6 +193,7 @@ func (c *Request) DecideSpawn(s, sp model.Object) (model.Object, error) {
 		}
 		if remember {
 			s["auto_approve_spawn"] = true
+			s["spawn_verified"] = c.SpawnVerified
 			if err := dal.CollabSave(c.Tx, dal.Spaces, wirejson.Str(s, "space_id"), s); err != nil {
 				return nil, err
 			}
@@ -208,6 +209,7 @@ func (c *Request) DecideSpawn(s, sp model.Object) (model.Object, error) {
 
 func (c *Request) approveSpawn(sp model.Object, automatic bool) error {
 	sp["state"] = "approved"
+	sp["spawn_verified"] = c.SpawnVerified || (automatic && c.Space["spawn_verified"] == true)
 	notice := c.PublicSpawn(sp)
 	if automatic {
 		notice["auto_approved"] = true

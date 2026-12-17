@@ -42,6 +42,15 @@ type transcript struct {
 // Discover collects recent native sessions and their titles for the local
 // Workbench. The registration name is separate from the local title hint.
 func Discover(ctx context.Context, home, codexHome, claudeHome, traeHome string) []Candidate {
+	return DiscoverFiltered(ctx, home, codexHome, claudeHome, traeHome, nil)
+}
+
+type CodexAccess struct {
+	Disabled bool
+	Allow    func(id string) bool
+}
+
+func DiscoverFiltered(ctx context.Context, home, codexHome, claudeHome, traeHome string, access *CodexAccess) []Candidate {
 	codexHome = firstHome(codexHome, home, ".codex")
 	traeCLI := filepath.Join(firstHome(traeHome, home, ".trae"), "cli")
 	var files []transcript
@@ -52,6 +61,9 @@ func Discover(ctx context.Context, home, codexHome, claudeHome, traeHome string)
 		{"claude_code", filepath.Join(firstHome(claudeHome, home, ".claude"), "projects"), "*/*.jsonl"},
 		{"trae", filepath.Join(traeCLI, "sessions"), "*/*/*/rollout-*.jsonl"},
 	} {
+		if entry.tool == "codex" && access != nil && access.Disabled {
+			continue
+		}
 		for _, path := range transcriptPaths(entry.root, entry.pattern) {
 			if ctx.Err() != nil {
 				return nil
@@ -85,7 +97,7 @@ func Discover(ctx context.Context, home, codexHome, claudeHome, traeHome string)
 			continue
 		}
 		id := logicalID(file.tool, file.native)
-		if seen[id] {
+		if seen[id] || file.tool == "codex" && access != nil && access.Allow != nil && !access.Allow(id) {
 			continue
 		}
 		cwd, guardian := file.metadata()

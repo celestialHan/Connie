@@ -21,6 +21,7 @@ import (
 	"connie/internal/local/localstore"
 	"connie/internal/pkg/privatefs"
 	"connie/internal/pkg/textnorm"
+	"connie/skills"
 )
 
 var cooperativeSessionID = regexp.MustCompile(`^cs_[A-Za-z0-9_-]{1,80}$`)
@@ -406,9 +407,15 @@ func localSession(ctx context.Context, i home.Instance, name string, v values, p
 	}
 	switch name {
 	case "inbox":
-		return readInbox(collabclient.Route("spaces", b.Space, "workers", b.Worker, "inbox"), v, func(method, path string, body any) (map[string]any, error) {
+		out, err := readInbox(worker+"/inbox", v, func(method, path string, body any) (map[string]any, error) {
 			return send(false, method, path, body)
 		})
+		if err != nil || out == nil || !b.GuidancePending || v["ack"] != "" {
+			return out, err
+		}
+		out["collaboration_instructions"] = skills.CooperativeGuidance(b.Space, b.Worker)
+		b.GuidancePending = false
+		return out, save()
 	case "context":
 		return send(false, http.MethodGet, base, nil)
 	case "send":
@@ -474,5 +481,9 @@ func cooperativeRequest(credential func(refresh bool) (string, error), send func
 }
 
 func bindingView(b sessionBinding) map[string]any {
-	return map[string]any{"session_id": b.Session, "space_id": b.Space, "worker_id": b.Worker, "state": b.State, "attach_mode": b.Mode, "membership_epoch": b.Epoch}
+	view := map[string]any{"session_id": b.Session, "space_id": b.Space, "worker_id": b.Worker, "state": b.State, "attach_mode": b.Mode, "membership_epoch": b.Epoch}
+	if b.Mode == "cooperative" && b.State == "attached" {
+		view["collaboration_instructions"] = skills.CooperativeGuidance(b.Space, b.Worker)
+	}
+	return view
 }

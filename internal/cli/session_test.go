@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	homectl "connie/internal/cli/home"
@@ -350,8 +351,14 @@ func TestCooperativeAttachUsesCodexThreadName(t *testing.T) {
 				}
 				return json.Unmarshal(raw, out)
 			}
-			if _, err := localSession(t.Context(), instance, tc.command, options, nil, call, nil); err != nil {
+			out, err := localSession(t.Context(), instance, tc.command, options, nil, call, nil)
+			if err != nil {
 				t.Fatal(err)
+			}
+			guide, _ := out["collaboration_instructions"].(string)
+			if !strings.Contains(guide, "cooperative Worker member") || !strings.Contains(guide, "Connie space space.") ||
+				!strings.Contains(guide, "connie skill show") || strings.Contains(guide, "--ack") {
+				t.Fatalf("unexpected attachment instructions: %q", guide)
 			}
 		})
 	}

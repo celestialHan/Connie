@@ -1,311 +1,57 @@
-# Daemon 与宿主模块设计
+# 本机执行与恢复
 
-本文说明本机执行与控制域（`internal/local/daemon/`、`internal/local/host/`、`internal/local/agentadapter/`、`internal/local/ipc/`、`internal/cli/home/`、`internal/cli/`、`internal/pkg/privatefs/`、`internal/pkg/process/`、`internal/pkg/slogx/` 及 `scripts/`）在当前代码中的内部模块划分与关键链路。跨组件总图见 [architecture.md](architecture.md)，CLI 命令入口、参数与角色分流见 [cli.md](cli.md)，服务端协议见 [server.md](server.md)，本机表与文件字段见 [storage.md](storage.md)。
-
-## 模块职责与私有目录边界
-
-本机侧全部能力编译在同一个 `connie` 可执行文件内，本文聚焦受管生命周期、Unix Socket 控制面、协作守护进程与 Codex 宿主运行时（CLI 命令表面与分发细节见 [cli.md](cli.md)），底层统一受 `privatefs` 私有目录与原子文件约束保护：
-
-```mermaid
-flowchart TB
-  subgraph Entry["命令行与受管生命周期"]
-    CLI["cli (命令入口与角色分流，见 cli.md)"]
-    LIFE["cli/home (up / stop / status / doctor)"]
-    PROC["process (进程身份采集 / Linux pidfd 信号)"]
-  end
-
-  subgraph ControlPlane["本机控制与日志封装"]
-    CTRL["ipc (Unix Socket POST /control, Bearer user)"]
-    LOG["internal/pkg/slogx (结构化事件 / 受管读写与轮转)"]
-    PFS["privatefs (0700 无软链目录 / 0600 单硬链原子读写 / flock)"]
-  end
-
-  subgraph DaemonCore["协作守护进程 (daemon)"]
-    LOOP["Daemon.Cycle (500 ms 扫描 / 对账 / 结算 / 续签 / 投递)"]
-    COOP["自主协作桥接 (登记摘要 / 两阶段 prepare / 短时凭据)"]
-    LDB[("localstore (data/daemon.db, WAL STRICT)")]
-    HTTP["daemon.HTTP (直连无代理 / 15s 超时)"]
-  end
-
-  subgraph HostLayer["Codex 宿主适配 (host / agentadapter)"]
-    RT["host.Runtime (版本 / 登录态 / 沙箱策略校验)"]
-    RMOD["Router 运行时 (router-home: app-server stdio 或 exec)"]
-    WMOD["Worker 子运行时 (worker-home: app-server stdio, <=48 绑定)"]
-    RPC["agentadapter.Session (行分隔 JSON-RPC 2.0 / 动态工具拦截)"]
-  end
-
-  CLI --> LIFE
-  CLI --> CTRL
-  CLI --> HTTP
-  CLI --> LOG
-  LIFE --> PROC
-  LIFE --> PFS
-  CTRL --> LOOP
-  CTRL --> COOP
-  LOOP --> LDB
-  LOOP --> HTTP
-  LOOP --> RT
-  LOOP --> LOG
-  COOP --> LDB
-  COOP --> HTTP
-  RT --> RMOD
-  RT --> WMOD
-  RMOD --> RPC
-  WMOD --> RPC
-  LDB --> PFS
-  DIAG --> PFS
-```
-
-### `$CONNIE_HOME` 目录与私有文件约束
-
-`CONNIE_HOME` 未设置时默认为 `~/.connie`。`cli/home` 初始化创建 `0700` 子目录：`run/`、`config/`、`data/`、`data/artifacts/`、`data/message-attachments/`、`data/workspace/`、`logs/`、`router-home/`、`router-work/`、`worker-home/`，按需创建 `skills/collab/`、`router-home/skills/collab/` 与 `sessions/<daemon_id>/<session_id>/`。
-
-`privatefs` 对所有本机私有路径强制执行三项校验：
-- **目录（`CheckDirectory`）**：归属当前 UID、权限精确 `0700`、无特殊权限位，且 `EvalSymlinks` 与原路径一致（禁止符号链接）。
-- **文件（`Open` / `Write`）**：以 `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK` 打开后经 `fstat` 验证为当前 UID、硬链接数 `1`、权限 `0600` 的普通文件；写入采用同目录 `.connie-*` 临时文件 `fsync` -> `rename` -> 父目录 `fsync`。
-- **互斥锁（`Lock`）**：非阻塞 `flock(LOCK_EX | LOCK_NB)`，锁冲突统一映射为退出码 `4`。
+Daemon 代表本机对 Server 承诺自己能执行哪些工作。它负责身份、授权和恢复，宿主负责管理会话和收集证据，具体 Agent 的协议差异留给适配器。接入新工具时，先界定它能证明什么，再决定开放哪些操作。
 
 ## 受管生命周期、安装与诊断
 
-### 发行打包与安装脚本
+一个受管实例以私有主目录为边界。不同实例需要独立的状态目录，单独更换端口不足以隔离身份、项目和会话。真实执行与模拟执行也不能在同一份受管状态上随意切换。
 
-- **构建（`scripts/build-release.sh`）**：以 `CGO_ENABLED=0` 构建 `linux|darwin` 的 `amd64|arm64` 归档 `connie-<version>-<os>-<arch>.tar.gz`，内含 `connie`、`release.json` 与 `SHA256SUMS`。
-- **安装（`scripts/install.sh` / `install.ps1`）**：从 GitHub Releases（支持 `CONNIE_VERSION`、`CONNIE_REPO`、`CONNIE_RELEASE_BASE_URL` 覆盖）下载并校验归档 SHA-256、成员白名单与内部清单后，经 `.lock` 原子安装至 `${CONNIE_HOME:-~/.connie}/bin/<version>/connie`；Windows 端经 `WSLENV` 在默认 WSL 2 发行版内调用 `install.sh`。
+启动和停机都要确认进程属于当前实例。端口可达只能说明有人在监听，记录过的进程号也可能被复用。并发启动要串行处理，失败回滚只能停止本次新建的组件。升级时先停止旧进程，再用同一版本启动 Server 和 Daemon，避免把旧进程当成新版本复用。
 
-### 实例启停与门禁协议（`connie up` / `connie stop`）
+排查“发了消息没有回复”时，按证据区分问题。
 
-`home.Instance.Up` 与 `Stop` 全程持有 `run/lifecycle.lock`：
-
-| 阶段 | 核心动作与约束 |
+| 观察到的现象 | 下一步应确认什么 |
 | --- | --- |
-| **引导与配置** | 首次运行生成 `config/identity.json`（随机 64hex `user`/`control` 与 `local-<24hex>` 的 `daemon_id`）及默认 `config/server.json`（初始授权 `$CONNIE_HOME/data/workspace` 下 `edit`）；将内置技能同步至 `$CONNIE_HOME/skills/collab/SKILL.md` 与 `$CONNIE_HOME/router-home/skills/collab/SKILL.md`（若已被用户修改且未传 `--force-skill` 则拒绝覆盖）。 |
-| **参数一致性** | 默认 `port=8787`、`host_mode="real"`、`backend="app-server"`。若已有存活组件且请求了不同 `--port`/`--router-backend`，或 `run/instance.json` 已绑定另一 `host_mode`（`real` 与 `--mock` 不可在已有受管状态上直接切换），拒绝启动。`--no-open` 为兼容保留参数（完整命令标志见 [cli.md](cli.md#受管生命周期诊断与技能命令)）。 |
-| **门禁拉起** | 先探活已有 Server（`/healthz` HMAC 挑战 + 配置哈希）；未运行时以 `Setsid=true` 拉起 `connie server`，记录内核进程身份至 `run/instance.json` 后向 `stdin` 写入单字节 `0x01` 放行（最长轮询 `25s`）。随后经 `run/d-<gen[:12]>.sock` 探活或门禁拉起 `connie daemon run --managed`（最长 `25s`）；若 Daemon 启动失败且 Server 为本次新拉起，自动停机回滚。`--foreground` 在收到终止信号时仅停止本次新拉起的组件代次。 |
-| **认证停机** | `connie stop [--component server\|daemon\|all]` 先经 Unix Socket 发送 `{"op":"shutdown"}` 停 Daemon（5s 超时，兼容无清单时的非受管 `run/control.sock`），再调 `POST /_connie/shutdown` HMAC 停 Server（10s 超时），保留数据库与配置。独立隐藏诊断入口 `--signal-managed` / `--check-pidfd` 在 Linux 上用 `pidfd` 二次核验身份发信号（macOS 返回不支持码 `5`/`3`，入口说明见 [cli.md](cli.md#隐藏内部诊断仅测试覆盖与兼容入口)），主停机路径不自动降级发信号。 |
+| 工作台可打开 | Daemon 是否可达，指定角色的宿主是否可用 |
+| 能找到 Codex，且已有登录 | 沙箱和宿主能力是否通过启动检查，目标项目的原会话能否恢复 |
+| 消息已进入收件箱 | 目标会话是否接到输入，执行结果是否可确认 |
+| 宿主已有最终答复 | 对应原消息的回执是否已持久化，Server 是否已确认写回 |
 
-### 状态查询、健康诊断与日志白名单
+状态和日志入口见[实例参考](../../skills/collab/references/instance.md)。排查时使用可关联的标识摘要，遵守[日志脱敏规范](../../internal/pkg/slogx/LOGGING.md)。
 
-- **`connie status` / `daemon status`**：汇总 Server HMAC 健康检查与 Daemon IPC `status`，返回 `running`、`degraded`（宿主未就绪）、`unhealthy` 或 `stopped`（`connie status` 返回退出码 `6`）。支持 `--watch`、`--worker <id>` 及 `--worker <id> --intervene`（完整标志、输出与退出码见 [cli.md](cli.md)）。
-- **`connie doctor`**：校验 `$CONNIE_HOME` 与 `data/` 目录权限，对已存在的 `server.db` 与 `daemon.db` 执行只读 `PRAGMA quick_check(1)` 及附属 WAL/SHM 权限检查，并用临时库探测写能力（`localstore.ProbeWrite`）。
-- **受管日志与 `connie logs`**：受管子进程经 `slogx.ManagedLog` 写入 `logs/server.log` 与 `daemon.log`（`0600`，`1 MiB` 轮转保留 `.1`）。`connie logs` 读取 `.1` 与当前文件（单文件上限 `4 MiB`），经 `slogx.ReadLogs` 白名单仅透传合规的 `time`、`level`、允许枚举内的 `event`/`operation`/`stage`/`result`/`reason`、安全整数 `elapsed_ms`/`event_seq`，以及 `sha256:` 格式的 `task_id_hash` 与 `message_id_hash`。IM 适配器随 Server 运行，事件写入 `server.log`。见 [日志说明](../../internal/pkg/slogx/LOGGING.md)。
+## Codex 环境继承
 
-## 本机控制通道（Unix Socket）
+Router 和 Worker 分别使用自己的配置与会话历史。独立的 Codex 目录不能提供操作系统账号隔离。可写后台会话的 Shell 可以使用本机用户的主目录和出站网络，因此必须把本机工具、服务和可读取的配置纳入信任范围。
 
-- **Unix Socket 控制协议（`ipc`）**：监听 `run/d-<gen[:12]>.sock`（非受管默认 `run/control.sock`，权限 `0600`）。`POST /control` 要求 JSON 请求和响应不超过 16 KiB，使用 `identity.User` 鉴权。未建连错误封装为 `DialError`。支持三组 `op`：
-  - **管理与用户**：`status`、`shutdown`、`approvals`、`open_session`、`worker_status`、`intervene`。
-  - **受控会话**：`start_controlled`、`attach`、`controlled_context`、`controlled_send`（兼容旧 `controlled_question` IPC）、`detach_controlled`。
-  - **自主会话**：`start_cooperative`、`attach_cooperative`、`member_credential`、`claim_cooperative`、`task_credential`。
-- **受管 Router CLI** 使用同一 Socket 的 `POST /router`，由启动或恢复时生成的本机会话凭据授权，单条消息上限为 4 MiB。Daemon 核验 Router 仍在处理活跃回合，并从宿主绑定取项目与认领，再以对应角色向 Server 转发。凭据临近到期时会更新。Server 拒绝凭据时，Daemon 重签并保留原请求 ID 重试一次。本机会话凭据仅接受 Router 协作请求，绑定关闭或替换后失效。
-- **CLI 协作调用入口**：命令分发、角色分流（本地 `binding.json` vs 直连 `/v1/collab/*`）、输出脱敏、`artifact add` 安全拦截与退出码规则见 [cli.md](cli.md)。
+继承是实例所有者按角色作出的选择，影响整个实例。协调服务只需知道当前能力，个人配置、凭据和 MCP 请求头应留在本机。
 
-## Daemon 主循环：扫描、对账恢复、工作处理与出站队列
+环境设置以读取时的授权版本为准。其他页面修改后必须重新核对，避免一次普通的偏好保存恢复已撤销的权限。同步中断后，按变更前后的记录和实际目标判断文件归属，不能仅凭链接指向个人目录就接管用户文件。
 
-`Daemon.Run` 获取 `run/go-daemon.lock` 后打开 `data/daemon.db`，装配无代理/无压缩 `HTTP` 客户端与 `host.Runtime`，每 `500 ms` 互斥执行一轮 `Daemon.Cycle`：
+- **登录与历史分开。** 复用文件凭据时，源文件可能被两边更新。已有独立登录不应被替换。复用登录不挂载个人历史，允许发现某个会话也不代表它已经接入项目。
+- **偏好与授权分开。** 模型偏好和个人指令不能顺带开启信任、钩子或自动审批。技能会影响 Agent 的判断，MCP 服务还可能启动本机程序。选择全部时，未来新增项也会进入信任范围。
+- **保存与生效分开。** 已运行的进程可能保留旧连接和凭据。若要立即切断既有访问，应先停止实例，再修改配置。关闭继承时只清理 Connie 自己管理的链接，保留用户文件。
 
-```mermaid
-flowchart TD
-  START(["500 ms Tick (Daemon.Cycle)"]) --> READY{"ready == false?"}
-  READY -- "是" --> CAPS["探测 Host.Probe() 并上报 POST /capabilities"]
-  READY -- "否" --> SCAN
-  CAPS --> SCAN["1. scan: 从 checkpoint 分页拉取 /work 并展开 detail_cursor"]
-  SCAN --> EPOCH{"server_epoch 变化?"}
-  EPOCH -- "是" --> INV["清空 Daemon 与 Host 内存凭据缓存"] --> SAVE
-  EPOCH -- "否" --> SAVE["SavePage 原子写入 CollabInbox / LocalClaimRecovery / cursor"]
-  SAVE --> REC["2. recover: 按 task/spawn -> wake 顺序向宿主对账并退休已结案 Router"]
-  REC --> FLUSH1["3. flush: 按交付键分组保序冲刷 ReadyOutbox"]
-  FLUSH1 --> COMP["4. completeTasks: 读取原生终态 -> 入队 stopped + 提交 /reports -> 确认水位后 Release"]
-  COMP --> REF["5. refreshPending: 为存活会话申请/续签角色凭据 (提前 1 分钟)"]
-  REF --> PROC["6. process: 消费 wake / spawn / task / cancel 及投递项"]
-  PROC --> FLUSH2["7. flush: 尾轮冲刷 Outbox 并置 ready = true"]
-```
+## 宿主能力与权限
 
-### Daemon WebSocket 保活
+重新检测期间继续使用上一份完整的角色能力。两个角色检查完成后一起更新。暂时不可用时保留待投递消息，避免把一次探测延迟误判为永久不支持。
 
-Daemon 在后台向配置的 Server 建立 `GET /v1/collab/daemons/{daemon_id}/connect` WebSocket 连接，沿用 Server 的 HTTP 或 HTTPS 对应的 `ws` 或 `wss`，使用 `Authorization: Bearer <daemon_token>`。握手超时为 10 秒，读空闲超时为 75 秒，收到 Ping 时刷新读截止时间，并以 5 秒写超时回复 Pong。
+默认的常驻 Router 可以延续多轮上下文并回写最终答复。逐轮运行的 `exec` 后端只返回协作操作，不能据此承诺同等的对话和恢复能力。
 
-连接成功后清零重试计数。临时断连按 1 秒至 30 秒的指数退避加抖动重连；收到关闭码 `4005`（Server 停机）时按 200 毫秒快速重连。握手返回 `403`、连接被替换（`4002`）或凭据到期（`4004`）时停止重连并记录诊断。Daemon 自身停机时发送 `1000 client_shutdown` 并关闭连接。工作扫描、认领和回执仍由 HTTP 主循环处理。
+受控会话也有不同的权限。经批准启动的后台 Worker 可在指定目录工作，通过 CLI 单独打开的只读会话不能因此获得 Shell 或网络。项目范围约束分派，宿主沙箱约束本机操作。批准一条范围外命令不会改变整个项目的任务范围。
 
-### 重启后恢复策略
+Worker 的命令审查只把审批引用和任务身份送入 Router 私有收件箱。命令正文由本机提供给专门的审查回合，避免把可能敏感的命令传播到项目消息流。审查超时交给用户决定。会话更换或任务中断后，迟到的批准不能用于另一轮执行。
 
-Daemon 重启或发现 Server 已重启时，会从上次完整扫描的位置重新拉取工作，核对本地执行记录和 Codex 的实际状态。它先检查 Worker 任务和启动申请（`task`、`spawn`），再核对同一项目的 Router（`wake`）。
+## 重启后恢复策略
 
-```mermaid
-flowchart TD
-  scan["扫描到活动认领"] --> boundary{"是仍处于 claiming 的任务？"}
-  boundary -->|"是，尚未调用 Host.Start"| release["释放本地预留"]
-  release --> retryable{"认领及 Worker 绑定有效且未取消？"}
-  retryable -->|"是"| retry["保留 claiming，重试认领"]
-  retryable -->|"否"| unstarted["入队 failed，附 not_started=true"]
-  boundary -->|"否"| inspect["向 Codex 核实原会话或任务状态"]
-  inspect -->|"Router 宿主不可达且满足恢复条件"| resume["接回原 Codex 线程"]
-  inspect -->|"其他情况"| result["根据宿主返回的证据判断状态"]
-  resume --> result
-  result -->|"确认原认领仍在运行且可以恢复"| running["入队 reconcile，附当前 server_epoch"]
-  result -->|"确认终态"| stopped["沿终态处理流程结案"]
-  result -->|"无法确认"| unknown["标记或保留 unknown"]
-  running --> ack["服务端确认并刷新角色凭据"]
-  ack -->|"恢复的是 Router"| deliver["继续投递仍在排队的消息"]
-```
+恢复的第一步是确定上次尝试停在了哪条边界。以一次受控任务为例，Daemon 先记录即将启动，再调用宿主。两步之间发生崩溃时，仅凭记录无法判断命令是否已经执行。
 
-- **Router** 仅在控制端授权、认领和会话均匹配，服务端状态为 `unknown` 且没有要求重新唤醒时尝试接回。优先使用保存的原生线程 ID，旧记录可按私有工作目录查找唯一匹配的线程。接回时校验线程、目录、空闲状态和沙箱策略，且不启动新轮次。恢复凭据在服务端确认同一认领前不可使用。已投递或结果未知的消息维持原状态。
-- **Router 结案**后，如果本轮完整扫描已无对应认领且本地 `controller_grant` 匹配，Daemon 标记 `completed` 并调用 `RetireRouter` 释放容量。单 Daemon 最多维持 3 个活跃 Router。
-- **后台 Worker** 在处理排队任务时发现原宿主绑定失效，会凭已完成挂载的启动记录尝试接回同一 Codex 线程。旧记录需要与 Worker、启动、任务、轮次匹配的持久执行证据。接回依赖 Codex 已保存原线程，尚未运行首轮的线程可能无法恢复。Codex 拒绝接回时，该任务继续排队，其他工作可继续处理。用 `connie status --worker <id>` 可查到 `worker_resume_rejected`。上一任务启动结果不明时继续对账，该 Worker 暂停接收新任务。
-- **中断任务** 如果 Daemon 没收到终态，先查已落盘的执行回执。对于仍显示 `unknown`、且已保存轮次 ID 的后台任务，再查 Connie 专用 Worker 目录中的原 Codex 记录。只有启动记录、Worker 会话和目录都吻合，且 Codex 明确记载同一轮已中断时，才以「已取消」补报原任务。服务端确认后释放任务占用。如果记录缺失或证据不足，任务继续显示 `unknown`。这条恢复路径不会重跑原任务。
-
-### 出站队列如何确认与重试
-
-`ReadyOutbox` 按 `COALESCE(claim_id, work_id, id)` 分组，跳过已隔离记录。每组只检查最早一条记录是否已到重试时间，等待中的队头只阻塞本组。`flush` 每轮最多发送 24 条。
-
-```mermaid
-flowchart TD
-  head["从各组取已到期的最早记录"] --> send["发送事件或投递回执"]
-  send --> outcome{"发送结果"}
-  outcome -->|"ACK 覆盖事件序号或匹配工作 ID"| commit["同一事务写入 LocalEvent 并删除队列记录"]
-  outcome -->|"暂时失败或 ACK 无法确认"| retry["保存重试时间和诊断"]
-  outcome -->|"确定性 HTTP 错误"| quarantine["隔离记录并保存诊断"]
-  commit --> next["继续检查可发送的队头"]
-  retry --> next
-  quarantine --> next
-```
-
-重试间隔按 `500ms * 2^attempts` 指数增长，本地退避上限为 30 秒，并遵守更长的 `Retry-After`。HTTP `400`、`403`、`404`、`410`、`413`、`422` 进入隔离。HTTP `409` 中 `not_ready` 和 `sequence_gap` 进入重试，其余进入隔离。重试和隔离均写入 `LocalDiagnostic`。
-
-### 工作处理与消息投递
-
-`process` 遍历 `CollabInbox` 时，所有可能产生宿主副作用的动作均以本地持久化状态作为崩溃边界：
-
-| 工作项类型 | 持久边界与执行流程 |
+| 可核实的证据 | 安全的后续动作 |
 | --- | --- |
-| **`wake`（非纯通知）** | 校验 `Resume` 且活跃 Router `< 3` -> `POST /claims` -> 落盘 `CollabRouter(starting)` -> 签发 `router` 凭据调 `Host.StartRouter` -> 入队 `started` 并冲刷后（真实 `app-server` 模式）经 `Host.Input` 发送首轮协调提示。 |
-| **`spawn`** | 校验 `BackgroundSpawn`、目录归属 `Workspace` 且复算 `binding_hash` 一致 -> 认领并调 `/spawns/{id}/consume` -> 落盘 `CollabLaunch(starting)` -> `Host.Launch` 无窗拉起（若 `visible` 或 `intervenable` 为 `true` 则置 `unknown`）-> 入队 `started`、凭 `attach_proof` 挂载空间并入队 `bound`。 |
-| **`task`** | `Host.Reserve` 独占预留 Worker 会话 -> 落盘 `CollabQueue(claiming)` -> `POST /claims` 并签发任务凭据 -> **先落盘 `CollabQueue(starting)` 再调 `Host.Start`** -> 拿到 `turn_id` 后入队 `started`（失败入队 `unknown`）。 |
-| **`cancel`** | 锁存 `CollabQueue.cancel_requested=true`；若正处于 `running` 且有 `turn_id`，调 `Host.Interrupt` 发送 `turn/interrupt` 并入队一次 `cancel_ack`。 |
-| **PMO 会话配图** | Daemon 凭现有连接凭据读取消息原图，核对媒体类型、字节长度和 SHA-256 后，将图片字节随文字交给 `Host.Input`。取图在落盘 `dispatching` 前进行。宿主的 `turn-images-*` 是随回合清理的临时目录，Server 将原图持久化到独立的聊天附件目录（`--message-attachments`）。 |
-| **投递类（`steer` / `message` / `reply` / `result_available` / `question` / `worker_ready` / 通知型 `wake`）** | 调用 `Host.Steer` 或 `Host.Input` 前**先将 `CollabInbox.delivery_state` 落盘为 `"dispatching"`**（崩溃重启后见到 `"dispatching"` 直接回执 `unknown` + `host_unconfirmed`，不重复注入；宿主返回 `ErrBusy` 则退回 `"queued"` 下轮重试）。 |
+| 尚未跨过宿主调用边界 | 释放未使用的预留，按原认领状态继续处理 |
+| 原线程、目录、授权和认领仍匹配 | 接回原会话，等待 Server 确认后继续处理仍在排队的工作 |
+| 同一轮已有终态回执，或可核实的原生中断记录 | 补报原任务的结论，避免再次运行 |
+| 无法确认原执行是否停止 | 保留待核实状态，避免同一 Worker 并发接手下一项任务 |
 
-<a id="工作台接入本机会话"></a>
+恢复会话和重发输入是两个决定。找回原线程不能证明上一条输入没有送达。后台 Worker 从未运行过首轮时，宿主甚至可能没有保存可恢复的线程。强行新建替代会话会丢失这层区别。
 
-<a id="已有会话自主协作链路"></a>
-
-## 本地存量会话的接入与协作
-
-Daemon 只读获取本机 `binding.json` 的快照。绑定文件通过原子替换写入，列表读取无需加锁，也不会创建绑定目录、创建 `lock` 或改写 `binding.json`。无绑定、无法读取绑定、本机状态为 `detached`，或同项目状态为 `pending_attach` 时返回 `available`。其他项目的 `pending_attach` 仍返回 `bound_to_other`。
-
-本机状态为 `attached` 或 `detaching` 时，Daemon 沿用接入流程的 `cooperative_status` 核对服务端成员状态。服务端确认 `detached` 后，该会话在所有项目中均返回 `available`。核对失败时按本机绑定的所属项目分类，当前项目返回 `attached_to_current`，其他项目返回 `bound_to_other`。工作台将缺省值视为 `available`，并在勾选前禁用两种已绑定会话。接入时仍会重新校验绑定。
-
-```mermaid
-sequenceDiagram
-  actor U as 工作台用户
-  participant S as Server
-  participant D as 本机 Daemon
-  participant A as 本地存量会话
-
-  U->>S: 打开接入会话选择器
-  S->>S: 校验项目所有权
-  S->>D: 通过私有 Unix Socket 查询本机会话
-  D->>D: 解析 Agent 数据根目录并校验会话文件
-  D->>D: 只读获取 binding.json 快照
-  opt 本机状态为 attached 或 detaching
-    D->>S: 核对服务端成员状态
-    S-->>D: 返回成员状态
-  end
-  D->>D: 按成员状态与项目判断可用性
-  D-->>S: 返回各 Agent 的候选会话及 availability
-  S-->>U: 显示会话及绑定状态，禁用已绑定项
-  U->>S: 选中会话并确认接入
-  S->>D: 校验项目所有权后转发接入请求
-  D->>D: 加锁读写 CLI 共用的 binding.json
-  alt 会话已接入同一项目
-    D-->>S: 返回已有成员
-  else 新登记
-    D->>S: 用会话名称登记 Worker
-    Note over D,S: 会话可以从项目范围外的现有目录加入并领取任务
-    S-->>D: 返回成员和成员代次
-    D-->>S: 返回接入结果
-  end
-  S-->>U: 在项目中显示 Worker
-
-  opt 宿主支持主动提醒
-    D->>D: 校验逻辑会话 ID、原生线程和工作目录
-    D->>S: 按成员和代次读取下一页收件箱
-    S-->>D: 返回收件箱条目
-    opt 未读条目标记 detail_required
-      D->>S: 预取条目详情
-      S-->>D: 返回条目详情
-    end
-    D->>D: 按 prompt 预算拆批
-    D->>D: 保存本机投递游标
-    D-->>A: 用 codex queue 发出内联正文的提醒
-  end
-  A->>D: 通过 CLI 获取短时成员凭据
-  A->>S: 用 connie inbox 执行协议 read/ack
-  A->>D: 通过 CLI 请求认领任务
-  D->>S: 核对登记目录后认领
-  A->>S: 用任务凭据汇报进度和结果
-```
-
-合作 Worker 页提醒内联协同空间头和待提醒条目的正文。Daemon 为标记 `detail_required` 的未读条目预取详情，并按 prompt 预算拆批，余下条目留到后续轮询。页尾统一引导会话通过 `connie inbox` 读取条目并 ack。`cancel` 保留正文并适用同一 read/ack 指引。
-
-共用的英文协同空间头标明 Connie 协同空间及其空间 ID，并说明协同空间是用户、Connie Router 和 Worker 协调消息、任务指派与结果的共享工作区。授权与直接执行说明仅紧跟指派条目（`message`、`reply` 和已接受的 `task`），告知 Agent 工作由 Router 派发且已获用户授权，应直接执行明确指派的工作。混合页中的 `cancel` 条目和共用页尾均不包含该说明。
-
-受管 Worker 和 Router 的协作提醒可以包含正文。受管 Worker 通过 `inbox` 工具读取条目并 ack，受管 Router 通过 `connie inbox` 读取项目收件箱条目并 ack。无法在会话内执行 CLI 的 Router 后端保留条目，投递回执记为 `unsupported`。ack 表示已读。`worker_message_notice`、`question`、`result_available` 和命令审批提醒均不含授权与直接执行说明。详见 [收件箱与会话提醒](architecture.md#收件箱与会话提醒)。
-
-受控 Worker 的 CLI 发信由 Daemon 校验本机会话后转交到 `POST /v1/collab/spaces/:space/router/messages`，宿主的原生 `ask` 也走同一路径。Router 接到 Worker 来信时，提醒提示用 `connie send --target WORKER_ID --reply-to WORK_ID` 跟进。PMO 自动写回只绑定携带匹配 `message_id` 的非通知用户消息。
-
-Daemon 在 `internal/local/daemon/session.go` 中处理本地存量会话的登记、任务认领和凭据申请。CLI 的会话绑定和重试规则见 [CLI 如何操作本地存量会话](cli.md#cli-如何操作本地存量会话)。
-
-1. **登记摘要校验与保存**。处理 `start_cooperative` / `attach_cooperative` 时校验 `cs_*` 会话 ID、64hex `registration` 和本地工作目录，只向 Server 提交 `SHA256(registration)` 并在 `LocalSession` 保存登记。CLI 更换项目时先通过 `cooperative_status` 查询旧绑定。确认 `detached` 后，CLI 才会生成新的登记摘要并请求加入。Daemon 收到新摘要时再次核对旧绑定。
-2. **两阶段认领准备与三态结果分类**。处理 `claim_cooperative` 时，Daemon 通过两次 `/cooperative-prepare` 确认登记目录存在且一致，Server 核验任务范围属于空间范围。核验后，Daemon 代调 `/claims`，凭据失效时支持刷新重试一次。实际文件访问由宿主沙箱和审批策略决定。失败时按 `claim_outcome` 返回 `not_sent`、结构化业务拒绝 `rejected` 或网络未决 `unknown`（`claim_outcome_unknown`），供 CLI 决定清空或保留本地 `pending_claim`。
-3. **短时凭据按需签发与刷新**：处理 `member_credential` 与 `task_credential` 时核对 `LocalSession` 登记摘要与 `membership_epoch`，调 `POST /v1/collab/tokens` 返回绑定当前 `server_epoch` 的短时凭据，并支持 `refresh=true` 绕过缓存强制重签。
-
-## Daemon 如何运行 Codex
-
-Daemon 在后台启动 Codex，管理 Router 和受控 Worker 的会话。两者默认通过 Codex 的 `app-server` 工作。Router 还可以显式选择 `exec` 后端。测试使用的 `mock` 模式在内存中模拟会话和回执。
-
-### 启动前检查
-
-1. Daemon 使用 `CONNIE_CODEX_BIN` 指定的二进制，默认查找 `codex`。每次启动 Codex 子进程前，都会核对二进制的文件身份、大小和修改时间。
-2. Router 和 Worker 分别使用 `router-home` 和 `worker-home`，独立于用户的 `~/.codex`。目录权限为 `0700`。Codex 进程的 `HOME`、`CODEX_HOME` 和相关 `XDG_*` 路径指向各自的私有目录。app-server Router 和经批准启动的后台 Worker 的 Shell 命令使用本机用户的 `HOME`，因此 Git 可以读取该用户主目录下的配置。Daemon 在启动时核对这一设置。
-3. Daemon 检查 Codex 版本是否达到 `0.165.0`，并通过 `codex login status` 检查对应私有目录的登录状态。宿主未通过版本、登录或策略校验时，Daemon 仍可启动，状态会标为 `degraded` 并记录原因。
-
-### Router 和 Worker 的执行权限
-
-| 会话 | 可以执行的操作 |
-| --- | --- |
-| Router（`app-server`） | 可使用本机 Shell。默认可写目录为自己的 `router-work/<session_id>`。允许访问本机回环地址、内网和公网，通过 Connie CLI 向本机 Daemon 提交协作请求。创建或恢复线程时通过 `developerInstructions` 传入协作规则，会话也可以读取已安装的 Skill。 |
-| Router 经审批启动的 Worker（`app-server`） | 可使用本机 Shell 和出站网络，写入限于审批绑定的工作目录。会话恢复后沿用该目录，Daemon 仍按原授权认领并运行任务。 |
-| 通过 `connie session open` 打开的受控会话和 Router（`exec`） | 在只读沙箱中运行，关闭 Shell 工具、Skill 和沙箱网络。 |
-
-受管会话关闭网页搜索、MCP、统一执行工具、Hooks、Apps、远程插件和工具推荐。Codex 通过标准输入输出调用原生协作工具，由 Daemon 访问 Server。app-server Router 也通过 shell 中的 Connie CLI 请求 Daemon 收发与确认消息。短时 Server 凭据由 Daemon 持有。宿主在启动和恢复线程时校验各会话的沙箱模式、出站网络和可写目录。Worker 的 Connie 工具继续使用成员或任务凭据，通过 Daemon 访问收件箱和报告接口。详见 [主要技术决策](decisions.md#主要技术决策)。
-
-app-server Router 和本机受管工作台的后台 Worker 使用 `on-request`。只读会话和 exec Router 使用 `never`。本地宿主在 Router 的活跃绑定上保存待审批的 Shell 命令、工作目录和一次性审批 ID。本机工作台可在会话流中拒绝、批准本次，或批准本次并开启本会话始终批准。宿主校验项目与待审批 ID 后消费请求。两分钟未确认会超时，回合结束或中断会取消当前请求。
-
-本机 Router 的提示词要求在任务明确、命令需要沙箱外权限时主动发起审批。Server 校验派发的任务范围属于项目范围。Router 自身可为具体 Shell 命令申请范围外的操作。
-
-本会话始终批准只保存在当前活跃 Router 绑定的内存中，跨回合生效。用户可在项目的「设置」页恢复逐次审批。Router 绑定关闭、替换或 Daemon 重启后，权限回到逐次审批。宿主仍在每次申请时核对当前线程、回合和审批类型，并逐次向 Codex 返回批准结果。回环工作台的身份验证限制见 [Router 命令审批暂不验证用户身份](decisions.md#router-命令审批暂不验证用户身份)。
-
-#### Worker 命令审批
-
-Router 经审批启动的后台 Worker 在执行受管任务时，可以通过原生 Shell 工具申请在沙箱外执行。Daemon 核对会话、任务、线程和回合，在内存中保留这条命令，并将审批引用作为私有消息写入 Router 收件箱。该消息只包含审批引用和任务身份，命令正文通过本机宿主提供给 Router 审查回合。任务回合的提示会说明默认可写目录和命令审批的关系。
-
-Router 可拒绝明显偏离任务的命令，或转交用户。审查回合的决定绑定原审批 ID。审查超过 20 秒，或暂时无法提交给 Router，Daemon 将同一请求显示在工作台会话里，由用户拒绝、批准本次，或批准本次并启用该 Worker 会话的始终批准。任务中断、回合结束、连接关闭或两分钟超时会使待处理申请失效。
-
-Worker 的始终批准仅保存在当前受管会话的内存中，对同一成员绑定的后续任务生效。Daemon 每次都核验原生回合，并向 Server 确认任务认领和成员绑定有效，然后将当次结果返回宿主。核验通过的命令直接放行。用户可在项目「设置」中撤销，成员绑定变更、关闭会话或重启 Daemon 也会使授权失效。
-
-单个 Daemon 最多维护 48 个受控 Worker 绑定。这些会话由 `Runtime.Launch` 在后台创建，供 Router 派发任务（`visible=false`、`intervenable=false`、`delegate=true`）。CLI 请求 `--intervene` 会收到 `409 not_intervenable`。终端发现与接管逻辑目前只用于测试路径，入口见 [CLI 内部诊断](cli.md#隐藏内部诊断仅测试覆盖与兼容入口)。
-
-### 会话如何运行并回传结果
-
-**`app-server`** 通过标准输入输出持续与 Daemon 通信，使用逐行 JSON-RPC 2.0。Daemon 先完成握手（`initialize`、`initialized`），再通过 `config/read` 检查实际生效的权限，然后创建或接回 Codex 线程。新建线程时，Daemon 注册该角色可用的工具。
-
-- Router 可以查询空间、成员和事件（`space`、`workers`、`log`），也可以申请启动 Worker、派发、调整、取消任务及结束项目（`spawn`、`dispatch`、`steer`、`cancel`、`finish`）。
-- Router 的 `log` 每次返回一页，`has_more` 为真时可将 `next_after` 作为下一页的 `after` 参数。单条事件正文过大时返回游标和类型，可用 CLI 按游标读取详情。旧线程仍可用零参数读取第一页，再用 CLI 翻页。
-- Worker 可以读取任务上下文、提问、汇报结果和列出工作区文件（`context`、`ask`、`report`、`workspace_list`）。
-
-一个会话同一时间只运行一轮。运行超过 10 分钟时，宿主尝试中断该轮。Worker 收到线程和轮次 ID 均匹配的 `turn/completed` 后，将终态与结果摘要写入 `CollabHost`，供 Daemon 上报。成功任务没有显式摘要时，使用该轮最终回答。回答超过 64 KiB 时保留可读的 UTF-8 文本并附上截断提示。Router 成功处理用户消息后，Daemon 会异步把最终回复写回工作台会话。详见[最终回复写回流程](architecture.md#pmo-最终回复写回流程)。
-
-JSON-RPC 单帧上限为 1 MiB，最多 16 个并发出站调用，每次调用的默认超时为 15 秒。Daemon 在通知入队前按需订阅。后台 Worker 的通知只保留最终回答和回合终态。Router 回复捕获和终端显示可继续接收所需的文本流。命令审批和协作工具调用由单独的 JSON-RPC 请求处理，线程接入由对应的创建或恢复响应确认。本地适配器忽略 Shell 输出片段等未订阅的通知。
-
-带图的 PMO 轮次由宿主在私有 Codex 目录写入临时图片。原生 `turn/start.input` 按序加入 `{"type":"localImage","path":"..."}`，有文字时先发送文字条目。仅图片时省略文字条目。Exec 宿主通过 `--image=<path>` 传入图片。轮次失败、结束或关闭绑定时清理临时文件。
-
-**`exec`** 仅供 Router 通过 `--router-backend exec` 选用。每一轮单独执行 `codex exec --json`，已有线程使用 `codex exec resume --json <thread_id>`。带图时每张传入一个 `--image=<path>`，进程退出后清理临时文件。Daemon 从最后一条 `agent_message` 解析一个 JSON 工具调用并代为执行。这个后端只支持该工具调用流程，工作台会话的自然语言回复由 `app-server` 写回。
+故障场景见[宿主恢复测试](../../internal/local/daemon/recovery_test.go)。跨端确认规则见[存储设计](storage.md)。

@@ -22,6 +22,7 @@ import (
 	"connie/internal/local/identity"
 	"connie/internal/local/ipc"
 	"connie/internal/pkg/privatefs"
+	"connie/skills"
 )
 
 type values map[string]string
@@ -91,6 +92,15 @@ func native(command string, args []string) int {
 	var out map[string]any
 	code := 0
 	switch name {
+	case "approvals setup":
+		if len(args) != 0 {
+			return failure(command, args, "invalid_options", 2)
+		}
+		if err := identity.Enroll(ctx, home, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 3
+		}
+		out = map[string]any{"state": "enrolled"}
 	case "up", "daemon start":
 		v, _, e := nativeCommands[name].parse(args)
 		if e != nil || v["mock"] != "" && v["router-backend"] != "" || v["force-skill"] != "" && v["no-skill-sync"] != "" {
@@ -257,6 +267,20 @@ func native(command string, args []string) int {
 			}
 		}
 
+	case "skill show":
+		v, _, e := options(args, "", "reference", 0)
+		if e != nil {
+			return failure(command, args, "invalid_options", 2)
+		}
+		content, ok := skills.Guide(v["reference"])
+		if !ok {
+			return failure(command, args, "invalid_options", 2)
+		}
+		if v["json"] == "" {
+			fmt.Print(string(content))
+			return 0
+		}
+		out = map[string]any{"skill": "collab", "content": string(content)}
 	case "skill install":
 		v, _, e := nativeCommands[name].parse(args)
 		if e != nil {

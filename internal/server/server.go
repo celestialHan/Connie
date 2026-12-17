@@ -24,7 +24,16 @@ import (
 type WorkbenchSessions func(ctx context.Context, space, session string) (wirejson.Object, string)
 type WorkbenchRouterApproval func(ctx context.Context, space string, body wirejson.Object) (wirejson.Object, int)
 
-func Run(args []string, sessions func(generation string) WorkbenchSessions, approvals func(generation string) WorkbenchRouterApproval) int {
+type WorkbenchRequest = handler.WorkbenchRequest
+
+type WorkbenchLogin func(ctx context.Context, session string, req WorkbenchRequest) (wirejson.Object, int)
+type Workbench struct {
+	Sessions  func(generation string) WorkbenchSessions
+	Approvals func(generation string) WorkbenchRouterApproval
+	Login     func(generation string) WorkbenchLogin
+}
+
+func Run(args []string, wb Workbench) int {
 	if handled, code := managementUtility(args); handled {
 		return code
 	}
@@ -32,14 +41,14 @@ func Run(args []string, sessions func(generation string) WorkbenchSessions, appr
 	if path := os.Getenv("CONNIE_MANAGED_LOG"); path != "" && os.Getenv("CONNIE_MANAGED_INSTANCE") != "" {
 		logger = slogx.NewJSONLogger(&slogx.ManagedLog{Path: path})
 	}
-	if reason := run(args, logger, sessions, approvals); reason != "" {
+	if reason := run(args, logger, wb); reason != "" {
 		slogx.Emit(logger, slog.LevelError, "server", "process.failed", "reason", reason)
 		return 1
 	}
 	return 0
 }
 
-func run(args []string, logger *slog.Logger, sessions func(generation string) WorkbenchSessions, approvals func(generation string) WorkbenchRouterApproval) string {
+func run(args []string, logger *slog.Logger, wb Workbench) string {
 	flags := flag.NewFlagSet("connie server", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	listen := flags.String("listen", "", "HTTP listen address")
@@ -80,11 +89,14 @@ func run(args []string, logger *slog.Logger, sessions func(generation string) Wo
 		return "config_invalid"
 	}
 	opts := handler.Options{Logger: logger, IMProviders: imProviders(*imConfigDir, *config, *db, instanceKey != "", logger)}
-	if instanceKey != "" && sessions != nil {
-		opts.WorkbenchSessions = sessions(*generation)
+	if instanceKey != "" && wb.Sessions != nil {
+		opts.WorkbenchSessions = wb.Sessions(*generation)
 	}
-	if instanceKey != "" && approvals != nil {
-		opts.WorkbenchRouterApproval = approvals(*generation)
+	if instanceKey != "" && wb.Approvals != nil {
+		opts.WorkbenchRouterApproval = wb.Approvals(*generation)
+	}
+	if instanceKey != "" && wb.Login != nil {
+		opts.WorkbenchLogin = wb.Login(*generation)
 	}
 	app, err := handler.Open(cfg, *db, *artifacts, *messageAttachments, opts)
 	if err != nil {
