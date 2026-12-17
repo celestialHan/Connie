@@ -7,7 +7,7 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 每项任务开始前先读本页。仓库根目录的 `AGENTS.md` 是编码 Agent 的入口，不要假设工具会自动加载，也不要把本页搬进 `docs/`。`docs/` 根目录只保留[文档分类](docs/AGENTS.md)这一页。动手前先读[产品设计](docs/product-design/product-design.md)，再按改动范围从该入口查阅相关说明。
 
 - **研发规范（`docs/engineering/`）**：见[代码审查规范](docs/engineering/code-review.md)。
-- **产品交互设计（`docs/product-design/`）**：以[产品设计](docs/product-design/product-design.md)为基线，改动 `web/` 时补读[产品信息架构](docs/product-design/information-architecture.md)与[工作台设计](docs/product-design/ui-design.md)。
+- [产品设计](docs/product-design/product-design.md)包含工作台的视觉与交互原则。改动 `web/` 时补读[产品信息架构](docs/product-design/information-architecture.md)。
 - **技术设计（`docs/technical-design/`）**：从[技术设计目录](docs/technical-design/AGENTS.md)按需查阅。改动 `internal/server/` 时，查阅[架构](docs/technical-design/architecture.md)中的组件职责、协作协议、执行与恢复及本机运行说明。
 
 如果任务是评审这个仓库的 PR，必须严格按照[代码审查规范](docs/engineering/code-review.md)执行。
@@ -21,7 +21,7 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 | `cmd/connie/` | Go 单二进制的唯一入口，构建目标为 `./cmd/connie`。 |
 | `internal/` | 内部 Go 实现。改动前阅读对应分组的说明：[CLI](internal/cli/AGENTS.md)、[协调服务端](internal/server/AGENTS.md)、[本机端](internal/local/AGENTS.md)、[跨端基础包](internal/pkg/AGENTS.md)。保持零 CGO 跨平台编译及冻结观察面行为。 |
 | `web/` | 前端工作台（`/workbench/`）与只读观察页（`/observe/`）的静态 JS/CSS/HTML 资源、Go 嵌入挂载与前端单测。前端继续采用 JS 技术栈；`/observe/` 及其静态文件为冻结面，非明确授权不得修改。 |
-| `skills/` | 随项目分发的代理技能模板，说明外部 Agent 如何通过 Connie CLI 协作。 |
+| `skills/` | `instructions/` 集中维护 Agent 启动指令、工具说明和本轮提醒。`collab/` 提供按需查阅的协作指南和 CLI 参考。权限与消息路由由宿主和服务端代码判断。 |
 | `docs/` | `engineering/` 收录研发规范与[代码审查规范](docs/engineering/code-review.md)，`product-design/` 收录产品交互设计，`technical-design/` 收录架构与存储设计；主要技术决策记在 [decisions.md](docs/technical-design/decisions.md)。分类见 [AGENTS.md](docs/AGENTS.md)。 |
 | `scripts/` | 启动、安装、发行构建与校验和清单脚本。 |
 | `tests/` | 跨组件验证与共享测试数据：`tests/integration/` 放 HTTP L1、冷启动与真实宿主集成测试；`tests/fixtures/` 放合成样例。 |
@@ -36,6 +36,8 @@ Connie 是面向开发者与运维人员的本地多 Agent 协同工具：由服
 在仓库根目录运行 `sh scripts/lint.sh all`。可将 `all` 替换为 `structure`、`go`、`web`、`docs` 或 `security-workflow` 单独验证。`structure` 同时检查 Go 参数命名，包括测试与各平台源码。`external-links` 单独联网运行。规则总览见 [Lint 维护指南](.github/lint/README.md)，工具版本见 [tools.lock.json](.github/lint/tools.lock.json)。本地入口使用 PATH 上的锁定版本和已缓存的 Go 依赖。
 
 PR 和推送到 `main` 时，CI 会运行 [Lint（lint.yml）](.github/workflows/lint.yml)及[测试工作流（unit-tests.yml）](.github/workflows/unit-tests.yml)。测试结果分为工作台、本机端、服务端三组单测，以及一组包含安装器的集成测试。
+
+每次功能改动都要验证核心链路。用工作台发送消息，确认收到与该消息 ID 对应的 Router 最终回复，系统欢迎语和投递回执均不算回复。涉及权限变更时还须检查未授权拦截、用户授权及实际执行结果。区分模拟宿主回归与真实 Codex 验收，若受登录或用户确认阻塞，说明停在哪一步。
 
 按改动范围运行对应测试。
 

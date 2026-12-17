@@ -8,6 +8,7 @@ import (
 	"connie/internal/server/dal"
 	"connie/internal/server/model"
 	"connie/internal/server/service/internal/collab"
+	"connie/skills"
 )
 
 func (c *Request) UserDaemonBinding(owner string) (model.Object, error) {
@@ -188,7 +189,7 @@ func (c *Request) deleteWorker(w model.Object) (model.Object, error) {
 	}
 	_, err = c.Dependencies.Notice(model.WorkerRemovedNotice, model.Object{
 		"target_role": "router", "notification_only": true, "delivery_state": "queued", "worker_id": key,
-		"text": "成员「" + name + "」（worker_id: " + key + "）已从项目删除。",
+		"text": skills.WorkerRemoved(name, key),
 	})
 	return response, err
 }

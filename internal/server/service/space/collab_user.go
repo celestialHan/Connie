@@ -56,6 +56,7 @@ func (c *Request) UserSpaceOperation() (model.Object, error) {
 		}
 		enabled := c.Route.Path == model.EnableSpawnAutoApprovalRoute
 		c.Space["auto_approve_spawn"] = enabled
+		c.Space["spawn_verified"] = enabled && c.SpawnVerified
 		if err := dal.CollabSave(c.Tx, dal.Spaces, space, c.Space); err != nil {
 			return nil, err
 		}

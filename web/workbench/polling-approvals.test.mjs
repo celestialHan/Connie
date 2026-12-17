@@ -510,3 +510,26 @@ test('removing a drafted reply refreshes the timeline and unacted approval expir
   assert.equal(wb.calls.filter(call => call.path.endsWith('/spawns/spawn-a')).length, 1);
   assert.ok(wb.calls.every(call => call.options.method !== 'POST'));
 });
+
+test('PMO explains unavailable Codex profiles and clears the warning when the Daemon recovers', async t => {
+  let status = { router_issue: 'isolated_home_not_logged_in', worker_issue: 'isolated_home_not_logged_in' };
+  const wb = await workbench(t, {
+    hash: routeHash({ ...base, tab: 'pmo' }),
+    fetch: path => {
+      if (path === '/workbench/host.json') return response({ host_mode: 'real' });
+      if (path.endsWith('/router/command-approval')) return response(status);
+      if (path.endsWith('/log?after=0')) return response({ items: [
+        { cursor: 1, kind: 'message', data: { text: '你好', message_id: 'm1', delivery_state: 'delivered' } },
+      ] });
+    },
+  });
+  assert.match(wb.ids.main.textContent, /Codex 未登录.*无需重发.*Router 和 Worker/);
+  assert.doesNotMatch(wb.ids.main.textContent, /正在等待 Router 回复/);
+  status = { worker_issue: 'isolated_home_not_logged_in' };
+  await wb.tick();
+  assert.match(wb.ids.main.textContent, /暂时无法启动新的 Worker/);
+  assert.doesNotMatch(wb.ids.main.textContent, /Router 暂时无法回复/);
+  status = {};
+  await wb.tick();
+  assert.doesNotMatch(wb.ids.main.textContent, /Codex 未登录/);
+});

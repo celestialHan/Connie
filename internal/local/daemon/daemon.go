@@ -16,6 +16,7 @@ import (
 	"connie/internal/local/host"
 	"connie/internal/local/identity"
 	"connie/internal/local/localstore"
+	"connie/skills"
 )
 
 type object = map[string]any
@@ -35,6 +36,7 @@ type Daemon struct {
 	routerRetryAt   map[string]time.Time
 	workerRetryAt   map[string]time.Time
 	taskRecoveryAt  map[string]time.Time
+	home            string
 	codexHome       string
 }
 
@@ -362,7 +364,10 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 	if routerInbox && !withImages && d.Host.Probe().Backend == "exec" {
 		return d.receipt(w, "unsupported", object{"delivery_reason": "host_unavailable"})
 	}
-	if (w.TargetRole == "worker" || w.Kind == "steer") && !d.Host.Probe().Exclusive {
+	if caps := d.Host.Probe(); (w.TargetRole == "worker" || w.Kind == "steer") && !caps.Exclusive {
+		if caps.State == "degraded" {
+			return host.ErrUnavailable
+		}
 		return d.receipt(w, "unsupported", object{"delivery_reason": "host_unavailable"})
 	}
 	if w.Kind == "message" && w.TargetRole == "router" && len(w.Origin) != 0 && d.Host.Probe().Backend != "app-server" {
@@ -446,7 +451,7 @@ func (d *Daemon) deliver(ctx context.Context, w work, record localstore.Record) 
 		text = w.Instruction
 	}
 	if text == "" && len(images) == 0 {
-		text = "Connie collaboration update for space " + w.Space
+		text = skills.SpaceUpdate(w.Space)
 	}
 	var proof host.Evidence
 	if w.Kind == "steer" {
