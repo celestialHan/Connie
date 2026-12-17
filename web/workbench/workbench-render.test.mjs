@@ -57,6 +57,7 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
   let documentElement;
   const document = {
     get documentElement() { return documentElement; },
+    querySelector: selector => get(selector),
     getElementById: id => get(id), createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag),
     activeElement: null, hidden: false,
     addEventListener: (event, listener) => { documentEvents[event] = listener; },
@@ -131,6 +132,7 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
   };
   const globals = {
     document,
+    localStorage: { getItem: () => null },
     location,
     history,
     addEventListener: (event, listener) => { windowEvents[event] = listener; },
@@ -363,7 +365,7 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
       for (const value of ['Router 请求创建新的 Worker', '待审批', name, spawn.reason]) {
         assert.ok(approval().textContent.includes(value), value);
       }
-      assert.deepEqual([...approval().walk()].filter(element => element.tag === 'dt').map(element => element.textContent), ['Worker 名', '原因']);
+      assert.deepEqual([...approval().walk()].filter(element => element.tag === 'dt').map(element => element.textContent), ['Worker 名', '工作目录', '原因']);
       assert.doesNotMatch(approval().textContent, /回查状态|绑定摘要|期限/);
       assert.ok(!approval().textContent.includes(spawn.binding_hash));
       assert.equal(control('reject').textContent, '拒绝');

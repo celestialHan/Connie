@@ -1,5 +1,6 @@
+import { codexIssues } from './codex-settings.js';
 import { isRouterWelcome } from './api.js';
-import { routerReplyOutcomeLabels } from './constants.js';
+import { notices, routerReplyOutcomeLabels } from './constants.js';
 import { approvalCard, eventCard, optimisticUserEntry, repliedItems } from './conversation-cards.js';
 import { matchPmoDeliveries } from './deliveries.js';
 import { associateConversationEvents, memberName, safeLabel } from './domain.js';
@@ -70,7 +71,7 @@ export function commandApprovalControls(workbench, kind, approval) {
     form.done = result.state === 'ready' && result.value?.state === expectedState;
     if (workbench.route?.projectId === space) {
       if (form.done) workbench.announce(message);
-      else form.error = result.code === 'expired' ? '审批状态已失效。' : '未能确认审批结果。';
+      else form.error = result.code === 'expired' ? '审批状态已失效。' : notices[result.state] ?? '未能确认审批结果。';
       render(workbench);
       void navigate(workbench);
     }
@@ -102,6 +103,19 @@ export function commandApprovalControls(workbench, kind, approval) {
         { disabled: form.busy, 'data-focus': 'command-approval:' + id + ':session' }),
       workbench.button('批准本次', () => submit('approve', 'approved', '已批准本次命令。'),
         { class: 'primary', disabled: form.busy, 'data-focus': 'command-approval:' + id + ':approve' })));
+}
+
+function hostNotice(workbench, status) {
+  const issue = status?.routerIssue || status?.workerIssue;
+  if (!issue) return null;
+  const role = status.routerIssue ? 'Router' : 'Worker';
+  const effect = issue === 'resume_failed' ? role + ' · ' : status.routerIssue ? 'Router 暂时无法回复。排队中的消息无需重发。' : '暂时无法启动新的 Worker。';
+  const action = issue === 'isolated_home_not_logged_in'
+    ? workbench.signedIn ? '请点击顶部的「登录 Codex」。'
+      : '请登录此实例的 ' + (status.routerIssue === issue && status.workerIssue === issue ? 'Router 和 Worker' : role) + ' 配置，再重启 Daemon。'
+    : codexIssues[issue] ?? '请运行 connie doctor 检查此实例的 Codex 配置。';
+  return workbench.make('p', { class: 'callout', role: 'status' },
+    (issue === 'isolated_home_not_logged_in' ? 'Codex 未登录。' : '') + effect + action);
 }
 
 export function conversation(workbench) {
@@ -185,6 +199,7 @@ export function conversation(workbench) {
     // Router replies reference a user message or use a work item without a user reply ID.
     const routerReply = e.kind === 'reply' && (messageIDs.has(e.data.item_id) || (e.data.work_id && !e.data.reply_id));
     const workerMessage = workbench.isWorkerMessage(e);
+    if (workerMessage && e.data.sender_role === 'user') return [];
     const userEvent = workbench.isUserMessage(e) || (e.kind === 'reply' && !routerReply);
     const agentEvent = workerMessage || routerReply || ['question', 'decision', 'result', 'blocked', 'failed'].includes(e.kind) ||
       (e.kind === 'wake' && e.data.delivery_state === 'failed');
@@ -199,7 +214,8 @@ export function conversation(workbench) {
   entries.push(...[...spawns.values()].map(spawn => approvalCard(workbench, spawn)), ...optimisticEntries, ...commandApprovals);
   return { writable, stream: workbench.make('section', { class: 'stack chat-stream', 'aria-label': '会话记录' },
     entries.length ? entries : !waitingForWelcome && workbench.failure(workbench.view.log, '暂无会话记录。'),
-    awaitingReply && workbench.make('div', { class: 'chat-bubble chat-agent reply-wait', role: 'status' },
+    spaceState !== 'finished' && hostNotice(workbench, approval),
+    awaitingReply && !approval?.routerIssue && workbench.make('div', { class: 'chat-bubble chat-agent reply-wait', role: 'status' },
       workbench.make('span', { class: 'sr-only' }, '正在等待 Router 回复'),
       workbench.make('span', { 'aria-hidden': 'true' }), workbench.make('span', { 'aria-hidden': 'true' }), workbench.make('span', { 'aria-hidden': 'true' })),
     workbench.view.approvals.state !== 'ready' && workbench.failure(workbench.view.approvals, '启动审批暂不可用。')) };

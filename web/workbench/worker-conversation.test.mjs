@@ -268,7 +268,9 @@ test('Worker timeline associates tasks, replies and receipts before filtering an
   assert.doesNotMatch(main.textContent, /Router 旧消息|用户直发已读|自主协作排队|受控已提醒/);
   const summaries = [...main.walk()].filter(node => hasClass(node, 'entry') &&
     node.querySelectorAll('a').some(link => link.textContent.startsWith('查看 ') && link.attributes.get('href') === hash));
-  assert.equal(summaries.length, 9);
+  assert.doesNotMatch(main.textContent, /用户发给 Worker 的消息|正在等待 Router 回复/);
+  assert.equal(summaries.length, 4);
+  assert.equal(summaries.filter(card => card.textContent.includes('Worker 给 Router 的消息')).length, 2);
   for (const summary of summaries) {
     assert.doesNotMatch(summary.textContent, /投递失败|宿主拒绝投递|宿主不支持此操作|宿主缺少投递能力|投递结果待核实|宿主未返回可验证回执|已入箱|已提醒|已读/);
   }
