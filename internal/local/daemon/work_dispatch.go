@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 
 	"connie/internal/local/collabclient"
 	"connie/internal/local/host"
@@ -58,7 +57,7 @@ func (d *Daemon) process(ctx context.Context) error {
 				}
 				return err
 			}
-		case w.Notification || slices.Contains([]string{"steer", "message", "reply", "result_available", "question", "worker_joined", "worker_message_notice", "worker_ready"}, w.Kind):
+		case w.Notification || reminderPolicy(w.Kind).known:
 			err = d.deliver(ctx, w, record)
 		}
 		if err != nil {

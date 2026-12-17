@@ -248,16 +248,13 @@ func (item cooperativeInboxItem) matches(member membership, cursor int64) bool {
 
 func (item cooperativeInboxItem) needsReminder() bool {
 	entry := item.Data
-	if entry.Read || entry.State == "read" {
+	if entry.Read || entry.State == "read" || !reminderPolicy(item.Kind).cooperative {
 		return false
 	}
-	switch item.Kind {
-	case "message", "reply", "cancel":
-		return true
-	case "task":
+	if item.Kind == "task" {
 		return entry.Task.State == "accepted" && !entry.Task.Cancel && sessionID.MatchString(entry.Task.ID)
 	}
-	return false
+	return true
 }
 
 func (d *Daemon) queueCodexMessage(ctx context.Context, thread, prompt string) error {
