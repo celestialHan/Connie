@@ -9,7 +9,7 @@ import (
 )
 
 // Run each durable queue independently. A blocked receipt must not stall
-// Router replies. The database owns deadlines, including across restarts.
+// Agent replies. The database owns deadlines, including across restarts.
 type queue struct {
 	Wake    <-chan struct{}
 	Flush   func(ctx context.Context) error

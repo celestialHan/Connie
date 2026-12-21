@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"connie/internal/daemon/auth"
 	"connie/internal/daemon/model"
@@ -120,7 +121,7 @@ func routerInput(e *model.Event) bool {
 	switch e.Kind {
 	case "question", "worker_ready", "result_available":
 		return true
-	case "message", "reply", "worker_message_notice":
+	case "message", "reply":
 		return e.TargetRole == "router"
 	}
 	return false
@@ -159,10 +160,8 @@ func (d *Router) routerReminder(w *model.Event, spec *model.Spec, count int) str
 		sender, route = "worker/"+w.Worker, prompt.Instruction("deliveries.router-worker")
 	case w.Kind == "reply":
 		sender, route = "user", prompt.Instruction("deliveries.router-decision")
-	case w.Kind == "worker_message_notice":
-		route = prompt.WorkerNotice(w.Worker)
 	case w.Kind == "result_available":
-		route = prompt.Instruction("deliveries.router-result")
+		route = strings.ReplaceAll(prompt.Instruction("deliveries.router-result"), "{{item}}", w.ID)
 	}
 	header := deliveryHeader(w, sender)
 	if count == 0 && pmoMessage(w) {

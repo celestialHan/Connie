@@ -15,8 +15,10 @@ const RouterReplyRoute = "spaces/:space/messages/:item/replies"
 const WorkerInboxRoute = "spaces/:space/workers/:worker/inbox"
 const WorkerInboxItemRoute = WorkerInboxRoute + "/:item"
 const WorkerInboxAckRoute = WorkerInboxItemRoute + "/ack"
+const UserMessageRoute = "spaces/:space/user/messages"
 const RouterMessageRoute = "spaces/:space/router/messages"
 
+const WorkerReplyRoute = WorkerMessageRoute + "/:item/replies"
 const WorkerMessageRoute = "spaces/:space/workers/:worker/messages"
 
 const (

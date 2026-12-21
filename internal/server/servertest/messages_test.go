@@ -81,20 +81,25 @@ func TestWorkbenchConversationQuotes(t *testing.T) {
 		t.Fatal("Worker inbox lost the quote")
 	}
 
-	var privateCursor any
-	for _, raw := range jsonx.List(l.call("GET", space+"/inbox", l.router, nil, 200), "items") {
-		entry := raw.(Object)
-		data := jsonx.Obj(entry, "data")
-		if data["source_work_id"] == sent["work_id"] {
-			privateCursor = entry["cursor"]
-			if !protocol.EqualJSON(workerQuote, jsonx.Obj(data, "reply_to")) {
-				t.Fatal("private Router notification lost the context")
-			}
+	privateCursor := cursorFor("work_id", sent["work_id"])
+	// The old Router copy must stay hidden even when upgrading a populated database.
+	legacy := Object{"space_id": strings.TrimPrefix(space, "/spaces/"), "work_id": "old-notice", "source_work_id": sent["work_id"], "router_only": true, "target_role": "router", "text": "legacy private payload", "kind": "worker_message_notice", "reply_to": workerQuote}
+	result, err := l.storage.Exec(`INSERT INTO collab_event(space_id,stream,seq,kind,data) VALUES(?,'notice:old-notice',1,'worker_message_notice',?)`, legacy["space_id"], protocol.JSONBytes(legacy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldCursor, err := result.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"/inbox", "/log"} {
+		raw := string(protocol.JSONBytes(l.call("GET", space+suffix, l.router, nil, 200)))
+		if strings.Contains(raw, "legacy private payload") || strings.Contains(raw, "Inspect the latest version") {
+			t.Fatalf("private text visible to Router via %s", suffix)
 		}
 	}
-	if privateCursor == nil {
-		t.Fatal("missing private Router notification")
-	}
+	l.call("GET", space+"/inbox/old-notice", l.router, nil, 403)
+	l.write(pmo, "user-a", "old-source", Object{"text": "reply", "reply_to_cursor": oldCursor}, 409)
 	l.write(pmo, "user-a", "private-source", Object{"text": "reply", "reply_to_cursor": privateCursor}, 409)
 	quotes := map[any]Object{followup["message_id"]: quote, sent["work_id"]: workerQuote}
 	for _, raw := range jsonx.List(l.call("GET", "/workbench"+space+"/log", "user-a", nil, 200), "items") {
@@ -191,14 +196,6 @@ func TestWorkbenchDirectWorkerMessages(t *testing.T) {
 		WHEN NEW.kind='worker_message_notice' BEGIN SELECT RAISE(ABORT, 'injected notice failure'); END`); err != nil {
 		t.Fatal(err)
 	}
-	l.write(path, "user-a", "direct", body, 503)
-	if _, err := l.storage.Exec("DROP TRIGGER fail_direct_notice"); err != nil {
-		t.Fatal(err)
-	}
-	if items := jsonx.List(l.call("GET", controlled+"/inbox", l.worker, nil, 200), "items"); len(items) != 0 {
-		t.Fatal("Worker message was committed without the Router notice")
-	}
-
 	a := l.write(path, "user-a", "direct", body, 202)
 	if !protocol.EqualJSON(a, l.write(path, "user-a", "direct", body, 202)) {
 		t.Fatal("retry changed the accepted message")
@@ -232,32 +229,50 @@ func TestWorkbenchDirectWorkerMessages(t *testing.T) {
 		l.write(itemPath+"/ack", target.token, "read", Object{}, 200)
 	}
 
-	notices := map[any]bool{}
-	for _, raw := range jsonx.List(l.call("GET", l.space+"/inbox", l.router, nil, 200), "items") {
-		entry := raw.(Object)
-		data := jsonx.Obj(entry, "data")
-		source := data["source_work_id"]
-		if entry["kind"] != "worker_message_notice" || notices[source] || want[source] == nil ||
-			data["text"] != message || data["worker_id"] != want[source]["worker_id"] ||
-			data["sender_role"] != "user" || data["sender_id"] != "owner" ||
-			data["notification_only"] != true || data["router_only"] != true {
-			t.Fatal("unexpected Router inbox notification")
+	first, second := jsonx.Str(a, "work_id"), jsonx.Str(b, "work_id")
+	controlledReply := controlled + "/messages/" + first + "/replies"
+	coopReply := cooperative + "/messages/" + second + "/replies"
+	private := Object{"text": "private answer"}
+	l.write(controlledReply, l.router, "wrong-role", private, 403)
+	l.write(controlledReply, token, "wrong-worker", private, 403)
+	l.write(cooperative+"/messages/"+first+"/replies", token, "wrong-source", private, 403)
+	l.write(controlledReply, "daemon-a", "wrong-session", Object{"text": "private answer", "session_id": "other", "membership_epoch": 1}, 403)
+	l.write(controlledReply, "daemon-a", "wrong-epoch", Object{"text": "private answer", "session_id": "terminal", "membership_epoch": 2}, 403)
+	controlledBody := Object{"text": "private answer", "session_id": "terminal", "membership_epoch": 1}
+	accepted := l.write(controlledReply, "daemon-a", "direct-answer", controlledBody, 202)
+	if accepted["item_id"] != first || !protocol.EqualJSON(accepted, l.write(controlledReply, "daemon-a", "direct-answer", controlledBody, 202)) {
+		t.Fatal(accepted)
+	}
+	l.write(controlledReply, "daemon-a", "other-answer", controlledBody, 409)
+	l.write(coopReply, token, "direct-answer-coop", private, 202)
+	l.write(l.space+"/router/messages", token, "forward", Object{"item_id": second, "text": "forward"}, 403)
+	for _, suffix := range []string{"/inbox", "/log"} {
+		raw := string(protocol.JSONBytes(l.call("GET", l.space+suffix, l.router, nil, 200)))
+		for _, secret := range []string{first, second, "private answer", "Check this credential", "worker_message_notice"} {
+			if strings.Contains(raw, secret) {
+				t.Fatalf("private Worker conversation exposed via %s", suffix)
+			}
 		}
-		notices[source] = true
-		path := l.space + "/inbox/" + jsonx.Str(data, "work_id")
-		l.call("GET", path, l.router, nil, 200)
-		l.write(path+"/ack", l.router, "read-notice", Object{}, 200)
-		l.write(l.space+"/messages/"+jsonx.Str(data, "work_id")+"/replies", l.router, "no-auto-reply", Object{"text": "denied"}, 404)
 	}
-	if len(notices) != 2 {
-		t.Fatalf("expected two Router notifications, got %d", len(notices))
-	}
+	replies := 0
 	count := 0
 	for _, raw := range jsonx.List(l.call("GET", "/workbench"+l.space+"/log", "user-a", nil, 200), "items") {
 		entry := raw.(Object)
 		data := jsonx.Obj(entry, "data")
 		if entry["kind"] == "worker_message_notice" || jsonx.Has(data, "source_work_id") || jsonx.Has(data, "sender_id") {
 			t.Fatal("Router inbox data leaked to the workbench")
+		}
+		if entry["kind"] == "worker_reply" {
+			replies++
+			if want[data["item_id"]] == nil || want[data["item_id"]]["worker_id"] != data["worker_id"] || data["text"] != "private answer" {
+				t.Fatal(data)
+			}
+			if data["item_id"] == first {
+				quote := Object{"reply_to_cursor": entry["cursor"], "text": "quote"}
+				l.write("/workbench"+l.space+"/messages", "user-a", "quote-private", quote, 409)
+				l.write("/workbench"+cooperative+"/messages", "user-a", "quote-other", quote, 409)
+				l.write(path, "user-a", "quote-same", quote, 202)
+			}
 		}
 		if want[data["work_id"]] == nil {
 			continue
@@ -272,8 +287,8 @@ func TestWorkbenchDirectWorkerMessages(t *testing.T) {
 			}
 		}
 	}
-	if count != 2 {
-		t.Fatalf("expected two workbench messages, got %d", count)
+	if count != 2 || replies != 2 {
+		t.Fatalf("expected two workbench messages and two replies, got %d/%d", count, replies)
 	}
 
 	// Verify that detaching and detached members can no longer receive new sends.
@@ -883,4 +898,59 @@ func TestUserMessageMentionSpans(t *testing.T) {
 		}
 	}
 	t.Fatal(log)
+}
+
+func TestRouterPostsIndependentWorkbenchUpdates(t *testing.T) {
+	l := newCollabL1(t)
+	l.setup()
+	wb := "/workbench" + l.space
+	path := l.space + "/user/messages"
+	for _, token := range []string{"user-a", "daemon-a", l.worker} {
+		l.write(path, token, "forged", Object{"text": "forged"}, 403)
+	}
+	l.write(path, l.router, "blank", Object{"text": "  "}, 400)
+	l.write(path, l.router, "spoof", Object{"text": "x", "sender_role": "user"}, 400)
+	l.write(path, l.router, "reference", Object{"text": "x", "item_id": "private"}, 400)
+	msg := l.write(wb+"/messages", "user-a", "go", Object{"text": "delegate"}, 202)
+	replyPath := l.space + "/messages/" + jsonx.Str(msg, "message_id") + "/replies"
+	update := l.write(path, l.router, "progress", Object{"text": "starting"}, 202)
+	l.write(replyPath, l.router, "ack", Object{"text": "dispatched"}, 202)
+	answer := l.write(path, l.router, "result", Object{"text": "verified result"}, 202)
+	if update["message_id"] == answer["message_id"] || !protocol.ValidID(answer["message_id"]) ||
+		!protocol.EqualJSON(answer, l.write(path, l.router, "result", Object{"text": "verified result"}, 202)) {
+		t.Fatal(update, answer)
+	}
+	l.write(path, l.router, "result", Object{"text": "different"}, 409)
+	l.write(replyPath, l.router, "second", Object{"text": "duplicate"}, 409)
+	for _, inbox := range []struct{ path, token string }{{l.space + "/inbox", l.router}, {l.space + "/workers/" + l.workerID + "/inbox", l.worker}} {
+		if strings.Contains(string(protocol.JSONBytes(l.call("GET", inbox.path, inbox.token, nil, 200))), "router_message") {
+			t.Fatal("update scheduled another turn")
+		}
+	}
+	var cursor any
+	var texts []string
+	for _, entry := range jsonx.List(l.call("GET", wb+"/log", "user-a", nil, 200), "items") {
+		row := entry.(Object)
+		if row["kind"] != "router_message" {
+			continue
+		}
+		data := jsonx.Obj(row, "data")
+		if data["sender_role"] != "router" || jsonx.Has(data, "item_id") || jsonx.Has(data, "delivery_id") {
+			t.Fatal(data)
+		}
+		texts = append(texts, jsonx.Str(data, "text"))
+		if data["message_id"] == answer["message_id"] {
+			cursor = row["cursor"]
+		}
+	}
+	if strings.Join(texts, ",") != "starting,verified result" || cursor == nil {
+		t.Fatal(texts, cursor)
+	}
+	followup := l.write(wb+"/messages", "user-a", "more", Object{"text": "explain", "reply_to_cursor": cursor}, 202)
+	if jsonx.Obj(followup, "reply_to")["text"] != "verified result" {
+		t.Fatal(followup)
+	}
+	previous := l.router
+	l.setupSpace("-another")
+	l.write(l.space+"/user/messages", previous, "cross-space", Object{"text": "other project"}, 403)
 }

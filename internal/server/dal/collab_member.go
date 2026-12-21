@@ -92,7 +92,7 @@ func EventWaterline(tx *sql.Tx, daemon any, owner any) *sql.Row {
 func EventCandidates(tx *sql.Tx, position int64, after int64, upper int64, spawnPosition int64, spawnUpper int64, spawnAfter int64, now int64, deliveryPosition int64, deliveryUpper int64, daemon any, owner any, limit int) ([]jsonx.Object, error) {
 	return CollabRows(tx, `WITH candidates AS (
 			SELECT cursor, space_id, data FROM collab_event
-			WHERE cursor>max(?,?) AND cursor<=? AND kind!='spawn'
+			WHERE cursor>max(?,?) AND cursor<=? AND kind NOT IN ('spawn','worker_message_notice')
 			UNION ALL
 			SELECT e.cursor, e.space_id, e.data FROM collab_event e
 			WHERE e.cursor>? AND e.cursor<=min(?,?) AND e.kind IN ('task','wake')
@@ -121,7 +121,7 @@ func EventClaims(tx *sql.Tx, after string, daemon any, owner any, limit int) ([]
 
 func EventDelivery(tx *sql.Tx, cursor int64, daemon any, owner any) *sql.Row {
 	return tx.QueryRow(`SELECT json_set(e.data,'$.cursor',e.cursor) FROM collab_event e
-		JOIN collab_space s ON s.id=e.space_id WHERE e.cursor=? AND
+		JOIN collab_space s ON s.id=e.space_id WHERE e.cursor=? AND e.kind!='worker_message_notice' AND
 		json_extract(e.data,'$.daemon_id')=? AND json_extract(s.data,'$.owner_id')=?`, cursor, daemon, owner)
 }
 

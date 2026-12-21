@@ -95,7 +95,7 @@ func TestCollabRoutes(t *testing.T) {
 		}
 		return nil
 	})
-	if err != nil || len(seen) != 68 {
+	if err != nil || len(seen) != 70 {
 		t.Fatalf("unexpected Chi routes: %d paths, %v", len(seen), err)
 	}
 }
@@ -126,8 +126,8 @@ func TestDistinctCollabHandlers(t *testing.T) {
 		seen[name] = pos
 		return false
 	})
-	if len(seen) != 56 {
-		t.Fatalf("expected 56 collaboration handlers, got %d", len(seen))
+	if len(seen) != 58 {
+		t.Fatalf("expected 58 collaboration handlers, got %d", len(seen))
 	}
 }
 

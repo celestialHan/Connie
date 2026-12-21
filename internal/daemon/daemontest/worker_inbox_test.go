@@ -164,11 +164,11 @@ func checkManagedWorkerUsesTheSameInbox(t *testing.T) {
 	}
 }
 
-func TestIntegrationDirectWorkerMessageNotifiesRouterWithoutABoundReply(t *testing.T) {
-	synctest.Test(t, checkDirectWorkerMessageNotifiesRouterWithoutABoundReply)
+func TestIntegrationDirectWorkerMessageBindsOnlyWorkerReply(t *testing.T) {
+	synctest.Test(t, checkDirectWorkerMessageBindsOnlyWorkerReply)
 }
 
-func checkDirectWorkerMessageNotifiesRouterWithoutABoundReply(t *testing.T) {
+func checkDirectWorkerMessageBindsOnlyWorkerReply(t *testing.T) {
 	h := &inboxNotificationHost{}
 	f, _, _, space := newWorkerWithHost(t, func(worker *recoveryWorker) team.Host { h.recoveryWorker = worker; return h })
 	d := f.Daemon
@@ -192,26 +192,13 @@ func checkDirectWorkerMessageNotifiesRouterWithoutABoundReply(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var workerNotifications, routerNotifications int
-	for _, notice := range h.notifications {
-		if notice.Worker != "" {
-			if !strings.Contains(notice.Text, "from=user") || strings.Contains(notice.Text, "Claimed task") {
-				t.Fatalf("direct user message misclassified: %q", notice.Text)
-			}
-			workerNotifications++
-			continue
-		}
-		if notice.ReplyMessageID != "" || !strings.Contains(notice.Text, "for your awareness only") ||
-			!strings.Contains(notice.Text, "kind=worker_message_notice") || strings.Contains(notice.Text, "Direct message for the Worker") || !strings.Contains(notice.Text, "unread. Read with") ||
-			!strings.HasPrefix(notice.Text, expectedCollaborationHeader(space)) ||
-			!strings.Contains(notice.Text, "Do not forward it or reply to it.") ||
-			strings.Contains(notice.Text, blanketAuthorization) {
-			t.Fatalf("incorrect Router reminder: %+v", notice.Spec)
-		}
-		routerNotifications++
+	if len(h.notifications) != 1 {
+		t.Fatalf("expected one Worker reminder, got %d", len(h.notifications))
 	}
-	if workerNotifications != 1 || routerNotifications != 1 {
-		t.Fatalf("expected a reminder for each inbox, got Worker=%d Router=%d", workerNotifications, routerNotifications)
+	notice := h.notifications[0]
+	if notice.Worker != members[0].ID || notice.ReplyMessageID == "" || notice.ReplyMessageID != notice.InboxItem ||
+		!strings.Contains(notice.Text, "from=user") || strings.Contains(notice.Text, "Direct message for the Worker") {
+		t.Fatalf("incorrect private reminder: %+v", notice.Spec)
 	}
 }
 

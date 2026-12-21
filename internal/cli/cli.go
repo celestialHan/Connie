@@ -18,7 +18,7 @@ import (
 
 var version = "dev"
 
-const sendUsage = "Usage: connie send [--space SPACE] [--target router|WORKER_ID] [--reply-to WORK_ID] [--request-id ID] [--json] (--text TEXT | TEXT)"
+const sendUsage = "Usage: connie send [--space SPACE] [--target user|router|WORKER_ID] [--reply-to WORK_ID] [--request-id ID] [--json] (--text TEXT | TEXT)"
 
 const help = `Usage: connie <command> [options]
 

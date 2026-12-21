@@ -185,7 +185,7 @@ func TestRouterReplyProceedsWhileReceiptIsBlocked(t *testing.T) {
 	if err := d.Store.SaveExecution(store.Router, r); err != nil {
 		t.Fatal(err)
 	}
-	d.outbox.RecordReply(model.RouterReply{Space: r.Space, Claim: r.Claim, MessageID: "original", Text: "answer"})
+	d.outbox.RecordReply(model.AgentReply{Space: r.Space, Claim: r.Claim, MessageID: "original", Text: "answer"})
 	select {
 	case <-replied:
 	case <-ctx.Done():

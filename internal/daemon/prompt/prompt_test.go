@@ -52,7 +52,7 @@ func TestInstructionFields(t *testing.T) {
 		"common.identity":           {"role", "space"},
 		"controlled-worker.role":    {"label"},
 		"cooperative-worker.header": {"session"},
-		"deliveries.router-notice":  {"worker"},
+		"deliveries.router-result":  {"item"},
 		"deliveries.update":         {"space"},
 		"deliveries.worker-removed": {"name", "worker"},
 	}

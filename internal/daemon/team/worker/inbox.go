@@ -63,6 +63,10 @@ func (d *Worker) HandleInboxEvent(ctx context.Context, w model.Event) (shared.De
 			return shared.Delivery{}, d.resources.MarkRead(w)
 		}
 		spec.InboxItem = w.ID
+		if w.Kind == "message" && w.SenderRole == "user" && spec.Task == "" {
+			spec.ReplyMessageID = w.ID
+			spec.MemberEpoch = w.InboxEpoch
+		}
 		if input.Steer {
 			// A targeted change to a running task must reach that turn.
 			input.Text = shared.WorkerReminderHeader(&w) + " Read this change with connie inbox --item " + w.ID + "."

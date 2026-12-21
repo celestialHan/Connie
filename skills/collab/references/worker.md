@@ -34,6 +34,7 @@ connie inbox --session CS_ID [--after CURSOR | --item ITEM_ID]
 connie inbox --session CS_ID --ack ITEM_ID
 connie claim TASK_ID --session CS_ID [--request-id ID] --json
 connie context --session CS_ID [--watch] --json
+connie send --target user --reply-to WORK_ID --text "Private reply" [--request-id ID] --json
 connie send --target router --text "Message for the Router" [--reply-to WORK_ID] [--request-id ID] --json
 connie report progress --task TASK_ID --session CS_ID [--seq N] --summary "Checking scope" [--request-id ID] --json
 connie report blocked --task TASK_ID --session CS_ID [--seq N] --summary "Blocked reason" [--request-id ID] --json

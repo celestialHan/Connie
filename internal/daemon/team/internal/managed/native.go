@@ -135,21 +135,24 @@ func (r *host) bindingExited(b *binding) {
 }
 
 func (r *host) startTurn(ctx context.Context, b *binding, text string, input model.Spec, images ...Image) (Evidence, error) {
+	if r.role == "worker" && input.ReplyMessageID != "" && (input.Worker == "" || input.MemberEpoch < 1 || input.Task != "" || input.InboxItem != input.ReplyMessageID) {
+		return Evidence{}, ErrBinding
+	}
 	r.mu.Lock()
 	if b.connection == nil || !b.proof.Verified || b.retired || b.active || b.startingTurn ||
 		r.role == "worker" && input.InboxItem != "" && input.Task == "" && b.reserved != "" {
 		r.mu.Unlock()
 		return Evidence{}, ErrBusy
 	}
-	// Reserve room for the final reply before accepting another PMO turn.
-	if input.ReplyMessageID != "" && r.routerReplies != nil {
+	// Reserve room for the final reply before accepting another conversation turn.
+	if input.ReplyMessageID != "" && r.replies != nil {
 		active := 0
 		for _, candidate := range r.binding {
 			if candidate.replyMessageID != "" {
 				active++
 			}
 		}
-		if !r.routerReplies.CanAcceptReply(active) {
+		if !r.replies.CanAcceptReply(active) {
 			r.mu.Unlock()
 			return Evidence{}, ErrBusy
 		}
@@ -166,6 +169,9 @@ func (r *host) startTurn(ctx context.Context, b *binding, text string, input mod
 	b.approvalReview, b.reviewDecision, b.reviewTurn = input.ApprovalReview, "", ""
 	if input.Worker != "" {
 		b.proof.Worker = input.Worker
+		if input.MemberEpoch > 0 {
+			b.proof.MemberEpoch = input.MemberEpoch
+		}
 	}
 	if input.Credential != "" {
 		b.token = input.Credential
@@ -236,6 +242,10 @@ func (r *host) notification(b *binding, event runtime.Event) {
 			b.reviewDecision, b.reviewTurn = strings.TrimSpace(event.Text), event.TurnID
 		}
 		if b.proof.Task == "" {
+			if b.replyMessageID != "" && strings.TrimSpace(event.Text) != "" {
+				b.clearReplyText()
+				b.appendReplyDelta(event.ItemID, event.Text)
+			}
 			return
 		}
 		answer := strings.TrimSpace(event.Text)
@@ -278,10 +288,13 @@ func (r *host) complete(b *binding, state string) {
 		_, _ = r.resolveWorkerApproval(b.proof.Space, b.approvalReview, decision, true)
 		b.approvalReview, b.reviewDecision, b.reviewTurn = "", "", ""
 	}
-	if !b.retired && b.proof.Task == "" && b.replyMessageID != "" && r.routerReplies != nil {
-		reply := RouterReply{
+	if !b.retired && b.proof.Task == "" && b.replyMessageID != "" && r.replies != nil {
+		reply := AgentReply{
 			Space: b.proof.Space, Claim: b.proof.Claim, Session: b.proof.Session,
 			Thread: b.proof.Thread, Turn: b.proof.Turn, MessageID: b.replyMessageID,
+		}
+		if r.role == "worker" {
+			reply.Worker, reply.MemberEpoch = b.proof.Worker, b.proof.MemberEpoch
 		}
 		if state == "succeeded" {
 			reply.Text = strings.TrimSpace(b.replyBuf.String())
@@ -292,7 +305,7 @@ func (r *host) complete(b *binding, state string) {
 				reply.Outcome = "no_answer"
 			}
 		}
-		r.routerReplies.RecordReply(reply)
+		r.replies.RecordReply(reply)
 	}
 	b.replyMessageID = ""
 	b.clearReplyText()

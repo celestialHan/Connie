@@ -12,14 +12,14 @@ import (
 	"connie/internal/daemon/store"
 )
 
-// Service sends durable events and Router replies on independent queues.
+// Service sends durable events and Agent replies on independent queues.
 type Service interface {
 	// Configure the recipient before starting delivery.
 	BindClaimAcknowledgements(notify func(ack ClaimAck))
 	FlushClaim(ctx context.Context, claim string, seq int64) error
 
 	CanAcceptReply(active int) bool
-	RecordReply(reply model.RouterReply)
+	RecordReply(reply model.AgentReply)
 
 	RunDelivery(ctx context.Context)
 	Close()
@@ -61,7 +61,7 @@ func (s *service) FlushClaim(ctx context.Context, claim string, seq int64) error
 // The engine opens both queues only after the authenticated snapshot.
 func (s *service) RunDelivery(ctx context.Context) {
 	events := queue{Wake: s.events.Store.Outgoing(), Flush: s.events.flush, Next: s.events.Store.NextEvent, Logger: s.logger, Failure: "daemon.outbox_failed"}
-	replies := queue{Wake: s.replyQueue.wake, Flush: s.replyQueue.flush, Next: s.replyQueue.store.NextReply, Logger: s.logger, Failure: "daemon.router_reply_failed"}
+	replies := queue{Wake: s.replyQueue.wake, Flush: s.replyQueue.flush, Next: s.replyQueue.store.NextReply, Logger: s.logger, Failure: "daemon.agent_reply_failed"}
 	var jobs sync.WaitGroup
 	jobs.Go(func() { events.run(ctx) })
 	jobs.Go(func() { replies.run(ctx) })

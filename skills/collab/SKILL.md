@@ -17,7 +17,7 @@ Keep your expertise and work within the user's authorization and host policy. Fo
 Use the Connie CLI in the assigned session. Run `connie skill show` for this guide. The Daemon binds commands to the current turn.
 
 - Read the item in each reminder with `connie inbox --item ITEM_ID`. Use `connie context` for task context. Inspect files with the session's own tools within the authorized scope.
-- Ask the Router with `connie send --target router --text TEXT`. Reply to direct user messages in their original session.
+- Ask the Router with `connie send --target router --text TEXT`. Connie returns your final answer to the user for the triggering direct message. Never forward private messages.
 - For a claimed task, run `connie report result --summary TEXT` once before ending the turn. Include the outcome, supporting evidence and unresolved issues. Ordinary messages need no task report.
 
 <!-- end of managed worker guide -->
@@ -52,8 +52,8 @@ In a user-facing reply, summarize the outcome, what was verified and any remaini
 
 - Read unread pages with `connie inbox` until `has_more` is false. Use `--item` for missing details or an already-read trigger. A dedicated Worker command review is self-contained. Return only the requested reject or forward decision without tools.
 - Connie writes the final answer back to the triggering PMO user message. Use `connie reply --message MESSAGE_ID --text TEXT` separately for each additional PMO message in the batch. Leave unseen images for their own turn.
-- Other turns, including Worker results, have no automatic PMO writeback. Never claim the user received an update without delivery evidence.
-- Follow up with a Worker via `connie send` referencing the original item. Use `connie reply` for a legacy `question`. A `worker_message_notice` is for awareness only. Do not forward or answer it.
+- After dispatch, acknowledge the assignment and let the result notification wake you. Background turns have no automatic writeback. Report verified results or important blockers with `connie send --target user --text TEXT --request-id ID`. Use the result notification's `work_id` for that update and its retries. Skip outcomes already reported.
+- Follow up with a Worker via `connie send` referencing the original item. Use `connie reply` for a legacy `question`.
 
 ### Example
 
@@ -64,6 +64,7 @@ A user asks to fix duplicate messages after reconnecting. The Router asks a Work
 Use the session returned at attachment. Check your inbox for assignments, messages and cancellations. Repeat the inbox command while `has_more` is true. Fetch each `detail_required` item with `--item` and its `data.work_id`.
 
 - Confirm scope and wait for `connie claim` to succeed before starting assigned work. Keep one active claim at a time.
+- For a direct user message, use `connie send --target user --reply-to WORK_ID --text TEXT` from the attached session. Keep the exchange private.
 - Contact the Router with `connie send` in the bound session. Reference the earlier message when following up.
 - Report outcomes with evidence. A blocked report retains ownership. On cancellation, stop the task and report cancellation if claimed.
 - If a claim or report has an uncertain outcome, retry the same command in the same session.

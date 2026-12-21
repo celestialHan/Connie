@@ -164,3 +164,14 @@ func (d *Worker) report(b *store.Binding, r model.TaskReport, send func(task boo
 	}
 	return &model.ReportReceipt{LastSeq: sequence}, d.resources.Store.SaveBinding(d.resources.ID, *b)
 }
+
+func (d *Worker) ReplyToUser(ctx context.Context, caller shared.Caller, requestID, text, replyTo string) (*model.MessageReceipt, error) {
+	if text == "" || !serverapi.ValidID(replyTo) {
+		return nil, serverapi.ErrInvalidInput
+	}
+	return shared.WithMember(d.members, caller, func(b store.Binding) (*model.MessageReceipt, error) {
+		path := serverapi.Route("spaces", b.Space, "workers", b.Worker, "messages", replyTo, "replies")
+		payload := map[string]any{"text": text, "request_id": cmp.Or(requestID, identity.ID())}
+		return serverapi.DecodeResponse[model.MessageReceipt](d.members.Request(ctx, &b, false, http.MethodPost, path, payload))
+	})
+}

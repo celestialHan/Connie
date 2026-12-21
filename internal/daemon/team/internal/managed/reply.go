@@ -2,11 +2,14 @@ package managed
 
 import "unicode/utf8"
 
-func (r *host) ConfigureRouterReplies(recorder RouterReplyRecorder) {
-	r.routerReplies = recorder
+func (r *host) ConfigureReplies(recorder ReplyRecorder) {
+	r.replies = recorder
+	if r.worker != nil {
+		r.worker.replies = recorder
+	}
 }
 
-const maxRouterReplyBytes = 64 * 1024
+const maxReplyBytes = 64 * 1024
 
 func (b *binding) clearReplyText() {
 	b.replyItemID, b.replyCapped, b.replyCommentary = "", false, false
@@ -23,7 +26,7 @@ func (b *binding) appendReplyDelta(item, delta string) {
 	if b.replyCapped || b.replyCommentary {
 		return
 	}
-	if remaining := maxRouterReplyBytes - b.replyBuf.Len(); len(delta) > remaining {
+	if remaining := maxReplyBytes - b.replyBuf.Len(); len(delta) > remaining {
 		for remaining > 0 && !utf8.RuneStart(delta[remaining]) {
 			remaining--
 		}

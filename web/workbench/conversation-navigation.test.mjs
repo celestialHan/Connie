@@ -237,3 +237,24 @@ test('member rows show confirmed unreachability alongside session details', asyn
     assert.doesNotMatch(row.textContent, /会话已删除|agent 已退出|暂无实时活动证据/);
   }
 });
+
+test('Router updates appear once in the main conversation without answering a pending user message', async t => {
+  const events = [
+    { cursor: 1, kind: 'message', data: { message_id: 'pending', text: '进度如何', delivery_state: 'delivered' } },
+    { cursor: 2, kind: 'router_message', data: { message_id: 'update', sender_role: 'router', text: '第一项核验完成' } },
+  ];
+  const wb = await workbench(t, { fetch: path => path.startsWith('/spaces/space-a/log') ? response({ items: events }) : undefined });
+  const entries = () => [...wb.ids.main.walk()].filter(node => hasClass(node, 'chat-agent'));
+  const waiting = () => entries().some(node => hasClass(node, 'reply-wait'));
+  assert.ok(waiting());
+  const update = entries().find(node => node.textContent.includes('第一项核验完成'));
+  assert.match(update.attributes.get('aria-label'), /Router 消息/);
+  events.push({ cursor: 3, kind: 'reply', data: { item_id: 'pending', text: '已安排第二项' } });
+  await wb.tick();
+  assert.equal(waiting(), false);
+  events.push({ cursor: 4, kind: 'router_message', data: { message_id: 'final', sender_role: 'router', text: '全部核验完成' } });
+  await wb.tick();
+  assert.equal(entries().filter(node => node.textContent.includes('全部核验完成')).length, 1);
+  await wb.goto(routeHash({ ...base, workerId: 'worker-a' }));
+  assert.doesNotMatch(wb.ids.main.textContent, /第一项核验完成|全部核验完成/);
+});

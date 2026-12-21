@@ -30,7 +30,8 @@ func TestRouterInboxReminderReplyAndResult(t *testing.T) {
 			item := model.Event{ID: "item-id", Space: "space-id", Kind: tc.kind, Worker: "reviewer", TargetRole: "router", Text: "Which directory?"}
 			var spec model.Spec
 			prompt := (&Router{}).routerReminder(&item, &spec, 2)
-			if tc.kind == "result_available" && (spec.ReplyMessageID != "" || !strings.Contains(prompt, "original goal") || !strings.Contains(prompt, "no automatic PMO reply")) {
+			if tc.kind == "result_available" && (spec.ReplyMessageID != "" || !strings.Contains(prompt, "original goal") || !strings.Contains(prompt, "no automatic PMO reply") ||
+				!strings.Contains(prompt, "connie send --target user --request-id item-id --text TEXT")) {
 				t.Fatalf("result review route missing: %q", prompt)
 			}
 			if !strings.HasPrefix(prompt, expectedCollaborationHeader(item.Space)+tc.kind+" item=item-id from="+tc.sender+"]") ||
@@ -88,7 +89,7 @@ func TestRouterInput(t *testing.T) {
 		{"worker ready", model.Event{Kind: "worker_ready", Worker: "created"}, true},
 		{"worker joined", model.Event{Kind: "worker_joined"}, false},
 		{"worker removed", model.Event{Kind: "worker_removed", Notification: true}, false},
-		{"notice", model.Event{Kind: "worker_message_notice", TargetRole: "router"}, true},
+		{"notice", model.Event{Kind: "worker_message_notice", TargetRole: "router"}, false},
 		{"result", model.Event{Kind: "result_available", Worker: "from"}, true},
 		{"wake", model.Event{Kind: "wake"}, false},
 		{"spawn", model.Event{Kind: "spawn"}, false},

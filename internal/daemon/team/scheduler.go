@@ -59,7 +59,9 @@ func recipient(e *model.Event) recipientKind {
 		return launch
 	case CooperativeNotice, "task", "cancel", "steer":
 		return toWorker
-	case "message", "reply", "worker_message_notice":
+	case "message", "reply":
+	case "worker_message_notice": // Already queued before the privacy change.
+		return unhandled
 	default:
 		if !e.Notification {
 			return unhandled

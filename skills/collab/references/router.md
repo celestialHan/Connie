@@ -23,6 +23,7 @@ connie dispatch [--space SPACE_ID] --worker WORKER_ID --instruction TEXT [--requ
 connie steer [--space SPACE_ID] --task TASK_ID --instruction TEXT [--request-id ID] --json
 connie cancel [--space SPACE_ID] --task TASK_ID --reason TEXT [--request-id ID] --json
 connie decision request [--space SPACE_ID] --question TEXT [--request-id ID] --json
+connie send [--space SPACE_ID] --target user --text TEXT [--request-id ID] --json
 connie send [--space SPACE_ID] --target WORKER_ID --text TEXT [--reply-to WORK_ID] [--request-id ID] --json
 connie reply [--space SPACE_ID] --message ITEM_ID --text TEXT [--request-id ID] --json
 connie collab finish [--space SPACE_ID] --summary TEXT [--request-id ID] --json
@@ -41,6 +42,6 @@ connie inbox --space SPACE_ID --item ITEM_ID
 connie send --space SPACE_ID --target WORKER_ID --reply-to ITEM_ID --text "Answer" --json
 ```
 
-`send` returns a `work_id`. Multiple messages can reference the same item. The CLI accepts either `--text TEXT` or one positional body.
+Sending to a Worker returns a `work_id`. Multiple messages can reference the same item. The CLI accepts either `--text TEXT` or one positional body.
 
-For a legacy Worker question, use `connie reply --space SPACE_ID --message ITEM_ID --text "Answer" --json` once. Only the triggering PMO message gets automatic writeback. Reply separately to each additional PMO message using its own `message_id`. Other turns, including task results and user decisions, do not automatically send messages to Workers or PMO.
+For a legacy Worker question, use `connie reply --space SPACE_ID --message ITEM_ID --text "Answer" --json` once. Only the triggering PMO message gets automatic writeback. Reply separately to each additional PMO message using its own `message_id`. Background turns have no automatic writeback. To post an independent update in the project conversation, use `connie send --target user --text TEXT --request-id ID` without `--reply-to`. This returns a `message_id`. Use the `result_available` item's `work_id` as the request ID for its verified outcome. Reuse the ID and text if delivery is uncertain. A new update needs a new ID.

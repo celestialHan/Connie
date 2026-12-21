@@ -290,7 +290,7 @@ func TestEventRecipient(t *testing.T) {
 		{"worker ready", model.Event{Kind: "worker_ready", Worker: "created"}, toRouter},
 		{"worker joined", model.Event{Kind: "worker_joined", Worker: "member"}, toRouter},
 		{"worker removed", model.Event{Kind: "worker_removed", Worker: "member", Notification: true}, toRouter},
-		{"notice", model.Event{Kind: "worker_message_notice", TargetRole: "router"}, toRouter},
+		{"notice", model.Event{Kind: "worker_message_notice", TargetRole: "router", Notification: true}, unhandled},
 		{"result", model.Event{Kind: "result_available", Worker: "from"}, toRouter},
 		{"wake", model.Event{Kind: "wake"}, toRouter},
 		{"spawn", model.Event{Kind: "spawn"}, launch},

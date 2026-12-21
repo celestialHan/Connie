@@ -255,10 +255,10 @@ func (s *Store) UnfinishedExecutions(table Table) ([]Record, error) {
 	return readRows(s.db.Query("SELECT id,record FROM " + string(table) + " WHERE " + unfinished + " ORDER BY rowid"))
 }
 
-// ReadyRouterReplies returns a bounded batch without loading settled reply bodies.
-func (s *Store) ReadyRouterReplies(now time.Time) ([]Record, error) {
+// ReadyReplies returns a bounded batch without loading settled reply bodies.
+func (s *Store) ReadyReplies(now time.Time) ([]Record, error) {
 	return readRows(s.db.Query(`SELECT id,record FROM CollabHost
- WHERE id GLOB 'router-reply:*' AND json_extract(record,'$.state')='pending'
+ WHERE (id GLOB 'router-reply:*' OR id GLOB 'worker-reply:*') AND json_extract(record,'$.state')='pending'
  AND COALESCE(json_extract(record,'$.next_attempt_at'),0)<=?
  ORDER BY rowid LIMIT 24`, now.UnixMilli()))
 }
@@ -410,7 +410,7 @@ func (s *Store) NextEvent() (time.Time, error) {
 
 func (s *Store) NextReply() (time.Time, error) {
 	return s.nextAttempt(`SELECT MIN(COALESCE(json_extract(record,'$.next_attempt_at'),0))
- FROM CollabHost WHERE id GLOB 'router-reply:*' AND json_extract(record,'$.state')='pending'`)
+ FROM CollabHost WHERE (id GLOB 'router-reply:*' OR id GLOB 'worker-reply:*') AND json_extract(record,'$.state')='pending'`)
 }
 
 func (s *Store) nextAttempt(query string) (time.Time, error) {

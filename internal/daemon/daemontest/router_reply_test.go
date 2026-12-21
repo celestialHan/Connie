@@ -164,7 +164,7 @@ func checkRouterWriteback(t *testing.T) {
 			t.Fatalf("missing PMO message from Router inbox: %v", entry)
 		}
 		f.Post(routerToken, inboxPath+"/ack", "inbox:"+message.ID, object{})
-		reply := model.RouterReply{Space: current.Space, Claim: current.Claim, Session: current.Session, Thread: "thread", Turn: "turn", MessageID: message.ID, Text: "automatic answer"}
+		reply := model.AgentReply{Space: current.Space, Claim: current.Claim, Session: current.Session, Thread: "thread", Turn: "turn", MessageID: message.ID, Text: "automatic answer"}
 		path := serverapi.Route("spaces", current.Space, "messages", message.ID, "replies")
 		sendCLIReply := func() {
 			t.Helper()

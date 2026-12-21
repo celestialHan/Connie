@@ -29,6 +29,16 @@ func SendMessage(w http.ResponseWriter, r *http.Request, input *model.CollabInpu
 	}
 }
 
+func SendUserMessage(w http.ResponseWriter, r *http.Request, input *model.CollabInput, action coordination.Action, execute request.Executor) {
+	input.Route.Status = http.StatusAccepted
+	action.DecodeErr = request.Decode(r, input)
+	action.Operation = coordination.Request.SendUserMessage
+	input.Trace.Stage, input.Trace.Err = execute(r.Context(), input, action)
+	if input.Trace.Err == nil {
+		request.WriteJSON(w, input.Route.Status, input.Result)
+	}
+}
+
 func ReplyToMessage(w http.ResponseWriter, r *http.Request, input *model.CollabInput, action coordination.Action, execute request.Executor) {
 	input.Route.Status = http.StatusAccepted
 	action.DecodeErr = request.Decode(r, input)
@@ -183,4 +193,14 @@ func decodeEventQuery(query url.Values, input *model.CollabInput) error {
 		input.After = after
 	}
 	return nil
+}
+
+func ReplyToWorkerMessage(w http.ResponseWriter, r *http.Request, input *model.CollabInput, action coordination.Action, execute request.Executor) {
+	input.Route.Status = http.StatusAccepted
+	action.DecodeErr = request.Decode(r, input)
+	action.Operation = coordination.Request.WorkerReply
+	input.Trace.Stage, input.Trace.Err = execute(r.Context(), input, action)
+	if input.Trace.Err == nil {
+		request.WriteJSON(w, input.Route.Status, input.Result)
+	}
 }

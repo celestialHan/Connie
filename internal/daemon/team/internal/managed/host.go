@@ -19,7 +19,7 @@ import (
 
 type host struct {
 	role, serverOrigin    string
-	routerReplies         RouterReplyRecorder
+	replies               ReplyRecorder
 	onIdle                func()
 	onRouterLost          func(space, claim string)
 	onWorkerLost          func(space, claim, task string)

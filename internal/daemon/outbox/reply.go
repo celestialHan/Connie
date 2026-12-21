@@ -19,7 +19,7 @@ type replyStore interface {
 	GetExecution(table store.Table, id string) (model.Execution, bool, error)
 	NextReply() (time.Time, error)
 	Transaction(apply func(tx *store.Tx) error) error
-	ReadyRouterReplies(now time.Time) ([]store.Record, error)
+	ReadyReplies(now time.Time) ([]store.Record, error)
 }
 
 type replyQueue struct {
@@ -41,7 +41,7 @@ const (
 )
 
 type pendingReply struct {
-	model.RouterReply
+	model.AgentReply
 	RequestID string `json:"request_id"`
 	State     string `json:"state"`
 	Attempts  int    `json:"attempts,omitempty"`
@@ -52,9 +52,14 @@ func newReplyQueue(db *store.Store, client *auth.Client) *replyQueue {
 	return &replyQueue{store: db, client: client, wake: make(chan struct{}, 1)}
 }
 
-func (d *replyQueue) active(space, claim string) (bool, error) {
-	r, found, err := d.store.GetExecution(store.Router, space)
-	if err != nil || !found || r.State == "completed" || r.Claim != claim {
+func (d *replyQueue) active(reply *pendingReply) (bool, error) {
+	// A Worker reply can outlive its turn. The server checks the original
+	// message, session and membership epoch on every submission.
+	if reply.Worker != "" {
+		return true, nil
+	}
+	r, found, err := d.store.GetExecution(store.Router, reply.Space)
+	if err != nil || !found || r.State == "completed" || r.Claim != reply.Claim {
 		return false, err
 	}
 	// Recovery can still be waiting for the server to accept its reconcile event.
@@ -72,7 +77,7 @@ func (d *replyQueue) CanAcceptReply(active int) bool {
 	return !d.closed && active+d.pending < maxPendingReplies
 }
 
-func (d *replyQueue) RecordReply(reply model.RouterReply) {
+func (d *replyQueue) RecordReply(reply model.AgentReply) {
 	if d.save(reply) == nil {
 		return
 	}
@@ -97,7 +102,7 @@ func (d *replyQueue) RecordReply(reply model.RouterReply) {
 
 // Only failed writes need a timer. After the final attempt, keep the slot
 // until a redacted diagnostic is durable, without resubmitting the reply.
-func (d *replyQueue) retrySave(reply model.RouterReply) {
+func (d *replyQueue) retrySave(reply model.AgentReply) {
 	attempts := 1
 	delay := 500 * time.Millisecond
 	for {
@@ -133,8 +138,12 @@ func (d *replyQueue) Close() {
 	d.retries.Wait()
 }
 
-func (d *replyQueue) save(reply model.RouterReply) error {
-	key := replyPrefix + reply.MessageID
+func (d *replyQueue) save(reply model.AgentReply) error {
+	prefix, requestPrefix := replyPrefix, "router-auto-reply:"
+	if reply.Worker != "" {
+		prefix, requestPrefix = "worker-reply:", "worker-auto-reply:"
+	}
+	key := prefix + reply.MessageID
 	err := d.store.Transaction(func(t *store.Tx) error {
 		var prior pendingReply
 		found, err := t.Get(store.Host, key, &prior)
@@ -142,8 +151,8 @@ func (d *replyQueue) save(reply model.RouterReply) error {
 			return err
 		}
 		return t.Save(store.Host, key, pendingReply{
-			RouterReply: reply, State: "pending",
-			RequestID: auth.Digest([]byte("router-auto-reply:" + reply.Space + ":" + reply.MessageID)),
+			AgentReply: reply, State: "pending",
+			RequestID: auth.Digest([]byte(requestPrefix + reply.Space + ":" + reply.MessageID)),
 		})
 	})
 	if err == nil {
@@ -164,7 +173,7 @@ func (d *replyQueue) diagnoseSaveFailure(messageID string) error {
 }
 
 func (d *replyQueue) flush(ctx context.Context) error {
-	rows, err := d.store.ReadyRouterReplies(time.Now())
+	rows, err := d.store.ReadyReplies(time.Now())
 	if err != nil {
 		return err
 	}
@@ -176,7 +185,7 @@ func (d *replyQueue) flush(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		current, err := d.active(reply.Space, reply.Claim)
+		current, err := d.active(&reply)
 		var status int
 		switch {
 		case errors.Is(err, runtime.ErrUnavailable):
@@ -186,7 +195,7 @@ func (d *replyQueue) flush(ctx context.Context) error {
 		case !current:
 			reply.State = "skipped"
 		default:
-			reply.State, err = sendRouterReply(ctx, d.client, reply)
+			reply.State, err = sendReply(ctx, d.client, reply)
 			if err != nil {
 				status = reply.handleError(err)
 			}
@@ -208,7 +217,19 @@ func (d *replyQueue) flush(ctx context.Context) error {
 	return nil
 }
 
-func sendRouterReply(ctx context.Context, d *auth.Client, reply pendingReply) (string, error) {
+func sendReply(ctx context.Context, d *auth.Client, reply pendingReply) (string, error) {
+	body := object{"text": reply.Text}
+	if reply.Outcome != "" {
+		body = object{"outcome": reply.Outcome}
+	}
+	if reply.Worker != "" {
+		path := serverapi.Route("spaces", reply.Space, "workers", reply.Worker, "messages", reply.MessageID, "replies")
+		body["session_id"], body["membership_epoch"] = reply.Session, reply.MemberEpoch
+		if err := d.Post(ctx, path, reply.RequestID, body, nil); err != nil {
+			return "", err
+		}
+		return "sent", nil
+	}
 	return auth.WithRouterCredential(ctx, d, reply.Space, reply.Claim, func(token string) (string, error) {
 		var log struct {
 			Items []struct {
@@ -227,10 +248,6 @@ func sendRouterReply(ctx context.Context, d *auth.Client, reply pendingReply) (s
 			}
 		}
 		path := serverapi.Route("spaces", reply.Space, "messages", reply.MessageID, "replies")
-		body := object{"text": reply.Text}
-		if reply.Outcome != "" {
-			body = object{"outcome": reply.Outcome}
-		}
 		if err := d.AsRole(ctx, token, http.MethodPost, path, reply.RequestID, body, nil); err != nil {
 			return "", err
 		}

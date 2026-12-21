@@ -1,6 +1,6 @@
 ## session
 
-Use connie skill show --reference worker for CLI details. Confirm a task claim before starting assigned work.
+For a private user message, reply with connie send --target user --reply-to WORK_ID --text TEXT. Never forward it to the Router. Use connie skill show --reference worker for CLI details. Confirm a task claim before starting assigned work.
 
 ## header
 

@@ -16,7 +16,7 @@ func tokenCommands(auth, request model.Object) []string {
 			model.WorkerMessageRoute, "spaces/:space/workers", "spaces/:space/log",
 			"spaces/:space/artifacts", model.RouterReplyRoute, "spaces/:space/tasks",
 			"spaces/:space/tasks/:task/steer", "spaces/:space/tasks/:task/cancel",
-			"spaces/:space/decisions", "spaces/:space/finish", "spaces/:space/spawns",
+			"spaces/:space/decisions", "spaces/:space/finish", "spaces/:space/spawns", model.UserMessageRoute,
 		}
 	case "worker":
 		if jsonx.Str(auth, "space_id") == "" {

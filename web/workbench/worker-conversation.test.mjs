@@ -231,6 +231,9 @@ test('Worker timeline associates tasks, replies and receipts before filtering an
     item(18, 'message', { worker_id: 'worker-a', work_id: 'worker-note', sender_role: 'worker', text: 'Worker 新消息' }),
     item(19, 'message', { work_id: 'router-note', item_id: 'worker-note', sender_role: 'router', from: 'space-a', text: 'Router 跟进' }),
     item(20, 'message', { work_id: 'worker-followup', item_id: 'router-note', sender_role: 'worker', text: 'Worker 再跟进' }),
+    item(21, 'worker_reply', { worker_id: 'worker-a', item_id: 'read-work', reply_id: 'private', text: '私聊答复' }),
+    item(22, 'worker_reply', { worker_id: 'worker-b', text: '另一位的私聊' }),
+    item(23, 'worker_reply', { worker_id: 'worker-a', item_id: 'controlled-work', outcome: 'no_answer' }),
   ];
   const hash = routeHash({ ...base, workerId: 'worker-a' });
   const reply = deferred();
@@ -262,6 +265,9 @@ test('Worker timeline associates tasks, replies and receipts before filtering an
   assert.match(entry('Router 跟进').textContent, /Router 给 Worker 的消息/);
   assert.ok(entry('Worker 再跟进'));
   assert.ok(entry('更早的答复'));
+  assert.ok(hasClass(entry('私聊答复'), 'chat-agent'));
+  assert.match(main.textContent, /Worker 已结束，未生成回复/);
+  assert.doesNotMatch(main.textContent, /另一位的私聊/);
   assert.equal(entry('此前提问').querySelectorAll('form').length, 0);
   const form = replyForm();
   composerInputs(form)[0].textContent = '答复一次';
@@ -269,7 +275,7 @@ test('Worker timeline associates tasks, replies and receipts before filtering an
   await wb.goto(routeHash(base));
   assert.match(main.textContent, /待答复问题/);
   assert.match(main.textContent, /这个结果属于 A/);
-  assert.doesNotMatch(main.textContent, /Router 旧消息|用户直发已读|自主协作排队|受控已提醒/);
+  assert.doesNotMatch(main.textContent, /Router 旧消息|用户直发已读|自主协作排队|受控已提醒|私聊答复|另一位的私聊|Worker 已结束/);
   const summaries = [...main.walk()].filter(node => hasClass(node, 'entry') &&
     node.querySelectorAll('a').some(link => link.textContent.startsWith('查看 ') && link.attributes.get('href') === hash));
   assert.doesNotMatch(main.textContent, /用户发给 Worker 的消息|正在等待 Router 回复/);

@@ -68,13 +68,13 @@ func (r *fixtureHostService) GetHooks() team.Hooks { return &r.hooks }
 
 type fixtureHooks struct {
 	team.Hooks
-	replies team.RouterReplyRecorder
+	replies team.ReplyRecorder
 	facts   team.Facts
 }
 
-func (h *fixtureHooks) ConfigureRouterReplies(recorder team.RouterReplyRecorder) {
+func (h *fixtureHooks) ConfigureReplies(recorder team.ReplyRecorder) {
 	h.replies = recorder
-	h.Hooks.ConfigureRouterReplies(recorder)
+	h.Hooks.ConfigureReplies(recorder)
 }
 
 func (h *fixtureHooks) ConfigureFacts(facts team.Facts) {

@@ -108,7 +108,9 @@ func (conn connection) roleCommand(ctx context.Context, cmd Request) (map[string
 		return conn.post(v["request-id"], serverapi.Route("spaces", space, "messages", v["message"], "replies"), map[string]any{"text": v["text"]})
 	case "send":
 		path := base + "/router/messages"
-		if cmd.Role == "router" {
+		if cmd.Role == "router" && v["target"] == "user" {
+			path = base + "/user/messages"
+		} else if cmd.Role == "router" {
 			path = serverapi.Route("spaces", space, "workers", v["target"], "messages")
 		}
 		return conn.post(v["request-id"], path, serverapi.MessagePayload(v["text"], v["reply-to"]))

@@ -48,6 +48,16 @@ func Execute(ctx context.Context, cmd Request, newClient func(origin string) (*s
 	local := loadErr == nil && current.Daemon != nil && origin == current.Origin()
 	routerSession := routerKey != "" && filepath.IsAbs(routerSocket)
 	if name == "send" {
+		// A private Worker reply must never fall back to the Router identity.
+		if v["target"] == "user" && v["reply-to"] != "" {
+			id := sendSessionID()
+			if !local || routerSocket != "" || routerKey != "" || !serverapi.ValidID(id) {
+				return nil, flag.ErrHelp
+			}
+			request := sessionRequest(cmd)
+			request.Session = id
+			return callSession(ctx, current, request)
+		}
 		if local && (v["target"] == "" || v["target"] == "router") {
 			if id := sendSessionID(); serverapi.ValidID(id) {
 				if _, err := sendRole(v["target"], true, routerSession); err != nil {
@@ -69,7 +79,7 @@ func Execute(ctx context.Context, cmd Request, newClient func(origin string) (*s
 			return nil, err
 		}
 	}
-	managedRouter := cmd.Role == "router" && (routerSession || name != "send" && (routerSocket != "" || routerKey != ""))
+	managedRouter := cmd.Role == "router" && (routerSocket != "" || routerKey != "")
 	token := os.Getenv("CONNIE_" + strings.ToUpper(cmd.Role) + "_TOKEN")
 	if resolveLocalSession(name, cmd.Role, token, v) {
 		if !local {

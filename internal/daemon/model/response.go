@@ -19,7 +19,8 @@ type WorkerStatus struct {
 }
 
 type MessageReceipt struct {
-	ID            string `json:"work_id"`
+	ReplyID       string `json:"reply_id,omitempty"`
+	ID            string `json:"work_id,omitempty"`
 	Space         string `json:"space_id"`
 	Worker        string `json:"worker_id"`
 	Kind          string `json:"kind"`

@@ -46,13 +46,9 @@ Follow up with this Worker via send referencing this item if needed.
 
 Apply this decision to the referenced request.
 
-## router-notice
-
-User message to Worker {{worker}} for your awareness only. Do not forward it or reply to it.
-
 ## router-result
 
-Check the result in the space log against the original goal. Follow up on missing evidence or unfinished work. This turn has no automatic PMO reply.
+Check the result in the space log against the original goal. Follow up on missing evidence or unfinished work. This turn has no automatic PMO reply. If the user is waiting for the outcome, send the verified answer now with connie send --target user --request-id {{item}} --text TEXT. Reuse this ID for retries. Skip results already reported.
 
 ## router-ready
 

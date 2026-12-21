@@ -86,6 +86,9 @@ func (d *Dispatcher) dispatchSession(ctx context.Context, r ipc.SessionRequest) 
 	case "inbox":
 		return d.Team.ReadInbox(ctx, caller, inboxQuery(r))
 	case "send":
+		if r.Target == "user" {
+			return d.Team.ReplyToUser(ctx, caller, r.RequestID, r.Text, r.ReplyTo)
+		}
 		if r.Target != "" && r.Target != "router" {
 			return nil, serverapi.ErrInvalidInput
 		}

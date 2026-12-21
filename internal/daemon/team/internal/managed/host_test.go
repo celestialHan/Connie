@@ -573,7 +573,7 @@ func TestWorkerLaunchUsesApprovedCWDAndCleansBindings(t *testing.T) {
 	}
 }
 
-type replyRecorder struct{ replies []RouterReply }
+type replyRecorder struct{ replies []AgentReply }
 
 type workerResultRecorder struct{ proof Evidence }
 
@@ -632,7 +632,7 @@ func TestLongWorkerFinalAnswerRetainsValidText(t *testing.T) {
 
 func (r *replyRecorder) CanAcceptReply(active int) bool { return true }
 
-func (r *replyRecorder) RecordReply(reply RouterReply) {
+func (r *replyRecorder) RecordReply(reply AgentReply) {
 	r.replies = append(r.replies, reply)
 }
 
@@ -658,7 +658,7 @@ func TestRouterReplyCapture(t *testing.T) {
 			rec := &replyRecorder{}
 			r := newHost(t.Context(), Config{Mock: true})
 			defer r.Close()
-			r.GetHooks().ConfigureRouterReplies(rec)
+			r.GetHooks().ConfigureReplies(rec)
 			b := &binding{active: true, retired: tc.retired, replyMessageID: "message", token: "test", proof: Evidence{Thread: "thread", Turn: "turn"}}
 			if tc.unbound {
 				b.replyMessageID = ""
@@ -698,7 +698,7 @@ func TestRouterReplyCapture(t *testing.T) {
 
 func TestRouterReplyUTF8Limit(t *testing.T) {
 	var b binding
-	prefix := strings.Repeat("a", maxRouterReplyBytes-1)
+	prefix := strings.Repeat("a", maxReplyBytes-1)
 	b.appendReplyDelta("first", prefix+"汉")
 	b.appendReplyDelta("first", "!")
 	if !b.replyCapped || b.replyBuf.String() != prefix || !utf8.ValidString(b.replyBuf.String()) {
@@ -776,5 +776,27 @@ func TestBackgroundWorkerNativeCommandApproval(t *testing.T) {
 	}
 	if err := <-started; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWorkerReplyCapture(t *testing.T) {
+	rec := &replyRecorder{}
+	r := newHost(t.Context(), Config{Mock: true})
+	r.worker = newRoleHost(t.Context(), "", "", "worker", true)
+	defer r.Close()
+	r.GetHooks().ConfigureReplies(rec)
+	spec := model.Spec{Session: "session", Space: "space", Worker: "worker", MemberEpoch: 5}
+	b := &binding{active: true, replyMessageID: "private", proof: Evidence{Spec: spec, Thread: "thread", Turn: "turn"}}
+	notify := func(e runtime.Event) {
+		e.ThreadID, e.TurnID = "thread", "turn"
+		r.worker.notification(b, e)
+	}
+	notify(runtime.Event{Kind: runtime.TextDelta, Text: "draft"})
+	notify(runtime.Event{Kind: runtime.FinalAnswer, Text: "final"})
+	notify(runtime.Event{Kind: runtime.TurnCompleted, State: "succeeded"})
+	notify(runtime.Event{Kind: runtime.TurnCompleted, State: "succeeded"})
+	want := AgentReply{Worker: "worker", MemberEpoch: 5, Space: "space", Session: "session", MessageID: "private", Thread: "thread", Turn: "turn", Text: "final"}
+	if len(rec.replies) != 1 || rec.replies[0] != want {
+		t.Fatalf("worker reply: %+v", rec.replies)
 	}
 }

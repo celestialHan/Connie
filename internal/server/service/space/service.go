@@ -35,8 +35,10 @@ type Service interface {
 	RequestDecision() (model.Object, error)
 	RouterClaimEvent(cl model.Object, kind string, e model.Object) error
 	RouterReply() (model.Object, error)
+	WorkerReply() (model.Object, error)
 	SaveSpace(state string) error
 	SendRouterMessage() (model.Object, error)
+	SendUserMessage() (model.Object, error)
 	SendWorkerMessage() (model.Object, error)
 	SetSpawnAutoApproval(enabled bool) (model.Object, error)
 	SettleRouter() error

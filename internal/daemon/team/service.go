@@ -36,6 +36,7 @@ type Service interface {
 	GetContext(ctx context.Context, caller Caller) (*model.WorkerContext, error)
 	ReadInbox(ctx context.Context, caller Caller, query model.InboxQuery) (*model.InboxResponse, error)
 	SendMessage(ctx context.Context, caller Caller, requestID, text, replyTo string) (*model.MessageReceipt, error)
+	ReplyToUser(ctx context.Context, caller Caller, requestID, text, replyTo string) (*model.MessageReceipt, error)
 
 	// Task execution
 	RunSettlements(ctx context.Context)
@@ -60,6 +61,7 @@ type workerCommands interface {
 	GetContext(ctx context.Context, caller Caller) (*model.WorkerContext, error)
 	ReadInbox(ctx context.Context, caller Caller, query model.InboxQuery) (*model.InboxResponse, error)
 	SendMessage(ctx context.Context, caller Caller, requestID, text, replyTo string) (*model.MessageReceipt, error)
+	ReplyToUser(ctx context.Context, caller Caller, requestID, text, replyTo string) (*model.MessageReceipt, error)
 
 	ClaimTask(ctx context.Context, caller Caller, taskID, requestID string) (*model.TaskClaim, error)
 	AddArtifact(ctx context.Context, caller Caller, file, requestID string) (*model.ArtifactReceipt, error)
@@ -141,7 +143,7 @@ func newService(cfg Config) *service {
 		roles.FlushClaim = s.flushClaim
 		cfg.Outbox.BindClaimAcknowledgements(s.acknowledgeClaim)
 		if cfg.Hooks != nil {
-			cfg.Hooks.ConfigureRouterReplies(cfg.Outbox)
+			cfg.Hooks.ConfigureReplies(cfg.Outbox)
 		}
 	}
 	s.router = newRouter(roles)
@@ -189,9 +191,9 @@ type (
 	ManagedHost = managed.ManagedHost
 	WorkerHost  = managed.WorkerHost
 
-	Hooks               = managed.Hooks
-	Facts               = managed.Facts
-	RouterReplyRecorder = managed.RouterReplyRecorder
+	Hooks         = managed.Hooks
+	Facts         = managed.Facts
+	ReplyRecorder = managed.ReplyRecorder
 
 	RouterCLI       = managed.RouterCLI
 	WorkerCLI       = managed.WorkerCLI

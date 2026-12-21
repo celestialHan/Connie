@@ -260,6 +260,7 @@ func TestManagedRouterCLIOverPrivateSocket(t *testing.T) {
 		{"inbox", []string{"--item", "msg"}, base + "/inbox/msg"},
 		{"dispatch", []string{"--worker", "member", "--instruction", "review"}, base + "/tasks"},
 		{"worker spawn", []string{"--role", "reviewer", "--cwd", dir, "--tool", "codex", "--reason", "review"}, base + "/spawns"},
+		{"send", []string{"--target", "user", "--text", "hello", "--request-id", "send-once"}, base + "/user/messages"},
 		{"send", []string{"--target", "member", "--text", "hello", "--request-id", "send-once"}, base + "/workers/member/messages"},
 	} {
 		got, err := runCollab(t.Context(), dir, tc.name, tc.args, serverapi.New)
@@ -388,11 +389,14 @@ func TestSendCLISelectsConversationRoute(t *testing.T) {
 		{"dual worker", true, true, []string{"--target", "router", "--text", "hello", "--reply-to", "upstream", "--request-id", "provided"}, "router/messages", "worker-token", "upstream", "provided"},
 		{"dual worker retry", true, true, []string{"--target", "router", "--text", "hello", "--reply-to", "upstream", "--request-id", "provided"}, "router/messages", "worker-token", "upstream", "provided"},
 		{"dual router", true, true, []string{"--target", "member", "--reply-to", "upstream", "hello"}, "workers/member/messages", "router-token", "upstream", ""},
+		{"router update", false, true, []string{"--target", "user", "--request-id", "notice", "hello"}, "user/messages", "router-token", "", "notice"},
 		{"router explicit", false, true, []string{"--target", "member", "--text", "hello"}, "workers/member/messages", "router-token", "", ""},
 		{"router missing target with reference", false, true, []string{"--reply-to", "upstream", "hello"}, "", "", "", ""},
 		{"dual missing target", true, true, []string{"hello"}, "", "", "", ""},
 		{"worker to worker", true, false, []string{"--target", "member", "hello"}, "", "", "", ""},
 		{"router to router", false, true, []string{"--target", "router", "hello"}, "", "", "", ""},
+		{"private without binding", true, true, []string{"--target", "user", "--reply-to", "private", "hello"}, "", "", "", ""},
+		{"private without item", true, false, []string{"--target", "user", "hello"}, "", "", "", ""},
 		{"no identity", false, false, []string{"hello"}, "", "", "", ""},
 		{"explicit target without identity", false, false, []string{"--target", "member", "hello"}, "", "", "", ""},
 		{"session target", false, true, []string{"--target", "cs_example", "hello"}, "", "", "", ""},

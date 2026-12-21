@@ -101,6 +101,8 @@ func (s *API) registerAgents(r chi.Router) {
 	r.Post("/spaces/{space}/attachments", s.requireRole("worker", member.AttachWorker))
 	r.Post("/spaces/{space}/workers/{worker}/detach", s.requireRole("worker", member.DetachWorker))
 	r.Get("/spaces/{space}/artifacts", s.requireRole("router", task.ListArtifacts))
+	r.Post("/spaces/{space}/workers/{worker}/messages/{item}/replies", s.requireRole("daemon worker", message.ReplyToWorkerMessage))
+	r.Post("/spaces/{space}/user/messages", s.requireRole("router", message.SendUserMessage))
 	r.Post("/spaces/{space}/messages/{item}/replies", s.requireRole("router", message.ReplyToMessage))
 
 	r.Post("/spaces/{space}/tasks", s.requireRole("router", task.CreateTask))

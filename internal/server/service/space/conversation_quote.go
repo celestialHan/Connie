@@ -25,7 +25,7 @@ func (c *request) addConversationQuote(message model.Object, worker string) erro
 	if err != nil {
 		return err
 	}
-	if !jsonx.Enum("message", "reply", "result", "blocked", "failed")(kind) {
+	if !jsonx.Enum("message", "router_message", "worker_reply", "reply", "result", "blocked", "failed")(kind) {
 		return model.Conflict
 	}
 	source, err := dal.CollabObject(raw)
@@ -33,7 +33,7 @@ func (c *request) addConversationQuote(message model.Object, worker string) erro
 		return err
 	}
 	if worker == "" {
-		if kind == "message" && jsonx.Str(source, "worker_id") != "" {
+		if kind == "worker_reply" || kind == "message" && jsonx.Str(source, "worker_id") != "" {
 			return model.Conflict
 		}
 	} else {

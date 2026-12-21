@@ -271,7 +271,7 @@ const InboxEpoch = `json_extract(data,'$.membership_epoch')`
 
 // Router mail is scoped to the space so it remains readable after a Router rebind.
 const RouterInboxEvent = `(kind IN ('question','result_available','worker_ready')
-  OR (kind IN ('message','reply','worker_message_notice') AND json_extract(data,'$.target_role')='router'))`
+  OR (kind IN ('message','reply') AND json_extract(data,'$.target_role')='router'))`
 const InboxRead = `EXISTS (SELECT 1 FROM collab_event ack WHERE ack.stream='cooperative-ack:'||e.stream
   AND ack.seq=1 AND ack.kind='read' AND ack.space_id=e.space_id
   AND json_extract(ack.data,'$.item_id')=json_extract(e.data,'$.work_id'))`

@@ -156,7 +156,7 @@ type Profiles interface {
 // Hooks are installed before execution starts.
 type Hooks interface {
 	ConfigureIdle(wake func())
-	ConfigureRouterReplies(recorder RouterReplyRecorder)
+	ConfigureReplies(recorder ReplyRecorder)
 	ConfigureRouterLoss(notify func(space, claim string))
 	WorkerHooks
 }
@@ -167,9 +167,9 @@ type WorkerHooks interface {
 	ConfigureWorkerLoss(notify func(space, claim, task string))
 }
 
-type RouterReplyRecorder interface {
+type ReplyRecorder interface {
 	CanAcceptReply(active int) bool
-	RecordReply(reply RouterReply)
+	RecordReply(reply AgentReply)
 }
 
 type Facts interface {
@@ -179,7 +179,7 @@ type Facts interface {
 
 // Execution evidence is shared by the host, credential renewals and durable storage.
 type Evidence = model.Evidence
-type RouterReply = model.RouterReply
+type AgentReply = model.AgentReply
 type Image = runtime.Image
 type Capabilities = runtime.Capabilities
 

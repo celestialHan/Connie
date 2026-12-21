@@ -29,7 +29,7 @@ func (cmd invocation) fail(reason string, code int) int {
 		_, _ = io.WriteString(os.Stderr, reason+"\n")
 		if cmd.Root == "send" && reason == "invalid_options" {
 			_, _ = fmt.Fprintln(os.Stderr, sendUsage)
-			_, _ = fmt.Fprintln(os.Stderr, "Use a bound Worker session or role credentials. Workers send to router. Routers must specify a Worker ID. If both roles are available, specify --target.")
+			_, _ = fmt.Fprintln(os.Stderr, "Routers send to user or a Worker ID. Workers send to router. A bound cooperative Worker can reply to user with --reply-to WORK_ID.")
 		}
 	}
 	return code

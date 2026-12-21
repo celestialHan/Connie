@@ -1,7 +1,9 @@
 package outbox
 
 import (
+	"encoding/json"
 	"errors"
+	"net/http"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -20,7 +22,7 @@ func TestReplyWaitsForRecoveryAndSkipsReplacedClaim(t *testing.T) {
 	if err := db.SaveExecution(store.Router, r); err != nil {
 		t.Fatal(err)
 	}
-	reply := model.RouterReply{Space: r.Space, Claim: r.Claim, MessageID: "message", Text: "answer"}
+	reply := model.AgentReply{Space: r.Space, Claim: r.Claim, MessageID: "message", Text: "answer"}
 	defer replies.Close()
 	replies.RecordReply(reply)
 	for _, want := range []string{"pending", "skipped"} {
@@ -68,7 +70,7 @@ func TestReplyRetryWithoutWorkScan(t *testing.T) {
 		writes := &intermittentReplyStore{Store: db, failures: 1}
 		replies := &replyQueue{store: writes, wake: make(chan struct{}, 2)}
 		defer replies.Close()
-		reply := model.RouterReply{MessageID: "original", Text: "final answer"}
+		reply := model.AgentReply{MessageID: "original", Text: "final answer"}
 		replies.RecordReply(reply)
 		synctest.Wait()
 		if writes.attempts.Load() != 1 || len(replies.wake) != 0 || replies.CanAcceptReply(7) || !replies.CanAcceptReply(6) {
@@ -89,7 +91,7 @@ func TestReplyRetryKeepsSlotUntilDiagnosticIsDurable(t *testing.T) {
 		writes := &intermittentReplyStore{Store: db, failures: 4}
 		replies := &replyQueue{store: writes, wake: make(chan struct{}, 1)}
 		defer replies.Close()
-		replies.RecordReply(model.RouterReply{MessageID: "original", Text: "private answer"})
+		replies.RecordReply(model.AgentReply{MessageID: "original", Text: "private answer"})
 		time.Sleep(1500 * time.Millisecond)
 		synctest.Wait()
 		if writes.attempts.Load() != 4 || replies.CanAcceptReply(7) {
@@ -116,7 +118,7 @@ func TestReplyCloseDrainsRetryWithoutWaitingForBackoff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		writes := &intermittentReplyStore{Store: db, failures: 1}
 		replies := &replyQueue{store: writes}
-		replies.RecordReply(model.RouterReply{MessageID: "original", Text: "final answer"})
+		replies.RecordReply(model.AgentReply{MessageID: "original", Text: "final answer"})
 		synctest.Wait()
 		start := time.Now()
 		replies.Close()
@@ -136,4 +138,50 @@ func checkSavedReply(t *testing.T, db *store.Store) {
 	}); err != nil || got.MessageID != "original" || got.Text != "final answer" || got.State != "pending" {
 		t.Fatal("final reply was not saved for the original message", err)
 	}
+}
+
+func TestWorkerReplyRetriesAfterQueueRestart(t *testing.T) {
+	db := daemontest.Store(t)
+	synctest.Test(t, func(t *testing.T) {
+		var ids []string
+		client := &auth.Client{Token: "daemon", HTTP: daemontest.HTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "POST" || r.URL.Path != "/v1/collab/spaces/space/workers/member/messages/original/replies" || r.Header.Get("Authorization") != "Bearer daemon" {
+				t.Fatalf("unexpected reply route %s %s", r.Method, r.URL.Path)
+			}
+			var data object
+			if json.NewDecoder(r.Body).Decode(&data) != nil || data["session_id"] != "session" || data["membership_epoch"] != float64(3) || data["text"] != "answer" {
+				t.Fatal(data)
+			}
+			ids = append(ids, data["request_id"].(string))
+			if len(ids) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte("{}"))
+		}))}
+		q := newReplyQueue(db, client)
+		reply := model.AgentReply{Space: "space", Worker: "member", Session: "session", MemberEpoch: 3, MessageID: "original", Text: "answer"}
+		q.RecordReply(reply)
+		if err := q.flush(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		q.Close()
+		next, err := db.NextReply()
+		if err != nil || !next.After(time.Now()) {
+			t.Fatalf("missing retry: %v %v", next, err)
+		}
+		time.Sleep(time.Until(next))
+		restarted := newReplyQueue(db, client)
+		defer restarted.Close()
+		for range 2 {
+			restarted.RecordReply(reply)
+			if err := restarted.flush(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(ids) != 2 || ids[0] == "" || ids[0] != ids[1] {
+			t.Fatalf("unexpected request IDs: %v", ids)
+		}
+	})
 }

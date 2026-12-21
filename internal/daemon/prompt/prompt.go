@@ -53,10 +53,6 @@ func CooperativeHeader(session string) string {
 	return strings.ReplaceAll(Instruction("cooperative-worker.header"), "{{session}}", session)
 }
 
-func WorkerNotice(worker string) string {
-	return strings.ReplaceAll(Instruction("deliveries.router-notice"), "{{worker}}", worker)
-}
-
 func WorkerJoined(name, worker, agentType string) string {
 	// Keep member-supplied names inside JSON and expose only public roster fields.
 	member := map[string]string{"worker_id": worker, "tool": agentType, "session_name": name}

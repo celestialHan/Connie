@@ -23,7 +23,7 @@ export function workerConversation(workbench) {
       return workbench.text('Worker 已启动', 'worker-started muted');
     }
     const message = workbench.isWorkerMessage(entry);
-    if (!message && !['question', 'decision', 'reply', 'result', 'blocked', 'failed'].includes(entry.kind)) return [];
+    if (!message && !['question', 'decision', 'worker_reply', 'reply', 'result', 'blocked', 'failed'].includes(entry.kind)) return [];
     const user = message ? entry.data.sender_role === 'user' : entry.kind === 'reply' && validID(entry.data.reply_id);
     return eventCard(workbench, entry, Boolean(writable), replies, user ? 'user' : 'agent');
   });
@@ -201,7 +201,7 @@ export function conversation(workbench) {
     const workerMessage = workbench.isWorkerMessage(e);
     if (workerMessage && e.data.sender_role === 'user') return [];
     const userEvent = workbench.isUserMessage(e) || (e.kind === 'reply' && !routerReply);
-    const agentEvent = workerMessage || routerReply || ['question', 'decision', 'result', 'blocked', 'failed'].includes(e.kind) ||
+    const agentEvent = e.kind === 'router_message' || workerMessage || routerReply || ['question', 'decision', 'result', 'blocked', 'failed'].includes(e.kind) ||
       (e.kind === 'wake' && e.data.delivery_state === 'failed');
     return userEvent || agentEvent ? eventCard(workbench, e, writable, replied, userEvent ? 'user' : 'agent', { summary: workerMessage }) : [];
   });

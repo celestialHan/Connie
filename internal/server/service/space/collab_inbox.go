@@ -1,6 +1,8 @@
 package space
 
 import (
+	"strings"
+
 	"connie/internal/infra/jsonx"
 	"connie/internal/protocol"
 	"connie/internal/server/dal"
@@ -126,6 +128,22 @@ func (c *request) confirmItem(inbox dal.Inbox, item string) error {
 	return err
 }
 
+// A Router update is a standalone workbench event. It neither closes a
+// pending user message nor creates inbox work for the Router.
+func (c *request) SendUserMessage() (model.Object, error) {
+	if !jsonx.Shape(c.Body, messageRequired, nil) || strings.TrimSpace(jsonx.Str(c.Body, "text")) == "" {
+		return nil, model.Invalid
+	}
+	if c.Space["state"] == "finished" {
+		return nil, model.Conflict
+	}
+	space, id := c.Params["space"], policy.RandomCollabID()
+	data := model.Object{"space_id": space, "message_id": id, "kind": "router_message", "sender_role": "router",
+		"text": c.Body["text"], "created_at": c.Now}
+	_, err := c.Dependencies.Event("router-message:"+id, "router_message", space, 1, data)
+	return data, err
+}
+
 func (c *request) SendRouterMessage() (model.Object, error) {
 	if !jsonx.Shape(c.Body, messageRequired, map[string]jsonx.Rule{"item_id": protocol.ValidID}) {
 		return nil, model.Invalid
@@ -216,7 +234,7 @@ func (c *request) SendWorkerMessage() (model.Object, error) {
 		return nil, err
 	}
 	if role == "user" && len(protocol.JSONBytes(data)) > collab.MaxCooperativeInboxItem-4096 {
-		// Reserve space for both inbox envelopes, including their scoped IDs.
+		// Reserve space for the inbox envelope and its scoped IDs.
 		return nil, model.TooLarge
 	}
 	work, err := c.workerNotice("message", data, worker)
@@ -225,19 +243,6 @@ func (c *request) SendWorkerMessage() (model.Object, error) {
 	}
 	fields := messageFields
 	if role == "user" {
-		notice := model.Object{
-			"target_role": "router", "router_only": true, "notification_only": true,
-			"delivery_state": "queued", "worker_id": worker["worker_id"],
-			"sender_role": role, "sender_id": c.Auth["subject"], "source_work_id": work["work_id"],
-			"text": c.Body["text"],
-		}
-		if quote := jsonx.Obj(data, "reply_to"); quote != nil {
-			notice["reply_to"] = quote
-		}
-		_, err = c.Notice("worker_message_notice", notice)
-		if err != nil {
-			return nil, err
-		}
 		fields = append(fields, "text", "sender_role", "reply_to")
 	}
 	return policy.PublicFields(work, fields...), nil
@@ -321,4 +326,60 @@ func (c *request) NoticeWorkerCommandApproval() (model.Object, error) {
 		"approval_id": b["approval_id"], "worker_id": b["worker_id"], "task_id": b["task_id"],
 		"target_role": "router", "router_only": true, "notification_only": true, "delivery_state": "queued",
 	})
+}
+
+// WorkerReply is visible only in this Worker's conversation. Unlike a notice
+// it never schedules another turn. The original inbox item owns the reply.
+func (c *request) WorkerReply() (model.Object, error) {
+	space, id, item := c.Params["space"], c.Params["worker"], c.Params["item"]
+	managed := c.Auth["role"] == "daemon"
+	binding := c.Auth
+	required := map[string]jsonx.Rule{"request_id": protocol.ValidID, "text": jsonx.Text}
+	if managed {
+		binding = c.Body
+		required["session_id"] = protocol.ValidID
+		required["membership_epoch"] = jsonx.Integer(1, 1<<53-1)
+		if jsonx.Has(c.Body, "outcome") {
+			delete(required, "text")
+			required["outcome"] = jsonx.Enum("failed", "cancelled", "no_answer")
+		}
+	}
+	if !jsonx.Shape(c.Body, required, nil) {
+		return nil, model.Invalid
+	}
+	w, err := dal.CollabGet(c.Tx, dal.Workers, id)
+	if err != nil {
+		return nil, err
+	}
+	cooperative := w["attach_mode"] == collab.Cooperative
+	if w["space_id"] != space || w["daemon_id"] != c.Auth["daemon_id"] || w["state"] != "attached" ||
+		cooperative != (c.Auth["role"] == "worker") || w["session_id"] != binding["session_id"] ||
+		policy.ControlledEpoch(w) != jsonx.Num(binding, "membership_epoch") {
+		return nil, model.Forbidden
+	}
+	if c.Space["state"] == "finished" {
+		return nil, model.Conflict
+	}
+	source, err := c.Dependencies.NoticeEvent(item)
+	if err != nil {
+		return nil, err
+	}
+	if source["space_id"] != space || source["kind"] != "message" || source["sender_role"] != "user" ||
+		source["inbox_worker_id"] != id || source["worker_id"] != id || policy.ControlledEpoch(source) != policy.ControlledEpoch(w) {
+		return nil, model.Forbidden
+	}
+	stream := "worker-reply:" + item
+	var replied bool
+	if err := dal.HasFirstEvent(c.Tx, stream).Scan(&replied); err != nil {
+		return nil, err
+	}
+	if replied {
+		return nil, model.EventConflict
+	}
+	data := policy.PublicFields(c.Body, "text", "outcome")
+	data["space_id"], data["worker_id"], data["item_id"] = space, id, item
+	data["sender_role"], data["kind"], data["created_at"] = "worker", "worker_reply", c.Now
+	data["reply_id"] = policy.RandomCollabID()
+	_, err = c.Dependencies.Event(stream, "worker_reply", space, 1, data)
+	return data, err
 }

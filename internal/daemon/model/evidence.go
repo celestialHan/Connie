@@ -13,7 +13,9 @@ type Evidence struct {
 	Visible  bool   `json:"visible,omitempty"`
 }
 
-type RouterReply struct {
+type AgentReply struct {
+	Worker                                               string `json:",omitempty"`
+	MemberEpoch                                          int64  `json:",omitempty"`
 	Space, Claim, Session, Thread, Turn, MessageID, Text string
 	Outcome                                              string `json:",omitempty"`
 }

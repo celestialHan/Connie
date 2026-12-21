@@ -1,6 +1,7 @@
 package daemontest
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -54,6 +55,16 @@ func checkCooperativeDaemonAgainstServer(t *testing.T) {
 	caller := team.LocalCaller(model.SessionRef{Origin: d.HTTP.Origin(), Space: space, Session: member.Session})
 	original := cooperativeGrant(t, d, member.Session, false, false)
 	testCooperativeConversation(t, d, member, original.Token, router)
+	private := f.Post("user-test", serverapi.Route("workbench", "spaces", space, "workers", member.Worker, "messages"), "direct", object{"text": "private question"})
+	raw, err := json.Marshal(object{"op": "session", "request": object{"operation": "send", "origin": d.HTTP.Origin(), "session_id": member.Session, "space_id": space, "target": "user", "text": "private answer", "reply_to": private["work_id"]}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, status := d.Dispatcher.DispatchIPC(t.Context(), raw)
+	receipt, ok := out.(*model.MessageReceipt)
+	if !ok || status != 200 || receipt.Kind != "worker_reply" || receipt.Item != private["work_id"] || receipt.ReplyID == "" {
+		t.Fatalf("private reply via session: %d %+v", status, out)
+	}
 	_, missingErr := service.ClaimTask(t.Context(), caller, "missing-task", "missing-request")
 	var fault *serverapi.HTTPError
 	if !errors.As(missingErr, &fault) || fault.Status != http.StatusNotFound || fault.Code != "not_found" || team.ClaimOutcome(missingErr) != "not_sent" {
