@@ -112,10 +112,21 @@ func checkWorkerResultAfterProgressAndLostAcknowledgement(t *testing.T) {
 	next := dispatch("second-result-task")
 	h.proof.State, h.proof.Summary = "succeeded", "final answer"
 	attempts := 0
+	lostAckChecked := make(chan struct{})
 	d.HTTP = HTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != path {
 			f.API.ServeHTTP(w, r)
 			return
+		}
+		// Advancing the fake clock alone does not synchronize the retry with the assertions.
+		if attempts > 0 {
+			select {
+			case <-lostAckChecked:
+			default:
+				t.Error("result retried before the retry delay")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 		}
 		attempts++
 		res := httptest.NewRecorder()
@@ -140,6 +151,7 @@ func checkWorkerResultAfterProgressAndLostAcknowledgement(t *testing.T) {
 	if attempts != 1 || h.reserved != task {
 		t.Fatalf("lost result ACK: attempts=%d reserved=%s", attempts, h.reserved)
 	}
+	close(lostAckChecked)
 	time.Sleep(2 * time.Second)
 	synctest.Wait()
 	if err := d.notify(t.Context()); err != nil || attempts != 2 || h.reserved != next || h.starts != 2 {
