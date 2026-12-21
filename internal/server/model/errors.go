@@ -12,11 +12,9 @@ var (
 	InvalidDisplayName = &ResponseError{400, "invalid_display_name", "invalid session display name"}
 	Invalid            = &ResponseError{400, "invalid_request", "invalid request"}
 	UnsupportedVersion = &ResponseError{400, "unsupported_version", "unsupported envelope version"}
-	Unauthorized       = &ResponseError{401, "unauthorized", "bearer authentication required"}
 	Forbidden          = &ResponseError{403, "unauthorized", "request is outside the verified scope"}
 	NotFound           = &ResponseError{404, "not_found", "resource not found"}
 	WrongMethod        = &ResponseError{405, "method_not_allowed", "method not allowed"}
-	HashConflict       = &ResponseError{409, "hash_conflict", "immutable hash differs"}
 	Conflict           = &ResponseError{409, "conflict", "inconsistent replay, sequence, or transition"}
 	TaskCancelPending  = &ResponseError{409, "task_cancel_pending", "task cancelled before start"}
 	RequestConflict    = &ResponseError{409, "request_conflict", "request ID already used with different content"}
@@ -27,7 +25,6 @@ var (
 	Expired            = &ResponseError{410, "expired", "confirmation has expired"}
 	TooLarge           = &ResponseError{413, "too_large", "byte limit exceeded"}
 	UnsupportedMedia   = &ResponseError{415, "unsupported_media_type", "unsupported media type or encoding"}
-	InvalidHash        = &ResponseError{422, "invalid_hash", "digest or byte length differs"}
 	Unavailable        = &ResponseError{503, "unavailable", "storage is unavailable"}
 )
 

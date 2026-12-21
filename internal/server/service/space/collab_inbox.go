@@ -1,60 +1,44 @@
 package space
 
 import (
-	"database/sql"
-	"errors"
-
-	"connie/internal/pkg/wirejson"
+	"connie/internal/infra/jsonx"
+	"connie/internal/protocol"
 	"connie/internal/server/dal"
 	"connie/internal/server/model"
 	"connie/internal/server/service/internal/collab"
 )
 
-func (c *Request) Inbox() (model.Object, error) {
+func (c *request) authorizedInbox() (dal.Inbox, error) {
 	inbox := dal.Inbox{Space: c.Params["space"], Router: c.Auth["role"] == "router"}
 	if !inbox.Router {
 		w, err := c.Dependencies.Worker()
 		if err != nil {
-			return nil, err
+			return dal.Inbox{}, err
 		}
-		if !wirejson.Enum("attached", "detaching")(w["state"]) {
-			return nil, model.Forbidden
+		if !jsonx.Enum("attached", "detaching")(w["state"]) {
+			return dal.Inbox{}, model.Forbidden
 		}
-		inbox.Worker, inbox.Epoch = w["worker_id"], collab.ControlledEpoch(w)
-		inbox.Task = wirejson.Str(c.Auth, "task_id")
+		inbox.Cooperative = w["attach_mode"] == collab.Cooperative
+		inbox.Worker, inbox.Epoch = w["worker_id"], policy.ControlledEpoch(w)
+		inbox.Task = jsonx.Str(c.Auth, "task_id")
 	}
-	if item := c.Params["item"]; item != "" {
-		if c.Route.Method == "GET" {
-			var raw []byte
-			err := dal.FindInboxItem(c.Tx, inbox, item).Scan(&raw)
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil, model.Forbidden
-			}
-			if err != nil {
-				return nil, err
-			}
-			return dal.CollabObject(raw)
-		}
-		if !wirejson.Shape(c.Body, map[string]wirejson.Rule{"request_id": wirejson.ID}, nil) {
-			return nil, model.Invalid
-		}
-		var stream string
-		var routerOnly bool
-		err := dal.FindInboxStream(c.Tx, inbox, item).Scan(&stream, &routerOnly)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, model.Forbidden
-		}
-		if err != nil {
-			return nil, err
-		}
-		data := model.Object{"item_id": item}
-		if routerOnly {
-			data["router_only"] = true
-		}
-		_, err = c.Dependencies.Event("cooperative-ack:"+stream, "read", c.Params["space"], 1, data)
-		return model.Object{"state": "read", "item_id": item}, err
+	return inbox, nil
+}
+
+func (c *request) ListInbox() (model.Object, error) {
+	inbox, err := c.authorizedInbox()
+	if err != nil {
+		return nil, err
 	}
-	items, err := dal.InboxPage(c.Tx, inbox, c.After)
+	if c.InboxView == "summary" {
+		return dal.InboxSummary(c.Tx, inbox, c.Params["item"])
+	}
+	var items []model.Object
+	if c.InboxView == "unread" {
+		items, err = dal.UnreadInboxPage(c.Tx, inbox)
+	} else {
+		items, err = dal.InboxPage(c.Tx, inbox, c.After)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -63,23 +47,87 @@ func (c *Request) Inbox() (model.Object, error) {
 		if len(page) == 50 {
 			break
 		}
-		if len(wirejson.JSONBytes(item))+1 > collab.CollabPageBytes-1024 {
-			data := wirejson.Obj(item, "data")
-			summary := collab.PublicFields(data, "work_id", "space_id", "inbox_worker_id", "membership_epoch", "delivery_state", "read", "sender_role", "from", "item_id", "worker_id")
+		if len(protocol.JSONBytes(item))+1 > collab.CollabPageBytes-1024 {
+			data := jsonx.Obj(item, "data")
+			summary := policy.PublicFields(data, "work_id", "space_id", "inbox_worker_id", "membership_epoch", "delivery_state", "read", "sender_role", "from", "item_id", "worker_id")
 			summary["detail_required"] = true
 			item["data"] = summary
 		}
-		budget -= len(wirejson.JSONBytes(item)) + 1
+		budget -= len(protocol.JSONBytes(item)) + 1
 		if budget < 0 {
 			break
 		}
-		page, cursor = append(page, item), wirejson.Num(item, "cursor")
+		page, cursor = append(page, item), jsonx.Num(item, "cursor")
 	}
 	return model.Object{"items": page, "cursor": cursor, "has_more": len(items) > len(page)}, nil
 }
 
-func (c *Request) SendRouterMessage() (model.Object, error) {
-	if !wirejson.Shape(c.Body, messageRequired, map[string]wirejson.Rule{"item_id": wirejson.ID}) {
+func (c *request) GetInboxItem() (model.Object, error) {
+	inbox, err := c.authorizedInbox()
+	if err != nil {
+		return nil, err
+	}
+	if c.InboxView == "summary" {
+		return dal.InboxSummary(c.Tx, inbox, c.Params["item"])
+	}
+	item := c.Params["item"]
+	var raw []byte
+	err = dal.FindInboxItem(c.Tx, inbox, item).Scan(&raw)
+	if dal.IsMissing(err) {
+		return nil, model.Forbidden
+	}
+	if err != nil {
+		return nil, err
+	}
+	return dal.CollabObject(raw)
+}
+
+func (c *request) AcknowledgeInbox() (model.Object, error) {
+	inbox, err := c.authorizedInbox()
+	if err != nil {
+		return nil, err
+	}
+	item := c.Params["item"]
+	if !jsonx.Shape(c.Body, map[string]jsonx.Rule{"request_id": protocol.ValidID}, map[string]jsonx.Rule{"additional_items": jsonx.Array(protocol.ValidID)}) {
+		return nil, model.Invalid
+	}
+	more := jsonx.List(c.Body, "additional_items")
+	if len(more) >= 50 {
+		return nil, model.Invalid
+	}
+	// One transaction per printed page. Validate each ID against the
+	// caller's membership and task scope, including on sparse pages.
+	if err := c.confirmItem(inbox, item); err != nil {
+		return nil, err
+	}
+	for _, id := range more {
+		if err := c.confirmItem(inbox, id.(string)); err != nil {
+			return nil, err
+		}
+	}
+	return model.Object{"state": "read", "item_id": item}, dal.AdvanceInbox(c.Tx, inbox)
+}
+
+func (c *request) confirmItem(inbox dal.Inbox, item string) error {
+	var stream string
+	var routerOnly bool
+	err := dal.FindInboxStream(c.Tx, inbox, item).Scan(&stream, &routerOnly)
+	if dal.IsMissing(err) {
+		return model.Forbidden
+	}
+	if err != nil {
+		return err
+	}
+	data := model.Object{"item_id": item}
+	if routerOnly {
+		data["router_only"] = true
+	}
+	_, err = c.Dependencies.Event("cooperative-ack:"+stream, "read", inbox.Space, 1, data)
+	return err
+}
+
+func (c *request) SendRouterMessage() (model.Object, error) {
+	if !jsonx.Shape(c.Body, messageRequired, map[string]jsonx.Rule{"item_id": protocol.ValidID}) {
 		return nil, model.Invalid
 	}
 	if c.Space["state"] == "finished" {
@@ -93,32 +141,32 @@ func (c *Request) SendRouterMessage() (model.Object, error) {
 		return nil, model.NotReady
 	}
 	data := model.Object{"text": c.Body["text"], "sender_role": "worker", "worker_id": worker["worker_id"],
-		"membership_epoch": collab.ControlledEpoch(worker), "target_role": "router", "delivery_state": "queued"}
+		"membership_epoch": policy.ControlledEpoch(worker), "target_role": "router", "delivery_state": "queued"}
 	if err := c.messageReference(data, worker); err != nil {
 		return nil, err
 	}
-	if len(wirejson.JSONBytes(data)) > collab.MaxCooperativeInboxItem-4096 {
+	if len(protocol.JSONBytes(data)) > collab.MaxCooperativeInboxItem-4096 {
 		return nil, model.TooLarge
 	}
 	if err := c.QueueIdleRouterWake(); err != nil {
 		return nil, err
 	}
 	work, err := c.Notice("message", data)
-	return collab.PublicFields(work, messageFields...), err
+	return policy.PublicFields(work, messageFields...), err
 }
 
-var messageRequired = map[string]wirejson.Rule{"request_id": wirejson.ID, "text": wirejson.Text}
+var messageRequired = map[string]jsonx.Rule{"request_id": protocol.ValidID, "text": jsonx.Text}
 
 var messageFields = []string{"work_id", "space_id", "worker_id", "kind", "created_at", "delivery_id", "delivery_state", "sender_role", "from", "item_id"}
 
-func (c *Request) messageReference(data, worker model.Object) error {
-	item := wirejson.Str(c.Body, "item_id")
+func (c *request) messageReference(data, worker model.Object) error {
+	item := jsonx.Str(c.Body, "item_id")
 	if item == "" {
 		return nil
 	}
 	var found int
-	err := dal.FindConversationReference(c.Tx, c.Params["space"], wirejson.Str(worker, "worker_id"), collab.ControlledEpoch(worker), item).Scan(&found)
-	if errors.Is(err, sql.ErrNoRows) {
+	err := dal.FindConversationReference(c.Tx, c.Params["space"], jsonx.Str(worker, "worker_id"), policy.ControlledEpoch(worker), item).Scan(&found)
+	if dal.IsMissing(err) {
 		return model.Forbidden
 	}
 	if err == nil {
@@ -127,16 +175,16 @@ func (c *Request) messageReference(data, worker model.Object) error {
 	return err
 }
 
-func (c *Request) SendWorkerMessage() (model.Object, error) {
-	role := wirejson.Str(c.Auth, "role")
-	var optional map[string]wirejson.Rule
+func (c *request) SendWorkerMessage() (model.Object, error) {
+	role := jsonx.Str(c.Auth, "role")
+	var optional map[string]jsonx.Rule
 	if role == "user" {
-		optional = map[string]wirejson.Rule{"reply_to_cursor": replyCursor}
+		optional = map[string]jsonx.Rule{"reply_to_cursor": replyCursor}
 	}
 	if role == "router" {
-		optional = map[string]wirejson.Rule{"item_id": wirejson.ID, "from": wirejson.ID}
+		optional = map[string]jsonx.Rule{"item_id": protocol.ValidID, "from": protocol.ValidID}
 	}
-	if !wirejson.Shape(c.Body, messageRequired, optional) {
+	if !jsonx.Shape(c.Body, messageRequired, optional) {
 		return nil, model.Invalid
 	}
 	worker, err := dal.CollabGet(c.Tx, dal.Workers, c.Params["worker"])
@@ -150,13 +198,13 @@ func (c *Request) SendWorkerMessage() (model.Object, error) {
 		return nil, model.Forbidden
 	}
 	state := c.Space["state"]
-	if worker["state"] != "attached" || state != "unknown" && !collab.DispatchableSpace(state) {
+	if worker["state"] != "attached" || state != "unknown" && !policy.DispatchableSpace(state) {
 		return nil, model.NotReady
 	}
 	data := model.Object{"text": c.Body["text"], "sender_role": role}
 	if role == "router" {
-		subject := wirejson.Str(c.Auth, "subject")
-		if wirejson.Has(c.Body, "from") && c.Body["from"] != subject {
+		subject := jsonx.Str(c.Auth, "subject")
+		if jsonx.Has(c.Body, "from") && c.Body["from"] != subject {
 			return nil, model.Forbidden
 		}
 		data["from"] = subject
@@ -167,11 +215,11 @@ func (c *Request) SendWorkerMessage() (model.Object, error) {
 	if err := c.addConversationQuote(data, c.Params["worker"]); err != nil {
 		return nil, err
 	}
-	if role == "user" && len(wirejson.JSONBytes(data)) > collab.MaxCooperativeInboxItem-4096 {
+	if role == "user" && len(protocol.JSONBytes(data)) > collab.MaxCooperativeInboxItem-4096 {
 		// Reserve space for both inbox envelopes, including their scoped IDs.
 		return nil, model.TooLarge
 	}
-	work, err := c.WorkerNotice("message", data, worker)
+	work, err := c.workerNotice("message", data, worker)
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +231,7 @@ func (c *Request) SendWorkerMessage() (model.Object, error) {
 			"sender_role": role, "sender_id": c.Auth["subject"], "source_work_id": work["work_id"],
 			"text": c.Body["text"],
 		}
-		if quote := wirejson.Obj(data, "reply_to"); quote != nil {
+		if quote := jsonx.Obj(data, "reply_to"); quote != nil {
 			notice["reply_to"] = quote
 		}
 		_, err = c.Notice("worker_message_notice", notice)
@@ -192,11 +240,11 @@ func (c *Request) SendWorkerMessage() (model.Object, error) {
 		}
 		fields = append(fields, "text", "sender_role", "reply_to")
 	}
-	return collab.PublicFields(work, fields...), nil
+	return policy.PublicFields(work, fields...), nil
 }
 
-func (c *Request) WorkerNotice(kind string, data, worker model.Object) (model.Object, error) {
-	collab.BindWorkerInbox(data, wirejson.Str(worker, "worker_id"), collab.ControlledEpoch(worker))
+func (c *request) workerNotice(kind string, data, worker model.Object) (model.Object, error) {
+	policy.BindWorkerInbox(data, jsonx.Str(worker, "worker_id"), policy.ControlledEpoch(worker))
 	data["worker_id"], data["delivery_state"] = worker["worker_id"], "queued"
 	if worker["attach_mode"] == collab.Cooperative {
 		data["cooperative_worker_id"] = worker["worker_id"]
@@ -206,34 +254,34 @@ func (c *Request) WorkerNotice(kind string, data, worker model.Object) (model.Ob
 	return c.Notice(kind, data)
 }
 
-func (c *Request) QuestionWorker(question model.Object) (model.Object, error) {
+func (c *request) questionWorker(question model.Object) (model.Object, error) {
 	if question["space_id"] != c.Params["space"] {
 		return nil, model.Forbidden
 	}
-	worker, err := dal.CollabGet(c.Tx, dal.Workers, wirejson.Str(question, "worker_id"))
+	worker, err := dal.CollabGet(c.Tx, dal.Workers, jsonx.Str(question, "worker_id"))
 	if err != nil && err != model.NotFound {
 		return nil, err
 	}
-	epoch := wirejson.Num(question, "question_epoch")
+	epoch := jsonx.Num(question, "question_epoch")
 	if epoch == 0 {
 		epoch = 1 // Controlled questions created before membership binding.
 	}
-	if worker["space_id"] != c.Params["space"] || !wirejson.Enum("attached", "detaching")(worker["state"]) ||
-		collab.ControlledEpoch(worker) != epoch {
+	if worker["space_id"] != c.Params["space"] || !jsonx.Enum("attached", "detaching")(worker["state"]) ||
+		policy.ControlledEpoch(worker) != epoch {
 		return nil, model.NotReady
 	}
 	return worker, nil
 }
 
-func (c *Request) NoticeWorkerCommandApproval() (model.Object, error) {
+func (c *request) NoticeWorkerCommandApproval() (model.Object, error) {
 	b := c.Body
-	if !wirejson.Shape(b, map[string]wirejson.Rule{
-		"request_id": wirejson.ID, "approval_id": wirejson.ID, "worker_id": wirejson.ID,
-		"task_id": wirejson.ID, "claim_id": wirejson.ID, "session_id": wirejson.ID,
-	}, map[string]wirejson.Rule{"membership_epoch": wirejson.Integer(1, 1<<62)}) || b["approval_id"] != b["request_id"] {
+	if !jsonx.Shape(b, map[string]jsonx.Rule{
+		"request_id": protocol.ValidID, "approval_id": protocol.ValidID, "worker_id": protocol.ValidID,
+		"task_id": protocol.ValidID, "claim_id": protocol.ValidID, "session_id": protocol.ValidID,
+	}, map[string]jsonx.Rule{"membership_epoch": jsonx.Integer(1, 1<<62)}) || b["approval_id"] != b["request_id"] {
 		return nil, model.Invalid
 	}
-	task, err := dal.CollabGet(c.Tx, dal.Tasks, wirejson.Str(b, "task_id"))
+	task, err := dal.CollabGet(c.Tx, dal.Tasks, jsonx.Str(b, "task_id"))
 	if err != nil {
 		return nil, err
 	}
@@ -242,29 +290,29 @@ func (c *Request) NoticeWorkerCommandApproval() (model.Object, error) {
 		task["execution_mode"] == collab.Cooperative {
 		return nil, model.Forbidden
 	}
-	if collab.TaskTerminal(wirejson.Str(task, "state")) || task["cancel_requested"] == true {
+	if policy.TaskTerminal(jsonx.Str(task, "state")) || task["cancel_requested"] == true {
 		return nil, model.NotReady
 	}
-	claim, err := dal.CollabGet(c.Tx, dal.Claims, wirejson.Str(b, "claim_id"))
+	claim, err := dal.CollabGet(c.Tx, dal.Claims, jsonx.Str(b, "claim_id"))
 	if err != nil {
 		return nil, err
 	}
 	if claim["task_id"] != b["task_id"] || claim["space_id"] != task["space_id"] || !c.Dependencies.ControlsClaim(claim) {
 		return nil, model.Forbidden
 	}
-	if !wirejson.Enum("claimed", "started")(claim["state"]) {
+	if !jsonx.Enum("claimed", "started")(claim["state"]) {
 		return nil, model.NotReady
 	}
 	// When using a session grant, revalidate the task and membership without
 	// delivering a new review request to the Router.
-	if wirejson.Has(b, "membership_epoch") {
-		worker, err := dal.CollabGet(c.Tx, dal.Workers, wirejson.Str(b, "worker_id"))
+	if jsonx.Has(b, "membership_epoch") {
+		worker, err := dal.CollabGet(c.Tx, dal.Workers, jsonx.Str(b, "worker_id"))
 		if err != nil {
 			return nil, err
 		}
-		epoch := wirejson.Num(b, "membership_epoch")
+		epoch := jsonx.Num(b, "membership_epoch")
 		if worker["state"] != "attached" || worker["space_id"] != task["space_id"] ||
-			collab.ControlledEpoch(worker) != epoch || collab.ControlledEpoch(task) != epoch {
+			policy.ControlledEpoch(worker) != epoch || policy.ControlledEpoch(task) != epoch {
 			return nil, model.NotReady
 		}
 		return model.Object{"approval_id": b["approval_id"]}, nil

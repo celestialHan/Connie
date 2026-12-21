@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"encoding/json"
 )
 
 // FeishuApp is installed by the server owner. App ID is the key in Options.FeishuApps.
@@ -38,4 +39,13 @@ type FeishuConfirmation struct {
 	TaskID, ContentHash, BindingHash, Decision string
 	ExpiresAt                                  int64
 	Target                                     Object
+}
+
+type FeishuEntry struct {
+	ID, ConnieID, ReplyID, ReplyText, SentID, ReceivedReaction string
+	Incoming, Request                                          json.RawMessage
+	AcceptedAt, FirstSend, RetryAt, ReactionRetryAt            int64
+	Offset                                                     int
+	DoneReaction                                               bool
+	StopReason                                                 string
 }

@@ -1,14 +1,12 @@
 # Router reference
 
-## Tools and state
+## Project state
 
-Use `space` for task state and `workers` for attachment, capabilities and `worker_id`. Check `log` when you need event history or result details.
+Use `connie space view` for task state and `connie workers list` for attachment, capabilities and Worker IDs. Use `connie collab log --after CURSOR --limit 12` for event history. Continue from the last event cursor.
 
-- When `has_more` is true, pass `next_after` to `log` as a decimal string in `after`. On threads with a zero-argument `log`, use `connie collab log --after CURSOR --limit 12 --json`.
-- For `data_omitted`, set `--after` to the event cursor minus one and `--limit 1`.
-- For `spawn`, choose an existing canonical absolute `cwd` within project scope and use `tool="codex"`. On `worker_ready`, `source_item_id` identifies the original request if the reminder lacks context.
-- `dispatch` takes a Worker ID and instruction. A cooperative assignment stays in `waiting_for_claim` until claimed. Only a running controlled task supports `steer`.
-- `finish` retires the Router claim. Resolve all accepted, running and unknown tasks and any unknown space state first.
+- For `connie worker spawn`, choose an existing canonical absolute working directory within project scope. On `worker_ready`, `source_item_id` identifies the original request.
+- Use `connie dispatch` with a Worker ID and instruction. A cooperative assignment stays in `waiting_for_claim` until claimed. Only a running controlled task supports `connie steer`.
+- Resolve outstanding tasks and unknown project state before running `connie collab finish`.
 
 ## CLI
 
@@ -18,7 +16,7 @@ Inside a managed app-server Router turn, the local Daemon authorizes these comma
 connie space view [--space SPACE_ID] --json
 connie workers list [--space SPACE_ID] --json
 connie collab log [--space SPACE_ID] [--after CURSOR] [--limit N] --json
-connie inbox [--space SPACE_ID] [--after CURSOR | --item ITEM_ID | --ack ITEM_ID] --json
+connie inbox [--space SPACE_ID] [--after CURSOR | --item ITEM_ID | --ack ITEM_ID]
 connie artifacts list [--space SPACE_ID] --json
 connie worker spawn [--space SPACE_ID] --role ROLE --cwd ABS_DIR --tool codex --reason REASON [--request-id ID] --json
 connie dispatch [--space SPACE_ID] --worker WORKER_ID --instruction TEXT [--request-id ID] --json
@@ -30,20 +28,19 @@ connie reply [--space SPACE_ID] --message ITEM_ID --text TEXT [--request-id ID] 
 connie collab finish [--space SPACE_ID] --summary TEXT [--request-id ID] --json
 ```
 
-CLI dispatch requires `scope` in `CONNIE_SESSION`. The native `dispatch` tool uses the project's scope.
+The Daemon supplies the project's scope for managed dispatch. Standalone dispatch requires `scope` in `CONNIE_SESSION`.
 
 An HTTP `202` can mean queued. For writes that support `--request-id`, specify it on the first attempt. If the outcome is uncertain, reuse it with identical arguments in the same session.
 
 ## Message routing
 
-Use the reminder's `item` as `ITEM_ID` for reading, acknowledging and referencing a delivery. For `from=worker/WORKER_ID`, use the ID after the slash as the target.
+Run `connie inbox` in cursor order. Fetch each `detail_required` entry with `--item` and its `data.work_id`, then repeat the unread command while `has_more` is true. Complete items are acknowledged after output. The default view lists unread items. Use `--after` for history. For `from=worker/WORKER_ID`, use the ID after the slash as the target.
 
 ```sh
-connie inbox --space SPACE_ID --item ITEM_ID --json
-connie inbox --space SPACE_ID --ack ITEM_ID --json
+connie inbox --space SPACE_ID --item ITEM_ID
 connie send --space SPACE_ID --target WORKER_ID --reply-to ITEM_ID --text "Answer" --json
 ```
 
 `send` returns a `work_id`. Multiple messages can reference the same item. The CLI accepts either `--text TEXT` or one positional body.
 
-For a legacy Worker question, use `connie reply --space SPACE_ID --message ITEM_ID --text "Answer" --json` once. The background Router's PMO user replies are automatic. Other turns, including task results and user decisions, do not automatically send messages to Workers or PMO.
+For a legacy Worker question, use `connie reply --space SPACE_ID --message ITEM_ID --text "Answer" --json` once. Only the triggering PMO message gets automatic writeback. Reply separately to each additional PMO message using its own `message_id`. Other turns, including task results and user decisions, do not automatically send messages to Workers or PMO.

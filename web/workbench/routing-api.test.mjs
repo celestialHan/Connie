@@ -534,49 +534,18 @@ test('member helpers map session name, online status, agent, user and mode hones
   assert.equal(memberUser({ session_name: '主会话', display_name: id }), '未知');
 });
 
-test('Passkey approvals preserve the request and never retry cancellation or prompt on rejection', async t => {
-  const saved = ['location', 'PublicKeyCredential', 'navigator'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
-  t.after(() => {
-    for (const [key, descriptor] of saved) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else delete globalThis[key];
-    }
-  });
-  const options = { challenge: 'one-time', rpId: 'localhost', userVerification: 'required' };
-  let count = 0, cancel = false;
-  class Key {
-    static parseRequestOptionsFromJSON(value) { return value; }
-    toJSON() { return { id: 'key' }; }
-  }
-  Object.defineProperties(globalThis, {
-    location: { configurable: true, value: { hostname: 'localhost' } },
-    PublicKeyCredential: { configurable: true, value: Key },
-    navigator: { configurable: true, value: { credentials: { get: async ({ publicKey }) => {
-      count++;
-      assert.deepEqual(publicKey, options);
-      if (cancel) throw new Error();
-      return new Key();
-    } } } },
-  });
+test('Workbench approval failures never resubmit a decision', async () => {
   const calls = [];
-  const api = createAPI((path, init) => {
-    const body = JSON.parse(init.body);
-    calls.push(body);
-    return body.proof ? response({ state: 'approved' }) : response({ code: 'passkey_required', options }, 428);
+  const api = createAPI((_path, init) => {
+    calls.push(JSON.parse(init.body));
+    return response({ code: 'forbidden' }, 403);
   });
-  const req = { action: 'approve', id: 'original', request_id: 'same' };
-  assert.equal((await api.respondToRouterApproval('s', req)).state, 'ready');
-  assert.deepEqual(calls, [req, { ...req, proof: { challenge: options.challenge, credential: { id: 'key' } } }]);
-  cancel = true;
-  assert.equal((await api.respondToRouterApproval('s', { ...req, action: 'approve_session' })).state, 'passkey_cancelled');
-  assert.equal((await api.setSpawnAutoApproval('s', true, 'r')).state, 'passkey_cancelled');
-  assert.equal((await api.decision('spawn', { decision: 'approve' })).state, 'passkey_cancelled');
-  await api.respondToRouterApproval('s', { ...req, action: 'reject' });
-  assert.equal(count, 4);
-  assert.equal(calls.length, 6);
-  globalThis.location.hostname = '127.0.0.1';
-  assert.equal((await api.respondToRouterApproval('s', req)).state, 'passkey_origin');
-  assert.equal(count, 4);
+  const command = { action: 'approve', id: 'original', request_id: 'once' };
+  const spawn = { decision: 'approve', binding_hash: 'binding', request_id: 'worker' };
+  assert.equal((await api.respondToRouterApproval('s', command)).state, 'forbidden');
+  assert.equal((await api.decision('spawn', spawn)).state, 'forbidden');
+  assert.equal((await api.setSpawnAutoApproval('s', true, 'auto')).state, 'forbidden');
+  assert.deepEqual(calls, [command, spawn, { request_id: 'auto' }]);
 });
 
 test('Google session applies only to Workbench API calls and 401 never replays a write', async () => {

@@ -9,9 +9,7 @@
 !vendor/**
 !web/
 !web/assets.go
-!web/index.html
-!web/app.css
-!web/app.js
+!web/login.html
 !web/workbench.html
 !web/workbench.css
 !web/workbench.js

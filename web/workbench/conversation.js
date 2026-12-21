@@ -91,17 +91,17 @@ export function commandApprovalControls(workbench, kind, approval) {
     workbench.make('h3', {}, worker ? 'Worker 命令审批' : 'Router 命令审批'),
     workbench.facts([...details, ['工作目录', approval.cwd, true]]),
     workbench.make('pre', { class: 'prose mono' }, approval.command),
-    worker
+    !workbench.signedIn ? workbench.text(notices.approvalLogin, 'muted') : worker
       ? workbench.text('始终批准会自动放行该 Worker 本会话后续申请在沙箱外执行的命令。', 'muted')
       : workbench.text('始终批准会自动放行本会话后续申请在沙箱外执行的命令。', 'muted'),
     error,
     workbench.make('div', { class: 'row form-actions' },
       workbench.button('拒绝', () => submit('reject', 'rejected', '已拒绝这条命令。'),
         { disabled: form.busy, 'data-focus': 'command-approval:' + id + ':reject' }),
-      workbench.button('始终批准', () => submit('approve_session', 'session_approved',
+      workbench.signedIn && workbench.button('始终批准', () => submit('approve_session', 'session_approved',
         worker ? '已为该 Worker 会话启用始终批准。' : '已为本会话启用始终批准。'),
         { disabled: form.busy, 'data-focus': 'command-approval:' + id + ':session' }),
-      workbench.button('批准本次', () => submit('approve', 'approved', '已批准本次命令。'),
+      workbench.signedIn && workbench.button('批准本次', () => submit('approve', 'approved', '已批准本次命令。'),
         { class: 'primary', disabled: form.busy, 'data-focus': 'command-approval:' + id + ':approve' })));
 }
 

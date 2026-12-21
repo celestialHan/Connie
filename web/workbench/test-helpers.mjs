@@ -39,10 +39,13 @@ export class TestNode extends EventTarget {
 
   get open() { return this.attributes.has('open'); }
   set open(value) { if (value) this.setAttribute('open', ''); else this.attributes.delete('open'); }
+  get tabIndex() { return Number(this.attributes.get('tabindex') ?? -1); }
+  set tabIndex(value) { this.setAttribute('tabindex', String(value)); }
   get textContent() { return this.data + this.childNodes.map(node => node.textContent).join(''); }
   set textContent(value) { this.replaceChildren(value); }
 
   setAttribute(name, value) {
+    if (name.toLowerCase() === 'tabindex') name = 'tabindex';
     this.attributes.set(name, value);
     if (name.startsWith('data-')) {
       const prop = name.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
@@ -119,6 +122,19 @@ export const hasClass = (node, name) => Boolean(node?.attributes?.get?.('class')
 export const composerInputs = root => [...root.walk()].filter(node => hasClass(node, 'composer-input'));
 export const flush = () => new Promise(resolve => setImmediate(resolve));
 export const deferred = () => Promise.withResolvers();
+
+// Dynamic views use native controls. Only focus restoration needs an explicit tabindex.
+export function assertFocusAnchors(root) {
+  const anchors = [...root.walk()].filter(node => node.attributes.has('tabindex'));
+  for (const node of anchors) {
+    const label = node.dataset.focus || node.attributes.get('class') || node.localName;
+    assert.ok(['article', 'h1'].includes(node.localName), label);
+    assert.ok(!node.attributes.has('role') && !node.attributes.has('contenteditable'), label);
+    assert.ok(node.dataset.focus, 'expected a programmatic focus anchor');
+    assert.equal(node.attributes.get('tabindex'), '-1', label);
+  }
+  return anchors;
+}
 
 export async function workbench(t, {
   fetch, hash = routeHash(base), historyState = null, scrollHeight, clientHeight, viewportWidth,

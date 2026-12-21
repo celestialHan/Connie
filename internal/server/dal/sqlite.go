@@ -8,42 +8,46 @@ import (
 	"os"
 	"path/filepath"
 
-	mockdal "connie/internal/server/dal/mock"
+	"connie/internal/server/model"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
-func Open(dbPath, artifacts, messageAttachments string) (*sql.DB, string, MessageAttachments, string, error) {
+// Transaction is the shared handle passed to DAL operations within one request.
+type Transaction = sql.Tx
+
+func IsMissing(err error) bool          { return errors.Is(err, sql.ErrNoRows) }
+func TransactionAborted(err error) bool { return errors.Is(err, sql.ErrTxDone) || CommitRejected(err) }
+
+type Store struct {
+	DB          *sql.DB
+	Attachments MessageAttachments
+}
+
+func Open(dbPath, messageAttachments string) (*Store, string, error) {
 	stage := "storage_paths"
 
 	path, err := filepath.Abs(dbPath)
 	if err != nil {
-		return nil, "", MessageAttachments{}, stage, err
+		return nil, stage, err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return nil, "", MessageAttachments{}, stage, err
-	}
-	dir, err := prepareStorageDir(artifacts)
-	if err != nil {
-		return nil, "", MessageAttachments{}, stage, err
+		return nil, stage, err
 	}
 	attachmentDir, err := prepareStorageDir(messageAttachments)
 	if err != nil {
-		return nil, "", MessageAttachments{}, stage, err
-	}
-	if dir == attachmentDir {
-		return nil, "", MessageAttachments{}, stage, errors.New("artifacts and message-attachments directories must differ")
+		return nil, stage, err
 	}
 	dsn := url.URL{Scheme: "file", Path: path}
 	dsn.RawQuery = "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)&_txlock=immediate"
 	stage = "sqlite_open"
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
-		return nil, "", MessageAttachments{}, stage, err
+		return nil, stage, err
 	}
 	db.SetMaxOpenConns(1)
 
-	return db, dir, MessageAttachments{Dir: attachmentDir}, "", nil
+	return &Store{DB: db, Attachments: MessageAttachments{Dir: attachmentDir}}, "", nil
 }
 
 func prepareStorageDir(path string) (string, error) {
@@ -57,8 +61,34 @@ func prepareStorageDir(path string) (string, error) {
 	return filepath.EvalSymlinks(dir)
 }
 
-func Initialize(tx *sql.Tx, registry map[string][]string) (existing bool, err error) {
-	existing, err = mockdal.Initialize(tx, registry)
+func (s *Store) CheckHealth(ctx context.Context) error {
+	if err := s.DB.PingContext(ctx); err != nil {
+		return model.ClassifiedFailure{Err: err, Reason: "sqlite_ping"}
+	}
+	return probeWritable(s.Attachments.Dir)
+}
+
+func (s *Store) Initialize(paired bool, wake func(daemon string), failed func(stage string)) (epoch string, existing bool, err error) {
+	if err := probeWritable(s.Attachments.Dir); err != nil {
+		return "", false, err
+	}
+	err = TransactEvents(context.Background(), s.DB, func(tx *sql.Tx) error {
+		var initErr error
+		existing, initErr = initializeSchema(tx)
+		if initErr != nil {
+			return initErr
+		}
+		epoch, initErr = ServerEpoch(tx)
+		if initErr == nil && paired {
+			return RetireUnverifiedGrants(tx)
+		}
+		return initErr
+	}, wake, failed)
+	return epoch, existing, err
+}
+
+func initializeSchema(tx *sql.Tx) (existing bool, err error) {
+	err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='collab_space')").Scan(&existing)
 	if err != nil {
 		return
 	}
@@ -74,6 +104,7 @@ CREATE INDEX IF NOT EXISTS feishu_nonce_expiry ON feishu_nonce(expires_at);`)
 	err = InitializeCollab(tx)
 	return
 }
+
 func Transact(ctx context.Context, db *sql.DB, fn func(tx *sql.Tx) error, failed func(operation string)) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -95,7 +126,7 @@ func Transact(ctx context.Context, db *sql.DB, fn func(tx *sql.Tx) error, failed
 	return nil
 }
 
-func ProbeWritable(dir string) error {
+func probeWritable(dir string) error {
 	file, err := os.CreateTemp(dir, ".probe-")
 	if err != nil {
 		return err
@@ -115,4 +146,16 @@ func CommitRejected(err error) bool {
 		return true
 	}
 	return false
+}
+
+// TransactEvents notifies only the affected Daemons, after the transaction commits.
+func TransactEvents(ctx context.Context, db *sql.DB, apply func(tx *sql.Tx) error, wake func(daemon string), failed func(stage string)) error {
+	changes := make(EventChanges)
+	err := Transact(ctx, db, func(tx *sql.Tx) error { return changes.Track(tx, apply) }, failed)
+	if err == nil {
+		for daemon := range changes {
+			wake(daemon)
+		}
+	}
+	return err
 }

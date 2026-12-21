@@ -5,6 +5,6 @@ import (
 	"connie/internal/server/model"
 )
 
-func (c *Request) SpaceArtifacts(task string) ([]model.Object, error) {
+func (c *request) SpaceArtifacts(task string) ([]model.Object, error) {
 	return dal.SpaceArtifacts(c.Tx, c.Params["space"], task)
 }

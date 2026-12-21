@@ -7,7 +7,6 @@ import (
 	"crypto/cipher"
 	"crypto/sha256"
 	"crypto/subtle"
-	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -18,7 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"connie/internal/pkg/wirejson"
+	"connie/internal/infra/jsonx"
+	"connie/internal/protocol"
 	"connie/internal/server/dal"
 	"connie/internal/server/model"
 )
@@ -28,26 +28,25 @@ const feishuCardAction = "card.action.trigger"
 
 type Signature struct{ Timestamp, Nonce, Digest []string }
 
-type Service struct {
-	Apps          map[string]model.FeishuApp
-	Confirmations model.FeishuConfirmationResolver
-	Registered    func(executor, agent string) bool
-	Now           func() time.Time
-	Transact      func(ctx context.Context, fn func(tx *sql.Tx) error) error
+type verifier struct {
+	Config
+	Now      func() time.Time
+	Transact func(ctx context.Context, fn func(tx *dal.Transaction) error) error
 }
 
-func (s Service) App(id string) (model.FeishuApp, bool) {
+func (s verifier) App(id string) (model.FeishuApp, bool) {
 	app, ok := s.Apps[id]
 	return app, ok
 }
-func CopyApps(input map[string]model.FeishuApp) (map[string]model.FeishuApp, error) {
+
+func copyApps(input map[string]model.FeishuApp) (map[string]model.FeishuApp, error) {
 	apps := make(map[string]model.FeishuApp, len(input))
 	for appID, app := range input {
-		if !wirejson.ID(appID) || !wirejson.ID(app.TenantKey) || !wirejson.ID(app.VerificationToken) || !wirejson.ID(app.EncryptKey) {
+		if !protocol.ValidID(appID) || !protocol.ValidID(app.TenantKey) || !protocol.ValidID(app.VerificationToken) || !protocol.ValidID(app.EncryptKey) {
 			return nil, fmt.Errorf("incomplete or invalid Feishu app configuration")
 		}
 		for _, initiator := range app.InitiatorOpenIDs {
-			if !wirejson.ID(initiator) {
+			if !protocol.ValidID(initiator) {
 				return nil, fmt.Errorf("invalid Feishu initiator registration")
 			}
 		}
@@ -57,7 +56,7 @@ func CopyApps(input map[string]model.FeishuApp) (map[string]model.FeishuApp, err
 	return apps, nil
 }
 
-func (s Service) Verify(ctx context.Context, appID string, app model.FeishuApp, headers Signature, raw []byte, trace func(delivery model.FeishuDelivery) context.Context) (model.FeishuDelivery, error) {
+func (s verifier) Verify(ctx context.Context, appID string, app model.FeishuApp, headers Signature, raw []byte, trace func(delivery model.FeishuDelivery) context.Context) (model.FeishuDelivery, error) {
 	now := s.Now()
 	if len(headers.Timestamp) == 0 &&
 		len(headers.Nonce) == 0 && len(headers.Digest) == 0 {
@@ -74,7 +73,7 @@ func (s Service) Verify(ctx context.Context, appID string, app model.FeishuApp, 
 		return model.FeishuDelivery{}, model.ClassifiedFailure{Err: err, Reason: "body_invalid"}
 	}
 	var delivery model.FeishuDelivery
-	if wirejson.Str(body, "type") == "url_verification" {
+	if jsonx.Str(body, "type") == "url_verification" {
 		delivery, err = parseFeishuChallenge(appID, app, body)
 	} else {
 		delivery, err = s.normalizeFeishu(ctx, appID, app, body, now)
@@ -83,7 +82,7 @@ func (s Service) Verify(ctx context.Context, appID string, app model.FeishuApp, 
 		return model.FeishuDelivery{}, err
 	}
 	ctx = trace(delivery)
-	if err := s.Transact(ctx, func(tx *sql.Tx) error {
+	if err := s.Transact(ctx, func(tx *dal.Transaction) error {
 		// Recheck the window after resolver/transaction waits. Keep a nonce until
 		// the final second in which its signed timestamp could still be accepted.
 		current := s.Now().Unix()
@@ -127,8 +126,8 @@ func verifyFeishuSignature(key string, h Signature, raw []byte, now time.Time) (
 	sig := feishuHeader(h.Digest)
 	stamp, err := strconv.ParseInt(rawStamp, 10, 64)
 	if err != nil || stamp <= 0 || strconv.FormatInt(stamp, 10) != rawStamp ||
-		!freshFeishuTimestamp(stamp, now.Unix()) || !wirejson.ID(nonce) ||
-		strings.ContainsAny(nonce, ", \t\r\n") || !wirejson.Hash(sig) {
+		!freshFeishuTimestamp(stamp, now.Unix()) || !protocol.ValidID(nonce) ||
+		strings.ContainsAny(nonce, ", \t\r\n") || !protocol.ValidHash(sig) {
 		return 0, "", model.Forbidden
 	}
 	hsh := sha256.New()
@@ -143,7 +142,7 @@ func verifyFeishuSignature(key string, h Signature, raw []byte, now time.Time) (
 }
 
 func feishuObject(raw []byte) (model.Object, error) {
-	v, err := wirejson.DecodeJSON(raw, false)
+	v, err := jsonx.Decode(raw, nil)
 	o, ok := v.(model.Object)
 	if err != nil || !ok {
 		return nil, model.Invalid
@@ -153,13 +152,13 @@ func feishuObject(raw []byte) (model.Object, error) {
 
 func feishuBody(raw []byte, key string) (model.Object, error) {
 	body, err := feishuObject(raw)
-	if err != nil || !wirejson.Has(body, "encrypt") {
+	if err != nil || !jsonx.Has(body, "encrypt") {
 		return body, err
 	}
 	if len(body) != 1 {
 		return nil, model.Invalid
 	}
-	data, err := base64.StdEncoding.DecodeString(wirejson.Str(body, "encrypt"))
+	data, err := base64.StdEncoding.DecodeString(jsonx.Str(body, "encrypt"))
 	if err != nil || len(data) < 2*aes.BlockSize || len(data)%aes.BlockSize != 0 {
 		return nil, model.Invalid
 	}
@@ -192,48 +191,48 @@ func feishuToken(want, got string) bool {
 }
 
 func parseFeishuChallenge(appID string, app model.FeishuApp, body model.Object) (model.FeishuDelivery, error) {
-	challenge := wirejson.Str(body, "challenge")
-	if len(body) != 3 || wirejson.Str(body, "type") != "url_verification" || !wirejson.ID(challenge) {
+	challenge := jsonx.Str(body, "challenge")
+	if len(body) != 3 || jsonx.Str(body, "type") != "url_verification" || !protocol.ValidID(challenge) {
 		return model.FeishuDelivery{}, model.Forbidden
 	}
-	if !feishuToken(app.VerificationToken, wirejson.Str(body, "token")) {
+	if !feishuToken(app.VerificationToken, jsonx.Str(body, "token")) {
 		return model.FeishuDelivery{}, model.ClassifiedFailure{Err: model.Forbidden, Reason: "token_mismatch"}
 	}
 	return model.FeishuDelivery{AppID: appID, Challenge: challenge}, nil
 }
 
-func (s Service) normalizeFeishu(ctx context.Context, appID string, app model.FeishuApp, body model.Object, now time.Time) (model.FeishuDelivery, error) {
-	header, event := wirejson.Obj(body, "header"), wirejson.Obj(body, "event")
-	eventID, eventType := wirejson.Str(header, "event_id"), wirejson.Str(header, "event_type")
-	if wirejson.Str(body, "schema") != "2.0" || event == nil || !wirejson.ID(eventID) || !wirejson.ID(eventType) {
+func (s verifier) normalizeFeishu(ctx context.Context, appID string, app model.FeishuApp, body model.Object, now time.Time) (model.FeishuDelivery, error) {
+	header, event := jsonx.Obj(body, "header"), jsonx.Obj(body, "event")
+	eventID, eventType := jsonx.Str(header, "event_id"), jsonx.Str(header, "event_type")
+	if jsonx.Str(body, "schema") != "2.0" || event == nil || !protocol.ValidID(eventID) || !protocol.ValidID(eventType) {
 		return model.FeishuDelivery{}, model.Invalid
 	}
-	if wirejson.Str(header, "app_id") != appID || wirejson.Str(header, "tenant_key") != app.TenantKey {
+	if jsonx.Str(header, "app_id") != appID || jsonx.Str(header, "tenant_key") != app.TenantKey {
 		return model.FeishuDelivery{}, model.Forbidden
 	}
-	if !feishuToken(app.VerificationToken, wirejson.Str(header, "token")) {
+	if !feishuToken(app.VerificationToken, jsonx.Str(header, "token")) {
 		return model.FeishuDelivery{}, model.ClassifiedFailure{Err: model.Forbidden, Reason: "token_mismatch"}
 	}
 	out := model.FeishuDelivery{AppID: appID, TenantKey: app.TenantKey, EventID: eventID, EventType: eventType}
 	switch eventType {
 	case "im.message.receive_v1":
-		sender, message := wirejson.Obj(event, "sender"), wirejson.Obj(event, "message")
-		out.ActorOpenID = wirejson.Str(wirejson.Obj(sender, "sender_id"), "open_id")
-		out.MessageID = wirejson.Str(message, "message_id")
-		out.MessageContent = wirejson.Str(message, "content")
-		if wirejson.Str(sender, "sender_type") != "user" || !wirejson.ID(out.ActorOpenID) || !wirejson.ID(out.MessageID) {
+		sender, message := jsonx.Obj(event, "sender"), jsonx.Obj(event, "message")
+		out.ActorOpenID = jsonx.Str(jsonx.Obj(sender, "sender_id"), "open_id")
+		out.MessageID = jsonx.Str(message, "message_id")
+		out.MessageContent = jsonx.Str(message, "content")
+		if jsonx.Str(sender, "sender_type") != "user" || !protocol.ValidID(out.ActorOpenID) || !protocol.ValidID(out.MessageID) {
 			return model.FeishuDelivery{}, model.Forbidden
 		}
-		if tenant := wirejson.Str(sender, "tenant_key"); wirejson.Has(sender, "tenant_key") && tenant != app.TenantKey {
+		if tenant := jsonx.Str(sender, "tenant_key"); jsonx.Has(sender, "tenant_key") && tenant != app.TenantKey {
 			return model.FeishuDelivery{}, model.Forbidden
 		}
 	case feishuCardAction:
-		operator := wirejson.Obj(event, "operator")
-		out.ActorOpenID = wirejson.Str(operator, "open_id")
-		out.MessageID = wirejson.Str(wirejson.Obj(event, "context"), "open_message_id")
-		ref := wirejson.Str(wirejson.Obj(wirejson.Obj(event, "action"), "value"), "confirmation_ref")
-		if !slices.Contains(app.InitiatorOpenIDs, out.ActorOpenID) || !wirejson.ID(out.MessageID) || !wirejson.ID(ref) || s.Confirmations == nil ||
-			wirejson.Str(operator, "tenant_key") != app.TenantKey {
+		operator := jsonx.Obj(event, "operator")
+		out.ActorOpenID = jsonx.Str(operator, "open_id")
+		out.MessageID = jsonx.Str(jsonx.Obj(event, "context"), "open_message_id")
+		ref := jsonx.Str(jsonx.Obj(jsonx.Obj(event, "action"), "value"), "confirmation_ref")
+		if !slices.Contains(app.InitiatorOpenIDs, out.ActorOpenID) || !protocol.ValidID(out.MessageID) || !protocol.ValidID(ref) || s.Confirmations == nil ||
+			jsonx.Str(operator, "tenant_key") != app.TenantKey {
 			return model.FeishuDelivery{}, model.Forbidden
 		}
 		binding, err := s.Confirmations.LookupFeishuConfirmation(ctx, appID, app.TenantKey, ref)
@@ -248,10 +247,10 @@ func (s Service) normalizeFeishu(ctx context.Context, appID string, app model.Fe
 	return out, nil
 }
 
-func (s Service) bindFeishuConfirmation(delivery model.FeishuDelivery, b model.FeishuConfirmationBinding, now time.Time) (*model.FeishuConfirmation, error) {
+func (s verifier) bindFeishuConfirmation(delivery model.FeishuDelivery, b model.FeishuConfirmationBinding, now time.Time) (*model.FeishuConfirmation, error) {
 	if b.AppID != delivery.AppID || b.TenantKey != delivery.TenantKey ||
 		b.InitiatorOpenID != delivery.ActorOpenID || b.CardMessageID != delivery.MessageID ||
-		(b.Decision != "approve" && b.Decision != "deny") || b.ExpiresAt < 1 || b.ExpiresAt > model.MaxSafe {
+		(b.Decision != "approve" && b.Decision != "deny") || b.ExpiresAt < 1 || b.ExpiresAt > protocol.MaxSafeInteger {
 		return nil, model.Forbidden
 	}
 	raw, err := json.Marshal(b.OriginalDispatch)
@@ -259,18 +258,19 @@ func (s Service) bindFeishuConfirmation(delivery model.FeishuDelivery, b model.F
 		return nil, model.Forbidden
 	}
 	e, err := model.DecodeEnvelope(raw)
-	if err != nil || e.Type != "dispatch" {
+	if err != nil {
 		return nil, model.Forbidden
 	}
 	p := e.Payload
-	target := wirejson.Obj(p, "target")
-	if wirejson.Str(p, "initiator") != b.InitiatorOpenID || !s.Registered(wirejson.Str(target, "executor_id"), wirejson.Str(target, "agent_id")) ||
-		wirejson.Str(p, "content_hash") != model.DispatchHash(p) || b.BindingHash != model.ConfirmationHash(p, b.ExpiresAt) {
+	target := jsonx.Obj(p, "target")
+	if jsonx.Str(p, "initiator") != b.InitiatorOpenID ||
+		s.Registered == nil || !s.Registered(jsonx.Str(target, "executor_id"), jsonx.Str(target, "agent_id")) ||
+		jsonx.Str(p, "content_hash") != model.DispatchHash(p) || b.BindingHash != model.ConfirmationHash(p, b.ExpiresAt) {
 		return nil, model.Forbidden
 	}
 	if now.UnixMilli() >= b.ExpiresAt {
 		return nil, model.Expired
 	}
-	return &model.FeishuConfirmation{TaskID: wirejson.Str(p, "task_id"), ContentHash: wirejson.Str(p, "content_hash"),
+	return &model.FeishuConfirmation{TaskID: jsonx.Str(p, "task_id"), ContentHash: jsonx.Str(p, "content_hash"),
 		BindingHash: b.BindingHash, Decision: b.Decision, ExpiresAt: b.ExpiresAt, Target: target}, nil
 }

@@ -2,19 +2,20 @@ package im
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
-	"errors"
 
-	"connie/internal/pkg/wirejson"
+	"connie/internal/infra/jsonx"
+	"connie/internal/protocol"
 	"connie/internal/server/dal"
 	"connie/internal/server/model"
 	"connie/internal/server/service/internal/collab"
 )
 
-type Projects []model.IMProvider
+var policy = collab.New()
 
-func (p Projects) provider(id string) model.IMProvider {
+type projects []model.IMProvider
+
+func (p projects) provider(id string) model.IMProvider {
 	for _, provider := range p {
 		if provider.Channel().ID == id {
 			return provider
@@ -41,35 +42,37 @@ func validSenders(v any) bool {
 		return false
 	}
 	for user, label := range senders {
-		if !wirejson.ID(user) || (label != "" && !model.IMText(160)(label)) {
+		if !protocol.ValidID(user) || (label != "" && !model.IMText(160)(label)) {
 			return false
 		}
 	}
 	return true
 }
 
-// Settings reads and updates the binding for a project the caller has authorized.
-func (p Projects) Settings(tx *sql.Tx, input *model.CollabInput) (model.Object, error) {
-	space, owner := input.Params["space"], wirejson.Str(input.Auth, "subject")
-	if input.Route.Method == "POST" {
-		if wirejson.Str(input.Body, "provider") == "none" {
-			if !wirejson.Shape(input.Body, map[string]wirejson.Rule{"request_id": wirejson.ID, "provider": wirejson.Enum("none")}, nil) {
-				return nil, model.Invalid
-			}
-			if err := dal.DeleteIMBinding(tx, space); err != nil {
-				return nil, err
-			}
-		} else if err := p.saveBinding(tx, input, space, owner); err != nil {
+func (p projects) UpdateSettings(tx *dal.Transaction, input *model.CollabInput) (model.Object, error) {
+	space, owner := input.Params["space"], jsonx.Str(input.Auth, "subject")
+	if jsonx.Str(input.Body, "provider") == "none" {
+		if !jsonx.Shape(input.Body, map[string]jsonx.Rule{"request_id": protocol.ValidID, "provider": jsonx.Enum("none")}, nil) {
+			return nil, model.Invalid
+		}
+		if err := dal.DeleteIMBinding(tx, space); err != nil {
 			return nil, err
 		}
+	} else if err := p.saveBinding(tx, input, space, owner); err != nil {
+		return nil, err
 	}
+	return p.GetSettings(tx, input)
+}
+
+func (p projects) GetSettings(tx *dal.Transaction, input *model.CollabInput) (model.Object, error) {
+	space, owner := input.Params["space"], jsonx.Str(input.Auth, "subject")
 	var binding any
 	var raw string
 	err := dal.IMProjectBinding(tx, space).Scan(&raw)
 	if err == nil {
 		binding, err = dal.CollabObject([]byte(raw))
 	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err != nil && !dal.IsMissing(err) {
 		return nil, err
 	}
 	channels, bots := []model.IMChannel{}, []model.Object{}
@@ -85,22 +88,22 @@ func (p Projects) Settings(tx *sql.Tx, input *model.CollabInput) (model.Object, 
 	return model.Object{"binding": binding, "channels": channels, "bots": bots}, nil
 }
 
-func (p Projects) saveBinding(tx *sql.Tx, input *model.CollabInput, space, owner string) error {
+func (p projects) saveBinding(tx *dal.Transaction, input *model.CollabInput, space, owner string) error {
 	body := input.Body
-	if !wirejson.Shape(body, map[string]wirejson.Rule{"request_id": wirejson.ID, "provider": model.IMChannelID, "bot_id": wirejson.ID,
-		"chat_id": wirejson.ID, "allowed_senders": validSenders},
-		map[string]wirejson.Rule{"chat_name": model.IMText(160), "disable_reactions": wirejson.Boolean}) {
+	if !jsonx.Shape(body, map[string]jsonx.Rule{"request_id": protocol.ValidID, "provider": model.IMChannelID, "bot_id": protocol.ValidID,
+		"chat_id": protocol.ValidID, "allowed_senders": validSenders},
+		map[string]jsonx.Rule{"chat_name": model.IMText(160), "disable_reactions": jsonx.Boolean}) {
 		return model.Invalid
 	}
-	provider := p.provider(wirejson.Str(body, "provider"))
-	if !availableBot(provider, wirejson.Str(body, "bot_id"), owner) {
+	provider := p.provider(jsonx.Str(body, "provider"))
+	if !availableBot(provider, jsonx.Str(body, "bot_id"), owner) {
 		return model.Forbidden
 	}
 	if input.Space["state"] == "finished" {
 		return model.Conflict
 	}
-	data := wirejson.JSONBytes(collab.PublicFields(body, "provider", "bot_id", "chat_id", "chat_name", "allowed_senders", "disable_reactions"))
-	binding := model.IMBinding{SpaceID: space, Revision: collab.RandomCollabID()}
+	data := protocol.JSONBytes(policy.PublicFields(body, "provider", "bot_id", "chat_id", "chat_name", "allowed_senders", "disable_reactions"))
+	binding := model.IMBinding{SpaceID: space, Revision: policy.RandomCollabID()}
 	if err := json.Unmarshal(data, &binding); err != nil {
 		return model.Invalid
 	}
@@ -117,12 +120,12 @@ func (p Projects) saveBinding(tx *sql.Tx, input *model.CollabInput, space, owner
 	return dal.SaveIMBinding(tx, binding, data)
 }
 
-func (p Projects) Bindings(ctx context.Context, db *sql.DB, channel string) ([]model.IMBinding, error) {
+func (p projects) Bindings(ctx context.Context, store *dal.Store, channel string) ([]model.IMBinding, error) {
 	provider := p.provider(channel)
 	if provider == nil {
 		return nil, nil
 	}
-	candidates, err := dal.IMBindings(ctx, db, channel)
+	candidates, err := dal.IMBindings(ctx, store.DB, channel)
 	if err != nil {
 		return nil, err
 	}
@@ -135,10 +138,10 @@ func (p Projects) Bindings(ctx context.Context, db *sql.DB, channel string) ([]m
 	return bindings, nil
 }
 
-func (p Projects) AuthorizeBinding(tx *sql.Tx, b model.IMBinding) (space, binding model.Object, err error) {
+func (p projects) AuthorizeBinding(tx *dal.Transaction, b model.IMBinding) (space, binding model.Object, err error) {
 	var raw string
 	if err = dal.IMLookupBinding(tx, b).Scan(&raw); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+		if dal.IsMissing(err) {
 			err = model.ErrIMBindingInactive
 		}
 		return nil, nil, err
@@ -151,18 +154,18 @@ func (p Projects) AuthorizeBinding(tx *sql.Tx, b model.IMBinding) (space, bindin
 	if err != nil {
 		return nil, nil, err
 	}
-	if wirejson.Str(binding, "bot_id") != b.BotID || !availableBot(p.provider(b.Provider), b.BotID, wirejson.Str(space, "owner_id")) {
+	if jsonx.Str(binding, "bot_id") != b.BotID || !availableBot(p.provider(b.Provider), b.BotID, jsonx.Str(space, "owner_id")) {
 		return nil, nil, model.ErrIMBindingInactive
 	}
 	return space, binding, nil
 }
 
-func MessageMatchesBinding(body, binding model.Object) bool {
-	origin := wirejson.Obj(body, "origin")
-	sender := wirejson.Str(origin, "sender_id")
+func (projects) MessageMatchesBinding(body, binding model.Object) bool {
+	origin := jsonx.Obj(body, "origin")
+	sender := jsonx.Str(origin, "sender_id")
 	if sender == "" {
-		sender = wirejson.Str(origin, "sender_open_id")
+		sender = jsonx.Str(origin, "sender_open_id")
 	}
 	return origin["channel"] == binding["provider"] && origin["chat_id"] == binding["chat_id"] &&
-		wirejson.Has(wirejson.Obj(binding, "allowed_senders"), sender)
+		jsonx.Has(jsonx.Obj(binding, "allowed_senders"), sender)
 }

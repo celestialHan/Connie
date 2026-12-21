@@ -40,11 +40,7 @@ export const routerReplyOutcomeLabels = new Map([
   ['no_answer', 'Router 已结束，未生成回复'],
 ]);
 export const notices = {
-  passkey_setup_required: '请在本机终端运行 connie approvals setup 绑定通行密钥，然后重试。',
-  passkey_invalid: '审批验证失败或已过期，请重新核对申请。',
-  passkey_origin: '请通过 connie status 显示的 localhost 地址打开工作台，再进行审批。',
-  passkey_unsupported: '请使用支持通行密钥的新版浏览器进行审批。',
-  passkey_cancelled: '未完成通行密钥验证，未授予权限。',
+  approvalLogin: '此实例未启用 Google 登录，无法批准。',
   loading: '正在读取…',
   forbidden: '工作台访问被拒绝。请确认 Server 监听本机回环地址，并使用该地址打开工作台。',
   unconnected: '此服务尚未接通。', missing: '该条目不可用。', failed: '读取失败。请检查网络或 Server，工作台会自动重试。',

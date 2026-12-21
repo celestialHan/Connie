@@ -16,21 +16,7 @@ type functionLimit struct {
 
 // funlen reports only the statement count when both thresholds are exceeded.
 // Pin the full declaration span independently, including comments and blank lines.
-var functionLimits = []functionLimit{
-	{"internal/cli/collaboration.go", "collaboration", 310},
-	{"internal/cli/native.go", "native", 253},
-	{"internal/cli/session.go", "localSession", 406},
-	{"internal/local/daemon/daemon.go", "recover", 196},
-	{"internal/local/daemon/daemon.go", "deliver", 133},
-	{"internal/local/daemon/run.go", "Run", 190},
-	{"internal/local/daemon/session.go", "coop", 160},
-	{"internal/local/host/exec.go", "execTurn", 156},
-	{"internal/server/handler/collab_http.go", "serveCollab", 226},
-	{"internal/server/service/collab.go", "Execute", 162},
-	{"internal/server/service/member/collab.go", "Issue", 169},
-	{"internal/server/service/member/collab.go", "Claim", 149},
-	{"internal/server/service/space/collab.go", "SpaceOperation", 155},
-}
+var functionLimits []functionLimit
 
 func checkFunctionLimits(root string, limits []functionLimit) error {
 	var diagnostics []string

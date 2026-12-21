@@ -19,8 +19,9 @@ import (
 	"testing"
 	"time"
 
-	"connie/internal/local/collabclient"
-	"connie/internal/local/ipc"
+	"connie/internal/cli/collab"
+	"connie/internal/ipc"
+	"connie/internal/serverapi"
 	"connie/skills"
 )
 
@@ -38,6 +39,25 @@ func cliProcess(t *testing.T, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestCLIProcess$", "--"}, args...)...)
 	cmd.Env = append(os.Environ(), "CONNIE_CLI_TEST_PROCESS=1")
 	return cmd
+}
+
+func TestInstanceUtilityEntrypoints(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.json")
+	if err := os.WriteFile(path, []byte(`{"collab_credentials":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, prefix := range [][]string{nil, {"server"}, {"server", "run"}} {
+		command := append(prefix, "--check-config")
+		if got := Run(append(command, path)); got != 0 {
+			t.Errorf("%v: valid config returned %d", command, got)
+		}
+		if got := Run(append(command, path+".missing")); got != 3 {
+			t.Errorf("%v: missing config returned %d", command, got)
+		}
+		if got := Run(command); got != 1 {
+			t.Errorf("%v: missing argument returned %d", command, got)
+		}
+	}
 }
 
 func TestSkillShowOffline(t *testing.T) {
@@ -60,7 +80,7 @@ func TestSkillShowOffline(t *testing.T) {
 			t.Fatalf("unexpected reference %s: %v, %s", name, err, raw)
 		}
 	}
-	for _, name := range []string{"unknown", "../SKILL"} {
+	for _, name := range []string{"unknown", "../SKILL", "../../../internal/daemon/prompt/router"} {
 		err := cliProcess(t, "skill", "show", "--reference", name).Run()
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) || exit.ExitCode() != 2 {
@@ -145,6 +165,19 @@ func TestServerLogsIncludeIMProvider(t *testing.T) {
 	}
 }
 
+// Exercise the same parser and role selection as Run while intercepting HTTP requests.
+func runCollab(ctx context.Context, home, name string, args []string, newClient func(origin string) (*serverapi.HTTP, error)) (map[string]any, error) {
+	root, sub, grouped := strings.Cut(name, " ")
+	if grouped {
+		args = append([]string{sub}, args...)
+	}
+	cmd, err := parseCommand(invocation{Root: root, Home: home, JSON: slices.Contains(args, "--json")}, args)
+	if err != nil {
+		return nil, err
+	}
+	return collab.Execute(ctx, cmd.collabRequest(), newClient)
+}
+
 func TestCollabLogPagination(t *testing.T) {
 	requested := make(chan string, 4)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -167,7 +200,7 @@ func TestCollabLogPagination(t *testing.T) {
 		{[]string{"--after", "42", "--limit", "1"}, "?after=42&limit=1"},
 		{[]string{"--limit", "7"}, "?limit=7"},
 	} {
-		if _, err := collaboration(t.Context(), home, "collab log", tc.args, collabclient.New); err != nil {
+		if _, err := runCollab(t.Context(), home, "collab log", tc.args, serverapi.New); err != nil {
 			t.Fatal(err)
 		}
 		if got, want := <-requested, "/v1/collab/spaces/test-space/log"+tc.query; got != want {
@@ -175,7 +208,7 @@ func TestCollabLogPagination(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{{"--after", "-1"}, {"--limit", "0"}, {"--limit", "101"}} {
-		if _, err := collaboration(t.Context(), home, "collab log", args, collabclient.New); !errors.Is(err, flag.ErrHelp) {
+		if _, err := runCollab(t.Context(), home, "collab log", args, serverapi.New); !errors.Is(err, flag.ErrHelp) {
 			t.Fatalf("invalid options accepted: %v, %v", args, err)
 		}
 	}
@@ -195,7 +228,7 @@ func TestManagedRouterCLIOverPrivateSocket(t *testing.T) {
 	key := strings.Repeat("a", 32)
 	user := strings.Repeat("b", 32)
 	requests := make(chan ipc.RouterRequest, 2)
-	server, listener, err := ipc.ListenWithRouter(socket, user,
+	server, listener, err := ipc.ListenWithAgents(socket, user,
 		func(ctx context.Context, raw json.RawMessage) (any, int) {
 			return map[string]bool{"control": true}, http.StatusOK
 		},
@@ -205,7 +238,7 @@ func TestManagedRouterCLIOverPrivateSocket(t *testing.T) {
 			}
 			requests <- request
 			return map[string]string{"state": "ok"}, http.StatusOK
-		})
+		}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,9 +258,11 @@ func TestManagedRouterCLIOverPrivateSocket(t *testing.T) {
 		path string
 	}{
 		{"inbox", []string{"--item", "msg"}, base + "/inbox/msg"},
+		{"dispatch", []string{"--worker", "member", "--instruction", "review"}, base + "/tasks"},
+		{"worker spawn", []string{"--role", "reviewer", "--cwd", dir, "--tool", "codex", "--reason", "review"}, base + "/spawns"},
 		{"send", []string{"--target", "member", "--text", "hello", "--request-id", "send-once"}, base + "/workers/member/messages"},
 	} {
-		got, err := collaboration(t.Context(), dir, tc.name, tc.args, collabclient.New)
+		got, err := runCollab(t.Context(), dir, tc.name, tc.args, serverapi.New)
 		if err != nil || got["state"] != "ok" {
 			t.Fatalf("%s did not use the managed socket: %v, %v", tc.name, got, err)
 		}
@@ -252,14 +287,79 @@ func TestManagedRouterCLIOverPrivateSocket(t *testing.T) {
 	}
 }
 
+func TestControlledCLIConsumesInboxOverPrivateSocket(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "connie-worker-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(resolved, "d.sock")
+	key := strings.Repeat("a", 32)
+	user := strings.Repeat("b", 32)
+	requests := make(chan ipc.SessionRequest, 8)
+	server, listener, err := ipc.ListenWithAgents(socket, user,
+		func(ctx context.Context, raw json.RawMessage) (any, int) {
+			t.Error("unexpected local control operation")
+			return nil, 403
+		},
+		nil, func(ctx context.Context, provided string, r ipc.SessionRequest) (any, int) {
+			if provided != key {
+				return nil, 403
+			}
+			requests <- r
+			return map[string]any{"data": map[string]string{"work_id": "note", "text": "message"}}, 200
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	go func() { _ = server.Serve(listener) }()
+	t.Setenv(ipc.WorkerSocketEnv, socket)
+	t.Setenv(ipc.WorkerKeyEnv, key)
+	t.Setenv(ipc.RouterSocketEnv, "")
+	t.Setenv(ipc.RouterKeyEnv, "")
+	cmd := collab.Request{Name: "inbox", Role: "worker", Options: map[string]string{"item": "note"}}
+	if err := collab.ConsumeInbox(t.Context(), cmd, serverapi.New, func(out map[string]any) error { return io.ErrClosedPipe }); !errors.Is(err, io.ErrClosedPipe) || len(requests) != 1 || (<-requests).Item != "note" {
+		t.Fatalf("failed output should not acknowledge: %v", err)
+	}
+	if err := collab.ConsumeInbox(t.Context(), cmd, serverapi.New, func(out map[string]any) error { return nil }); err != nil || len(requests) != 2 || (<-requests).Item != "note" || (<-requests).Ack != "note" {
+		t.Fatalf("incomplete read/ack: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"send", []string{"--target", "router", "--text", "hello"}},
+		{"report", []string{"result", "--summary", "done"}},
+		{"context", nil},
+	} {
+		if _, err := runCollab(t.Context(), dir, tc.name, tc.args, serverapi.New); err != nil || len(requests) != 1 || (<-requests).Operation != tc.name {
+			t.Fatalf("controlled %s: %v", tc.name, err)
+		}
+	}
+	if _, err := runCollab(t.Context(), dir, "space view", nil, serverapi.New); err == nil {
+		t.Fatal("worker used router command")
+	}
+	if err := ipc.Call(t.Context(), socket, key, map[string]string{"op": "shutdown"}, nil); err == nil {
+		t.Fatal("worker used user control endpoint")
+	}
+	if _, err := ipc.CallWorker(t.Context(), socket, user, ipc.SessionRequest{Operation: "inbox"}); err == nil {
+		t.Fatal("user token used as worker key")
+	}
+}
+
 func TestSendCLISelectsConversationRoute(t *testing.T) {
 	type exchange struct {
 		path, token string
 		body        map[string]any
 	}
 	var calls []exchange
-	newClient := func(origin string) (*collabclient.HTTP, error) {
-		return collabclient.NewWithClient(origin, &http.Client{Transport: sendTestTransport(func(r *http.Request) (*http.Response, error) {
+	newClient := func(origin string) (*serverapi.HTTP, error) {
+		return serverapi.NewWithClient(origin, &http.Client{Transport: sendTestTransport(func(r *http.Request) (*http.Response, error) {
 			var body map[string]any
 			if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&body) != nil {
 				t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
@@ -316,7 +416,7 @@ func TestSendCLISelectsConversationRoute(t *testing.T) {
 			}
 			before := len(calls)
 			args := append([]string{"--space", "space", "--json"}, tc.args...)
-			out, err := collaboration(t.Context(), home, "send", args, newClient)
+			out, err := runCollab(t.Context(), home, "send", args, newClient)
 			if tc.path == "" {
 				if !errors.Is(err, flag.ErrHelp) || len(calls) != before {
 					t.Fatalf("expected invalid options without a request, got %v, %v", out, err)
@@ -367,4 +467,42 @@ type sendTestTransport func(r *http.Request) (*http.Response, error)
 
 func (f sendTestTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
+}
+
+func TestCLIOutputAndExitCode(t *testing.T) {
+	for _, tc := range []struct {
+		args          []string
+		code          int
+		state, reason string
+	}{
+		{[]string{"status", "--json"}, 6, "stopped", ""},
+		{[]string{"--json", "doctor"}, 0, "ready", ""},
+		{[]string{"daemon", "run", "--socket", "/invalid/control.sock", "--json"}, 2, "error", "invalid_socket"},
+		{[]string{"--json", "daemon", "run"}, 3, "error", "server_unavailable"},
+		{[]string{"--json", "stop", "--component", "unknown"}, 2, "error", "invalid_options"},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			t.Setenv("CONNIE_HOME", filepath.Join(t.TempDir(), "uninitialized"))
+			data, err := cliProcess(t, tc.args...).CombinedOutput()
+			var exit *exec.ExitError
+			if tc.code == 0 && err != nil || tc.code != 0 && (!errors.As(err, &exit) || exit.ExitCode() != tc.code) {
+				t.Fatalf("exit = %v, want %d; output = %s", err, tc.code, data)
+			}
+			var got struct {
+				Schema         int `json:"schema_version"`
+				Command, State string
+				Errors         []string
+			}
+			if err := json.Unmarshal(data, &got); err != nil {
+				t.Fatalf("expected one JSON result: %s (%v)", data, err)
+			}
+			var reasons []string
+			if tc.reason != "" {
+				reasons = []string{tc.reason}
+			}
+			if got.Schema != 1 || got.Command != normalizeJSON(tc.args)[0] || got.State != tc.state || !slices.Equal(got.Errors, reasons) {
+				t.Fatalf("unexpected result: %s", data)
+			}
+		})
+	}
 }

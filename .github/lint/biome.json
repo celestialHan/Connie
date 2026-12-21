@@ -15,10 +15,7 @@
       "!!vendor",
       "!!tmp",
       "!!server-artifacts",
-      "!!local-artifacts",
-      "!web/index.html",
-      "!web/app.js",
-      "!web/app.css"
+      "!!local-artifacts"
     ]
   },
   "formatter": { "enabled": false },

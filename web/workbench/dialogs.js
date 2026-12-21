@@ -136,8 +136,7 @@ export function fillLayer(workbench, mode) {
   } else {
     content.replaceChildren(
       workbench.facts([['当前源站', workbench.serverId, true], ['项目读取', workbench.projects?.state === 'ready' ? '已连接' : notices[workbench.projects?.state ?? 'loading']]]),
-      workbench.text('启动状态会自动更新。消息和回复保存在会话中。产物仅显示元数据，下载尚未接通。'),
-      workbench.text('观察页使用独立认证。'), workbench.make('a', { class: 'action', href: '/observe/', 'data-focus': 'observe' }, '打开观察页'));
+      workbench.text('启动状态会自动更新。消息和回复保存在会话中。产物仅显示元数据，下载尚未接通。'));
   }
   restoreFocus(workbench, content, active);
   [workbench.layer.scrollLeft, workbench.layer.scrollTop] = scroll;

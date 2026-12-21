@@ -3,16 +3,16 @@ package dal
 import (
 	"database/sql"
 
-	"connie/internal/pkg/wirejson"
+	"connie/internal/infra/jsonx"
 )
 
-func TaskResults(tx *sql.Tx, stream string) ([]wirejson.Object, error) {
+func TaskResults(tx *sql.Tx, stream string) ([]jsonx.Object, error) {
 	return CollabRows(tx, `SELECT data FROM collab_event WHERE stream=? AND kind='result' ORDER BY seq`, stream)
 }
 
-func SpaceEvents(tx *sql.Tx, space string, after int64, limit int) ([]wirejson.Object, error) {
+func SpaceEvents(tx *sql.Tx, space string, after int64, limit int) ([]jsonx.Object, error) {
 	return CollabRows(tx, `SELECT json_object('cursor',cursor,'kind',kind,'seq',seq,'data',json(data)) FROM collab_event WHERE space_id=? AND cursor>?
-		AND json_extract(data,'$.mention_message_id') IS NULL ORDER BY cursor LIMIT ?`, space, after, limit)
+		AND kind!='project_finished' AND json_extract(data,'$.mention_message_id') IS NULL ORDER BY cursor LIMIT ?`, space, after, limit)
 }
 
 func CompleteRouterWakeClaims(tx *sql.Tx, space string) (sql.Result, error) {
@@ -31,7 +31,7 @@ func HasRouterWake(tx *sql.Tx, space string, claim string) *sql.Row {
 		AND NOT EXISTS(SELECT 1 FROM collab_claim WHERE json_extract(collab_claim.data,'$.work_id')=json_extract(collab_event.data,'$.work_id')))`, space, claim)
 }
 
-func LatestRouterClaim(tx *sql.Tx, space string) ([]wirejson.Object, error) {
+func LatestRouterClaim(tx *sql.Tx, space string) ([]jsonx.Object, error) {
 	return CollabRows(tx, `SELECT cl.data FROM collab_event e
 		JOIN collab_claim cl ON cl.id=json_extract(e.data,'$.work_id')
 		WHERE e.space_id=? AND e.kind='wake' ORDER BY e.cursor DESC LIMIT 1`, space)
@@ -53,7 +53,7 @@ func SpaceSettlementCounts(tx *sql.Tx, taskSpace any, decisionSpace any) *sql.Ro
 		EXISTS(SELECT 1 FROM collab_worker WHERE json_extract(data,'$.space_id')=? AND json_extract(data,'$.state')='attached')`, taskSpace, decisionSpace)
 }
 
-func UserSpaces(tx *sql.Tx, owner any) ([]wirejson.Object, error) {
+func UserSpaces(tx *sql.Tx, owner any) ([]jsonx.Object, error) {
 	items, err := CollabRows(tx, `SELECT data FROM collab_space
 			WHERE json_extract(data,'$.owner_id')=? AND json_extract(data,'$.deleted_at') IS NULL ORDER BY id`, owner)
 	for _, item := range items {
@@ -63,14 +63,14 @@ func UserSpaces(tx *sql.Tx, owner any) ([]wirejson.Object, error) {
 }
 
 // NormalizeSpaceRecord upgrades legacy project names when reading and before saving.
-func NormalizeSpaceRecord(space wirejson.Object) {
-	if !wirejson.Has(space, "name") && wirejson.Has(space, "goal") {
+func NormalizeSpaceRecord(space jsonx.Object) {
+	if !jsonx.Has(space, "name") && jsonx.Has(space, "goal") {
 		space["name"] = space["goal"]
 	}
 	delete(space, "goal")
 }
 
-func FirstTaskResult(tx *sql.Tx, stream string) ([]wirejson.Object, error) {
+func FirstTaskResult(tx *sql.Tx, stream string) ([]jsonx.Object, error) {
 	return CollabRows(tx, "SELECT data FROM collab_event WHERE stream=? AND kind='result' ORDER BY seq LIMIT 1", stream)
 }
 
@@ -96,7 +96,7 @@ func RejectSpaceSpawns(tx *sql.Tx, space string) (sql.Result, error) {
 		AND json_extract(data,'$.state') IN ('pending','approved')`, space)
 }
 
-func UserSpaceLog(tx *sql.Tx, space any, after int64, limit int) ([]wirejson.Object, error) {
+func UserSpaceLog(tx *sql.Tx, space any, after int64, limit int) ([]jsonx.Object, error) {
 	return CollabRows(tx, `SELECT json_object('cursor',e.cursor,'kind',e.kind,'seq',e.seq,'data',json(`+cooperativeDeliveryData+`),
 		'stream',e.stream,'worker_launch',json((SELECT json_object('spawn_id',s.id,'session_name',json_extract(s.data,'$.role'),'worker_id',json_extract(s.data,'$.worker_id'))
 			FROM collab_claim cl JOIN collab_spawn s ON s.id=json_extract(cl.data,'$.spawn_id')

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createAPI, routeHash } from '../workbench.js';
 import {
-  projects, base, parse, response, hasClass, composerInputs, flush, deferred, workbench,
+  projects, base, parse, response, hasClass, composerInputs, flush, deferred, workbench, assertFocusAnchors,
 } from './test-helpers.mjs';
 
 test('Router rename and Worker actions share the layer and restore narrow member navigation', async t => {
@@ -51,6 +51,7 @@ test('Router rename and Worker actions share the layer and restore narrow member
   click(control([...members.walk()].find(node => node.attributes.get('aria-label') === 'Worker'), '改名'));
   assert.equal(layer.open, true);
   assert.equal(layer.dataset.mode, 'member');
+  assertFocusAnchors(content);
   const [field] = content.querySelectorAll('input');
   assert.equal(field, wb.doc.activeElement);
   assert.equal(field.value, '旧名称');
@@ -146,6 +147,7 @@ test('Worker deep links validate against successful member reads and restore thr
   await wb.tick(wb.delays()[0]);
   assert.equal(wb.location.hash, hash);
   assert.equal(wb.ids.main.querySelectorAll('h1')[0].textContent, '排查会话');
+  assertFocusAnchors(wb.ids.main);
   assert.equal(wb.scroll.scrollTop, 500);
   const link = (container, href) => container.querySelectorAll('a').find(node => node.attributes.get('href') === href);
   const tab = () => wb.ids.main.querySelectorAll('a').find(node => hasClass(node, 'tab-link') && node.textContent === '会话');
@@ -162,6 +164,7 @@ test('Worker deep links validate against successful member reads and restore thr
   task.dispatchEvent(new Event('click', { cancelable: true }));
   await flush();
   assert.deepEqual(wb.history.state, { from: 'pmo', projectId: 'space-a', item: 'task-a', worker_id: 'worker-a' });
+  assertFocusAnchors(wb.ids['task-drawer']);
   wb.ids['task-drawer-close'].dispatchEvent(new Event('click'));
   await wb.goto(wb.location.hash);
   assert.equal(wb.location.hash, hash);
@@ -169,6 +172,7 @@ test('Worker deep links validate against successful member reads and restore thr
   await wb.goto(routeHash(base));
   wb.ids.menu.dispatchEvent(new Event('click'));
   const member = link(wb.ids['layer-content'], hash);
+  assertFocusAnchors(wb.ids['layer-content']);
   assert.equal(member.localName, 'a');
   assert.equal(member.attributes.get('tabindex'), undefined);
   member.focus();

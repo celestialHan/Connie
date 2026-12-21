@@ -45,9 +45,10 @@ export function approvalCard(workbench, spawn) {
     record && !['ready', 'submitting'].includes(record.state) && workbench.text(notices[record.state] ?? notices.failed, 'muted'),
     record?.state === 'submitting' && workbench.text('正在提交…', 'muted'),
     record?.check && record.check !== record.state && workbench.text(notices[record.check] ?? notices.failed, 'muted'),
+    canDecide && !workbench.signedIn && workbench.text(notices.approvalLogin, 'muted'),
     canDecide && workbench.make('div', { class: 'row form-actions' },
-      (!retry || retryAutoApprove) && workbench.button(retry ? '重试始终确认' : '始终确认', () => update('approve', true), { 'data-focus': focusKey + ':auto-approve' }),
-      (!retry || (retryApprove && !retryAutoApprove)) && workbench.button(retry ? '重试批准' : '批准', () => update('approve', false), { class: 'primary', 'data-focus': focusKey + ':approve' }),
+      workbench.signedIn && (!retry || retryAutoApprove) && workbench.button(retry ? '重试始终确认' : '始终确认', () => update('approve', true), { 'data-focus': focusKey + ':auto-approve' }),
+      workbench.signedIn && (!retry || (retryApprove && !retryAutoApprove)) && workbench.button(retry ? '重试批准' : '批准', () => update('approve', false), { class: 'primary', 'data-focus': focusKey + ':approve' }),
       (!retry || record.body.decision === 'reject') && workbench.button(retry ? '重试拒绝' : '拒绝', () => update('reject', false), { 'data-focus': focusKey + ':reject' })));
 }
 

@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"connie/internal/pkg/wirejson"
+	"connie/internal/infra/jsonx"
 	"connie/internal/server/model"
 )
 
@@ -34,7 +34,7 @@ func (s MessageAttachments) Stage(image model.MessageImage) (_ string, err error
 	if err != nil {
 		return "", err
 	}
-	if n != wirejson.Num(image.Metadata, "size") || hex.EncodeToString(h.Sum(nil)) != wirejson.Str(image.Metadata, "hash") {
+	if n != jsonx.Num(image.Metadata, "size") || hex.EncodeToString(h.Sum(nil)) != jsonx.Str(image.Metadata, "hash") {
 		return "", errInvalidMessageAttachment
 	}
 	if err := f.Chmod(0400); err != nil {
@@ -59,7 +59,7 @@ func (s MessageAttachments) Stage(image model.MessageImage) (_ string, err error
 
 func (s MessageAttachments) OpenVerified(image model.MessageImage) (_ *os.File, err error) {
 	key := image.StorageKey
-	size := wirejson.Num(image.Metadata, "size")
+	size := jsonx.Num(image.Metadata, "size")
 	if !strings.HasPrefix(key, "attachment-") || filepath.Base(key) != key || strings.ContainsAny(key, `/\`) ||
 		size <= 0 || size > model.MaxMessageImage {
 		return nil, errInvalidMessageAttachment
@@ -90,7 +90,7 @@ func (s MessageAttachments) OpenVerified(image model.MessageImage) (_ *os.File, 
 	if err != nil {
 		return nil, err
 	}
-	if n != size || hex.EncodeToString(h.Sum(nil)) != wirejson.Str(image.Metadata, "hash") {
+	if n != size || hex.EncodeToString(h.Sum(nil)) != jsonx.Str(image.Metadata, "hash") {
 		return nil, errInvalidMessageAttachment
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {

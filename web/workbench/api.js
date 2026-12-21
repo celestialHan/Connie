@@ -56,26 +56,8 @@ export function readState(status) {
 const safeFailure = state => ({ state });
 export const listState = result => result.state === 'ready' && !result.value.length ? 'empty' : result.state;
 
-// Only explicit approval actions may trigger an authenticator prompt. Never
-// save the assertion on the retry record, and never repeat a failed ceremony.
-async function approveWithPasskey(options, retry) {
-  if (globalThis.location?.hostname !== 'localhost') return { state: 'passkey_origin' };
-  if (!globalThis.PublicKeyCredential?.parseRequestOptionsFromJSON || !navigator.credentials?.get ||
-    !PublicKeyCredential.prototype.toJSON) return { state: 'passkey_unsupported' };
-  if (options?.rpId !== 'localhost' || options.userVerification !== 'required' || !options.challenge) {
-    return { state: 'passkey_invalid' };
-  }
-  try {
-    const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options);
-    const result = await navigator.credentials.get({ publicKey });
-    return retry({ challenge: options.challenge, credential: result.toJSON() });
-  } catch {
-    return { state: 'passkey_cancelled' };
-  }
-}
-
 function createRequest(fetcher, timeout) {
-  return async function request(path, projectValue, { signal, body, detail = false, readError = false, approval = false, uncertainOnServerError = false } = {}) {
+  return async function request(path, projectValue, { signal, body, detail = false, readError = false, uncertainOnServerError = false } = {}) {
     const deadline = timeout();
     try {
       const response = await fetcher('/v1/collab/workbench' + path, {
@@ -86,19 +68,12 @@ function createRequest(fetcher, timeout) {
       if (!response.ok) {
         if (uncertainOnServerError && response.status >= 500) return safeFailure('unknown');
         const baseState = response.status === 404 && !detail ? 'unconnected' : readState(response.status);
-        if (!readError && !approval) return safeFailure(baseState);
+        if (!readError) return safeFailure(baseState);
         let errorBody;
         try { errorBody = await response.json(); }
         catch { errorBody = null; }
         const isObject = Boolean(errorBody && typeof errorBody === 'object' && !Array.isArray(errorBody));
         const code = isObject && typeof errorBody.code === 'string' && errorBody.code.trim() ? errorBody.code.trim() : undefined;
-        if (approval && response.status === 428 && code === 'passkey_required') {
-          return approveWithPasskey(errorBody.options, proof => request(path, projectValue, {
-            body: { ...body, proof }, detail, readError: true,
-          }));
-        }
-        if (code === 'passkey_setup_required' || code === 'passkey_invalid') return { state: code };
-        if (!readError) return safeFailure(baseState);
         const message = isObject && typeof errorBody.message === 'string' && errorBody.message.trim() ? errorBody.message.trim() : undefined;
         const state = response.status === 409 && code === 'not_ready' ? 'not_ready' : baseState;
         return {
@@ -209,7 +184,6 @@ export function createAPI(fetcher = globalThis.fetch.bind(globalThis), timeout =
       result: value.result ? pick(value.result, ['summary', 'artifact_ids']) : null,
     }), { signal, detail: true }),
     workers: (id, signal) => request(space(id) + '/workers', listOf('workers', workerFields), { signal }),
-    artifacts: (id, signal) => request(space(id) + '/artifacts', listOf('artifacts', artifactFields), { signal }),
     approvals: signal => request('/approvals', listOf('items', spawnFields), { signal }),
     routerApproval: (id, signal) => request(space(id) + '/router/command-approval', value => ({
       routerIssue: value.router_issue,
@@ -223,14 +197,14 @@ export function createAPI(fetcher = globalThis.fetch.bind(globalThis), timeout =
           .map(grant => pick(grant, ['id', 'worker_id'])) : [],
     }), { signal }),
     respondToRouterApproval: (id, body) => request(space(id) + '/router/command-approval', value => value,
-      { body, detail: true, readError: true, approval: ['approve', 'approve_session'].includes(body.action) }),
+      { body, detail: true, readError: true }),
     spawn: (id, spawn, signal) => request(space(id) + '/spawns/' + esc(spawn), project(spawnFields), { signal, detail: true }),
     decision: (spawn, body) => request('/approvals/' + esc(spawn), project(spawnFields),
-      { body: pick(body, ['request_id', 'decision', 'binding_hash', 'auto_approve_spawn']), detail: true, approval: body.decision === 'approve' }),
+      { body: pick(body, ['request_id', 'decision', 'binding_hash', 'auto_approve_spawn']), detail: true }),
     setSpawnAutoApproval: (id, enabled, request_id) => request(space(id) + '/spawn-auto-approval/' + (enabled ? 'enable' : 'disable'), value => {
       if (value?.space_id !== id || value.auto_approve_spawn !== enabled) throw new Error();
       return pick(value, ['space_id', 'auto_approve_spawn']);
-    }, { body: { request_id }, approval: enabled }),
+    }, { body: { request_id } }),
     message: (id, { request_id, text, images, mentions, reply_to_cursor }) => {
       const metadata = {
         request_id, text, ...(mentions?.length && { mentions }),

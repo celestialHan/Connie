@@ -1,8 +1,21 @@
-# 命令行与本机家目录
+# 命令行
 
-`cli` 负责解析参数、组装请求、分发子命令、绑定本机会话和执行制品上传预检。`cmd/connie` 仅调用此包。服务的常驻逻辑由对应进程执行。
+## 文件与目录
 
-- `up`、`stop`、`status`、`doctor` 交给 `home` 初始化 `$CONNIE_HOME` 并启停、巡检受管子进程。文件锁、启动门禁、进程身份校验和健康挑战归 `home`。
-- `server` 交给 `internal/server`，`daemon run` 交给 `local/daemon`，宿主终端入口交给 `local/host`。
-- CLI 与 `home` 只作为客户端调用 `local/ipc`。Socket 协议与监听实现留在本机端，协调服务端通过启动时注入的回调取得工作台本机会话信息。
-- 修改生命周期时保持短进程模型。命令解析留在 `cli`，本机进程控制留在 `home`，服务或宿主逻辑在各自子进程运行。
+| 位置 | 职责 |
+| --- | --- |
+| [cli.go](cli.go) | 命令入口、帮助信息和分发 |
+| [command.go](command.go) | 定义命令、选项和位置参数，解析并校验命令行语法 |
+| [output.go](output.go) | 统一处理文本与 JSON 输出、错误提示和退出码 |
+| [collab/](collab/) | 处理登录、审批、会话、消息和任务命令。受管 Router、受控 Worker 和自主 Worker 通过独立的 IPC 入口访问 Daemon，受管会话连接不完整时禁止回退到本机用户身份 |
+| [lifecycle/](lifecycle/) | 处理实例和 Daemon 的启停、状态查询、本机诊断及进程管理辅助命令 |
+| [logs/](logs/) | 读取本机各组件的日志，支持查看最近记录和持续跟踪 |
+| [skill/](skill/) | 展示内置协作指南与参考文档，安装协作 Skill |
+| [cli_test.go](cli_test.go) | 验证命令行为、输出和退出码 |
+| [command_test.go](command_test.go) | 验证参数解析，检查命令定义与[协作指南](../../skills/collab/SKILL.md)中的示例是否一致 |
+
+## 修改原则
+
+- 依赖身份或会话状态的校验放在业务子包。子包返回结果和错误，流式输出通过回调传递，不反向导入根包。
+- 常驻逻辑留在 Server、Daemon 或宿主进程。[运行时管理](../runtime/)维护本机服务的运行状态，[Daemon](../daemon/AGENTS.md) 维护 Agent 会话状态。
+- 命令名、参数、JSON 输出和退出码都可能被脚本依赖。修改前检查调用方，语法变更同步更新帮助信息和指南示例。

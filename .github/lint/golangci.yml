@@ -15,7 +15,13 @@ linters:
     forbidigo:
       analyze-types: true
       forbid:
-        - pattern: '^(fmt|log)\.Print(f|ln)?$'
+        - pattern: '^fmt\.Print(f|ln)?$'
+        - pattern: '^slog\.(New|NewJSONHandler|NewTextHandler|NewLogLogger|SetDefault)$'
+          msg: 'Use slogx.NewJSONLogger or inject the existing logger.'
+        - pattern: '^(slog\.(Logger\.)?|\(\*slog\.Logger\)\.)((Debug|Info|Warn|Error)(Context)?|Log|LogAttrs)$'
+          msg: 'Use slogx.Emit or the domain logging adapter.'
+        - pattern: '^(log\.(Logger\.)?|\(\*log\.Logger\)\.)((Print|Fatal|Panic)(f|ln)?|Output)$'
+          msg: 'Send service events through slogx.Emit.'
         - pattern: '^os\.Stderr$'
         - pattern: '^print(ln)?$'
     funlen:
@@ -26,67 +32,14 @@ linters:
     generated: strict
     warn-unused: true
     rules:
-      - path: (^|/)(internal/cli/|scripts/lint/)|_test\.go$
+      - path: (^|/)(internal/cli/(cli|output)\.go$|scripts/lint/)|_test\.go$
         linters:
           - forbidigo
-      - path: (^|/)internal/pkg/slogx/log\.go$
-        text: 'os\.Stderr'
+      - path: (^|/)internal/infra/slogx/log\.go$
+        text: 'os\.Stderr|slogx\.(NewJSONLogger|Emit)'
         linters:
           - forbidigo
       - path: _test\.go$
-        linters:
-          - funlen
-      # Pin exact funlen diagnostics. Physical lines are checked in scripts/lint/function_limits.go.
-      - path: (^|/)internal/cli/collaboration\.go$
-        text: "^Function 'collaboration' has too many statements [(]218 > 80[)]$"
-        linters:
-          - funlen
-      - path: (^|/)internal/cli/native\.go$
-        text: "^Function 'native' has too many statements [(]185 > 80[)]$"
-        linters:
-          - funlen
-      - path: (^|/)internal/cli/session\.go$
-        text: "^Function 'localSession' has too many statements [(]261 > 80[)]$"
-        linters:
-          - funlen
-      - path: (^|/)internal/local/daemon/daemon\.go$
-        text: "^Function 'recover' has too many statements [(]121 > 80[)]$"
-        linters:
-          - funlen
-      - path: (^|/)internal/local/daemon/daemon\.go$
-        text: "^Function 'deliver' has too many statements [(]97 > 80[)]$"
-        linters:
-          - funlen
-      - path: (^|/)internal/local/daemon/run\.go$
-        text: "^Function 'Run' is too long [(]188 > 120[)]$"
-        linters:
-          - funlen
-      - path: (^|/)internal/local/daemon/session\.go$
-        text: "^Function 'coop' has too many statements [(]102 > 80[)]$"
-        linters:
-          - funlen
-      - path: (^|/)internal/local/host/exec\.go$
-        text: "^Function 'execTurn' has too many statements [(]110 > 80[)]$"
-        linters:
-          - funlen
-      - path: (^|/)internal/server/handler/collab_http\.go$
-        text: "^Function 'serveCollab' has too many statements [(]108 > 80[)]$"
-        linters:
-          - funlen
-      - path: (^|/)internal/server/service/collab\.go$
-        text: "^Function 'Execute' has too many statements [(]112 > 80[)]$"
-        linters:
-          - funlen
-      - path: (^|/)internal/server/service/member/collab\.go$
-        text: "^Function 'Issue' has too many statements [(]106 > 80[)]$"
-        linters:
-          - funlen
-      - path: (^|/)internal/server/service/member/collab\.go$
-        text: "^Function 'Claim' has too many statements [(]106 > 80[)]$"
-        linters:
-          - funlen
-      - path: (^|/)internal/server/service/space/collab\.go$
-        text: "^Function 'SpaceOperation' has too many statements [(]118 > 80[)]$"
         linters:
           - funlen
 formatters:

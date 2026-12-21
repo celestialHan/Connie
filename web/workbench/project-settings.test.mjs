@@ -346,7 +346,7 @@ test('project dropdown supports keyboard navigation and opens the create project
   wb.ids.help.dispatchEvent(new Event('click'));
   assert.equal(wb.ids.layer.dataset.mode, 'help');
   assert.equal(wb.ids['layer-title'].textContent, '工作台帮助');
-  assert.match(wb.ids['layer-content'].textContent, /打开观察页/);
+  assert.match(wb.ids['layer-content'].textContent, /项目读取/);
   wb.ids.layer.close();
 
   // Reopen from projects switcher and create a third project.

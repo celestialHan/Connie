@@ -1,4 +1,5 @@
 /.gocache/
+/.idea/
 /vendor/
 /mock.json
 *.sqlite

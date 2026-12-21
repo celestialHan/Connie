@@ -106,6 +106,7 @@ export function settingsView(workbench, projectTitle) {
   const change = async event => {
     if (workbench.savingSpawnAutoApproval.has(id)) return;
     const next = event.currentTarget.value === 'true';
+    if (next && !workbench.signedIn) return;
     workbench.savingSpawnAutoApproval.set(id, next);
     render(workbench);
     const result = await whileWriting(workbench, () => workbench.api.setSpawnAutoApproval(id, next, crypto.randomUUID()));
@@ -119,15 +120,15 @@ export function settingsView(workbench, projectTitle) {
     render(workbench);
   };
   const select = workbench.make('select', {
-    id: 'spawn-auto-approval', disabled: workbench.savingSpawnAutoApproval.has(id),
+    id: 'spawn-auto-approval', disabled: (!enabled && !workbench.signedIn) || workbench.savingSpawnAutoApproval.has(id),
     'data-focus': 'spawn-auto-approval', on: { change },
-  }, workbench.make('option', { value: 'false' }, '每次确认'), workbench.make('option', { value: 'true' }, '始终确认'));
+  }, workbench.make('option', { value: 'false' }, '每次确认'), workbench.make('option', { value: 'true', disabled: !workbench.signedIn }, '始终确认'));
   select.value = String(workbench.savingSpawnAutoApproval.get(id) ?? enabled);
   return workbench.make('div', { class: 'reading stack' },
     accountSettings(workbench), codexSettings(workbench),
     projectNameForm(workbench, projectTitle),
-    !workbench.signedIn && workbench.text('本机审批使用通行密钥。首次绑定请在自己的终端运行 connie approvals setup。', 'muted'),
     workbench.make('label', { class: 'stack' }, 'Worker 启动审批', select),
+    !workbench.signedIn && workbench.text('启用 Google 登录后，实例所有者可批准 Worker 启动或开启自动批准。', 'muted'),
     commandApprovalControls(workbench, 'session', { id: workbench.view.routerApproval?.value?.sessionApprovalID }),
     ...(workbench.view.routerApproval?.value?.workerSessionApprovals ?? []).map(grant => commandApprovalControls(workbench, 'worker-session', grant)),
     imSettings(workbench), workbench.make('div', {}, remove));

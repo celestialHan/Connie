@@ -4,6 +4,7 @@
     ".aws",
     ".codex",
     ".gocache",
+    ".idea",
     "local-artifacts",
     "node_modules",
     "server-artifacts",
@@ -32,60 +33,50 @@
     "cmd/connie": {
       "dirs": [],
       "files": [
+        "lifecycle_integration_test.go",
         "main.go"
       ]
     },
     "internal": {
       "dirs": [
         "cli",
-        "local",
-        "pkg",
-        "server"
-      ],
-      "files": []
-    },
-    "internal/cli": {
-      "dirs": [
-        "home"
-      ],
-      "files": [
-        "AGENTS.md",
-        "artifact.go",
-        "artifact_test.go",
-        "cli.go",
-        "cli_test.go",
-        "collaboration.go",
-        "logs.go",
-        "native.go",
-        "session.go",
-        "session_test.go",
-        "spec.go",
-        "spec_test.go",
-        "workbench_sessions.go"
-      ]
-    },
-    "internal/local": {
-      "dirs": [
-        "agentadapter",
-        "collabclient",
         "daemon",
-        "host",
         "identity",
+        "infra",
         "ipc",
-        "localstore"
+        "protocol",
+        "runtime",
+        "server",
+        "serverapi"
       ],
       "files": [
         "AGENTS.md"
       ]
     },
-    "internal/pkg": {
+    "internal/cli": {
       "dirs": [
+        "collab",
+        "lifecycle",
+        "logs",
+        "skill"
+      ],
+      "files": [
+        "AGENTS.md",
+        "cli.go",
+        "cli_test.go",
+        "command.go",
+        "command_test.go",
+        "output.go"
+      ]
+    },
+    "internal/infra": {
+      "dirs": [
+        "jsonx",
         "privatefs",
         "process",
         "slogx",
         "sqlitecheck",
-        "textnorm",
-        "wirejson"
+        "textnorm"
       ],
       "files": [
         "AGENTS.md"
@@ -95,81 +86,50 @@
       "dirs": [
         "dal",
         "handler",
-        "httpx",
         "model",
+        "servertest",
         "service"
       ],
       "files": [
         "AGENTS.md",
-        "managed.go",
-        "managed_test.go",
-        "im.go",
         "server.go",
         "server_test.go"
       ]
     },
     "internal/server/handler": {
       "dirs": [
+        "agent",
+        "approval",
+        "auth",
         "im",
         "member",
-        "mock",
+        "message",
+        "request",
         "space",
         "task"
       ],
       "files": [
-        "OBSERVER.md",
-        "boundaries_test.go",
-        "collab_cooperative_test.go",
-        "collab_feishu_test.go",
-        "collab_http.go",
-        "collab_hub.go",
-        "collab_hub_test.go",
-        "collab_im.go",
-        "collab_im_test.go",
-        "collab_messages_test.go",
-        "collab_project_test.go",
-        "collab_recovery_test.go",
-        "collab_routes.go",
-        "collab_routes_test.go",
-        "collab_spawn_test.go",
-        "collab_test.go",
-        "collab_workbench_test.go",
-        "config.go",
-        "errors.go",
-        "feishu.go",
-        "feishu_test.go",
-        "http.go",
-        "logging_test.go",
-        "managed.go",
-        "observer.go",
-        "observer_read.go",
-        "observer_test.go",
-        "server_test.go",
-        "store.go",
-        "wire.go",
-        "wire_test.go"
+        "api.go",
+        "api_test.go",
+        "routes.go",
+        "websocket.go"
       ]
     },
     "internal/server/service": {
       "dirs": [
+        "auth",
+        "coordination",
         "im",
         "internal",
         "member",
-        "mock",
+        "push",
         "space",
         "task"
       ],
-      "files": [
-        "collab.go",
-        "collab_store.go",
-        "collab_user.go",
-        "request.go"
-      ]
+      "files": []
     },
     "internal/server/dal": {
-      "dirs": [
-        "mock"
-      ],
+      "dirs": [],
       "files": [
         "collab_im.go",
         "collab_inbox.go",
@@ -179,16 +139,10 @@
         "collab_store.go",
         "collab_task.go",
         "feishu.go",
+        "feishu_journal.go",
         "message_attachments.go",
-        "observer.go",
         "redaction.go",
         "sqlite.go"
-      ]
-    },
-    "tests/integration/testserver": {
-      "dirs": [],
-      "files": [
-        "server.go"
       ]
     },
     ".github": {
@@ -206,7 +160,6 @@
         "file-limits.json",
         "gitleaks.ignore",
         "gitleaks.toml",
-        "import-boundaries.json",
         "golangci.yml",
         "lychee.toml",
         "no-raw-html.grit",
@@ -224,72 +177,27 @@
       ]
     },
     "docs": {
-      "dirs": ["engineering", "product-design", "technical-design"],
-      "files": ["AGENTS.md"]
-    },
-    "docs/engineering": {
-      "dirs": [],
-      "files": ["code-review.md"]
-    },
-    "docs/product-design": {
-      "dirs": [],
-      "files": ["information-architecture.md", "product-design.md"]
-    },
-    "docs/technical-design": {
       "dirs": [],
       "files": [
-        "AGENTS.md",
         "architecture.md",
-        "cli.md",
-        "daemon.md",
-        "server.md",
-        "storage.md",
-        "decisions.md"
+        "product-design.md",
+        "reliability.md",
+        "security.md"
       ]
     },
     "web": {
-      "dirs": ["agent-icons", "workbench"],
+      "dirs": [
+        "agent-icons",
+        "workbench"
+      ],
       "files": [
-        "app.css",
-        "app.js",
         "assets.go",
         "assets_test.go",
-        "index.html",
         "login.html",
         "workbench.css",
         "workbench.html",
         "workbench.js",
         "workbench.test.mjs"
-      ]
-    },
-    "tests": {
-      "dirs": [
-        "fixtures",
-        "integration"
-      ],
-      "files": []
-    },
-    "tests/fixtures": {
-      "dirs": [
-        "observer"
-      ],
-      "files": [
-        "messages.json"
-      ]
-    },
-    "tests/fixtures/observer": {
-      "dirs": [],
-      "files": [
-        "README.md",
-        "disconnected-list.json",
-        "events-page.json"
-      ]
-    },
-    "tests/integration": {
-      "dirs": ["testserver"],
-      "files": [
-        "install-script.test.mjs",
-        "lifecycle_test.go"
       ]
     }
   },
@@ -301,7 +209,6 @@
       "cmd",
       "internal",
       "skills",
-      "tests",
       "web"
     ],
     "files": [

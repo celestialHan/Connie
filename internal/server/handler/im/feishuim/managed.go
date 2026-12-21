@@ -11,8 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"connie/internal/pkg/privatefs"
+	"connie/internal/infra/privatefs"
 	"connie/internal/server/model"
+	imservice "connie/internal/server/service/im"
 
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 )
@@ -128,7 +129,7 @@ type managedRoute struct{ bot, chat string }
 
 type manager struct {
 	source   model.IMSource
-	store    *journal
+	store    imservice.Journal
 	logger   *slog.Logger
 	profiles map[string]BotProfile
 	bots     map[string]botRun
@@ -172,12 +173,12 @@ func runManaged(ctx context.Context, source model.IMSource, profiles []BotProfil
 		return false
 	}
 	defer lock.Close()
-	store, err := openJournal(path, "")
+	store, err := imservice.OpenJournal(path, "")
 	if err != nil {
 		emit(logger, slog.LevelWarn, "im.start_failed", "reason", "journal_unavailable")
 		return false
 	}
-	defer store.db.Close()
+	defer store.Close()
 	m := manager{source: source, store: store, logger: logger, profiles: make(map[string]BotProfile),
 		bots: make(map[string]botRun), projects: make(map[string]projectRun)}
 	for _, profile := range profiles {
@@ -235,7 +236,7 @@ func (m *manager) reconcile(ctx context.Context, bindings []model.IMBinding) {
 		project, ok := m.projects[space]
 		if !ok {
 			cfg := profile.config(binding)
-			b := &bridge{config: cfg, journal: &journal{db: m.store.db, binding: cfg.bindingKey()},
+			b := &bridge{config: cfg, journal: m.store.ForBinding(cfg.bindingKey()),
 				feishu: &feishuClient{sdk: bot.client.sdk, users: make(map[string]cachedName)},
 				connie: managedConnie{m.source, binding}, logger: m.logger, wake: make(chan struct{}, 1),
 				active: func(ctx context.Context) (bool, error) { return m.source.IMBindingActive(ctx, binding) }}
