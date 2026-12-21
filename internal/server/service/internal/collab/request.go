@@ -1,11 +1,9 @@
 package collab
 
 import (
-	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"mime"
 	"path"
@@ -15,51 +13,51 @@ import (
 	"strings"
 	"time"
 
-	"connie/internal/pkg/textnorm"
-	"connie/internal/pkg/wirejson"
+	"connie/internal/infra/jsonx"
+	"connie/internal/infra/textnorm"
+	"connie/internal/protocol"
+	"connie/internal/server/dal"
 	"connie/internal/server/model"
 )
 
 type State struct {
-	Routes       []model.Route
-	Epoch        string
-	Registry     map[string]Object
-	Activity     func(daemon string) (string, string)
-	QueryContext func(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	Epoch    string
+	Registry map[string]model.Object
+	Activity func(daemon string) (string, string)
+	Tokens   dal.TokenReader
 
-	Tx *sql.Tx
+	Tx *dal.Transaction
 	*model.CollabInput
 }
-type Object = model.Object
 
 const CollabTTL = 30 * time.Minute
 
-func CollabDigest(b []byte) string {
+func (r rules) CollabDigest(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
 
-func CollabSecret(secret string, fields ...string) string {
+func (r rules) CollabSecret(secret string, fields ...string) string {
 	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write(wirejson.JSONBytes(fields))
+	mac.Write(protocol.JSONBytes(fields))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-func CollabPath(v any) bool {
+func (r rules) CollabPath(v any) bool {
 	s, ok := v.(string)
 	return ok && filepath.IsAbs(s) && !strings.ContainsRune(s, 0)
 }
 
-func CollabScope(v any) bool {
-	return wirejson.Shape(v, map[string]wirejson.Rule{"directories": wirejson.Array(CollabPath), "actions": wirejson.Array(wirejson.ID)}, nil) &&
-		len(wirejson.List(v.(Object), "directories")) > 0 && len(wirejson.List(v.(Object), "actions")) > 0
+func (r rules) CollabScope(v any) bool {
+	return jsonx.Shape(v, map[string]jsonx.Rule{"directories": jsonx.Array(r.CollabPath), "actions": jsonx.Array(protocol.ValidID)}, nil) &&
+		len(jsonx.List(v.(model.Object), "directories")) > 0 && len(jsonx.List(v.(model.Object), "actions")) > 0
 }
 
-func Within(dir string, scope Object) bool {
-	if !CollabPath(dir) {
+func (r rules) Within(dir string, scope model.Object) bool {
+	if !r.CollabPath(dir) {
 		return false
 	}
-	for _, root := range wirejson.List(scope, "directories") {
+	for _, root := range jsonx.List(scope, "directories") {
 		rel, err := filepath.Rel(root.(string), dir)
 		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return true
@@ -68,53 +66,53 @@ func Within(dir string, scope Object) bool {
 	return false
 }
 
-func Narrower(scope, grant Object) bool {
-	for _, dir := range wirejson.List(scope, "directories") {
-		if !Within(dir.(string), grant) {
+func (r rules) Narrower(scope, grant model.Object) bool {
+	for _, dir := range jsonx.List(scope, "directories") {
+		if !r.Within(dir.(string), grant) {
 			return false
 		}
 	}
-	for _, action := range wirejson.List(scope, "actions") {
-		if !slices.Contains(wirejson.List(grant, "actions"), action) {
+	for _, action := range jsonx.List(scope, "actions") {
+		if !slices.Contains(jsonx.List(grant, "actions"), action) {
 			return false
 		}
 	}
 	return true
 }
 
-func CollabRegistration(v any) bool {
-	return wirejson.Shape(v, map[string]wirejson.Rule{"bearer_hash": wirejson.Hash, "role": wirejson.Enum("user", "daemon"), "subject": wirejson.ID}, map[string]wirejson.Rule{
-		"daemon_id": wirejson.ID, "owner_id": wirejson.ID, "scope": CollabScope, "expires_at": wirejson.Integer(1, 1<<62), "bearer_segments": wirejson.Integer(1, 1<<31),
-	}) && (wirejson.Str(v.(Object), "role") == "user" || wirejson.ID(v.(Object)["daemon_id"]) && wirejson.ID(v.(Object)["owner_id"]) && CollabScope(v.(Object)["scope"]))
+func (r rules) CollabRegistration(v any) bool {
+	return jsonx.Shape(v, map[string]jsonx.Rule{"bearer_hash": protocol.ValidHash, "role": jsonx.Enum("user", "daemon"), "subject": protocol.ValidID}, map[string]jsonx.Rule{
+		"daemon_id": protocol.ValidID, "owner_id": protocol.ValidID, "scope": r.CollabScope, "expires_at": jsonx.Integer(1, 1<<62), "bearer_segments": jsonx.Integer(1, 1<<31),
+	}) && (jsonx.Str(v.(model.Object), "role") == "user" || protocol.ValidID(v.(model.Object)["daemon_id"]) && protocol.ValidID(v.(model.Object)["owner_id"]) && r.CollabScope(v.(model.Object)["scope"]))
 }
 
 // Legacy member and task records without an epoch belong to the first binding.
-func ControlledEpoch(record Object) int64 {
-	if !wirejson.Has(record, "membership_epoch") {
+func (r rules) ControlledEpoch(record model.Object) int64 {
+	if !jsonx.Has(record, "membership_epoch") {
 		return 1
 	}
-	return wirejson.Num(record, "membership_epoch")
+	return jsonx.Num(record, "membership_epoch")
 }
 
-func RouterEpoch(record Object) int64 {
-	if !wirejson.Has(record, "router_epoch") {
+func (r rules) RouterEpoch(record model.Object) int64 {
+	if !jsonx.Has(record, "router_epoch") {
 		return 0
 	}
-	return wirejson.Num(record, "router_epoch")
+	return jsonx.Num(record, "router_epoch")
 }
 
-func ClaimController(claim, auth Object, grant string) bool {
-	controller := wirejson.Str(auth, "subject")
-	if wirejson.Str(auth, "role") == "router" || wirejson.Str(auth, "role") == "worker" {
-		controller = wirejson.Str(auth, "controller")
+func (r rules) ClaimController(claim, auth model.Object, grant string) bool {
+	controller := jsonx.Str(auth, "subject")
+	if jsonx.Str(auth, "role") == "router" || jsonx.Str(auth, "role") == "worker" {
+		controller = jsonx.Str(auth, "controller")
 	}
-	return wirejson.Str(claim, "daemon_id") == wirejson.Str(auth, "daemon_id") && wirejson.Str(claim, "controller") == controller &&
-		(wirejson.Str(claim, "owner_id") == "" || wirejson.Str(claim, "owner_id") == wirejson.Str(auth, "owner_id")) &&
-		(wirejson.Str(claim, "controller_grant") == "" || wirejson.Str(claim, "controller_grant") == grant)
+	return jsonx.Str(claim, "daemon_id") == jsonx.Str(auth, "daemon_id") && jsonx.Str(claim, "controller") == controller &&
+		(jsonx.Str(claim, "owner_id") == "" || jsonx.Str(claim, "owner_id") == jsonx.Str(auth, "owner_id")) &&
+		(jsonx.Str(claim, "controller_grant") == "" || jsonx.Str(claim, "controller_grant") == grant)
 }
 
-func PublicClaim(claim Object) Object {
-	if wirejson.Str(claim, "host_mode") == "" {
+func (r rules) PublicClaim(claim model.Object) model.Object {
+	if jsonx.Str(claim, "host_mode") == "" {
 		claim["host_mode"] = "unknown"
 	}
 	delete(claim, "controller_grant")
@@ -122,13 +120,45 @@ func PublicClaim(claim Object) Object {
 	return claim
 }
 
-func CollabWorkerSubject(daemon, owner, session, space string) string {
-	return CollabDigest(wirejson.JSONBytes([]string{daemon, owner, session, space}))
+func (r rules) CollabWorkerSubject(daemon, owner, session, space string) string {
+	return r.CollabDigest(protocol.JSONBytes([]string{daemon, owner, session, space}))
 }
 
-func RandomCollabID() string { return rand.Text() }
+func (r rules) RandomCollabID() string { return rand.Text() }
 
-func CollabCapabilities(b Object, names ...string) bool {
+// An agent type may be discoverable without supporting controlled execution.
+var controlledAgentTypes = []string{"codex"}
+
+func (r rules) ReportedAgentType(v any) bool {
+	agentType, ok := v.(string)
+	return ok && (agentType == "claude_code" || slices.Contains(controlledAgentTypes, agentType))
+}
+
+func (r rules) CheckControlledAgentType(agentType string) error {
+	if slices.Contains(controlledAgentTypes, agentType) {
+		return nil
+	}
+	if agentType == "claude_code" || agentType == "trae" {
+		return model.NotReady
+	}
+	return model.Invalid
+}
+
+func (r rules) RegisteredAgentTypes(caps model.Object) []any {
+	agentTypes := []any{}
+	for _, agentType := range controlledAgentTypes {
+		if slices.Contains(jsonx.List(caps, "tools"), any(agentType)) {
+			agentTypes = append(agentTypes, agentType)
+		}
+	}
+	return agentTypes
+}
+
+func (r rules) HasControlledAgentType(caps model.Object, agentType string) bool {
+	return r.CheckControlledAgentType(agentType) == nil && slices.Contains(jsonx.List(caps, "tools"), any(agentType))
+}
+
+func (r rules) CollabCapabilities(b model.Object, names ...string) bool {
 	for _, name := range names {
 		if b[name] != true {
 			return false
@@ -137,24 +167,24 @@ func CollabCapabilities(b Object, names ...string) bool {
 	return true
 }
 
-func DispatchableSpace(state any) bool {
-	return wirejson.Enum("ready", "running", "waiting_user")(state)
+func (r rules) DispatchableSpace(state any) bool {
+	return jsonx.Enum("ready", "running", "waiting_user")(state)
 }
 
-func MatchingTurn(t, e Object) bool {
-	return wirejson.Str(t, "turn_id") != "" && wirejson.Str(t, "turn_id") == wirejson.Str(e, "turn_id") &&
-		wirejson.Str(t, "session_id") == wirejson.Str(e, "session_id") && wirejson.Str(t, "claim_id") == wirejson.Str(e, "claim_id") &&
-		wirejson.Str(t, "task_id") == wirejson.Str(e, "task_id")
+func (r rules) MatchingTurn(t, e model.Object) bool {
+	return jsonx.Str(t, "turn_id") != "" && jsonx.Str(t, "turn_id") == jsonx.Str(e, "turn_id") &&
+		jsonx.Str(t, "session_id") == jsonx.Str(e, "session_id") && jsonx.Str(t, "claim_id") == jsonx.Str(e, "claim_id") &&
+		jsonx.Str(t, "task_id") == jsonx.Str(e, "task_id")
 }
 
-func SpawnGrant(sp Object, granted bool) Object {
+func (r rules) SpawnGrant(sp model.Object, granted bool) model.Object {
 	outcome := "already_consumed"
 	if granted {
 		outcome = "granted"
-	} else if wirejson.Str(sp, "launch_state") == "unknown" {
+	} else if jsonx.Str(sp, "launch_state") == "unknown" {
 		outcome = "unknown"
 	}
-	return Object{"spawn_id": sp["spawn_id"], "claim_id": sp["work_id"], "launch_id": sp["launch_id"],
+	return model.Object{"spawn_id": sp["spawn_id"], "claim_id": sp["work_id"], "launch_id": sp["launch_id"],
 		"launch_state": sp["launch_state"], "grant_outcome": outcome}
 }
 
@@ -162,57 +192,57 @@ const Cooperative = "cooperative"
 const MaxCooperativeInboxItem = CollabPageBytes - 4096
 
 var (
-	LogicalSession        = regexp.MustCompile(`^cs_[A-Za-z0-9_-]{1,80}$`)
+	logicalSession        = regexp.MustCompile(`^cs_[A-Za-z0-9_-]{1,80}$`)
 	InvalidDisplayName    = model.InvalidDisplayName
 	BindingConflict       = &model.ResponseError{Status: 409, Code: "binding_conflict", Message: "session already has a different binding"}
 	CapabilityUnavailable = &model.ResponseError{Status: 409, Code: "capability_unavailable", Message: "member does not support this operation"}
 )
 
-func WorkerInboxOperation(path string) bool {
+func (r rules) WorkerInboxOperation(path string) bool {
 	return path == model.WorkerInboxRoute || path == model.WorkerInboxItemRoute || path == model.WorkerInboxAckRoute
 }
 
-func BindWorkerInbox(data Object, worker string, epoch int64) {
+func (r rules) BindWorkerInbox(data model.Object, worker string, epoch int64) {
 	data["inbox_worker_id"], data["membership_epoch"] = worker, epoch
 }
 
 var (
-	CollabBearerText      = regexp.MustCompile(`(?i)\b(?:authorization[[:space:]]*:[[:space:]]*)?bearer[[:space:]]+[A-Za-z0-9._~+/-]+=*`)
-	CollabNameText        = regexp.MustCompile(`^[\p{L}\p{M}\p{N} ._·()（）-]{1,120}$`)
-	CollabOpaqueName      = regexp.MustCompile(`(?i)[a-f0-9]{64}`)
-	CollabIssuedToken     = regexp.MustCompile(`[a-f0-9]{64}`)
-	CollabBearerCandidate = regexp.MustCompile(`[A-Za-z0-9._~+/-]+=*`)
+	collabBearerText      = regexp.MustCompile(`(?i)\b(?:authorization[[:space:]]*:[[:space:]]*)?bearer[[:space:]]+[A-Za-z0-9._~+/-]+=*`)
+	collabNameText        = regexp.MustCompile(`^[\p{L}\p{M}\p{N} ._·()（）-]{1,120}$`)
+	collabOpaqueName      = regexp.MustCompile(`(?i)[a-f0-9]{64}`)
+	collabIssuedToken     = regexp.MustCompile(`[a-f0-9]{64}`)
+	collabBearerCandidate = regexp.MustCompile(`[A-Za-z0-9._~+/-]+=*`)
 )
 
-func PublicFields(value Object, fields ...string) Object {
-	out := Object{}
+func (r rules) PublicFields(value model.Object, fields ...string) model.Object {
+	out := model.Object{}
 	for _, key := range fields {
-		if wirejson.Has(value, key) {
+		if jsonx.Has(value, key) {
 			out[key] = value[key]
 		}
 	}
 	return out
 }
 
-func PublicSpace(space Object) Object {
-	out := PublicFields(space, "space_id", "name", "state", "summary", "session_name", "display_name", "auto_approve_spawn")
+func (r rules) PublicSpace(space model.Object) model.Object {
+	out := r.PublicFields(space, "space_id", "name", "state", "summary", "session_name", "display_name", "auto_approve_spawn")
 	out["project_id"] = space["space_id"]
 	return out
 }
 
-func PublicTask(task Object) Object {
-	out := PublicFields(task, "host_mode", "task_id", "space_id", "worker_id", "title", "instruction", "state", "queued", "cancel_requested",
+func (r rules) PublicTask(task model.Object) model.Object {
+	out := r.PublicFields(task, "host_mode", "task_id", "space_id", "worker_id", "title", "instruction", "state", "queued", "cancel_requested",
 		"result_received", "execution_stopped", "result_conflict", "execution_mode", "completion_basis", "self_reported_finished",
 		"created_at", "started_at", "finished_at", "result_at")
-	if wirejson.Str(out, "host_mode") == "" {
+	if jsonx.Str(out, "host_mode") == "" {
 		out["host_mode"] = "unknown"
 	}
 	return out
 }
 
-func CleanCollabName(value string) string {
+func (r rules) CleanCollabName(value string) string {
 	value = strings.TrimSpace(value)
-	if !CollabNameText.MatchString(value) || CollabOpaqueName.MatchString(value) ||
+	if !collabNameText.MatchString(value) || collabOpaqueName.MatchString(value) ||
 		strings.Trim(value, " ._·()（）-") == "" {
 		return ""
 	}
@@ -221,42 +251,42 @@ func CleanCollabName(value string) string {
 
 var nativeSessionTitle = regexp.MustCompile(`^[^\p{C}\p{Zl}\p{Zp}]{1,96}$`)
 
-func CleanNativeSessionTitle(value string) string {
+func (r rules) CleanNativeSessionTitle(value string) string {
 	value = textnorm.NFC(strings.TrimSpace(value))
-	if !nativeSessionTitle.MatchString(value) || CollabOpaqueName.MatchString(value) ||
+	if !nativeSessionTitle.MatchString(value) || collabOpaqueName.MatchString(value) ||
 		strings.Contains(value, "[redacted]") {
 		return ""
 	}
 	return value
 }
 
-func WorkerSessionName(worker, candidates Object) string {
-	if wirejson.Str(worker, "attach_mode") == Cooperative {
-		if title := CleanNativeSessionTitle(wirejson.Str(candidates, "session_name")); title != "" {
+func (r rules) WorkerSessionName(worker, candidates model.Object) string {
+	if jsonx.Str(worker, "attach_mode") == Cooperative {
+		if title := r.CleanNativeSessionTitle(jsonx.Str(candidates, "session_name")); title != "" {
 			return title
 		}
 	}
 	for _, key := range []string{"session_name", "display_name", "role", "title"} {
-		if name := CleanCollabName(wirejson.Str(candidates, key)); name != "" {
+		if name := r.CleanCollabName(jsonx.Str(candidates, key)); name != "" {
 			return name
 		}
 	}
-	cwd := wirejson.Str(candidates, "cwd")
+	cwd := jsonx.Str(candidates, "cwd")
 	if cwd != "" && !strings.Contains(cwd, "[redacted]") {
-		dir := CleanCollabName(path.Base(strings.ReplaceAll(cwd, `\`, "/")))
-		tool := map[string]string{"codex": "Codex", "claude_code": "Claude Code", "trae": "TRAE"}[wirejson.Str(worker, "tool")]
-		if tool != "" && dir != "" {
-			return tool + " · " + dir
+		dir := r.CleanCollabName(path.Base(strings.ReplaceAll(cwd, `\`, "/")))
+		agentLabel := map[string]string{"codex": "Codex", "claude_code": "Claude Code", "trae": "TRAE"}[jsonx.Str(worker, "tool")]
+		if agentLabel != "" && dir != "" {
+			return agentLabel + " · " + dir
 		}
 	}
-	key := wirejson.Str(worker, "worker_id")
-	if !wirejson.Hash(key) {
-		key = CollabDigest([]byte(key))
+	key := jsonx.Str(worker, "worker_id")
+	if !protocol.ValidHash(key) {
+		key = r.CollabDigest([]byte(key))
 	}
 	return "成员 #" + key[len(key)-6:]
 }
 
-func RedactBootstrapBearer(candidate string, registry map[string]Object, lengths []int, legacy bool) string {
+func (r rules) RedactBootstrapBearer(candidate string, registry map[string]model.Object, lengths []int, legacy bool) string {
 	knownDigest := func(digest []byte) bool {
 		var encoded [sha256.Size * 2]byte
 		hex.Encode(encoded[:], digest)
@@ -362,7 +392,7 @@ func RedactBootstrapBearer(candidate string, registry map[string]Object, lengths
 const CollabPageBytes = 256 * 1024
 const CollabChunkBytes = 96 * 1024
 
-func ValidMediaType(v any) bool {
+func (r rules) ValidMediaType(v any) bool {
 	s, ok := v.(string)
 	if !ok {
 		return false
@@ -374,6 +404,24 @@ func ValidMediaType(v any) bool {
 // Keep the public 403 response while distinguishing a renewable cooperative credential.
 var StaleCooperativeCredential = model.ClassifiedFailure{Err: model.Forbidden, Reason: "credential_stale"}
 
-func TaskTerminal(state string) bool {
+func (r rules) TaskTerminal(state string) bool {
 	return state == "succeeded" || state == "failed" || state == "cancelled"
+}
+
+func (r rules) ValidLogicalSession(value string) bool { return logicalSession.MatchString(value) }
+
+func (r rules) RedactBearerText(value string) string {
+	return collabBearerText.ReplaceAllString(value, "[redacted]")
+}
+
+func (r rules) ReplaceBearerCandidates(value string, replace func(match string) string) string {
+	return collabBearerCandidate.ReplaceAllStringFunc(value, replace)
+}
+
+func (r rules) FindIssuedTokens(value string) []string {
+	return collabIssuedToken.FindAllString(value, -1)
+}
+
+func (r rules) ReplaceIssuedTokens(value string, replace func(match string) string) string {
+	return collabIssuedToken.ReplaceAllStringFunc(value, replace)
 }

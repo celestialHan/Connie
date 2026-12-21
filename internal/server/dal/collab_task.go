@@ -3,7 +3,7 @@ package dal
 import (
 	"database/sql"
 
-	"connie/internal/pkg/wirejson"
+	"connie/internal/infra/jsonx"
 )
 
 func ArtifactPublished(tx *sql.Tx, task string, artifactID any) *sql.Row {
@@ -30,13 +30,13 @@ func CreateCollabArtifact(tx *sql.Tx, task string, artifactID any, metadata []by
 	return tx.Exec("INSERT INTO collab_artifact(task_id,id,metadata) VALUES(?,?,?)", task, artifactID, metadata)
 }
 
-func CooperativeQueue(tx *sql.Tx, worker any) ([]wirejson.Object, error) {
+func CooperativeQueue(tx *sql.Tx, worker any) ([]jsonx.Object, error) {
 	return CollabRows(tx, `SELECT data FROM collab_task WHERE json_extract(data,'$.worker_id')=?
  AND json_extract(data,'$.execution_mode')='cooperative' AND json_extract(data,'$.state')='accepted'
  AND json_extract(data,'$.claim_id')=''`, worker)
 }
 
-func SpaceArtifacts(tx *sql.Tx, space, task string) ([]wirejson.Object, error) {
+func SpaceArtifacts(tx *sql.Tx, space, task string) ([]jsonx.Object, error) {
 	query := `SELECT json_set(a.metadata,'$.published',CASE WHEN a.bytes IS NULL THEN json('false') ELSE json('true') END)
 		FROM collab_artifact a JOIN collab_task t ON a.task_id=t.id WHERE json_extract(t.data,'$.space_id')=?`
 	args := []any{space}

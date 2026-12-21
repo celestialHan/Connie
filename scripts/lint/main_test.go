@@ -38,12 +38,13 @@ func symlink(t *testing.T, target, path string) {
 
 func TestCheckRepository(t *testing.T) {
 	rules := repositoryRules{
-		Root:              entries{Files: []string{"README.md"}, Dirs: []string{".github", "docs", "scripts", "cmd", "internal", "skills", "tests", "web"}},
+		Root:              entries{Files: []string{"README.md"}, Dirs: []string{".github", "docs", "scripts", "cmd", "internal", "skills", "web"}},
 		LocalIgnoredDirs:  []string{"node_modules"},
 		LocalIgnoredFiles: []string{"*.tmp"},
 		Managed: map[string]entries{
-			"docs":                  {Dirs: []string{"technical-design"}, Files: []string{"AGENTS.md"}},
-			"docs/technical-design": {Files: []string{"architecture.md"}},
+			"docs":         {Files: []string{"architecture.md"}},
+			"internal":     {Dirs: []string{"cli"}},
+			"internal/cli": {Files: []string{"AGENTS.md"}},
 		},
 	}
 	cases := []struct {
@@ -53,13 +54,13 @@ func TestCheckRepository(t *testing.T) {
 	}{
 		{name: "main checkout"},
 		{name: "allowed agent context", edit: func(t *testing.T, root string) {
-			writeFile(t, filepath.Join(root, "docs", "AGENTS.md"))
+			writeFile(t, filepath.Join(root, "internal", "cli", "AGENTS.md"))
 		}},
 		{name: "mixed-case agent context", edit: func(t *testing.T, root string) {
-			writeFile(t, filepath.Join(root, "docs", "Agents.md"))
+			writeFile(t, filepath.Join(root, "internal", "cli", "Agents.md"))
 		}, want: "use AGENTS.md"},
 		{name: "lowercase agent context", edit: func(t *testing.T, root string) {
-			writeFile(t, filepath.Join(root, "docs", "agents.md"))
+			writeFile(t, filepath.Join(root, "internal", "cli", "agents.md"))
 		}, want: "use AGENTS.md"},
 		{name: "local files", edit: func(t *testing.T, root string) {
 			makeDir(t, filepath.Join(root, "node_modules"))
@@ -90,18 +91,21 @@ func TestCheckRepository(t *testing.T) {
 			git(t, root, "add", "-f", "scratch.tmp")
 		}, want: `"scratch.tmp" is tracked`},
 		{name: "symlink in place of allowed file", edit: func(t *testing.T, root string) {
-			path := filepath.Join(root, "docs", "technical-design", "architecture.md")
+			path := filepath.Join(root, "docs", "architecture.md")
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
 			}
-			symlink(t, "../../README.md", path)
-		}, want: `"docs/technical-design/architecture.md" (L`},
+			symlink(t, "../README.md", path)
+		}, want: `"docs/architecture.md" (L`},
 		{name: "symlink in place of local directory", edit: func(t *testing.T, root string) {
 			symlink(t, "docs", filepath.Join(root, "node_modules"))
 		}, want: `"node_modules" (L`},
 		{name: "unlisted docs file", edit: func(t *testing.T, root string) {
 			writeFile(t, filepath.Join(root, "docs", "scratch.md"))
 		}, want: `"docs/scratch.md"`},
+		{name: "unlisted docs directory", edit: func(t *testing.T, root string) {
+			makeDir(t, filepath.Join(root, "docs", "nested"))
+		}, want: `"docs/nested"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -110,9 +114,9 @@ func TestCheckRepository(t *testing.T) {
 			for _, dir := range rules.Root.Dirs {
 				makeDir(t, filepath.Join(root, dir))
 			}
-			makeDir(t, filepath.Join(root, "docs", "technical-design"))
+			makeDir(t, filepath.Join(root, "internal", "cli"))
 			writeFile(t, filepath.Join(root, "README.md"))
-			writeFile(t, filepath.Join(root, "docs", "technical-design", "architecture.md"))
+			writeFile(t, filepath.Join(root, "docs", "architecture.md"))
 			if tc.edit != nil {
 				tc.edit(t, root)
 			}
@@ -132,7 +136,7 @@ func TestCheckRepositoryRejectsIncorrectAgentContextAllowlist(t *testing.T) {
 	cases := map[string]repositoryRules{
 		"root": {Root: entries{Files: []string{"Agents.md"}}},
 		"managed": {Managed: map[string]entries{
-			"docs": {Files: []string{"agents.md"}},
+			"internal/cli": {Files: []string{"agents.md"}},
 		}},
 	}
 	for name, rules := range cases {

@@ -9,8 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"connie/internal/pkg/slogx"
+	"connie/internal/infra/slogx"
 	"connie/internal/server/model"
+	imservice "connie/internal/server/service/im"
 )
 
 type managedSubmission struct{ space, chat string }
@@ -20,9 +21,11 @@ type managedFixture struct{ submitted chan managedSubmission }
 func (managedFixture) IMBindings(ctx context.Context, provider string) ([]model.IMBinding, error) {
 	return nil, nil
 }
+
 func (managedFixture) IMBindingActive(ctx context.Context, binding model.IMBinding) (bool, error) {
 	return true, nil
 }
+
 func (f managedFixture) SubmitIMMessage(ctx context.Context, b model.IMBinding, payload json.RawMessage) (string, error) {
 	var in message
 	if err := json.Unmarshal(payload, &in); err != nil {
@@ -31,6 +34,7 @@ func (f managedFixture) SubmitIMMessage(ctx context.Context, b model.IMBinding, 
 	f.submitted <- managedSubmission{b.SpaceID, in.Origin.ChatID}
 	return b.SpaceID + "-message", nil
 }
+
 func (managedFixture) IMReplyLog(ctx context.Context, binding model.IMBinding, after int64, limit int) ([]model.IMEvent, error) {
 	return nil, nil
 }
@@ -49,11 +53,11 @@ func TestManagedFeishuReceiveDistinguishesCancellationFromIgnoredEvents(t *testi
 
 func TestManagedFeishuSharesBotAndRoutesByProject(t *testing.T) {
 	ctx := t.Context()
-	store, err := openJournal(journalPath(t), "")
+	store, err := imservice.OpenJournal(journalPath(t), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.db.Close()
+	defer store.Close()
 	fixture := managedFixture{make(chan managedSubmission, 4)}
 	profile := BotProfile{AppID: testConfig.AppID, TenantKey: testConfig.TenantKey, BotOpenID: testConfig.BotOpenID}
 	m := manager{source: fixture, store: store, logger: slogx.NewJSONLogger(io.Discard),

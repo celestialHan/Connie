@@ -71,7 +71,7 @@ run_check() {
             ;;
         docs)
             check_links --offline
-            go test -mod=readonly ./internal/server/handler -run 'Test(StrictRawJSON|FixtureAuthorizationAndGate|EventsCancelRaceAndRestart|TaskMappingAndEvidence)$'
+            go test -mod=readonly ./internal/server/servertest ./internal/protocol -run 'Test(StrictRawJSON|HTTPRouteStatusCodes|CollabL1Permissions|CollabRestartPreservesClaimsButHonorsGrantRevocation)$'
             ;;
         security-workflow)
             require_tool gitleaks

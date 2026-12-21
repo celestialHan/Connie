@@ -45,9 +45,10 @@ export function approvalCard(workbench, spawn) {
     record && !['ready', 'submitting'].includes(record.state) && workbench.text(notices[record.state] ?? notices.failed, 'muted'),
     record?.state === 'submitting' && workbench.text('正在提交…', 'muted'),
     record?.check && record.check !== record.state && workbench.text(notices[record.check] ?? notices.failed, 'muted'),
+    canDecide && !workbench.signedIn && workbench.text(notices.approvalLogin, 'muted'),
     canDecide && workbench.make('div', { class: 'row form-actions' },
-      (!retry || retryAutoApprove) && workbench.button(retry ? '重试始终确认' : '始终确认', () => update('approve', true), { 'data-focus': focusKey + ':auto-approve' }),
-      (!retry || (retryApprove && !retryAutoApprove)) && workbench.button(retry ? '重试批准' : '批准', () => update('approve', false), { class: 'primary', 'data-focus': focusKey + ':approve' }),
+      workbench.signedIn && (!retry || retryAutoApprove) && workbench.button(retry ? '重试始终确认' : '始终确认', () => update('approve', true), { 'data-focus': focusKey + ':auto-approve' }),
+      workbench.signedIn && (!retry || (retryApprove && !retryAutoApprove)) && workbench.button(retry ? '重试批准' : '批准', () => update('approve', false), { class: 'primary', 'data-focus': focusKey + ':approve' }),
       (!retry || record.body.decision === 'reject') && workbench.button(retry ? '重试拒绝' : '拒绝', () => update('reject', false), { 'data-focus': focusKey + ':reject' })));
 }
 
@@ -128,15 +129,23 @@ export function setComposerQuote(workbench, key, quote) {
   input?.focus({ preventScroll: true });
 }
 
+const workerReplyOutcomeLabels = new Map([
+  ['failed', 'Worker 回合失败'],
+  ['cancelled', 'Worker 回合已取消'],
+  ['no_answer', 'Worker 已结束，未生成回复'],
+]);
+
 export function eventCard(workbench, event, allowReply, replied, chatRole, { summary = false } = {}) {
   const data = event.data;
-  const body = data.text ?? data.question ?? data.summary ?? data.instruction ?? data.reason ?? data.task?.instruction;
-  const routerReply = chatRole === 'agent' && event.kind === 'reply';
-  const message = chatRole === 'user' || routerReply;
+  const workerReply = event.kind === 'worker_reply';
+  const body = data.text ?? data.question ?? data.summary ?? data.instruction ?? data.reason ?? data.task?.instruction ??
+    (workerReply ? workerReplyOutcomeLabels.get(data.outcome) : undefined);
+  const routerReply = chatRole === 'agent' && (event.kind === 'reply' || event.kind === 'router_message');
+  const message = chatRole === 'user' || routerReply || workerReply;
   const workerMessage = workbench.isWorkerMessage(event);
   const userDirect = workerMessage && data.sender_role === 'user';
   const workerId = workerMessage ? event.workerId ?? directWorker(data) : undefined;
-  const label = routerReply ? 'Router 回复' : userDirect ? '用户发给 Worker 的消息' :
+  const label = event.kind === 'router_message' ? 'Router 消息' : workerReply ? 'Worker 回复' : routerReply ? 'Router 回复' : userDirect ? '用户发给 Worker 的消息' :
     workerMessage ? (data.sender_role === 'worker' ? 'Worker 给 Router 的消息' : 'Router 给 Worker 的消息') :
       eventNames[event.kind];
   const timestamp = Number.isFinite(data.created_at) ? workbench.date(data.created_at) : undefined;
@@ -151,7 +160,7 @@ export function eventCard(workbench, event, allowReply, replied, chatRole, { sum
   const workerStatus = workbench.route.workerId && userDirect &&
     ({ queued: '已入箱', delivered: '已提醒', read: '已读' })[data.delivery_state];
   const canQuote = allowReply && !summary && isMessageCursor(event.cursor) && typeof body === 'string' && body.trim() &&
-    ['message', 'reply', 'result', 'blocked', 'failed'].includes(event.kind);
+    ['message', 'router_message', 'worker_reply', 'reply', 'result', 'blocked', 'failed'].includes(event.kind);
   const composerId = workbench.composerKey(workbench.route);
   const content = [
     !summary && workbench.quoteExcerpt(data.reply_to),

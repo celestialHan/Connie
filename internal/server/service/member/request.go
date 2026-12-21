@@ -1,29 +1,45 @@
 package member
 
 import (
-	"context"
-	"database/sql"
-
+	"connie/internal/infra/jsonx"
 	"connie/internal/server/model"
-	"connie/internal/server/service/internal/collab"
 )
 
-type Request struct {
-	*collab.State
-	Dependencies Dependencies
-}
-
-type Dependencies interface {
-	CancelCooperativeQueue(w model.Object) error
-	CheckTaskClaimStart(cl model.Object) error
-	Event(stream, kind, space string, seq int64, data model.Object) (model.Object, error)
-	Initiator() bool
-	LatestRouterClaim(spaceID string) (model.Object, error)
-	Notice(kind string, data model.Object) (model.Object, error)
-	QueueIdleRouterWake() error
-	RedactUserText(ctx context.Context, result model.Object, query func(ctx context.Context, query string, args ...any) (*sql.Rows, error)) error
-	RouterClaimEvent(cl model.Object, kind string, e model.Object) error
-	SaveSpace(state string) error
-	SettleSpace() error
-	TaskClaimEvent(cl model.Object, kind string, e model.Object) error
+// Command IDs and their order are part of the persisted credential format.
+// Registering a new HTTP endpoint must never expand an existing grant.
+func tokenCommands(auth, request model.Object) []string {
+	switch auth["role"] {
+	case "router":
+		return []string{
+			"spaces/:space",
+			model.RouterInboxRoute, model.RouterInboxItemRoute, model.RouterInboxAckRoute,
+			model.WorkerMessageRoute, "spaces/:space/workers", "spaces/:space/log",
+			"spaces/:space/artifacts", model.RouterReplyRoute, "spaces/:space/tasks",
+			"spaces/:space/tasks/:task/steer", "spaces/:space/tasks/:task/cancel",
+			"spaces/:space/decisions", "spaces/:space/finish", "spaces/:space/spawns", model.UserMessageRoute,
+		}
+	case "worker":
+		if jsonx.Str(auth, "space_id") == "" {
+			return []string{"spaces"}
+		}
+		if auth["attach_mode"] != "controlled" {
+			return nil
+		}
+		if jsonx.Str(auth, "task_id") != "" {
+			if !jsonx.Has(request, "attach_proof_hash") {
+				// A recovered result can only be reported against its original task.
+				return []string{"spaces/:space/tasks/:task/reports"}
+			}
+			return []string{
+				model.WorkerInboxRoute, model.WorkerInboxItemRoute, model.WorkerInboxAckRoute,
+				"spaces/:space/tasks/:task/reports", "spaces/:space/tasks/:task/artifacts",
+				"spaces/:space/tasks/:task/artifacts/:artifact",
+			}
+		}
+		return []string{
+			"spaces/:space", model.WorkerInboxRoute, model.WorkerInboxItemRoute, model.WorkerInboxAckRoute,
+			"spaces/:space/attachments", "spaces/:space/workers/:worker/detach", model.RouterMessageRoute,
+		}
+	}
+	return nil
 }

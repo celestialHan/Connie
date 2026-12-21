@@ -23,7 +23,7 @@ export function workerConversation(workbench) {
       return workbench.text('Worker 已启动', 'worker-started muted');
     }
     const message = workbench.isWorkerMessage(entry);
-    if (!message && !['question', 'decision', 'reply', 'result', 'blocked', 'failed'].includes(entry.kind)) return [];
+    if (!message && !['question', 'decision', 'worker_reply', 'reply', 'result', 'blocked', 'failed'].includes(entry.kind)) return [];
     const user = message ? entry.data.sender_role === 'user' : entry.kind === 'reply' && validID(entry.data.reply_id);
     return eventCard(workbench, entry, Boolean(writable), replies, user ? 'user' : 'agent');
   });
@@ -91,17 +91,17 @@ export function commandApprovalControls(workbench, kind, approval) {
     workbench.make('h3', {}, worker ? 'Worker 命令审批' : 'Router 命令审批'),
     workbench.facts([...details, ['工作目录', approval.cwd, true]]),
     workbench.make('pre', { class: 'prose mono' }, approval.command),
-    worker
+    !workbench.signedIn ? workbench.text(notices.approvalLogin, 'muted') : worker
       ? workbench.text('始终批准会自动放行该 Worker 本会话后续申请在沙箱外执行的命令。', 'muted')
       : workbench.text('始终批准会自动放行本会话后续申请在沙箱外执行的命令。', 'muted'),
     error,
     workbench.make('div', { class: 'row form-actions' },
       workbench.button('拒绝', () => submit('reject', 'rejected', '已拒绝这条命令。'),
         { disabled: form.busy, 'data-focus': 'command-approval:' + id + ':reject' }),
-      workbench.button('始终批准', () => submit('approve_session', 'session_approved',
+      workbench.signedIn && workbench.button('始终批准', () => submit('approve_session', 'session_approved',
         worker ? '已为该 Worker 会话启用始终批准。' : '已为本会话启用始终批准。'),
         { disabled: form.busy, 'data-focus': 'command-approval:' + id + ':session' }),
-      workbench.button('批准本次', () => submit('approve', 'approved', '已批准本次命令。'),
+      workbench.signedIn && workbench.button('批准本次', () => submit('approve', 'approved', '已批准本次命令。'),
         { class: 'primary', disabled: form.busy, 'data-focus': 'command-approval:' + id + ':approve' })));
 }
 
@@ -201,7 +201,7 @@ export function conversation(workbench) {
     const workerMessage = workbench.isWorkerMessage(e);
     if (workerMessage && e.data.sender_role === 'user') return [];
     const userEvent = workbench.isUserMessage(e) || (e.kind === 'reply' && !routerReply);
-    const agentEvent = workerMessage || routerReply || ['question', 'decision', 'result', 'blocked', 'failed'].includes(e.kind) ||
+    const agentEvent = e.kind === 'router_message' || workerMessage || routerReply || ['question', 'decision', 'result', 'blocked', 'failed'].includes(e.kind) ||
       (e.kind === 'wake' && e.data.delivery_state === 'failed');
     return userEvent || agentEvent ? eventCard(workbench, e, writable, replied, userEvent ? 'user' : 'agent', { summary: workerMessage }) : [];
   });

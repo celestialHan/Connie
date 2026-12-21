@@ -13,6 +13,7 @@ test('Router command approval can reject, approve once, and grant or revoke sess
   let pending = command('approval-a');
   let sessionApprovalID;
   const wb = await workbench(t, {
+    signedIn: true,
     hash: routeHash({ ...base, tab: 'pmo' }),
     fetch: (path, options) => {
       if (path === '/workbench/host.json') return host.promise;
@@ -90,6 +91,7 @@ test('Worker command cards can grant and revoke approval for one session', async
   ];
   let grants = [];
   const wb = await workbench(t, {
+    signedIn: true,
     hash: routeHash({ ...base, tab: 'pmo' }),
     fetch: (path, options) => {
       if (path === '/workbench/host.json') return host.promise;
@@ -353,6 +355,9 @@ test('PMO anchors the approval card in the conversation through pending and appr
   });
   await wb.tick();
   assert.deepEqual(ordered(), ['发起检查', '审批卡', '审批后开始']);
+  const card = [...stream().walk()].find(node => hasClass(node, 'approval'));
+  assert.match(card.textContent, /未启用 Google 登录/);
+  assert.deepEqual(card.querySelectorAll('button').map(node => node.textContent), ['拒绝']);
   assert.match(stream().textContent, /待审批/);
   assert.doesNotMatch(stream().textContent, /等待宿主接收/);
   assert.equal(wb.scroll.contains(stream()), true);
@@ -380,7 +385,7 @@ test('Worker approval remembers the space and settings switch confirmation both 
   let pending = [first];
   let failDecision = true;
   const decisions = [];
-  const wb = await workbench(t, { fetch: (path, options) => {
+  const wb = await workbench(t, { signedIn: true, fetch: (path, options) => {
     if (path === '/spaces/space-a') {
       return response({ space: { space_id: 'space-a', state: 'running', auto_approve_spawn: enabled }, tasks: [] });
     }
@@ -484,7 +489,7 @@ test('poll rereads historical approvals and displays ticket expiry before launch
 test('removing a drafted reply refreshes the timeline and unacted approval expiry', async t => {
   const spawn = { spawn_id: 'spawn-a', space_id: 'space-a', binding_hash: 'binding-a', state: 'pending' };
   let expired = false;
-  const wb = await workbench(t, { fetch: path => {
+  const wb = await workbench(t, { signedIn: true, fetch: path => {
     if (path === '/approvals') return response({ items: expired ? [] : [spawn] });
     if (path === '/spaces/space-a/spawns/spawn-a') return response({ ...spawn, ticket_state: 'expired' });
   } });

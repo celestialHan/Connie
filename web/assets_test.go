@@ -12,7 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-func TestWorkbenchAndObserverAssets(t *testing.T) {
+func TestWorkbenchAssets(t *testing.T) {
 	handler := chi.NewRouter()
 	RegisterAssets(handler)
 	handler.NotFound(func(w http.ResponseWriter, r *http.Request) {
@@ -29,9 +29,6 @@ func TestWorkbenchAndObserverAssets(t *testing.T) {
 		{"/workbench/agent-icons/codex.svg", "agent-icons/codex.svg", "image/svg+xml"},
 		{"/workbench/agent-icons/claude.svg", "agent-icons/claude.svg", "image/svg+xml"},
 		{"/workbench/agent-icons/trae.svg", "agent-icons/trae.svg", "image/svg+xml"},
-		{"/observe/", "index.html", "text/html; charset=utf-8"},
-		{"/observe/app.css", "app.css", "text/css; charset=utf-8"},
-		{"/observe/app.js", "app.js", "text/javascript; charset=utf-8"},
 	} {
 		t.Run(asset.path, func(t *testing.T) {
 			want, err := os.ReadFile(asset.file)
@@ -59,8 +56,8 @@ func TestWorkbenchAndObserverAssets(t *testing.T) {
 	}
 	for _, path := range []string{
 		"/workbench", "/workbench/../index.html", "/workbench/index.html", "/workbench/missing",
-		"/workbench/%77orkbench.js", "/workbench/agent-icons/missing.svg", "/observe/workbench.js",
-		"/workbench/workbench/missing.js", "/workbench/workbench/../app.js", "/observe/workbench/routing.js",
+		"/workbench/%77orkbench.js", "/workbench/agent-icons/missing.svg",
+		"/workbench/workbench/missing.js", "/workbench/workbench/../workbench.js",
 		"/workbench/workbench/test-helpers.mjs", "/workbench/workbench/routing-api.test.mjs",
 	} {
 		w := httptest.NewRecorder()
@@ -69,7 +66,7 @@ func TestWorkbenchAndObserverAssets(t *testing.T) {
 			t.Errorf("%s did not fall through: %d", path, w.Code)
 		}
 	}
-	for _, path := range []string{"/workbench/", "/observe/", "/workbench/workbench/routing.js"} {
+	for _, path := range []string{"/workbench/", "/workbench/workbench/routing.js"} {
 		for _, tc := range []struct {
 			method, query, body string
 			status              int

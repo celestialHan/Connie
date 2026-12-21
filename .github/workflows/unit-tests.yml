@@ -45,12 +45,9 @@ jobs:
       - name: Run server Go unit tests
         if: matrix.item == 'server-unit-test'
         run: npm run test:go:server
-      - name: Run Go lifecycle integration tests
+      - name: Run Go integration tests
         if: matrix.item == 'integration-test'
-        run: npm run test:go:integration:lifecycle
-      - name: Run Daemon and Server integration tests
-        if: ${{ !cancelled() && matrix.item == 'integration-test' && steps.dependencies.outcome == 'success' }}
-        run: npm run test:go:integration:daemon
+        run: npm run test:go:integration
       - name: Run installer integration tests
         if: ${{ !cancelled() && matrix.item == 'integration-test' && steps.dependencies.outcome == 'success' }}
         run: npm run test:installer:integration

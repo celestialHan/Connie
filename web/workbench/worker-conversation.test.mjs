@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createAPI, routeHash } from '../workbench.js';
 import {
-  projects, base, parse, response, hasClass, composerInputs, flush, deferred, workbench,
+  projects, base, parse, response, hasClass, composerInputs, flush, deferred, workbench, assertFocusAnchors,
 } from './test-helpers.mjs';
 
 test('Router rename and Worker actions share the layer and restore narrow member navigation', async t => {
@@ -51,6 +51,7 @@ test('Router rename and Worker actions share the layer and restore narrow member
   click(control([...members.walk()].find(node => node.attributes.get('aria-label') === 'Worker'), '改名'));
   assert.equal(layer.open, true);
   assert.equal(layer.dataset.mode, 'member');
+  assertFocusAnchors(content);
   const [field] = content.querySelectorAll('input');
   assert.equal(field, wb.doc.activeElement);
   assert.equal(field.value, '旧名称');
@@ -146,6 +147,7 @@ test('Worker deep links validate against successful member reads and restore thr
   await wb.tick(wb.delays()[0]);
   assert.equal(wb.location.hash, hash);
   assert.equal(wb.ids.main.querySelectorAll('h1')[0].textContent, '排查会话');
+  assertFocusAnchors(wb.ids.main);
   assert.equal(wb.scroll.scrollTop, 500);
   const link = (container, href) => container.querySelectorAll('a').find(node => node.attributes.get('href') === href);
   const tab = () => wb.ids.main.querySelectorAll('a').find(node => hasClass(node, 'tab-link') && node.textContent === '会话');
@@ -162,6 +164,7 @@ test('Worker deep links validate against successful member reads and restore thr
   task.dispatchEvent(new Event('click', { cancelable: true }));
   await flush();
   assert.deepEqual(wb.history.state, { from: 'pmo', projectId: 'space-a', item: 'task-a', worker_id: 'worker-a' });
+  assertFocusAnchors(wb.ids['task-drawer']);
   wb.ids['task-drawer-close'].dispatchEvent(new Event('click'));
   await wb.goto(wb.location.hash);
   assert.equal(wb.location.hash, hash);
@@ -169,6 +172,7 @@ test('Worker deep links validate against successful member reads and restore thr
   await wb.goto(routeHash(base));
   wb.ids.menu.dispatchEvent(new Event('click'));
   const member = link(wb.ids['layer-content'], hash);
+  assertFocusAnchors(wb.ids['layer-content']);
   assert.equal(member.localName, 'a');
   assert.equal(member.attributes.get('tabindex'), undefined);
   member.focus();
@@ -227,6 +231,9 @@ test('Worker timeline associates tasks, replies and receipts before filtering an
     item(18, 'message', { worker_id: 'worker-a', work_id: 'worker-note', sender_role: 'worker', text: 'Worker 新消息' }),
     item(19, 'message', { work_id: 'router-note', item_id: 'worker-note', sender_role: 'router', from: 'space-a', text: 'Router 跟进' }),
     item(20, 'message', { work_id: 'worker-followup', item_id: 'router-note', sender_role: 'worker', text: 'Worker 再跟进' }),
+    item(21, 'worker_reply', { worker_id: 'worker-a', item_id: 'read-work', reply_id: 'private', text: '私聊答复' }),
+    item(22, 'worker_reply', { worker_id: 'worker-b', text: '另一位的私聊' }),
+    item(23, 'worker_reply', { worker_id: 'worker-a', item_id: 'controlled-work', outcome: 'no_answer' }),
   ];
   const hash = routeHash({ ...base, workerId: 'worker-a' });
   const reply = deferred();
@@ -258,6 +265,9 @@ test('Worker timeline associates tasks, replies and receipts before filtering an
   assert.match(entry('Router 跟进').textContent, /Router 给 Worker 的消息/);
   assert.ok(entry('Worker 再跟进'));
   assert.ok(entry('更早的答复'));
+  assert.ok(hasClass(entry('私聊答复'), 'chat-agent'));
+  assert.match(main.textContent, /Worker 已结束，未生成回复/);
+  assert.doesNotMatch(main.textContent, /另一位的私聊/);
   assert.equal(entry('此前提问').querySelectorAll('form').length, 0);
   const form = replyForm();
   composerInputs(form)[0].textContent = '答复一次';
@@ -265,7 +275,7 @@ test('Worker timeline associates tasks, replies and receipts before filtering an
   await wb.goto(routeHash(base));
   assert.match(main.textContent, /待答复问题/);
   assert.match(main.textContent, /这个结果属于 A/);
-  assert.doesNotMatch(main.textContent, /Router 旧消息|用户直发已读|自主协作排队|受控已提醒/);
+  assert.doesNotMatch(main.textContent, /Router 旧消息|用户直发已读|自主协作排队|受控已提醒|私聊答复|另一位的私聊|Worker 已结束/);
   const summaries = [...main.walk()].filter(node => hasClass(node, 'entry') &&
     node.querySelectorAll('a').some(link => link.textContent.startsWith('查看 ') && link.attributes.get('href') === hash));
   assert.doesNotMatch(main.textContent, /用户发给 Worker 的消息|正在等待 Router 回复/);

@@ -9,7 +9,7 @@ COPY web/ ./web/
 COPY skills/ ./skills/
 RUN --network=none CGO_ENABLED=0 GOPROXY=off GOTOOLCHAIN=local \
     go build -mod=vendor -trimpath -o /out/connie ./cmd/connie
-RUN mkdir -p /out/state/sqlite /out/state/artifacts
+RUN mkdir -p /out/state/sqlite
 RUN mkdir -m 0700 /out/state/message-attachments
 
 FROM gcr.io/distroless/static-debian12:nonroot

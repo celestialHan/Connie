@@ -27,8 +27,7 @@ export function approvalMachine(api, id = () => globalThis.crypto.randomUUID()) 
     const result = await api.decision(spawn.spawn_id, body);
     const latest = read(spawn);
     if (latest !== pending) return latest;
-    const next = { body: result.state.startsWith('passkey_') ? undefined : body,
-      spawn: result.value ?? spawn, state: result.state };
+    const next = { body, spawn: result.value ?? spawn, state: result.state };
     records.set(key(spawn), next);
     return next;
   }

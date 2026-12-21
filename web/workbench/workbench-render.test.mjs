@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
-import { completionNote, createAPI, memberName, routeHash, routeState } from '../workbench.js';
+import { completionNote, createAPI, memberName, routeHash, routeState, startWorkbench } from '../workbench.js';
 import { serverId, projects, base, parse, response, workbench } from './test-helpers.mjs';
 
 test('member rail, dual tabs, PMO conversation, tasks, events and approvals render safely', async t => {
@@ -171,7 +171,7 @@ test('member rail, dual tabs, PMO conversation, tasks, events and approvals rend
     history.state = routeState({ ...base, ...route });
     location.hash = routeHash({ ...base, ...route });
     if (windowEvents.hashchange) windowEvents.hashchange();
-    else await import('../workbench.js?member-rendering');
+    else startWorkbench({ signedIn: true });
     await settle();
     noRefresh(get('main'));
     noRefresh(get('members'));

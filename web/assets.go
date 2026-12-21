@@ -7,7 +7,7 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-//go:embed login.html index.html app.css app.js workbench.html workbench.css workbench.js agent-icons/codex.svg agent-icons/claude.svg agent-icons/trae.svg
+//go:embed login.html workbench.html workbench.css workbench.js agent-icons/codex.svg agent-icons/claude.svg agent-icons/trae.svg
 //go:embed workbench/*.js
 var assets embed.FS
 
@@ -16,9 +16,6 @@ type assetEntry struct {
 }
 
 var assetPaths = map[string]assetEntry{
-	"/observe/":                                  {"index.html", "text/html; charset=utf-8"},
-	"/observe/app.css":                           {"app.css", "text/css; charset=utf-8"},
-	"/observe/app.js":                            {"app.js", "text/javascript; charset=utf-8"},
 	"/workbench/":                                {"workbench.html", "text/html; charset=utf-8"},
 	"/workbench/workbench.css":                   {"workbench.css", "text/css; charset=utf-8"},
 	"/workbench/login/":                          {"login.html", "text/html; charset=utf-8"},
@@ -89,7 +86,7 @@ func (asset assetEntry) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := assets.ReadFile(asset.file)
 	if err != nil {
-		http.Error(w, "observer is unavailable", http.StatusServiceUnavailable)
+		http.Error(w, "asset is unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	w.Header().Set("Content-Type", asset.mediaType)

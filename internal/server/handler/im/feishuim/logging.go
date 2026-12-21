@@ -4,7 +4,7 @@ import (
 	"errors"
 	"log/slog"
 
-	"connie/internal/pkg/slogx"
+	"connie/internal/infra/slogx"
 )
 
 func emit(logger *slog.Logger, level slog.Level, event string, fields ...any) {

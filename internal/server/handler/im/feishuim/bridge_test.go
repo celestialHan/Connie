@@ -15,7 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"connie/internal/pkg/slogx"
+	"connie/internal/infra/slogx"
+	imservice "connie/internal/server/service/im"
 
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 )
@@ -105,11 +106,14 @@ type postedReply struct {
 }
 
 func (f *fakeFeishu) chatName(ctx context.Context, chatID string) string { return f.name }
+
 func (f *fakeFeishu) userName(ctx context.Context, openID string) string { return "查到的人名" }
+
 func (f *fakeFeishu) quoted(ctx context.Context, chatID, id string) quote {
 	f.operations = append(f.operations, "quote:"+id)
 	return quote{MessageID: id, Status: "available", TextExcerpt: "支付错误率升高"}
 }
+
 func (f *fakeFeishu) reply(ctx context.Context, target origin, text, uuid string) (string, error) {
 	f.operations = append(f.operations, "reply")
 	f.replies = append(f.replies, postedReply{target, text, uuid})
@@ -118,6 +122,7 @@ func (f *fakeFeishu) reply(ctx context.Context, target origin, text, uuid string
 	}
 	return "om_posted", nil
 }
+
 func (f *fakeFeishu) addReaction(ctx context.Context, id, emoji string) (string, error) {
 	f.operations = append(f.operations, emoji+":"+id)
 	if f.failReactions {
@@ -125,6 +130,7 @@ func (f *fakeFeishu) addReaction(ctx context.Context, id, emoji string) (string,
 	}
 	return "reaction-" + emoji, nil
 }
+
 func (f *fakeFeishu) removeReaction(ctx context.Context, id, reaction string) error {
 	f.operations = append(f.operations, "remove:"+reaction+":"+id)
 	return nil
@@ -144,11 +150,11 @@ func journalPath(t *testing.T) string {
 
 func newTestBridge(t *testing.T, path string, connie *fakeConnie, feishu *fakeFeishu) *bridge {
 	t.Helper()
-	store, err := openJournal(path, "binding")
+	store, err := imservice.OpenJournal(path, "binding")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = store.db.Close() })
+	t.Cleanup(func() { _ = store.Close() })
 	return &bridge{config: testConfig, journal: store, connie: connie, feishu: feishu, wake: make(chan struct{}, 1),
 		logger: slogx.NewJSONLogger(io.Discard)}
 }
@@ -179,7 +185,7 @@ func TestBridgeRecoversReplyAndReactionAcrossRestarts(t *testing.T) {
 	if c.logs != 0 || len(c.requests) != 1 || len(f.replies) != 0 {
 		t.Fatal("a reply cursor advanced without a confirmed Connie message mapping")
 	}
-	if err := b.journal.db.Close(); err != nil {
+	if err := b.journal.Close(); err != nil {
 		t.Fatal(err)
 	}
 	f.name = "新群名"
@@ -193,7 +199,7 @@ func TestBridgeRecoversReplyAndReactionAcrossRestarts(t *testing.T) {
 		submitted.Origin.SenderDisplayName != "林乔" || submitted.Origin.Quote == nil || submitted.Origin.Quote.TextExcerpt == "" {
 		t.Fatalf("missing Feishu context: %+v, %v", submitted, err)
 	}
-	if err := b.journal.db.Close(); err != nil {
+	if err := b.journal.Close(); err != nil {
 		t.Fatal(err)
 	}
 	b = newTestBridge(t, path, c, f)
@@ -263,15 +269,17 @@ func TestUnconfirmedReplyStopsAfterDeduplicationWindow(t *testing.T) {
 	}
 	now := time.Now()
 	b.cycle(ctx, now)
-	entries, err := b.journal.selectEntries(ctx, `stop_reason='' AND retry_at>0`)
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("Feishu rate limit did not schedule a retry: %d, %v", len(entries), err)
+	incoming, _ := fromEvent(b.config, decodeEvent(t, exampleEvent))
+	id := digest(b.config.TenantKey, b.config.AppID, incoming.Origin.MessageID)
+	entry, err := b.journal.FindMessage(ctx, id)
+	if err != nil || entry.StopReason != "" || entry.RetryAt <= 0 {
+		t.Fatalf("Feishu rate limit did not schedule a retry: %d, %v", entry.RetryAt, err)
 	}
 	b.cycle(ctx, now.Add(replyRetryWindow+time.Second))
 	b.cycle(ctx, now.Add(replyRetryWindow+2*time.Second))
-	entries, err = b.journal.selectEntries(ctx, `stop_reason='reply_unconfirmed' AND sent_id='' AND received_reaction=''`)
-	if err != nil || len(entries) != 1 || len(f.replies) != 1 || slices.Contains(f.operations, "DONE:om_request") {
-		t.Fatalf("expired reply did not preserve its uncertain state: %d, %v, operations %v", len(entries), err, f.operations)
+	entry, err = b.journal.FindMessage(ctx, id)
+	if err != nil || entry.StopReason != "reply_unconfirmed" || entry.SentID != "" || entry.ReceivedReaction != "" || len(f.replies) != 1 || slices.Contains(f.operations, "DONE:om_request") {
+		t.Fatalf("expired reply did not preserve its uncertain state: %s, %v, operations %v", entry.StopReason, err, f.operations)
 	}
 }
 

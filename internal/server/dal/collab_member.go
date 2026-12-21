@@ -3,7 +3,7 @@ package dal
 import (
 	"database/sql"
 
-	"connie/internal/pkg/wirejson"
+	"connie/internal/infra/jsonx"
 )
 
 func ControlledAttachProof(tx *sql.Tx, taskID string, claimID any, grantID any, cwd any) *sql.Row {
@@ -18,9 +18,9 @@ func UnsettledWorkerTasks(tx *sql.Tx, space string, worker string, workerAgain s
 	(?='' OR json_extract(data,'$.worker_id')=?) AND json_extract(data,'$.state') IN ('accepted','running','unknown')`, space, worker, workerAgain)
 }
 
-func ActiveSessionCount(tx *sql.Tx, daemon any, tool any, session any) *sql.Row {
+func ActiveSessionCount(tx *sql.Tx, daemon any, agentType any, session any) *sql.Row {
 	return tx.QueryRow(`SELECT count(*) FROM collab_worker WHERE json_extract(data,'$.daemon_id')=? AND
-	json_extract(data,'$.tool')=? AND json_extract(data,'$.session_id')=? AND json_extract(data,'$.state')!='detached'`, daemon, tool, session)
+	json_extract(data,'$.tool')=? AND json_extract(data,'$.session_id')=? AND json_extract(data,'$.state')!='detached'`, daemon, agentType, session)
 }
 
 func InFlightWorkerTasks(tx *sql.Tx, space any, worker string, workerAgain string) *sql.Row {
@@ -49,7 +49,7 @@ func StoppedEvent(tx *sql.Tx, stream string) *sql.Row {
 	return tx.QueryRow("SELECT data FROM collab_event WHERE stream=? AND kind='stopped' ORDER BY seq LIMIT 1", stream)
 }
 
-func PendingApprovals(tx *sql.Tx, owner any) ([]wirejson.Object, error) {
+func PendingApprovals(tx *sql.Tx, owner any) ([]jsonx.Object, error) {
 	return CollabRows(tx, `SELECT p.data FROM collab_spawn p JOIN collab_space s ON json_extract(p.data,'$.space_id')=s.id
 	WHERE json_extract(s.data,'$.owner_id')=? AND json_extract(s.data,'$.deleted_at') IS NULL
 	AND json_extract(p.data,'$.state')='pending' ORDER BY p.id`, owner)
@@ -69,7 +69,7 @@ func RetainRegistration(tx *sql.Tx, daemon any, session string, registration any
 	return tx.Exec("INSERT INTO collab_retained_registration VALUES(?,?,?)", daemon, session, registration)
 }
 
-func ProjectedWorkers(tx *sql.Tx, space, worker string) ([]wirejson.Object, error) {
+func ProjectedWorkers(tx *sql.Tx, space, worker string) ([]jsonx.Object, error) {
 	return CollabRows(tx, `SELECT json_set(w.data,
 		'$.role', (SELECT json_extract(s.data,'$.role') FROM collab_spawn s
 			WHERE json_extract(s.data,'$.space_id')=? AND json_extract(s.data,'$.worker_id')=w.id
@@ -84,18 +84,19 @@ func ProjectedWorkers(tx *sql.Tx, space, worker string) ([]wirejson.Object, erro
 		AND json_extract(w.data,'$.removed_at') IS NULL AND (?='' OR w.id=?) ORDER BY w.id`, space, space, space, worker, worker)
 }
 
-func WorkWaterline(tx *sql.Tx, daemon any, owner any) *sql.Row {
+func EventWaterline(tx *sql.Tx, daemon any, owner any) *sql.Row {
 	return tx.QueryRow(`SELECT COALESCE(MAX(e.cursor),0) FROM collab_event e JOIN collab_space s ON s.id=e.space_id
     WHERE json_extract(e.data,'$.daemon_id')=? AND json_extract(s.data,'$.owner_id')=?`, daemon, owner)
 }
 
-func WorkCandidates(tx *sql.Tx, position int64, after int64, upper int64, spawnPosition int64, spawnUpper int64, spawnAfter int64, now int64, deliveryPosition int64, deliveryUpper int64, daemon any, owner any, limit int) ([]wirejson.Object, error) {
+func EventCandidates(tx *sql.Tx, position int64, after int64, upper int64, spawnPosition int64, spawnUpper int64, spawnAfter int64, now int64, deliveryPosition int64, deliveryUpper int64, daemon any, owner any, limit int) ([]jsonx.Object, error) {
 	return CollabRows(tx, `WITH candidates AS (
 			SELECT cursor, space_id, data FROM collab_event
-			WHERE cursor>max(?,?) AND cursor<=? AND kind!='spawn'
+			WHERE cursor>max(?,?) AND cursor<=? AND kind NOT IN ('spawn','worker_message_notice')
 			UNION ALL
 			SELECT e.cursor, e.space_id, e.data FROM collab_event e
 			WHERE e.cursor>? AND e.cursor<=min(?,?) AND e.kind IN ('task','wake')
+			AND json_extract(e.data,'$.cooperative_worker_id') IS NULL
 			AND COALESCE(json_extract(e.data,'$.notification_only'),0)=0
 			AND NOT EXISTS (SELECT 1 FROM collab_claim c WHERE json_extract(c.data,'$.work_id')=json_extract(e.data,'$.work_id'))
 			UNION ALL
@@ -110,7 +111,7 @@ func WorkCandidates(tx *sql.Tx, position int64, after int64, upper int64, spawnP
 		ORDER BY e.cursor LIMIT ?`, position, after, upper, spawnPosition, spawnUpper, spawnAfter, now, deliveryPosition, deliveryUpper, daemon, owner, limit)
 }
 
-func WorkClaims(tx *sql.Tx, after string, daemon any, owner any, limit int) ([]wirejson.Object, error) {
+func EventClaims(tx *sql.Tx, after string, daemon any, owner any, limit int) ([]jsonx.Object, error) {
 	return CollabRows(tx, `SELECT cl.data FROM collab_claim cl
     JOIN collab_space s ON s.id=json_extract(cl.data,'$.space_id')
     WHERE cl.id>? AND json_extract(cl.data,'$.daemon_id')=? AND json_extract(s.data,'$.owner_id')=?
@@ -118,9 +119,9 @@ func WorkClaims(tx *sql.Tx, after string, daemon any, owner any, limit int) ([]w
     AND json_extract(cl.data,'$.state') NOT IN ('completed','failed') ORDER BY cl.id LIMIT ?`, after, daemon, owner, limit)
 }
 
-func WorkDelivery(tx *sql.Tx, cursor int64, daemon any, owner any) *sql.Row {
+func EventDelivery(tx *sql.Tx, cursor int64, daemon any, owner any) *sql.Row {
 	return tx.QueryRow(`SELECT json_set(e.data,'$.cursor',e.cursor) FROM collab_event e
-		JOIN collab_space s ON s.id=e.space_id WHERE e.cursor=? AND
+		JOIN collab_space s ON s.id=e.space_id WHERE e.cursor=? AND e.kind!='worker_message_notice' AND
 		json_extract(e.data,'$.daemon_id')=? AND json_extract(s.data,'$.owner_id')=?`, cursor, daemon, owner)
 }
 
@@ -138,7 +139,7 @@ func RejectUnstartedWorkerSpawns(tx *sql.Tx, space, worker string) (sql.Result, 
 		AND json_extract(data,'$.launch_state')='not_started' AND json_extract(data,'$.state') IN ('pending','approved')`, space, worker)
 }
 
-func VisibleWorkers(tx *sql.Tx, space string) ([]wirejson.Object, error) {
+func VisibleWorkers(tx *sql.Tx, space string) ([]jsonx.Object, error) {
 	return CollabRows(tx, `SELECT data FROM collab_worker WHERE json_extract(data,'$.space_id')=?
 		AND json_extract(data,'$.removed_at') IS NULL ORDER BY id`, space)
 }

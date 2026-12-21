@@ -7,7 +7,6 @@ services:
       - server
       - --listen=0.0.0.0:8080
       - --db=/var/lib/connie/sqlite/server.sqlite
-      - --artifacts=/var/lib/connie/artifacts
       - --message-attachments=/var/lib/connie/message-attachments
       - --config=/etc/connie/config.json
     read_only: true
@@ -20,17 +19,15 @@ services:
       - /tmp:rw,noexec,nosuid,nodev,mode=1777
     volumes:
       - sqlite:/var/lib/connie/sqlite
-      - artifacts:/var/lib/connie/artifacts
       - message-attachments:/var/lib/connie/message-attachments
       - ./config.example.json:/etc/connie/config.json:ro
     networks:
-      - mock
+      - backend
 
 networks:
-  mock:
+  backend:
     internal: true
 
 volumes:
   sqlite:
-  artifacts:
   message-attachments:

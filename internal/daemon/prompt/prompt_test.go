@@ -1,0 +1,75 @@
+package prompt
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestGuidanceByRole(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, expected string
+		approval             bool
+	}{
+		{"router", RouterGuidance("demo", false), "connie inbox", false},
+		{"router with approval", RouterGuidance("demo", true), "connie inbox", true},
+		{"controlled", ControlledGuidance("demo", false), "connie inbox", false},
+		{"controlled with approval", ControlledGuidance("demo", true), "connie inbox", true},
+		{"cooperative", CooperativeGuidance("demo", "alice"), "--reference worker", false},
+	} {
+		if !strings.Contains(tc.text, tc.expected) || !strings.Contains(tc.text, "demo") ||
+			strings.Contains(tc.text, "require_escalated") != tc.approval {
+			t.Errorf("%s: unexpected guidance %q", tc.name, tc.text)
+		}
+	}
+}
+
+func TestWorkerJoinedKeepsMemberNameInJSON(t *testing.T) {
+	const name = "Alice \"{{worker}}\"\n{\"tool\":\"other\"}"
+	header, raw, ok := strings.Cut(WorkerJoined(name, "worker-42", "codex"), "\n")
+	var metadata map[string]string
+	if !ok || header != Instruction("deliveries.worker-joined") || json.Unmarshal([]byte(raw), &metadata) != nil ||
+		len(metadata) != 3 || metadata["session_name"] != name || metadata["worker_id"] != "worker-42" || metadata["tool"] != "codex" {
+		t.Fatalf("unexpected roster metadata: %q", raw)
+	}
+}
+
+func TestInstructionSubstitutions(t *testing.T) {
+	for _, tc := range []struct {
+		text, first, second string
+	}{
+		{Guidance("demo", "{{space}}"), "{{space}}", "demo"},
+		{WorkerRemoved("Alice {{worker}}", "worker-42"), "Alice {{worker}}", "worker-42"},
+	} {
+		if !strings.Contains(tc.text, tc.first) || !strings.Contains(tc.text, tc.second) {
+			t.Errorf("substitution changed literal data: %q", tc.text)
+		}
+	}
+}
+
+func TestInstructionFields(t *testing.T) {
+	fields := map[string][]string{
+		"common.identity":           {"role", "space"},
+		"controlled-worker.role":    {"label"},
+		"cooperative-worker.header": {"session"},
+		"deliveries.router-result":  {"item"},
+		"deliveries.update":         {"space"},
+		"deliveries.worker-removed": {"name", "worker"},
+	}
+	for key, body := range instructions {
+		for _, field := range fields[key] {
+			token := "{{" + field + "}}"
+			if !strings.Contains(body, token) {
+				t.Errorf("%s missing %s", key, token)
+			}
+			body = strings.ReplaceAll(body, token, "")
+		}
+		if strings.Contains(body, "{{") || strings.Contains(body, "}}") {
+			t.Errorf("%s has an unrecognized placeholder", key)
+		}
+		delete(fields, key)
+	}
+	for key := range fields {
+		t.Errorf("missing instruction %s", key)
+	}
+}

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createAPI, routeHash } from '../workbench.js';
 import {
-  serverId, base, parse, response, hasClass, composerInputs, flush, deferred, workbench,
+  serverId, base, parse, response, hasClass, composerInputs, flush, deferred, workbench, assertFocusAnchors,
 } from './test-helpers.mjs';
 
 test('non-interactive layout containers omit tabindex and avoid focus outlines while controls keep :focus-visible', async t => {
@@ -17,6 +17,7 @@ test('non-interactive layout containers omit tabindex and avoid focus outlines w
   };
   const pendingDecision = deferred();
   const wb = await workbench(t, {
+    signedIn: true,
     hash: routeHash({ ...base, tab: 'pmo' }),
     scrollHeight: 1400,
     clientHeight: 500,
@@ -41,13 +42,7 @@ test('non-interactive layout containers omit tabindex and avoid focus outlines w
   assert.equal(wb.ids.members.attributes.get('tabindex'), undefined);
 
   // Programmatic anchors stay outside the tab order, including the conversation heading.
-  const mainTabindexed = [...wb.ids.main.walk()].filter(node => node !== wb.ids.main && node.attributes.has('tabindex'));
-  for (const node of mainTabindexed) {
-    assert.ok(['article', 'h1'].includes(node.localName), node.dataset.focus);
-    assert.ok(!node.attributes.has('role') && !node.attributes.has('contenteditable'), node.dataset.focus);
-    assert.ok(node.dataset.focus, 'expected a programmatic focus anchor');
-    assert.equal(node.attributes.get('tabindex'), '-1', node.dataset.focus);
-  }
+  const mainTabindexed = assertFocusAnchors(wb.ids.main);
   assert.ok(mainTabindexed.some(node => node.dataset.focus === 'conversation-title'));
   const approvalFocus = mainTabindexed.find(node => hasClass(node, 'approval'));
   assert.ok(approvalFocus);
@@ -81,8 +76,14 @@ test('non-interactive layout containers omit tabindex and avoid focus outlines w
 
   // Static markup keeps tabindex="-1" only on #main and tabindex="0" only on the keyboard-operable #rail-resize separator.
   const html = readFileSync(new URL('../workbench.html', import.meta.url), 'utf8');
-  const htmlTabindexes = [...html.matchAll(/<([a-z0-9-]+)\b([^>]*\btabindex="([^"]+)"[^>]*)>/gi)]
-    .map(([, tag, attrs, value]) => ({ tag, id: attrs.match(/\bid="([^"]+)"/)?.[1], role: attrs.match(/\brole="([^"]+)"/)?.[1], value }));
+  const htmlTabindexes = [...html.matchAll(/<([a-z0-9-]+)\b([^>]*\stabindex\b[^>]*)>/gi)]
+    .map(([, tag, attrs]) => {
+      const fields = {};
+      for (const [, name, double, single, bare] of attrs.matchAll(/\s(id|role|tabindex)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
+        fields[name.toLowerCase()] = double ?? single ?? bare;
+      }
+      return { tag, id: fields.id, role: fields.role, value: fields.tabindex };
+    });
   assert.deepEqual(htmlTabindexes, [
     { tag: 'div', id: 'rail-resize', role: 'separator', value: '0' },
     { tag: 'main', id: 'main', role: undefined, value: '-1' },
