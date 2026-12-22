@@ -1,0 +1,158 @@
+# Connie
+
+**Bring your team's local Codex sessions into one project.**
+
+[中文](README.md) · [Quick start](#quick-start) · [Attach a session](#attach-a-session) · [Architecture](docs/architecture.md) · [Security](docs/security.md)
+
+Give the **Router** a goal in one conversation. It divides the work, follows up on blockers, checks the evidence and brings the answer back to you. Each **Worker** runs on a team member's computer. You can bring in a session that already knows the codebase or start a fresh one for an independent review.
+
+Connie currently supports Codex. One Go binary includes the CLI, web workbench, Server and Daemon. Run everything on one machine or share a Server while each teammate runs a local Daemon.
+
+## Example · Reviewing a release
+
+Say you've changed the login flow. [Attach the session](#attach-a-session) that knows the authentication code as “Auth review” and ask the Router to coordinate a second opinion.
+
+> Have Auth review inspect the change. Ask a fresh session to test whether an old session still works after sign-out. Tell me what each session verified, show the evidence and flag any gaps.
+
+```mermaid
+flowchart LR
+    U["You"] -->|Goal| R["Router"]
+    R -->|Review the diff| A["Existing Worker"]
+    R -->|Test sign-out| B["New Worker"]
+    A -->|Risks and code references| R
+    B -->|Test results| R
+    R -->|Findings and open questions| U
+```
+
+- **Keep context.** An existing Worker keeps its own conversation history and controls execution. It claims tasks and reports results, which the workbench labels as self-reported.
+- **Get an independent check.** When the Router requests a managed Worker, review its working directory and purpose in the conversation. The local Daemon starts it after approval. It does not automatically inherit personal chat history.
+- **Review the outcome.** Follow assignments in the Tasks tab or talk to a Worker directly. Private messages stay in that conversation. The Router uses task reports and supporting evidence to answer the original request.
+
+## Quick start
+
+Build the preview from source with Git and Go 1.26.0 or later. Use macOS, Linux or a WSL 2 Linux distribution on Windows (amd64 or arm64). The workbench runs without a separate Node.js or database installation.
+
+```sh
+git clone https://github.com/celestialHan/Connie.git
+cd Connie
+mkdir -p tmp/bin
+CGO_ENABLED=0 go build -mod=readonly -trimpath -o tmp/bin/connie ./cmd/connie
+export PATH="$PWD/tmp/bin:$PATH"
+export CONNIE_HOME="$HOME/.connie-preview"
+connie up
+```
+
+Open the [local workbench](http://localhost:8787/workbench/). Keep using this shell or set the same `PATH` and `CONNIE_HOME` in each new shell. If the default port is busy, choose another on first launch with `connie up --port 8790`.
+
+### Get your first reply
+
+Install Codex CLI 0.165.0 or later on the machine that will run your agents. If you installed Codex after starting Connie, run `connie stop` followed by `connie up`. The Router and managed Workers use separate profiles by default. On first startup, `degraded` with reason `isolated_home_not_logged_in` means the isolated profile still needs to sign in.
+
+If you configured [Google owner sign-in](#workbench-approvals), click **登录 Codex** in the workbench and follow the browser prompts. Otherwise, run these commands on the host. Only the first is needed to chat with the Router.
+
+```sh
+HOME="$CONNIE_HOME/router-home" CODEX_HOME="$CONNIE_HOME/router-home" codex login
+HOME="$CONNIE_HOME/worker-home" CODEX_HOME="$CONNIE_HOME/worker-home" codex login
+```
+
+The Daemon periodically checks again. When the Router is ready, click **创建项目** (Create project), open the Router conversation and ask “What is 17 × 23?” A reply of **391** verifies the round trip.
+
+### Attach a session
+
+Click **接入已有会话** next to Worker in the member list. Alternatively, run this command from the existing session's working directory, replacing `SPACE_ID` with your project's ID.
+
+```sh
+connie attach --space SPACE_ID --name "Auth review" --json
+```
+
+Keep the returned `session_id`. Check messages with `connie inbox --session CS_ID` and claim assigned tasks before starting work. Joining does not expand the session's local permissions. See the [Worker command reference](skills/collab/references/worker.md).
+
+## Workbench approvals
+
+Codex sign-in lets an agent run tasks. Google sign-in identifies the instance owner. Approving managed Worker launches, enabling automatic launch approval and granting sandbox exceptions require the signed-in owner. Without Google sign-in you can still inspect requests, reject them and revoke grants.
+
+<details>
+<summary>Set up Google sign-in and manage access</summary>
+
+1. Add the exact workbench origin, such as `http://localhost:8787`, to your Google web client's authorized JavaScript origins. Match the port you use.
+2. Run `connie stop`. Save the following as `$CONNIE_HOME/config/google.json` with mode `0600`. Replace the examples with your public client ID and owner account. Never include a client secret.
+3. Run `connie up` and sign in with the designated account. You may use a Google subject ID in `owner_sub` instead of `owner_gmail`. Set exactly one.
+
+```json
+{
+  "client_id": "YOUR_CLIENT_ID.apps.googleusercontent.com",
+  "owner_gmail": "your-account@gmail.com"
+}
+```
+
+Workbench sessions last 30 days and renew on foreground use. Sign out in Settings → Workbench account. Automatic launch approval stays enabled for the project until explicitly disabled, even after sign-out. See [approval scope](docs/security.md#授权的范围与期限).
+
+Under Settings → Codex Environment, choose separately for each role whether to reuse local file credentials, preferences, instructions, skills and MCP services. The source is the Daemon's startup `CODEX_HOME`, defaulting to `~/.codex`. Links are writable in both directions. MCP services can run local programs. Changes affect every project on the instance and may require restarting existing processes. Read the [profile sharing notes](docs/security.md#codex-环境继承) before enabling access.
+
+</details>
+
+## Team setup
+
+The Server records membership, task ownership and approvals. Each Daemon connects outbound, manages local agents and reports results. Project messages and reports pass through the Server. Use trusted machines and keep the workbench and local management endpoints on loopback.
+
+<details>
+<summary>Pair a workbench with a device on a standalone deployment</summary>
+
+On a single machine, `connie up` handles pairing. A standalone workbench currently supports one owner and one designated management device. Set the Server's `--workbench-home` to a private directory and configure Google sign-in there. Expose only the collaboration API to remote Daemons through an HTTPS reverse proxy with WebSocket upgrade support.
+
+Create `config/workbench-device.json` under both the Server's private directory and the Daemon's `CONNIE_HOME`. Use directory mode `0700` and file mode `0600`. Both files must specify the same registered Daemon ID owned by `local-user`, the exact Server origin used by the Daemon and a dedicated random 32-byte key encoded as 64 hex digits.
+
+```json
+{
+  "daemon_id": "YOUR_DAEMON_ID",
+  "origin": "https://server.example.org",
+  "key": "REPLACE_WITH_64_RANDOM_HEX_DIGITS",
+  "google": true,
+  "allow": []
+}
+```
+
+On the device only, opt into `sessions` (discovery and attachment), `approvals` (including sandbox exceptions) or `codex` (including personal history and configuration management). Review [device authorization](docs/security.md#设备授权) before granting access.
+
+</details>
+
+<details>
+<summary>Connect a Feishu group to the Router</summary>
+
+1. Enable a bot for your Feishu app. Grant permissions to receive mentions, reply and read quoted messages. Get the [bot ID](https://open.feishu.cn/document/client-docs/bot-v3/bot-overview) and [tenant key](https://open.feishu.cn/document/server-docs/api-call-guide/calling-process/get-access-token?lang=zh-CN).
+2. Register the bot in `$CONNIE_HOME/config/feishu-bots.json` with mode `0600`. For a standalone Server, set `--im-config-dir`.
+3. Start the Server, bind the group in the project's Settings → IM and authorize members using this app's `open_id` values. A bot can serve several projects.
+4. Once connected, [subscribe to events](https://open.feishu.cn/document/ukTMukTMukTM/uYDNxYjL2QTM24iN0EjN/event-subscription-configure-), select `im.message.receive_v1` and publish the app. Add the bot to the group. Ask an authorized member to mention it and verify the reply in the original thread.
+
+```json
+[
+  {
+    "name": "Connie",
+    "app_id": "cli_YOUR_APP_ID",
+    "app_secret": "YOUR_APP_SECRET",
+    "bot_open_id": "ou_YOUR_BOT_ID",
+    "tenant_key": "YOUR_TENANT_KEY"
+  }
+]
+```
+
+</details>
+
+## Troubleshooting
+
+| Symptom | First check |
+| --- | --- |
+| Workbench unreachable | Run `connie status` to check the URL and both processes. |
+| Codex not found | Set `CONNIE_CODEX_BIN` to the executable's absolute path before startup. |
+| Welcome message but no reply | Check the Router profile's login, then inspect `connie logs --component daemon --tail 50` for capability or session recovery errors. |
+| Worker request still pending | Check the approval card in the Router conversation, owner sign-in and request expiry. |
+| Reply visible only in the workbench | Check the Feishu binding, member IDs and [delivery logs](internal/infra/slogx/LOGGING.md#im). |
+| Local storage errors | Run `connie doctor` with the correct `CONNIE_HOME`. |
+
+Stop the current instance with `connie stop`. Before upgrading, stop the old processes and run `connie up` with the new binary. Use separate directories and ports for concurrent instances. See [instance administration](skills/collab/references/instance.md).
+
+## Design and development
+
+- [Product design](docs/product-design.md) · [Architecture](docs/architecture.md) · [Recovery and delivery](docs/reliability.md) (in Chinese)
+- [Contributor guide](AGENTS.md) · [Test commands](package.json) · [Lint guide](.github/lint/README.md)
+- [Report a vulnerability privately](SECURITY.md) · [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.txt)
