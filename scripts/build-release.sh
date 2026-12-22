@@ -32,7 +32,8 @@ mkdir "$stage"
 printf '{"schema_version":1,"version":"%s","target":"%s"}\n' "$version" "$target" > "$stage/release.json"
 (cd "$stage" && sha256 connie release.json > SHA256SUMS)
 name="connie-$version-${target%/*}-${target#*/}.tar.gz"
-tar -czf "$scratch/$name" -C "$stage" connie release.json SHA256SUMS
+# Keep AppleDouble metadata out of the three-file release format.
+COPYFILE_DISABLE=1 tar -czf "$scratch/$name" -C "$stage" connie release.json SHA256SUMS
 (cd "$scratch" && sha256 "$name" > "$name.sha256")
 mv -f "$scratch/$name" "$scratch/$name.sha256" "$output/"
 printf '%s\n' "$output/$name"

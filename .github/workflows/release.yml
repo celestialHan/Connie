@@ -64,7 +64,9 @@ jobs:
             scripts/build-release.sh "$target" "$VERSION" "$RUNNER_TEMP/connie-release"
           done
           cd "$RUNNER_TEMP/connie-release"
+          cp "$GITHUB_WORKSPACE/LICENSE" "$GITHUB_WORKSPACE/THIRD_PARTY_NOTICES.txt" .
           cat ./*.sha256 > SHA256SUMS.txt
+          sha256sum LICENSE THIRD_PARTY_NOTICES.txt >> SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
           archive="connie-$VERSION-linux-amd64.tar.gz"
           checksum=$(awk 'NR == 1 {print $1}' "$archive.sha256")
@@ -78,11 +80,11 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/connie-release"
           if gh release view "$TAG" >/dev/null; then
-            gh release upload "$TAG" ./*.tar.gz ./*.sha256 SHA256SUMS.txt --clobber
+            gh release upload "$TAG" ./*.tar.gz ./*.sha256 SHA256SUMS.txt LICENSE THIRD_PARTY_NOTICES.txt --clobber
             gh api --method POST "repos/$GH_REPO/releases/generate-notes" \
               -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" --jq .body > "$RUNNER_TEMP/connie-release-notes.md"
             gh release edit "$TAG" --notes-file "$RUNNER_TEMP/connie-release-notes.md" --draft=false
           else
-            gh release create "$TAG" ./*.tar.gz ./*.sha256 SHA256SUMS.txt \
+            gh release create "$TAG" ./*.tar.gz ./*.sha256 SHA256SUMS.txt LICENSE THIRD_PARTY_NOTICES.txt \
               --target "$GITHUB_SHA" --generate-notes
           fi

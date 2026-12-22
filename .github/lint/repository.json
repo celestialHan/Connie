@@ -181,6 +181,9 @@
       "files": [
         "architecture.md",
         "product-design.md",
+        "readme-attach-entry.jpg",
+        "readme-attach-sessions.jpg",
+        "readme-demo.jpg",
         "reliability.md",
         "security.md"
       ]
@@ -216,7 +219,11 @@
       ".gitignore",
       "AGENTS.md",
       "Dockerfile",
+      "LICENSE",
       "README.md",
+      "README.en.md",
+      "SECURITY.md",
+      "THIRD_PARTY_NOTICES.txt",
       "compose.yaml",
       "config.example.json",
       "go.mod",
