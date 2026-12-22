@@ -7,6 +7,6 @@
 - [WebSocket](handler/websocket.go) 只处理协议升级、心跳和帧读写。接入鉴权和协议协商归 [member](handler/member/connection.go)，[push](service/push/) 在事务提交后推送事件，并管理设备请求。设备请求只在原连接上有效，重连时不重发。
 - [Service](service/coordination/service.go) 统一管理请求鉴权和事务。权限检查与业务写入在同一事务内完成，提交后再推送事件、调用设备或读取脱敏所需的数据。[DAL](dal/sqlite.go) 负责存储初始化、健康检查和持久化。严格遵循 `Handler → Service → DAL`，Handler 不接触数据库。`service/` 根目录只放模块目录，各模块在 `service.go` 定义对外接口，包外仅通过构造函数取得接口并调用。
 - `service/auth` 管理工作台登录与会话。[浏览器会话](handler/auth/session.go) 和 [Agent 配置](handler/agent/device.go) 共用工作台入口，设备离线不影响登录态。设备请求只发给配对的 Daemon，不转发登录凭据，不在数据库事务内等待设备响应。
-- 项目 IM 的渠道注册及存储路径由 [handler/im](handler/im/providers.go) 管理，项目规则在 `service/im`，绑定读写在 `dal`。接入步骤见 [README](../../README.md#飞书-router--feishu-router)。
+- 项目 IM 的渠道注册及存储路径由 [handler/im](handler/im/providers.go) 管理，项目规则在 `service/im`，绑定读写在 `dal`。接入步骤见 [飞书接入说明](../../README.en.md#feishu)。
 - `model` 共享实体与信封数据结构。业务子包按需声明接口，避免反向依赖 Handler 根包。Connie 消息使用[共享协议](../protocol/json.go)的严格解码规则。飞书回调使用 [jsonx](../infra/jsonx/) 解码，保留第三方数字格式。
 - `dal` 独占 `server.db` 和存放 `attachment-*` 文件的聊天附件目录。修改时保持协作协议和受控成员的权限边界。

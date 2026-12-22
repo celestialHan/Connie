@@ -2,11 +2,21 @@
 
 **Connie 是一款极简的多人多 Agent 协同产品，让多个独立的 Agent Session 组成 Router-Worker 架构的协同团队**
 
-[English](README.en.md) · [快速开始](#快速开始) · [接入已有会话](#接入已有会话) · [架构设计](docs/architecture.md) · [安全边界](docs/security.md)
+[English](README.en.md) · [快速开始](#快速开始) · [使用案例](#使用案例) · [接入已有会话](#接入已有会话) · [架构设计](docs/architecture.md) · [安全边界](docs/security.md)
 
 Connie 项目的目的是探索**极简的，Agent-Friendly 的协同产品架构**。其完全复用用户的 Agent Session 去搭建协同团队，框架会启动一个独立的 Router Session，其可以拆分任务，启动多个 Worker Session 并协调他们的工作。用户可以将本地已有的 Agent Session 加入团队作为 Worker Session，并复用之前的存量上下文。用户只需要和 Router 进行交互，无需感知 Worker 的执行细节
 
 Connie 采用「Runtime Daemon + Server」的架构，可以支持单机协同和跨设备多人协同部署。命令行、工作台、Server 和 Daemon 随同一个 Go 可执行文件发布。个人可以在一台电脑上运行全部组件，团队可以共享 Server，在各自的电脑上运行 Daemon。
+
+```mermaid
+flowchart LR
+    U["用户"] -->|提出目标| R["Router"]
+    R -->|分派任务| A["已有 Worker · 沿用会话上下文"]
+    R -->|获批后启动| B["新建 Worker · 独立执行"]
+    A -->|汇报结果| R
+    B -->|汇报结果| R
+    R -->|核对并交付| U
+```
 
 ## 目前支持的 Agent
 
@@ -31,7 +41,7 @@ Connie 采用「Runtime Daemon + Server」的架构，可以支持单机协同�
 
 请先确认执行电脑已安装 Codex CLI 0.165.0 或更高版本。若启动后才安装，请运行 `connie stop` 再运行 `connie up`。Router 和受控 Worker 默认使用各自的 Codex 配置。首次看到 `degraded` 且原因为 `isolated_home_not_logged_in`，表示独立配置尚未登录。
 
-已配置 [Google 所有者登录](#工作台审批)时，点击顶部「登录 Codex」完成授权。未配置时，在运行 Connie 的电脑上执行以下命令。先确认当前终端的 `CONNIE_HOME` 与启动时一致。只想试聊时，执行第一条即可。Daemon 会定期重新检测。
+已配置 [Google 所有者登录](README.en.md#workbench-approvals)时，点击顶部「登录 Codex」完成授权。未配置时，在运行 Connie 的电脑上执行以下命令。先确认当前终端的 `CONNIE_HOME` 与启动时一致。只想试聊时，执行第一条即可。Daemon 会定期重新检测。
 
 ```sh
 HOME="$CONNIE_HOME/router-home" CODEX_HOME="$CONNIE_HOME/router-home" codex login
@@ -78,32 +88,24 @@ git clone https://github.com/celestialHan/Connie.git &&
 
 </details>
 
-## 一次发布前检查
+## 使用案例
 
-假设你改了登录逻辑，想在发版前找出风险。先[接入已有会话](#接入已有会话)，将它命名为「登录模块评审」，再把这段话发给 Router。
+我们用 Connie 检查了这份 README。把两个会话接入项目后，只向 Router 提了一个要求。
 
-> 请让「登录模块评审」检查这次改动，再找一个独立会话验证退出后旧会话是否失效。把已验证的结论、证据和还没测的场景一起发给我。
+> 帮我检查 README，找出失效的链接，再看看中英文版的安装命令是否一致。
 
-```mermaid
-flowchart LR
-    U["你"] -->|目标| R["Router"]
-    R -->|审查变更| A["已有 Worker"]
-    R -->|独立验证| B["新建 Worker"]
-    A -->|风险与代码位置| R
-    B -->|测试结果| R
-    R -->|结论与待确认项| U
-```
+Router 把任务分给两个 Worker。「链接检查」找到了两处指向已删除标题的链接。「安装验证」对比了登录、安装和源码构建这三组命令，确认中英文一致，且都通过了 Shell 语法检查。两份结果回到原对话，Router 列出了需要修改的文件和链接。
 
-- **沿用上下文。** 已有 Worker 保留自己的会话历史和执行控制权，主动领取任务并汇报结果。工作台标明哪些结果来自会话自报。
-- **独立验证。** Router 可以申请新建受控 Worker。你在对话里核对工作目录和原因，批准后由本机 Daemon 启动。新会话不会自动继承个人聊天历史。
-- **核对交付。** 你可以在「任务」里看分工，也可以直接和某个 Worker 讨论细节。私聊只留在对应会话。Router 依据任务报告和可核查的证据给出结论。
+![Connie 工作台中，Router 将 README 检查分给两个 Worker，并在原对话汇总结果](docs/readme-demo.jpg)
 
-### 接入已有会话
+*本地演示使用修复前的文档。脚本模拟 Agent，任务派发、领取、结果回传和工作台展示均通过 Connie 完成。*
+
+## 接入已有会话
 
 在成员列表的 Worker 旁点击「接入已有会话」，选择要加入的本机会话。也可以让已有会话在自己的工作目录下运行以下命令，将 `SPACE_ID` 换成目标项目的 ID。
 
 ```sh
-connie attach --space SPACE_ID --name "登录模块评审" --json
+connie attach --space SPACE_ID --name "链接检查" --json
 ```
 
 保存返回的 `session_id`。用 `connie inbox --session CS_ID` 查看消息，收到任务后先领取再执行。接入不会扩大原会话的本机权限。详见 [Worker 命令参考](skills/collab/references/worker.md)。

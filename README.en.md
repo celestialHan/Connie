@@ -2,11 +2,21 @@
 
 **Bring your team's local Codex sessions into one project.**
 
-[中文](README.md) · [Quick start](#quick-start) · [Attach a session](#attach-a-session) · [Architecture](docs/architecture.md) · [Security](docs/security.md)
+[中文](README.md) · [Quick start](#quick-start) · [Example](#example) · [Attach a session](#attach-a-session) · [Architecture](docs/architecture.md) · [Security](docs/security.md)
 
 Give the **Router** a goal in one conversation. It divides the work, follows up on blockers, checks the evidence and brings the answer back to you. Each **Worker** runs on a team member's computer. You can bring in a session that already knows the codebase or start a fresh one for an independent review.
 
 Connie currently supports Codex. One Go binary includes the CLI, web workbench, Server and Daemon. Run everything on one machine or share a Server while each teammate runs a local Daemon.
+
+```mermaid
+flowchart LR
+    U["User"] -->|Goal| R["Router"]
+    R -->|Assign work| A["Existing Worker · prior context"]
+    R -->|Start after approval| B["New Worker · fresh session"]
+    A -->|Results| R
+    B -->|Results| R
+    R -->|Check and deliver| U
+```
 
 ## Quick start
 
@@ -76,32 +86,24 @@ git clone https://github.com/celestialHan/Connie.git &&
 
 </details>
 
-## Example · Reviewing a release
+## Example
 
-Say you've changed the login flow. [Attach the session](#attach-a-session) that knows the authentication code as “Auth review” and ask the Router to coordinate a second opinion.
+We used Connie to review this README. With two sessions attached, we sent one request to the Router.
 
-> Have Auth review inspect the change. Ask a fresh session to test whether an old session still works after sign-out. Tell me what each session verified, show the evidence and flag any gaps.
+> Check the README for broken links and compare the installation commands in the Chinese and English editions.
 
-```mermaid
-flowchart LR
-    U["You"] -->|Goal| R["Router"]
-    R -->|Review the diff| A["Existing Worker"]
-    R -->|Test sign-out| B["New Worker"]
-    A -->|Risks and code references| R
-    B -->|Test results| R
-    R -->|Findings and open questions| U
-```
+The Router split the work between two Workers. One found two links pointing to deleted headings. The other confirmed that the sign-in, package installation and source build commands matched across languages and passed shell syntax checks. The Router brought both reports back to the original conversation and listed the files and links to fix.
 
-- **Keep context.** An existing Worker keeps its own conversation history and controls execution. It claims tasks and reports results, which the workbench labels as self-reported.
-- **Get an independent check.** When the Router requests a managed Worker, review its working directory and purpose in the conversation. The local Daemon starts it after approval. It does not automatically inherit personal chat history.
-- **Review the outcome.** Follow assignments in the Tasks tab or talk to a Worker directly. Private messages stay in that conversation. The Router uses task reports and supporting evidence to answer the original request.
+![Connie workbench showing the request, two Worker reports and the Router’s findings](docs/readme-demo.jpg)
 
-### Attach a session
+*This local demo used the documents before the fixes. Scripts simulated the agents. Connie handled task dispatch, claims, reporting and display.*
+
+## Attach a session
 
 Click **接入已有会话** next to Worker in the member list. Alternatively, run this command from the existing session's working directory, replacing `SPACE_ID` with your project's ID.
 
 ```sh
-connie attach --space SPACE_ID --name "Auth review" --json
+connie attach --space SPACE_ID --name "Link check" --json
 ```
 
 Keep the returned `session_id`. Check messages with `connie inbox --session CS_ID` and claim assigned tasks before starting work. Joining does not expand the session's local permissions. See the [Worker command reference](skills/collab/references/worker.md).
@@ -154,6 +156,8 @@ Create `config/workbench-device.json` under both the Server's private directory 
 On the device only, opt into `sessions` (discovery and attachment), `approvals` (including sandbox exceptions) or `codex` (including personal history and configuration management). Review [device authorization](docs/security.md#设备授权) before granting access.
 
 </details>
+
+### Feishu
 
 <details>
 <summary>Connect a Feishu group to the Router</summary>
