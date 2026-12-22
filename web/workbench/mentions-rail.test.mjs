@@ -373,7 +373,8 @@ test('PMO conversation hides visible scrollbars while preserving scrolling, bott
   assert.doesNotMatch(mainRule[0], /\boverflow(?:-[xy])?\s*:\s*(?:auto|scroll)/);
   assert.doesNotMatch(projectMainRule[0], /\boverflow(?:-[xy])?\s*:\s*(?:auto|scroll)/);
   assert.doesNotMatch(pageRule[0], /\boverflow(?:-[xy])?\s*:\s*(?:auto|scroll)/);
-  assert.match(css, /\.workspace\[data-page="project"\]\s*\{[^}]*height:\s*calc\(100dvh - var\(--topbar-height\)\);[^}]*overflow:\s*hidden;/);
+  assert.match(css, /\.workspace\[data-page="project"\]\s*\{[^}]*flex:\s*1 1 auto;[^}]*overflow:\s*hidden;/);
+  assert.match(css, /body:has\(\.workspace\[data-page="project"\]:not\(\[hidden\]\)\)\s*\{[^}]*height:\s*100dvh;[^}]*overflow:\s*hidden;/);
   assert.match(css, /\.project-detail\s*\{[^}]*height:\s*100%;[^}]*grid-template-rows:\s*auto minmax\(0,\s*1fr\);/);
   assert.match(css, /\.pmo-layout\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\)\s+auto;[^}]*min-height:\s*0;/);
 

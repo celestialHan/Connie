@@ -9,6 +9,7 @@ import (
 
 //go:embed login.html workbench.html workbench.css workbench.js agent-icons/codex.svg agent-icons/claude.svg agent-icons/trae.svg
 //go:embed workbench/*.js
+//go:embed workbench/marked-license.txt
 var assets embed.FS
 
 type assetEntry struct {
@@ -41,6 +42,9 @@ var assetPaths = map[string]assetEntry{
 	"/workbench/workbench/editor-dom.js":         {"workbench/editor-dom.js", "text/javascript; charset=utf-8"},
 	"/workbench/workbench/editor-selection.js":   {"workbench/editor-selection.js", "text/javascript; charset=utf-8"},
 	"/workbench/workbench/members.js":            {"workbench/members.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/markdown.js":           {"workbench/markdown.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/marked.js":             {"workbench/marked.js", "text/javascript; charset=utf-8"},
+	"/workbench/workbench/marked-license.txt":    {"workbench/marked-license.txt", "text/plain; charset=utf-8"},
 	"/workbench/workbench/polling.js":            {"workbench/polling.js", "text/javascript; charset=utf-8"},
 	"/workbench/workbench/preferences.js":        {"workbench/preferences.js", "text/javascript; charset=utf-8"},
 	"/workbench/workbench/render.js":             {"workbench/render.js", "text/javascript; charset=utf-8"},

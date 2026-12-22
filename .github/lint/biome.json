@@ -15,7 +15,8 @@
       "!!vendor",
       "!!tmp",
       "!!server-artifacts",
-      "!!local-artifacts"
+      "!!local-artifacts",
+      "!!web/workbench/marked.js"
     ]
   },
   "formatter": { "enabled": false },
