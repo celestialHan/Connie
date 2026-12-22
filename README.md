@@ -102,7 +102,11 @@ Router 把任务分给两个 Worker。「链接检查」找到了两处指向已
 
 ## 接入已有会话
 
-在成员列表的 Worker 旁点击「接入已有会话」，选择要加入的本机会话。也可以让已有会话在自己的工作目录下运行以下命令，将 `SPACE_ID` 换成目标项目的 ID。
+| 1. 点击成员列表中 Worker 右侧的「＋」 | 2. 选择 Codex，勾选一个或多个会话，点击「接入项目」 |
+| :---: | :---: |
+| ![成员列表中 Worker 右侧的加号按钮](docs/readme-attach-entry.jpg) | ![接入已有会话窗口中已勾选「链接检查」和「安装验证」](docs/readme-attach-sessions.jpg) |
+
+也可以让已有会话在自己的工作目录下运行以下命令，将 `SPACE_ID` 换成目标项目的 ID。
 
 ```sh
 connie attach --space SPACE_ID --name "链接检查" --json

@@ -100,7 +100,11 @@ The Router split the work between two Workers. One found two links pointing to d
 
 ## Attach a session
 
-Click **接入已有会话** next to Worker in the member list. Alternatively, run this command from the existing session's working directory, replacing `SPACE_ID` with your project's ID.
+| 1. Click **+** next to **Worker** in the sidebar | 2. Choose **Codex**, select one or more sessions and click **接入项目** (Join project) |
+| :---: | :---: |
+| ![The plus button beside Worker in the member list](docs/readme-attach-entry.jpg) | ![The session picker with Link check and Installation check selected](docs/readme-attach-sessions.jpg) |
+
+Alternatively, run this command from the existing session's working directory, replacing `SPACE_ID` with your project's ID.
 
 ```sh
 connie attach --space SPACE_ID --name "Link check" --json
