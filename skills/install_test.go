@@ -8,6 +8,22 @@ import (
 	"testing"
 )
 
+func TestBundledRouterDelegationGuide(t *testing.T) {
+	guide, ok := Guide("")
+	if !ok {
+		t.Fatal("missing bundled guide")
+	}
+	for _, rule := range []string{
+		"Delegate by default", "nontrivial implementation, cross-file fixes or independent verification",
+		"Handle simple work directly", "Never delegate to bypass a restriction",
+		"One Worker is enough", "Complexity alone does not require a new Worker",
+	} {
+		if !bytes.Contains(guide, []byte(rule)) || bytes.Contains([]byte(WorkerGuide()), []byte(rule)) {
+			t.Errorf("expected rule only in the Router guide: %q", rule)
+		}
+	}
+}
+
 func TestInstallSkillCopies(t *testing.T) {
 	user := t.TempDir()
 	t.Setenv("HOME", user)

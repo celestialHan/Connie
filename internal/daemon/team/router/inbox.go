@@ -163,6 +163,9 @@ func (d *Router) routerReminder(w *model.Event, spec *model.Spec, count int) str
 	case w.Kind == "result_available":
 		route = strings.ReplaceAll(prompt.Instruction("deliveries.router-result"), "{{item}}", w.ID)
 	}
+	if count > 1 {
+		route += " " + prompt.Instruction("deliveries.router-batch")
+	}
 	header := deliveryHeader(w, sender)
 	if count == 0 && pmoMessage(w) {
 		return header + " Already read, awaiting reply. Retrieve with connie inbox --item " + w.ID + ". " + route
