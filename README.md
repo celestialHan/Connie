@@ -1,12 +1,16 @@
 # Connie
 
-**Connie 让你和队友的本地 Codex 会话协作完成同一个项目。**
+**Connie 是一款极简的多人多 Agent 协同产品，让多个独立的 Agent Session 组成 Router-Worker 架构的协同团队**
 
 [English](README.en.md) · [快速开始](#快速开始) · [接入已有会话](#接入已有会话) · [架构设计](docs/architecture.md) · [安全边界](docs/security.md)
 
-把目标发给 **Router**，它会拆分任务、协调多个 **Worker**，核对结果后在原对话里回复你。你可以沿用熟悉项目的已有会话，也可以为一次独立评审新建会话。每个 Worker 都在所属成员的电脑上执行任务。
+Connie 项目的目的是探索**极简的，Agent-Friendly 的协同产品架构**。其完全复用用户的 Agent Session 去搭建协同团队，框架会启动一个独立的 Router Session，其可以拆分任务，启动多个 Worker Session 并协调他们的工作。用户可以将本地已有的 Agent Session 加入团队作为 Worker Session，并复用之前的存量上下文。用户只需要和 Router 进行交互，无需感知 Worker 的执行细节
 
-命令行、工作台、Server 和 Daemon 随同一个 Go 可执行文件发布。个人可以在一台电脑上运行全部组件，团队可以共享 Server，在各自的电脑上运行 Daemon。
+Connie 采用「Runtime Daemon + Server」的架构，可以支持单机协同和跨设备多人协同部署。命令行、工作台、Server 和 Daemon 随同一个 Go 可执行文件发布。个人可以在一台电脑上运行全部组件，团队可以共享 Server，在各自的电脑上运行 Daemon。
+
+## 目前支持的 Agent
+
+当前仅支持 Codex，其他 Agent 正在适配中
 
 ## 快速开始
 
@@ -104,30 +108,6 @@ connie attach --space SPACE_ID --name "登录模块评审" --json
 
 保存返回的 `session_id`。用 `connie inbox --session CS_ID` 查看消息，收到任务后先领取再执行。接入不会扩大原会话的本机权限。详见 [Worker 命令参考](skills/collab/references/worker.md)。
 
-## 工作台审批
-
-**Codex 登录让 Agent 执行任务，Google 登录让工作台识别实例所有者。** 在工作台批准新建 Worker、启用项目自动批准或允许沙箱外命令，都需要所有者登录。未配置 Google 时，仍可查看、拒绝请求或撤销已有授权。
-
-<details>
-<summary>配置 Google 登录和管理授权</summary>
-
-1. 为 Google Web 客户端登记工作台的准确来源，例如 `http://localhost:8787`。如果换了端口，同步修改来源。
-2. 执行 `connie stop`。在 `$CONNIE_HOME/config/google.json` 中保存以下配置，替换示例值，将文件权限设为 `0600`。只需要公开的客户端 ID，请勿填写客户端密钥。
-3. 运行 `connie up`，使用指定账号登录。也可以用 Google 账号的 `owner_sub` 替代 `owner_gmail`，两者只填一个。
-
-```json
-{
-  "client_id": "YOUR_CLIENT_ID.apps.googleusercontent.com",
-  "owner_gmail": "your-account@gmail.com"
-}
-```
-
-工作台登录有效期为 30 天，前台使用时自动续期。在「设置 → 工作台账号」中退出。项目自动批准会持续到手动关闭，退出登录不会撤销它。请按需选择[授权范围](docs/security.md#授权的范围与期限)。
-
-在「设置 → Codex 环境 → 管理」中，可分别允许 Router 和 Worker 复用本机的登录、偏好、指令、技能或 MCP 服务。来源为 Daemon 启动时的 `CODEX_HOME`，默认是 `~/.codex`。文件链接可双向写入，MCP 服务可能运行本机程序。变更影响整个实例，已有进程需要重启才能完全生效。详见 [Codex 环境继承](docs/security.md#codex-环境继承)。
-
-</details>
-
 ## 团队接入
 
 Server 记录项目成员、任务归属和审批。每台电脑上的 Daemon 主动连接 Server，管理本机 Agent 并回传结果。项目消息和任务报告会经过 Server。请仅接入可信设备，保持工作台及本机管理接口仅在回环地址可用。
@@ -152,43 +132,6 @@ Server 记录项目成员、任务归属和审批。每台电脑上的 Daemon �
 只在设备端按需开放 `sessions`（查询与接入会话）、`approvals`（包括命令提权审批）或 `codex`（包括个人历史和配置管理）。启用前先阅读[设备授权](docs/security.md#设备授权)。
 
 </details>
-
-### 飞书 Router / Feishu Router
-
-<details>
-<summary>让授权成员从飞书群联系 Router</summary>
-
-1. 为飞书自建应用启用机器人，申请接收群聊提及、回复消息和读取引用的权限。获取[机器人标识](https://open.feishu.cn/document/client-docs/bot-v3/bot-overview)和[租户标识](https://open.feishu.cn/document/server-docs/api-call-guide/calling-process/get-access-token?lang=zh-CN)。
-2. 在 `$CONNIE_HOME/config/feishu-bots.json` 注册机器人，文件权限设为 `0600`。独立 Server 用 `--im-config-dir` 指定配置目录。
-3. 启动 Server，在项目「设置 → 关联 IM」中绑定群，用该应用下的 `open_id` 授权成员。同一个机器人可以服务多个项目。
-4. 首次建立长连接后，在开放平台[配置事件订阅](https://open.feishu.cn/document/ukTMukTMukTM/uYDNxYjL2QTM24iN0EjN/event-subscription-configure-)，订阅 `im.message.receive_v1` 并发布应用。将机器人加入群，由授权成员提及它，检查回复是否回到原话题。
-
-```json
-[
-  {
-    "name": "Connie",
-    "app_id": "cli_YOUR_APP_ID",
-    "app_secret": "YOUR_APP_SECRET",
-    "bot_open_id": "ou_YOUR_BOT_ID",
-    "tenant_key": "YOUR_TENANT_KEY"
-  }
-]
-```
-
-</details>
-
-## 运行与排障
-
-| 遇到的问题 | 先检查什么 |
-| --- | --- |
-| 工作台打不开 | 用 `connie status` 核对实例地址和两个进程的状态。 |
-| 找不到 Codex | 启动前将 `CONNIE_CODEX_BIN` 设为 Codex 可执行文件的绝对路径。 |
-| 只有欢迎语，发消息后没有回复 | 确认 Router 使用的 Codex 配置已登录，再用 `connie logs --component daemon --tail 50` 检查宿主能力和会话恢复。 |
-| Worker 启动请求一直待审批 | 返回 Router 会话查看审批卡片，核对所有者登录和请求是否过期。 |
-| 工作台有答复，飞书没有 | 核对群绑定、成员标识和[平台回帖记录](internal/infra/slogx/LOGGING.md#im)。 |
-| 本地数据异常 | 在对应的 `CONNIE_HOME` 下执行 `connie doctor` 检查存储。 |
-
-用 `connie stop` 停止当前实例。升级时先停旧进程，再用新版执行 `connie up`。多实例须使用不同的目录和端口。详见[实例管理](skills/collab/references/instance.md)。
 
 ## 了解设计与参与开发
 
