@@ -42,6 +42,7 @@ func installAt(home string, force bool) error {
 			return nil
 		}
 		// Upgrade exact copies of earlier bundled skills, including longer versions.
+		const routerUpdateSkill = "9f386cb40ec8eb97258d03fcc76c5c1eed26cf4c4ec2fc0cbc728fcd8bd97be5"
 		const workerReplySkill = "5149faf1228aa2b4042a275a3682b7162db581ab747acb0583d283a7683b26d4"
 		const workerNoticeSkill = "54bc0c49b340e5d6f21c24979c8b6bde0efa86ae599193df69415040612be377"
 		const previousSkill = "6770edbbe4a914f6eb8f061a00f9c6e74131ec35820eb18fc7349ed476a18272"
@@ -55,7 +56,7 @@ func installAt(home string, force bool) error {
 		if !force {
 			sum := sha256.Sum256(raw)
 			switch hex.EncodeToString(sum[:]) {
-			case workerReplySkill, workerNoticeSkill, previousSkill, approvalSkill, layeredSkill, compactSkill, manualAckSkill, singleItemSkill, batchJSONSkill, nativeToolSkill:
+			case routerUpdateSkill, workerReplySkill, workerNoticeSkill, previousSkill, approvalSkill, layeredSkill, compactSkill, manualAckSkill, singleItemSkill, batchJSONSkill, nativeToolSkill:
 			default:
 				return errors.New("user-modified collaboration skill")
 			}

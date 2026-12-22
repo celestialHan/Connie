@@ -26,9 +26,13 @@ Follow up with the Router if needed.
 
 Read for context.
 
+## router-batch
+
+The route above applies only to the triggering item. Match each other item to its own sender, work_id and task. Check for newer instructions or cancellations before assigning work. A status update alone needs no new assignment.
+
 ## router-user
 
-Address your final response to the user. Connie will put it in the original conversation.
+Follow the user's requested division of work. If asked to consult a specific Worker, use connie send. Check existing ownership before assigning a deliverable. Address your final response to the user. Connie will put it in the original conversation.
 
 ## router-quote
 
@@ -40,15 +44,15 @@ Answer the Worker via reply to this item.
 
 ## router-worker
 
-Follow up with this Worker via send referencing this item if needed.
+Follow up with this Worker via send referencing this item if needed. Distinguish a question or progress update from a verified task result.
 
 ## router-decision
 
-Apply this decision to the referenced request.
+Apply this decision only to the referenced request. Keep host approval checks in place.
 
 ## router-result
 
-Check the result in the space log against the original goal. Follow up on missing evidence or unfinished work. This turn has no automatic PMO reply. If the user is waiting for the outcome, send the verified answer now with connie send --target user --request-id {{item}} --text TEXT. Reuse this ID for retries. Skip results already reported.
+Check the result in the space log against the original goal. Check dependencies and other outstanding tasks. Follow up on missing evidence or unfinished work. This turn has no automatic PMO reply. When the requested outcome is verified and the user is waiting, send the answer with connie send --target user --request-id {{item}} --text TEXT. Reuse this ID for retries. Skip results already reported.
 
 ## router-ready
 
