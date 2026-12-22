@@ -5,6 +5,7 @@ import { eventNames, notices, routerReplyOutcomeLabels, stateLabels } from './co
 import { submitPmoMessage } from './deliveries.js';
 import { memberName, memberUser, mentionSegments, safeLabel } from './domain.js';
 import { agentAvatar } from './members.js';
+import { hasMarkdown, markdown } from './markdown.js';
 import { whileWriting } from './polling.js';
 import { render } from './render.js';
 import { directWorker, validID } from './routing.js';
@@ -70,9 +71,9 @@ export function gitHubAuthHint(workbench, body) {
     }, 'GitHub 命令行授权指南'));
 }
 
-function messageBody(workbench, body, mentions) {
+function messageBody(workbench, body, mentions, renderMarkdown = false) {
   if (!body) return null;
-  if (!mentions?.length) return workbench.linkifiedText(body);
+  if (!mentions?.length) return renderMarkdown && hasMarkdown(body) ? markdown(workbench, body) : workbench.linkifiedText(body);
   const workers = workbench.workerList();
   const parts = mentionSegments(body, mentions, workers);
   const chipText = ({ text, worker }) => {
@@ -88,9 +89,9 @@ function messageBody(workbench, body, mentions) {
       ? suffix + '-' + (ids.indexOf(worker.worker_id) + 1) : suffix;
     return text + '（#' + tag + '）';
   };
-  return workbench.text(parts.flatMap(part => part.worker
-    ? [workbench.make('span', { class: 'message-mention' }, agentAvatar(workbench, part.worker.tool), workbench.make('span', {}, chipText(part)))]
-    : workbench.linkifyNodes(part.text)));
+  const mentionNode = part => workbench.make('span', { class: 'message-mention' }, agentAvatar(workbench, part.worker.tool), workbench.make('span', {}, chipText(part)));
+  if (renderMarkdown && hasMarkdown(body)) return markdown(workbench, body, parts, mentionNode);
+  return workbench.text(parts.flatMap(part => part.worker ? [mentionNode(part)] : workbench.linkifyNodes(part.text)));
 }
 
 function messageImages(workbench, sources) {
@@ -167,7 +168,7 @@ export function eventCard(workbench, event, allowReply, replied, chatRole, { sum
     summary
       ? workbench.routeLink('查看 ' + workbench.nameOf(workerId) + ' 的会话', { ...workbench.base(), workerId },
         { class: 'action', 'data-focus': 'worker-message:' + event.cursor })
-      : [messageImages(workbench, images), messageBody(workbench, body, data.mentions)],
+      : [messageImages(workbench, images), messageBody(workbench, body, data.mentions, true)],
     !summary && (routerReply || ['result', 'blocked', 'failed'].includes(event.kind)) && gitHubAuthHint(workbench, body),
     !summary && (!workbench.route.workerId || userDirect) && [
       delivery && workbench.badge(data.delivery_state, delivery),
@@ -202,7 +203,7 @@ export function eventCard(workbench, event, allowReply, replied, chatRole, { sum
 
 export function optimisticUserEntry(workbench, deliveryKey, record, { writable, replied, receipts }) {
   const localImages = record.selection?.map(({ url }) => url);
-  const body = messageBody(workbench, record.body.text, record.body.mentions);
+  const body = messageBody(workbench, record.body.text, record.body.mentions, true);
   if (record.state === 'submitting') {
     return workbench.make('article', {
       class: 'stack entry chat-bubble chat-user',

@@ -12,3 +12,4 @@ import './workbench/worker-conversation.test.mjs';
 import './workbench/composer-images.test.mjs';
 import './workbench/links.test.mjs';
 import './workbench/mention-segments.test.mjs';
+import './workbench/markdown.test.mjs';

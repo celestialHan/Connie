@@ -53,6 +53,8 @@ funlen 同时超出两项时只报告语句数。因此 `structure` 还会按 [f
 - 传递 `globalThis` / `window` 上的 `fetch`、计时器、媒体查询等方法时，绑定原对象或用闭包调用。注销监听器时复用注册时的函数引用。静态规则检查列出的方法名和点号访问，不追踪别名或解构。
 - 长文件与长函数门禁（均设为 `error`）：JS 文件上限 500 行、JS 函数上限 100 行（`skipBlankLines: true`）；CSS 文件上限 800 行；JS 测试文件（`*.test.mjs` / `*-test.mjs`）文件上限 800 行且关闭函数上限；契约 JSON 不设硬上限
 
+`web/workbench/marked.js` 是原样引入的 marked 15.0.12 生成文件，不适用项目的源码格式和长度规则；其许可证随工作台资源发布。升级时须同步替换上游发布文件、许可证并验证渲染行为。
+
 本地：`sh scripts/lint.sh web`。[焦点测试](../../web/workbench/message-delivery.test.mjs)和 [Worker 会话测试](../../web/workbench/worker-conversation.test.mjs)随 `npm test` 运行，检查 Tab 顺序、焦点恢复和键盘焦点样式。
 
 在临时副本中分别还原以下写法，运行 `sh scripts/lint.sh web` 和 `node --test --test-isolation=none --test-name-pattern='createAPI defaults|member rail drag removes' web/workbench.test.mjs`，可复现两类回归。

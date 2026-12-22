@@ -25,6 +25,7 @@ func TestWorkbenchAssets(t *testing.T) {
 		{"/workbench/workbench/routing.js", "workbench/routing.js", "text/javascript; charset=utf-8"},
 		{"/workbench/workbench/domain.js", "workbench/domain.js", "text/javascript; charset=utf-8"},
 		{"/workbench/workbench/api.js", "workbench/api.js", "text/javascript; charset=utf-8"},
+		{"/workbench/workbench/marked-license.txt", "workbench/marked-license.txt", "text/plain; charset=utf-8"},
 		{"/workbench/workbench/constants.js", "workbench/constants.js", "text/javascript; charset=utf-8"},
 		{"/workbench/agent-icons/codex.svg", "agent-icons/codex.svg", "image/svg+xml"},
 		{"/workbench/agent-icons/claude.svg", "agent-icons/claude.svg", "image/svg+xml"},

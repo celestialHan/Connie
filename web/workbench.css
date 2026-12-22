@@ -156,11 +156,16 @@ button:disabled, [aria-disabled="true"] { color: var(--ink-3); background: var(-
 
 .workspace { display: grid; grid-template-columns: minmax(0, 1fr); min-height: calc(100dvh - var(--topbar-height)); }
 .workspace[data-page="project"] {
-  height: calc(100dvh - var(--topbar-height)); min-height: 0; overflow: hidden;
+  flex: 1 1 auto; height: auto; min-height: 0; overflow: hidden;
   --rail-default-width: 272px;
   --rail-width: var(--rail-user-width, var(--rail-default-width));
   grid-template-columns: var(--rail-width) minmax(0, 1fr);
 }
+body:has(.workspace[data-page="project"]:not([hidden])) {
+  display: flex; flex-direction: column; height: 100dvh; overflow: hidden;
+}
+body:has(.workspace[data-page="project"]:not([hidden])) > .topbar,
+body:has(.workspace[data-page="project"]:not([hidden])) > .codex-login { flex-shrink: 0; }
 .workspace[data-page="project"][data-rail="collapsed"] { --rail-width: 52px; }
 .rail {
   position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0;
@@ -389,6 +394,18 @@ main { min-width: 0; padding: 20px 32px 40px; overflow-wrap: anywhere; }
 @keyframes reply-dot { 0%, 65%, 100% { opacity: .45; } 30% { opacity: 1; transform: translateY(-2px); } }
 .chat-bubble > .meta { gap: 6px; align-items: baseline; }
 .chat-bubble > .prose { color: var(--ink-1); }
+.markdown { min-width: 0; overflow-wrap: anywhere; }
+.markdown > :first-child { margin-top: 0; }
+.markdown > :last-child { margin-bottom: 0; }
+.markdown p, .markdown ul, .markdown ol, .markdown blockquote, .markdown pre, .markdown .markdown-table { margin: 0 0 0.8em; }
+.markdown ul, .markdown ol { padding-left: 1.5em; }
+.markdown li > p { margin: 0; }
+.markdown pre, .markdown-table { overflow-x: auto; }
+.markdown pre { padding: 0.75em; border-radius: 6px; background: var(--bg-inset); color: var(--ink-1); white-space: pre; }
+.markdown code { font-family: monospace; }
+.markdown blockquote { padding-left: 1em; border-left: 3px solid currentColor; }
+.markdown table { border-collapse: collapse; }
+.markdown th, .markdown td { border: 1px solid currentColor; padding: 0.3em 0.6em; }
 .message-mention {
   display: inline-flex; align-items: center; max-width: 100%; vertical-align: baseline;
   padding-inline: 2px 6px; border: 1px solid var(--border-hairline-strong); border-radius: var(--radius-lg);
