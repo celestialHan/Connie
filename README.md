@@ -8,6 +8,72 @@
 
 命令行、工作台、Server 和 Daemon 随同一个 Go 可执行文件发布。个人可以在一台电脑上运行全部组件，团队可以共享 Server，在各自的电脑上运行 Daemon。
 
+## 快速开始
+
+**把下面这段话发给你的 Codex。**
+
+```text
+请按 https://github.com/celestialHan/Connie 的 README 帮我安装并启动 Connie。
+优先安装适配本机的最新正式版（vX.Y.Z），没有对应安装包时再从源码构建。
+校验失败请停止。用独立目录和空闲端口，保留已有实例和配置。
+检查 Codex CLI 和 connie status，确认工作台能打开后发我地址和停止命令。
+需要登录或审批时请让我本人操作。
+```
+
+打开 Codex 返回的工作台地址。Router 就绪后，点击「创建项目」，在 Router 会话里问「17 × 23 等于多少？」收到 **391** 就跑通了第一轮对话。
+
+<details>
+<summary>启动后如何登录 Codex？</summary>
+
+请先确认执行电脑已安装 Codex CLI 0.165.0 或更高版本。若启动后才安装，请运行 `connie stop` 再运行 `connie up`。Router 和受控 Worker 默认使用各自的 Codex 配置。首次看到 `degraded` 且原因为 `isolated_home_not_logged_in`，表示独立配置尚未登录。
+
+已配置 [Google 所有者登录](#工作台审批)时，点击顶部「登录 Codex」完成授权。未配置时，在运行 Connie 的电脑上执行以下命令。先确认当前终端的 `CONNIE_HOME` 与启动时一致。只想试聊时，执行第一条即可。Daemon 会定期重新检测。
+
+```sh
+HOME="$CONNIE_HOME/router-home" CODEX_HOME="$CONNIE_HOME/router-home" codex login
+HOME="$CONNIE_HOME/worker-home" CODEX_HOME="$CONNIE_HOME/worker-home" codex login
+```
+
+</details>
+
+<details>
+<summary>手动安装 · 使用官方预编译包</summary>
+
+以下两种安装方式均使用 `~/.connie-preview` 和[默认工作台地址](http://localhost:8787/workbench/)。端口已占用时，将最后一行换成 `connie up --port 8790`。在同一终端运行 `connie stop` 即可停止该实例。
+
+支持 macOS、Linux 和 Windows 下的 WSL 2，架构为 amd64 或 arm64。在 [Releases](https://github.com/celestialHan/Connie/releases) 中选择带有 `SHA256SUMS.txt` 和对应平台压缩包的正式版。安装器会识别平台并校验压缩包，无需安装 Go。
+
+以下以 `v0.1.0` 为例，请将版本号替换为已发布的标签。如果还没有 `vX.Y.Z` 正式版，请使用下方的源码构建方式。
+
+```sh
+export CONNIE_HOME="$HOME/.connie-preview"
+export CONNIE_VERSION=v0.1.0
+url="https://raw.githubusercontent.com/celestialHan/Connie/$CONNIE_VERSION/scripts/install.sh"
+installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' "$url") &&
+  printf '%s\n' "$installer" | sh &&
+  export PATH="$CONNIE_HOME/bin/$CONNIE_VERSION:$PATH" &&
+  connie up
+```
+
+</details>
+
+<details>
+<summary>从源码构建 · 尚无正式版或参与开发时使用</summary>
+
+需要 Git 和 Go 1.26.0 或更高版本。运行工作台无需另装 Node.js 或数据库。
+
+```sh
+export CONNIE_HOME="$HOME/.connie-preview"
+git clone https://github.com/celestialHan/Connie.git &&
+  cd Connie &&
+  mkdir -p tmp/bin &&
+  CGO_ENABLED=0 go build -mod=readonly -trimpath -o tmp/bin/connie ./cmd/connie &&
+  export PATH="$PWD/tmp/bin:$PATH" &&
+  connie up
+```
+
+</details>
+
 ## 一次发布前检查
 
 假设你改了登录逻辑，想在发版前找出风险。先[接入已有会话](#接入已有会话)，将它命名为「登录模块评审」，再把这段话发给 Router。
@@ -27,35 +93,6 @@ flowchart LR
 - **沿用上下文。** 已有 Worker 保留自己的会话历史和执行控制权，主动领取任务并汇报结果。工作台标明哪些结果来自会话自报。
 - **独立验证。** Router 可以申请新建受控 Worker。你在对话里核对工作目录和原因，批准后由本机 Daemon 启动。新会话不会自动继承个人聊天历史。
 - **核对交付。** 你可以在「任务」里看分工，也可以直接和某个 Worker 讨论细节。私聊只留在对应会话。Router 依据任务报告和可核查的证据给出结论。
-
-## 快速开始
-
-当前预览版请从源码构建。需要 Git 和 Go 1.26.0 或更高版本，支持 macOS、Linux 和 Windows 下的 WSL 2，架构为 amd64 或 arm64。运行工作台无需单独安装 Node.js 或数据库。
-
-```sh
-git clone https://github.com/celestialHan/Connie.git
-cd Connie
-mkdir -p tmp/bin
-CGO_ENABLED=0 go build -mod=readonly -trimpath -o tmp/bin/connie ./cmd/connie
-export PATH="$PWD/tmp/bin:$PATH"
-export CONNIE_HOME="$HOME/.connie-preview"
-connie up
-```
-
-打开 [本机工作台](http://localhost:8787/workbench/)。以上命令使用独立的预览目录，后续命令请在同一终端执行。另开终端时要重新设置 `PATH` 和 `CONNIE_HOME`。如果端口已被占用，首次启动时可指定 `connie up --port 8790`。
-
-### 收到第一条回复
-
-请先确认执行电脑已安装 Codex CLI 0.165.0 或更高版本。若启动后才安装，请运行 `connie stop` 再运行 `connie up`。Router 和受控 Worker 默认使用各自的 Codex 配置。首次看到 `degraded` 且原因为 `isolated_home_not_logged_in`，表示独立配置尚未登录。
-
-已配置 [Google 所有者登录](#工作台审批)时，点击顶部「登录 Codex」完成授权。未配置时，在运行 Connie 的电脑上执行以下命令。只想先试聊时，执行第一条即可。
-
-```sh
-HOME="$CONNIE_HOME/router-home" CODEX_HOME="$CONNIE_HOME/router-home" codex login
-HOME="$CONNIE_HOME/worker-home" CODEX_HOME="$CONNIE_HOME/worker-home" codex login
-```
-
-Daemon 会定期重新检测。Router 就绪后，在工作台点击「创建项目」，打开 Router 会话，发送「请回复 17 × 23 的结果」。看到 **391**，就验证了从工作台发出消息到收到回复的完整路径。
 
 ### 接入已有会话
 

@@ -8,6 +8,74 @@ Give the **Router** a goal in one conversation. It divides the work, follows up 
 
 Connie currently supports Codex. One Go binary includes the CLI, web workbench, Server and Daemon. Run everything on one machine or share a Server while each teammate runs a local Daemon.
 
+## Quick start
+
+**Paste this into Codex.**
+
+```text
+Help me install and start Connie using the README at
+https://github.com/celestialHan/Connie.
+Use the latest compatible stable release (vX.Y.Z). Build from source only
+if no suitable package exists. Stop if verification fails.
+Use a separate directory and a free port. Preserve existing instances.
+Check Codex CLI and connie status. Verify the workbench loads, then send
+me its URL and the stop command. Leave sign-in and approvals to me.
+```
+
+Open the URL Codex returns. When the Router is ready, click **创建项目** (Create project) and ask the Router “What is 17 × 23?” A reply of **391** verifies the round trip.
+
+<details>
+<summary>How do I sign in to Codex after startup?</summary>
+
+Install Codex CLI 0.165.0 or later on the machine that will run your agents. If you installed Codex after starting Connie, run `connie stop` followed by `connie up`. The Router and managed Workers use separate profiles by default. On first startup, `degraded` with reason `isolated_home_not_logged_in` means the isolated profile still needs to sign in.
+
+If you configured [Google owner sign-in](#workbench-approvals), click **登录 Codex** in the workbench and follow the browser prompts. Otherwise, run these commands on the host. Use the same `CONNIE_HOME` you used to start Connie. Only the first command is needed to chat with the Router. The Daemon checks again periodically.
+
+```sh
+HOME="$CONNIE_HOME/router-home" CODEX_HOME="$CONNIE_HOME/router-home" codex login
+HOME="$CONNIE_HOME/worker-home" CODEX_HOME="$CONNIE_HOME/worker-home" codex login
+```
+
+</details>
+
+<details>
+<summary>Install manually from a release</summary>
+
+The manual examples use `~/.connie-preview` and the [default workbench URL](http://localhost:8787/workbench/). If the port is busy, replace the last line with `connie up --port 8790`. Run `connie stop` in the same shell to stop that instance.
+
+Use macOS, Linux or a WSL 2 Linux distribution on Windows (amd64 or arm64). Pick a stable version from [Releases](https://github.com/celestialHan/Connie/releases) with `SHA256SUMS.txt` and an archive for your platform. The installer detects your platform and verifies the archive. You don't need Go.
+
+Replace the example `v0.1.0` with a published tag. If no stable `vX.Y.Z` release is available yet, use the source build below.
+
+```sh
+export CONNIE_HOME="$HOME/.connie-preview"
+export CONNIE_VERSION=v0.1.0
+url="https://raw.githubusercontent.com/celestialHan/Connie/$CONNIE_VERSION/scripts/install.sh"
+installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' "$url") &&
+  printf '%s\n' "$installer" | sh &&
+  export PATH="$CONNIE_HOME/bin/$CONNIE_VERSION:$PATH" &&
+  connie up
+```
+
+</details>
+
+<details>
+<summary>Build from source for development or before the first stable release</summary>
+
+Use Git and Go 1.26.0 or later. Running the workbench requires no separate Node.js or database installation.
+
+```sh
+export CONNIE_HOME="$HOME/.connie-preview"
+git clone https://github.com/celestialHan/Connie.git &&
+  cd Connie &&
+  mkdir -p tmp/bin &&
+  CGO_ENABLED=0 go build -mod=readonly -trimpath -o tmp/bin/connie ./cmd/connie &&
+  export PATH="$PWD/tmp/bin:$PATH" &&
+  connie up
+```
+
+</details>
+
 ## Example · Reviewing a release
 
 Say you've changed the login flow. [Attach the session](#attach-a-session) that knows the authentication code as “Auth review” and ask the Router to coordinate a second opinion.
@@ -27,35 +95,6 @@ flowchart LR
 - **Keep context.** An existing Worker keeps its own conversation history and controls execution. It claims tasks and reports results, which the workbench labels as self-reported.
 - **Get an independent check.** When the Router requests a managed Worker, review its working directory and purpose in the conversation. The local Daemon starts it after approval. It does not automatically inherit personal chat history.
 - **Review the outcome.** Follow assignments in the Tasks tab or talk to a Worker directly. Private messages stay in that conversation. The Router uses task reports and supporting evidence to answer the original request.
-
-## Quick start
-
-Build the preview from source with Git and Go 1.26.0 or later. Use macOS, Linux or a WSL 2 Linux distribution on Windows (amd64 or arm64). The workbench runs without a separate Node.js or database installation.
-
-```sh
-git clone https://github.com/celestialHan/Connie.git
-cd Connie
-mkdir -p tmp/bin
-CGO_ENABLED=0 go build -mod=readonly -trimpath -o tmp/bin/connie ./cmd/connie
-export PATH="$PWD/tmp/bin:$PATH"
-export CONNIE_HOME="$HOME/.connie-preview"
-connie up
-```
-
-Open the [local workbench](http://localhost:8787/workbench/). Keep using this shell or set the same `PATH` and `CONNIE_HOME` in each new shell. If the default port is busy, choose another on first launch with `connie up --port 8790`.
-
-### Get your first reply
-
-Install Codex CLI 0.165.0 or later on the machine that will run your agents. If you installed Codex after starting Connie, run `connie stop` followed by `connie up`. The Router and managed Workers use separate profiles by default. On first startup, `degraded` with reason `isolated_home_not_logged_in` means the isolated profile still needs to sign in.
-
-If you configured [Google owner sign-in](#workbench-approvals), click **登录 Codex** in the workbench and follow the browser prompts. Otherwise, run these commands on the host. Only the first is needed to chat with the Router.
-
-```sh
-HOME="$CONNIE_HOME/router-home" CODEX_HOME="$CONNIE_HOME/router-home" codex login
-HOME="$CONNIE_HOME/worker-home" CODEX_HOME="$CONNIE_HOME/worker-home" codex login
-```
-
-The Daemon periodically checks again. When the Router is ready, click **创建项目** (Create project), open the Router conversation and ask “What is 17 × 23?” A reply of **391** verifies the round trip.
 
 ### Attach a session
 
