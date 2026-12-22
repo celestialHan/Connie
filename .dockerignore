@@ -15,6 +15,7 @@
 !web/workbench.js
 !web/workbench/
 !web/workbench/*.js
+!web/workbench/marked-license.txt
 !web/agent-icons/
 !web/agent-icons/*.svg
 !skills/
